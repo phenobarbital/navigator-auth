@@ -60,7 +60,7 @@
       "feature": "oauth2-federated-device-authorization",
       "feature_id": "FEAT-117",
       "spec": "sdd/specs/oauth2-federated-device-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -68,8 +68,9 @@
       "parallelism_notes": "Independent. Owns navigator_auth/backends/oauth2/code_backend.py, tests/test_device_code_storage.py against the approved §3 contract.",
       "assigned_to": null,
       "started_at": "2026-12-16T20:12:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-228-atomic-device-storage.md"
+      "completed_at": "2026-12-16T20:19:51+00:00",
+      "file": "sdd/tasks/completed/TASK-228-atomic-device-storage.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-229",
