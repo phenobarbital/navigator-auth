@@ -12,6 +12,7 @@ Tests:
   test_device_poll_unknown_device_code  — unknown device_code → 400 expired_token
 """
 
+import asyncio
 import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -180,7 +181,9 @@ def _make_provider(
     provider._idp = MagicMock()
     provider._idp.user_from_id = AsyncMock(return_value=_owner(42))
     provider._create_user_session = AsyncMock(return_value=None)
-    provider._idp.create_token = MagicMock(return_value=("mock_access_token", 42, time.time() + 3600, "Bearer"))
+    provider._idp.create_token = MagicMock(
+        side_effect=lambda _data, expiration, audience: ("mock_access_token", 42, time.time() + expiration, "Bearer")
+    )
 
     return provider
 
@@ -331,7 +334,7 @@ async def test_device_poll_expired():
 
 @pytest.mark.asyncio
 async def test_device_poll_success_single_use():
-    """Approved + valid PKCE → access token; second poll → consumed/expired."""
+    """Competing valid device polls mint only one capped, non-refresh token."""
     client = _public_client()
     verifier = secrets.token_urlsafe(32)
     challenge = generate_challenge(verifier)
@@ -341,7 +344,7 @@ async def test_device_poll_success_single_use():
         client=client,
         user_id=42,
         auth_code_str=auth_code_str,
-        scope="default offline_access",
+        scope="default",
         code_challenge=challenge,
         code_challenge_method="S256",
     )
@@ -369,36 +372,43 @@ async def test_device_poll_success_single_use():
         access_store=access_store,
     )
 
-    resp = await provider._handle_device_code(
+    payload = {
+        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+        "device_code": dc.device_code,
+        "client_id": client.client_id,
+        "code_verifier": verifier,
+    }
+    direct = await provider._handle_authorization_code(
         {
-            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-            "device_code": dc.device_code,
+            "grant_type": "authorization_code",
+            "code": auth_code_str,
             "client_id": client.client_id,
             "code_verifier": verifier,
         },
         MagicMock(),
     )
-    assert resp.status == 200
-    body = json.loads(resp.body)
+    assert direct.status == 400
+    assert json.loads(direct.body)["error"] == "invalid_grant"
+
+    responses = await asyncio.gather(
+        provider._handle_device_code(payload, MagicMock()),
+        provider._handle_device_code(payload, MagicMock()),
+    )
+    successful = [response for response in responses if response.status == 200]
+    assert len(successful) == 1
+    body = json.loads(successful[0].body)
     assert "access_token" in body
     assert body["access_token"] == "mock_access_token"
-    # offline_access present → refresh_token issued
-    assert "refresh_token" in body
+    assert "refresh_token" not in body
+    assert 0 < body["expires_in"] <= 600
+    assert provider._idp.create_token.call_args.kwargs["expiration"] == 600
 
     # Device code should now be CONSUMED.
     updated_dc = await device_store.get_by_device_code(dc.device_code)
     assert updated_dc.status == DeviceCodeStatus.CONSUMED
 
     # Second poll: device code is CONSUMED → expired_token.
-    resp2 = await provider._handle_device_code(
-        {
-            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-            "device_code": dc.device_code,
-            "client_id": client.client_id,
-            "code_verifier": verifier,
-        },
-        MagicMock(),
-    )
+    resp2 = await provider._handle_device_code(payload, MagicMock())
     assert resp2.status == 400
     body2 = json.loads(resp2.body)
     assert body2["error"] == "expired_token"
