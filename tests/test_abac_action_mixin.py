@@ -379,10 +379,16 @@ class TestActionDispatch:
         await allowed.get()
         service.assert_awaited_once()
 
+        def fresh_request():
+            fresh = make_mocked_request("GET", "/tenant/items/1", app=request.app)
+            fresh["authenticated"] = True
+            fresh["user"] = {"id": "alice"}
+            return fresh
+
         context.org_id = 10
         context.client_id = 3
         with pytest.raises(web.HTTPForbidden):
-            await TenantView(request).get()
+            await TenantView(fresh_request()).get()
         assert service.await_count == 1
 
         if sql_filtering:
@@ -390,7 +396,7 @@ class TestActionDispatch:
             pdp._build_tenant_evaluator = AsyncMock(side_effect=RuntimeError("database unavailable"))
             context.org_id = 9
             with pytest.raises(web.HTTPForbidden):
-                await TenantView(request).get()
+                await TenantView(fresh_request()).get()
             assert service.await_count == 1
 
     @pytest.mark.asyncio
@@ -487,3 +493,73 @@ class TestUnmappedVerbs:
 
         with pytest.raises(web.HTTPForbidden):
             await View(request).trace()
+
+
+class TestGuardBehavior:
+    """Guard memoization, re-guarding and verb binding."""
+
+    @pytest.mark.asyncio
+    async def test_super_call_checked_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A super() call into a guarded parent handler evaluates the decision once."""
+        pdp = _PDP(_response(PolicyEffect.ALLOW))
+        request = make_mocked_request("GET", "/items/1", app=web.Application())
+        request["authenticated"] = True
+        request.app["abac"] = pdp
+        monkeypatch.setattr(decorators, "_abac_eval_context", AsyncMock(return_value=_Context()))
+
+        class Base(ABACMixin, web.View):
+            abac_namespace = "item"
+            abac_enforce = True
+
+            async def get(self):
+                return web.Response()
+
+        class Child(Base):
+            async def get(self):
+                return await super().get()
+
+        await Child(request).get()
+        assert pdp.is_allowed.await_count == 1
+
+    def test_require_action_rejects_guarded_handler(self) -> None:
+        """Applying require_action over an already guarded handler raises."""
+
+        with pytest.raises(ValueError):
+
+            class View(ABACMixin, web.View):
+                abac_namespace = "item"
+                abac_enforce = True
+
+                @require_action("item:other")
+                async def get(self):
+                    return web.Response()
+
+            require_action("item:x")(View.get)
+
+    def test_wraps_less_decorator_still_guarded(self) -> None:
+        """A handler wrapped without functools.wraps is guarded under its verb."""
+
+        def passthrough(func):
+            async def inner(self):
+                return await func(self)
+
+            return inner
+
+        class View(ABACMixin, web.View):
+            abac_namespace = "item"
+            abac_enforce = True
+
+            @passthrough
+            async def delete(self):
+                return web.Response()
+
+        assert View.delete.__abac_guarded__
+        assert View.delete.__abac_action__ is None
+        assert _action_for(View, "delete") == "delete"
+
+
+def _action_for(cls: type, verb: str) -> str | None:
+    """Resolve the automatic action name the guard uses for a verb."""
+    from navigator_auth.abac.mixin import _method_action
+
+    return _method_action(cls, verb, None, True)

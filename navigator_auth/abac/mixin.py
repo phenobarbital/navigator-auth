@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 
 _DENY_ACTION = "\x00deny"
 
+_CHECKED_KEY = "_abac_action_checked"
+
 _CRUD_ACTIONS = {
     hdrs.METH_GET: "read",
     hdrs.METH_HEAD: "read",
@@ -58,7 +60,7 @@ def _validate_namespace(namespace: object) -> None:
 
 def _response_allowed(response: object) -> bool:
     """Require an explicit ABAC allow effect rather than response truthiness."""
-    return isinstance(response, PolicyResponse) and getattr(response, "effect", None) is PolicyEffect.ALLOW
+    return isinstance(response, PolicyResponse) and response.effect is PolicyEffect.ALLOW
 
 
 def _identity_present(request: web.Request, ctx: Any, anonymous_type: type) -> bool:
@@ -137,9 +139,13 @@ async def _evaluate(
                 policies = decorators._pdp_policies(pdp)
                 named = [policy for policy in policies if getattr(policy, "name", None) == policy_name]
                 negated = [policy for policy in policies if getattr(policy, "name", None) == f"{policy_name}_negated"]
-            tenant_matches = lambda policy: getattr(policy, "org_id", 1) in (1, ctx.org_id) and getattr(
-                policy, "client_id", 1
-            ) in (1, ctx.client_id)
+            def tenant_matches(policy: Any) -> bool:
+                """Accept global policies and policies of the current tenant axes."""
+                return getattr(policy, "org_id", 1) in (1, ctx.org_id) and getattr(policy, "client_id", 1) in (
+                    1,
+                    ctx.client_id,
+                )
+
             named = [policy for policy in named if tenant_matches(policy)]
             negated = [policy for policy in negated if tenant_matches(policy)]
             if not named:
@@ -169,18 +175,34 @@ def _method_action(cls: type, method: str, explicit: str | None = None, automati
     return None
 
 
-def _guard(method: Callable, explicit: str | None = None) -> Callable:
-    """Wrap a handler once while retaining its original target metadata."""
+def _guard(method: Callable, explicit: str | None = None, verb: str | None = None) -> Callable:
+    """Wrap a handler once while retaining its original target metadata.
+
+    ``verb`` is the HTTP handler attribute the guard is bound to; it is used instead of
+    ``method.__name__`` so decorators that do not use ``functools.wraps`` still resolve.
+    """
     original = getattr(method, "__abac_original__", method)
     if getattr(method, "__abac_guarded__", False):
+        if explicit is not None and getattr(method, "__abac_action__", None) != explicit:
+            raise ValueError("a guarded handler cannot be re-guarded with a different action")
         return method
+    bound_verb = verb or method.__name__
 
     @wraps(method)
     async def guarded(self, *args, **kwargs):
         """Authorize this call before invoking the original method."""
-        action = _method_action(type(self), method.__name__, explicit, bool(getattr(type(self), "abac_enforce", False)))
+        owner = type(self)
+        action = _method_action(owner, bound_verb, explicit, bool(getattr(owner, "abac_enforce", False)))
         if action is not None:
-            await _enforce(getattr(self, "request", None), action, type(self))
+            request = getattr(self, "request", None)
+            # Memoize successful checks per request so a super() call into a guarded
+            # parent handler does not evaluate the same decision twice.
+            checked = request.setdefault(_CHECKED_KEY, set()) if request is not None else None
+            key = (owner, action)
+            if checked is None or key not in checked:
+                await _enforce(request, action, owner)
+                if checked is not None:
+                    checked.add(key)
         return await method(self, *args, **kwargs)
 
     guarded.__abac_guarded__ = True
@@ -252,7 +274,7 @@ class ABACMixin:
             if action != _DENY_ACTION and _qualify_action(action, getattr(cls, "abac_namespace", None)) is None:
                 raise ValueError("a namespace is required for short guarded actions")
             if not getattr(target, "__abac_guarded__", False):
-                setattr(cls, name, _guard(target, explicit))
+                setattr(cls, name, _guard(target, explicit, name))
 
     async def evaluate_action(self, action: str | None = None) -> tuple[bool, str, PolicyResponse | None]:
         """Return allowed, internal reason and response. Deny missing identity or invalid decisions."""
@@ -280,8 +302,8 @@ def require_action(action: str) -> Callable:
 
     def decorate(method: Callable) -> Callable:
         """Bind one explicit action to an async instance method."""
-        if getattr(method, "__abac_action__", None) is not None:
-            raise ValueError("require_action cannot be stacked")
+        if getattr(method, "__abac_guarded__", False):
+            raise ValueError("require_action cannot be stacked or applied to an already guarded handler")
         if isinstance(method, (staticmethod, classmethod)) or not iscoroutinefunction(method):
             raise TypeError("require_action requires an async instance method")
         return _guard(method, action)

@@ -167,3 +167,5 @@ operation that needs protection or use automatic mode.
 ## Related
 
 [CRUD authorization](auth_crud_authorization.rst)
+
+A named policy object that exposes no `org_id` or `client_id` attribute is treated as global `(1, 1)` when tenant filtering is applied. A successful decision is memoized per request and class, so a `super()` call into a guarded parent handler is not evaluated twice.
