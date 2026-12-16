@@ -414,7 +414,6 @@ async def test_device_poll_success_single_use():
     assert body2["error"] == "expired_token"
 
 
-
 # ---------------------------------------------------------------------------
 # test_device_no_offline_access_no_refresh
 # ---------------------------------------------------------------------------

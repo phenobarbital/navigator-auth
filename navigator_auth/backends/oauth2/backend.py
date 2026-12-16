@@ -2798,17 +2798,12 @@ class Oauth2Provider(BaseAuthBackend):
         # Validate the immutable carrier binding before claiming the device
         # record, so a rejected exchange remains retryable.
         carrier = await self.code_storage.get_code(dc.auth_code)
-        if (
-            not carrier
-            or carrier.response_type != "device_code"
-            or carrier.client.client_id != dc.client_id
-        ):
+        if not carrier or carrier.response_type != "device_code" or carrier.client.client_id != dc.client_id:
             return self._error_response("invalid_grant", "Invalid device authorization carrier.", status=400)
         requested_resource = payload.get("resource")
         if requested_resource:
-            if (
-                not validate_resource_uri(requested_resource)
-                or requested_resource != getattr(carrier, "resource", None)
+            if not validate_resource_uri(requested_resource) or requested_resource != getattr(
+                carrier, "resource", None
             ):
                 return self._error_response(
                     "invalid_target", "The 'resource' does not match the authorization request."
