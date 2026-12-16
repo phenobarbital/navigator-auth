@@ -442,7 +442,9 @@ class ExternalAuth(BaseAuthBackend):
         digest = hashlib.sha256(binding.encode("utf-8")).hexdigest()
         if not record or record.get("purpose") != "device_resume":
             raise web.HTTPBadRequest(reason="Invalid device login continuation.")
-        if record.get("provider") != self._service_name or not hmac.compare_digest(record.get("browser_digest", ""), digest):
+        if record.get("provider") != self._service_name or not hmac.compare_digest(
+            record.get("browser_digest", ""), digest
+        ):
             raise web.HTTPBadRequest(reason="Invalid device login continuation.")
         request["_nav_device_resume"] = record
         request["_nav_device_resume_handle"] = handle
