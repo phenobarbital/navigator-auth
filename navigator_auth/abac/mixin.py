@@ -1,6 +1,7 @@
 """Business action checks for async view methods."""
 
 import asyncio
+import logging
 from collections.abc import Callable, Mapping
 from functools import wraps
 from inspect import getattr_static, iscoroutinefunction, signature
@@ -11,6 +12,8 @@ from aiohttp import hdrs, web
 
 from .policies import Environment, PolicyEffect, PolicyResponse
 from .policies.resources import ResourceType
+
+logger = logging.getLogger(__name__)
 
 _CRUD_ACTIONS = {
     hdrs.METH_GET: "read",
@@ -148,6 +151,7 @@ async def _evaluate(
     except asyncio.CancelledError:
         raise
     except Exception:
+        logger.exception("ABAC action evaluation failed; denying access")
         return False, "forbidden", None
 
 
