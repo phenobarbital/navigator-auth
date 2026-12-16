@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-16T18:32:18+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-16T21:25:12+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -167,7 +167,7 @@
       "feature": "oauth2-federated-device-authorization",
       "feature_id": "FEAT-117",
       "spec": "sdd/specs/oauth2-federated-device-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -182,8 +182,9 @@
       "parallelism_notes": "TASK-227: document provider callbacks and browser binding from ExternalAuth. TASK-228: document RedisDeviceCodeStorage expiry guarantees. TASK-229: describe the deployed device.html and consent screens. TASK-230: document Oauth2Provider.device_verification. TASK-231: document public exchange via _handle_device_code. TASK-232: verify examples against captured test_full_device_flow requests.",
       "assigned_to": null,
       "started_at": "2026-12-16T20:12:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-233-document-federated-device.md"
+      "completed_at": "2026-12-16T21:25:12+00:00",
+      "file": "sdd/tasks/completed/TASK-233-document-federated-device.md",
+      "verification": "verified"
     }
   ]
 }
