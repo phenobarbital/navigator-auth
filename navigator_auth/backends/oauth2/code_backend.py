@@ -436,8 +436,15 @@ class MemoryDeviceCodeStorage:
         from .models import DeviceCodeStatus
 
         immutable = (
-            "device_code", "user_code", "client_id", "client_pk", "scopes",
-            "code_challenge", "code_challenge_method", "issued_at", "expires_at",
+            "device_code",
+            "user_code",
+            "client_id",
+            "client_pk",
+            "scopes",
+            "code_challenge",
+            "code_challenge_method",
+            "issued_at",
+            "expires_at",
         )
         if any(getattr(expected, field) != getattr(replacement, field) for field in immutable):
             return False
