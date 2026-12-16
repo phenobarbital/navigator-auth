@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-119 — ABAC business actions for class-based views
 **Spec**: `sdd/specs/abac-action-mixin.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-234
@@ -170,4 +170,15 @@ by the PDP and the number of handler invocations.
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-235
+- Feature: abac-action-mixin
+- Implementation SHA: 78f752b17b98e67b4d56d8f91b31251a9d4f9339
+- Closed at (UTC): 2026-12-16T20:35:42+00:00
+- Fix commits: 78f752b17b98e67b4d56d8f91b31251a9d4f9339
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra x2 then gpt-5.6-luna · Backend: codex · Attempts: 3 · Duration: 829.6s · Tokens: n/a. Tests fixed by orchestrator; TASK-234 mixin arity bug fixed in d102f53 (feedback coder-feedback:a1ef6d5218f78a2ef3d0a31f) |

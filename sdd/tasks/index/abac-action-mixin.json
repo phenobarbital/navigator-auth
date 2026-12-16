@@ -57,7 +57,7 @@
       "feature": "abac-action-mixin",
       "feature_id": "FEAT-119",
       "spec": "sdd/specs/abac-action-mixin.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -67,8 +67,9 @@
       "parallelism_notes": "Uses ABACMixin and require_action from TASK-234 and extends its tests/test_abac_action_mixin.py after the initial writer.",
       "assigned_to": null,
       "started_at": "2026-12-16T20:11:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-235-exercise-view-dispatch.md"
+      "completed_at": "2026-12-16T20:35:42+00:00",
+      "file": "sdd/tasks/completed/TASK-235-exercise-view-dispatch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-236",
