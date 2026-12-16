@@ -1,4 +1,5 @@
 """Business action checks for async view methods."""
+
 import asyncio
 from collections.abc import Callable, Mapping
 from functools import wraps
@@ -10,7 +11,6 @@ from aiohttp import hdrs, web
 
 from .policies import Environment, PolicyEffect, PolicyResponse
 from .policies.resources import ResourceType
-
 
 _CRUD_ACTIONS = {
     hdrs.METH_GET: "read",
@@ -64,7 +64,9 @@ def _identity_present(request: web.Request, ctx: Any, anonymous_type: type) -> b
     return not isinstance(user, Mapping) or bool(user)
 
 
-async def _evaluate(request: web.Request | None, action: str | None, owner: type | None) -> tuple[bool, str, PolicyResponse | None]:
+async def _evaluate(
+    request: web.Request | None, action: str | None, owner: type | None
+) -> tuple[bool, str, PolicyResponse | None]:
     """Run the shared, fail-closed action decision path."""
     if request is None or action is None:
         return False, "forbidden", None
@@ -90,10 +92,19 @@ async def _evaluate(request: web.Request | None, action: str | None, owner: type
             if (ctx.org_id, ctx.client_id) != (1, 1) and evaluator is pdp._evaluator:
                 return False, "forbidden", None
             result = evaluator.check_access(
-                ctx, ResourceType.URI, request.path, qualified, env=Environment(), org_id=ctx.org_id, client_id=ctx.client_id
+                ctx,
+                ResourceType.URI,
+                request.path,
+                qualified,
+                env=Environment(),
+                org_id=ctx.org_id,
+                client_id=ctx.client_id,
             )
             response = PolicyResponse(
-                effect=result.effect, response=result.reason, rule=result.matched_policy or "default", actions=[qualified]
+                effect=result.effect,
+                response=result.reason,
+                rule=result.matched_policy or "default",
+                actions=[qualified],
             )
             pdp._debug_authorization(request, ctx.user, qualified, resource, result)
             await pdp.auditlog(response, ctx.user)
@@ -222,7 +233,12 @@ class ABACMixin:
                 continue
             explicit = getattr(target, "__abac_action__", None)
             automatic = bool(getattr(cls, "abac_enforce", False)) and method != hdrs.METH_OPTIONS
-            if name == "connect" and len(signature(target).parameters) > 1 and explicit is None and method not in merged:
+            if (
+                name == "connect"
+                and len(signature(target).parameters) > 1
+                and explicit is None
+                and method not in merged
+            ):
                 automatic = False
             action = _method_action(cls, method, explicit, automatic)
             if action is None:
