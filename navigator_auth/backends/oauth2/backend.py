@@ -3276,6 +3276,7 @@ class Oauth2Provider(BaseAuthBackend):
 
     async def device_verification(self, request: web.Request):
         """Review or decide a live device. Validate session, owner, nonce and permissions."""
+
         from .models import DeviceCodeStatus
 
         def device_response(status: int, text: str) -> web.Response:
@@ -3469,8 +3470,7 @@ class Oauth2Provider(BaseAuthBackend):
             "scopes": list(scopes),
         }
         if not isinstance(decision, dict) or any(
-            not hmac.compare_digest(str(decision.get(key, "")), str(value))
-            for key, value in expected_decision.items()
+            not hmac.compare_digest(str(decision.get(key, "")), str(value)) for key, value in expected_decision.items()
         ):
             return device_response(403, "Device decision was rejected.")
 
@@ -3543,7 +3543,9 @@ class Oauth2Provider(BaseAuthBackend):
                 )
             except Exception as err:
                 self.logger.error(f"Oauth2: cannot persist device carrier: {type(err).__name__}")
-                return self._error_response("temporarily_unavailable", "Device approval temporarily unavailable.", status=503)
+                return self._error_response(
+                    "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
+                )
             replacement = dc.model_copy(deep=True)
             replacement.status = DeviceCodeStatus.APPROVED
             replacement.user_id = user_obj.user_id
@@ -3557,7 +3559,9 @@ class Oauth2Provider(BaseAuthBackend):
                     await self.code_storage.delete_code(auth_code_str)
                 except Exception:
                     self.logger.error("Oauth2: unable to discard unpublished device carrier")
-                return self._error_response("temporarily_unavailable", "Device approval temporarily unavailable.", status=503)
+                return self._error_response(
+                    "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
+                )
             if published:
                 if self.grant_storage:
                     try:
@@ -3586,7 +3590,9 @@ class Oauth2Provider(BaseAuthBackend):
                 await self.code_storage.delete_code(auth_code_str)
             except Exception:
                 self.logger.error("Oauth2: unable to discard losing device carrier")
-                return self._error_response("temporarily_unavailable", "Device approval temporarily unavailable.", status=503)
+                return self._error_response(
+                    "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
+                )
             dc = await self.device_code_storage.get_by_device_code(dc.device_code)
             if not dc or dc.status != DeviceCodeStatus.PENDING or _now() >= dc.expires_at:
                 return self._error_response("access_denied", "Device decision was rejected.", status=403)
