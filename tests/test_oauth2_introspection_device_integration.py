@@ -204,6 +204,7 @@ def _make_provider(
     provider = Oauth2Provider.__new__(Oauth2Provider)
     provider.logger = MagicMock()
     provider.device_uri = "/oauth2/device"
+    provider._trusted_proxies = set()
 
     # client_storage: always return the device client by default; allow override.
     def _get_client_side_effect(cid, **kwargs):
