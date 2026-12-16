@@ -98,7 +98,7 @@
       "feature": "oauth2-federated-device-authorization",
       "feature_id": "FEAT-117",
       "spec": "sdd/specs/oauth2-federated-device-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -110,8 +110,9 @@
       "parallelism_notes": "TASK-227: consume the browser-bound resume reference in backend.py. TASK-228: use compare_and_set_device from code_backend.py. TASK-229: render device_consent.html and extend tests/test_device_verification.py.",
       "assigned_to": null,
       "started_at": "2026-12-16T20:12:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-230-require-device-consent.md"
+      "completed_at": "2026-12-16T20:28:12+00:00",
+      "file": "sdd/tasks/completed/TASK-230-require-device-consent.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-231",
