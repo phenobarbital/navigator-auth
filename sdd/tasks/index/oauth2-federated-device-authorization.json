@@ -41,7 +41,7 @@
       "feature": "oauth2-federated-device-authorization",
       "feature_id": "FEAT-117",
       "spec": "sdd/specs/oauth2-federated-device-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -49,8 +49,9 @@
       "parallelism_notes": "Independent. Owns navigator_auth/backends/oauth2/backend.py, navigator_auth/backends/external.py, navigator_auth/backends/azure.py, navigator_auth/backends/adfs.py, tests/test_oauth2_upstream_idp.py against the approved §3 contract.",
       "assigned_to": null,
       "started_at": "2026-12-16T20:12:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-227-bind-federated-device.md"
+      "completed_at": "2026-12-16T20:19:46+00:00",
+      "file": "sdd/tasks/completed/TASK-227-bind-federated-device.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-228",
