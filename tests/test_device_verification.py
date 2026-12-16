@@ -188,8 +188,12 @@ async def test_device_templates_render():
 
     consent = env.get_template("oauth/device_consent.html")
     out = consent.render(
-        action_url="/oauth2/device", account_label=evil, client_name=evil,
-        user_code="BCDF-BCDF", scopes=["openid", evil], decision_nonce="n1",
+        action_url="/oauth2/device",
+        account_label=evil,
+        client_name=evil,
+        user_code="BCDF-BCDF",
+        scopes=["openid", evil],
+        decision_nonce="n1",
     )
     assert "<script>" not in out and "&lt;script&gt;" in out
     assert out.index('value="deny"') < out.index('value="approve"')
@@ -201,7 +205,8 @@ async def test_device_templates_render():
 
     login = env.get_template("oauth/login.html")
     out = login.render(
-        device_user_code="BCDF-BCDF", action_url="/oauth2/login",
+        device_user_code="BCDF-BCDF",
+        action_url="/oauth2/login",
         upstream_providers=["azure", "adfs", "google", evil],
     )
     assert "Continue with Microsoft" in out and "Continue with ADFS" in out
