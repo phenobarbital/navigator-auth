@@ -170,6 +170,55 @@ def _make_post_request(form_data: dict, remote: str = "127.0.0.1") -> MagicMock:
 
 
 @pytest.mark.asyncio
+async def test_device_templates_render():
+    """Exercise installed templates independently of the verification handler."""
+    from pathlib import Path
+    import jinja2
+
+    root = Path(__file__).resolve().parent.parent / "templates"
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(root)))
+    evil = "<script>alert(1)</script>"
+
+    entry = env.get_template("oauth/device.html")
+    out = entry.render(action_url="/oauth2/device", user_code="BCDF-BCDF")
+    assert 'value="BCDF-BCDF"' in out and 'role="alert"' not in out
+    out = entry.render(action_url="/oauth2/device", error=evil)
+    assert "<script>" not in out and 'role="alert"' in out
+    assert "<script" not in entry.render(action_url="/x")
+
+    consent = env.get_template("oauth/device_consent.html")
+    out = consent.render(
+        action_url="/oauth2/device",
+        account_label=evil,
+        client_name=evil,
+        user_code="BCDF-BCDF",
+        scopes=["openid", evil],
+        decision_nonce="n1",
+    )
+    assert "<script>" not in out and "&lt;script&gt;" in out
+    assert out.index('value="deny"') < out.index('value="approve"')
+    assert 'name="decision_nonce" value="n1"' in out
+    assert "http://" not in out and "https://" not in out
+
+    assert 'role="status"' in env.get_template("oauth/device_approved.html").render()
+    assert 'role="status"' in env.get_template("oauth/device_denied.html").render()
+
+    login = env.get_template("oauth/login.html")
+    out = login.render(
+        device_user_code="BCDF-BCDF",
+        action_url="/oauth2/login",
+        upstream_providers=["azure", "adfs", "google", evil],
+    )
+    assert "Continue with Microsoft" in out and "Continue with ADFS" in out
+    assert "google" not in out and "<script>alert" not in out
+    assert "Continue with Google" not in out
+    # Provider forms are GET forms carrying only the device code and provider.
+    assert out.count('method="get"') == 2
+    none = login.render(device_user_code="BCDF-BCDF", action_url="/oauth2/login", upstream_providers=[])
+    assert "Continue with" not in none
+
+
+@pytest.mark.asyncio
 async def test_device_approval_binds_user():
     """Approval stamps user_id from session (owner-binding invariant), not client.user.
 
