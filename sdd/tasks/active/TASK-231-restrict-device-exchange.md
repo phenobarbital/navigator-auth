@@ -26,6 +26,7 @@ Enforce scoped public issuance and a single authenticated redemption. The estima
 |---|---|---|
 | `navigator_auth/backends/oauth2/backend.py` | MODIFY | Device protocol handlers |
 | `tests/test_device_token_polling.py` | MODIFY | Exchange policy tests |
+| `tests/test_device_authorization.py` | MODIFY | Stale offline_access scope in public-client test (orchestrator fix) |
 
 ## Codebase Contract (Anti-Hallucination)
 
