@@ -187,6 +187,7 @@ async def _review_then_decide(provider, user_code: str, action: str):
     review = await provider.device_verification(_make_post_request({"action": "review", "user_code": user_code}))
     assert review.status == 200
     _, params = provider.rendered_params[-1]
+    assert params.get("account_label"), "consent screen must show the signed-in account"
     return await provider.device_verification(
         _make_post_request({"action": action, "user_code": user_code, "decision_nonce": params["decision_nonce"]})
     )

@@ -3501,6 +3501,7 @@ class Oauth2Provider(BaseAuthBackend):
                     {
                         "action_url": self.device_uri,
                         "client_name": client.client_name,
+                        "account_label": user_obj.email or user_obj.username,
                         "scopes": scopes,
                         "user_code": raw_user_code,
                         "decision_nonce": nonce,
