@@ -17,7 +17,7 @@ e2e:
 **Feature ID**: FEAT-117
 **Date**: 2026-12-16
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor release after 0.29.3 (proposed)
 
 ## 1. Motivation & Business Requirements
