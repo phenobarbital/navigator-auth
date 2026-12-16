@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-119 — ABAC business actions for class-based views
 **Spec**: `sdd/specs/abac-action-mixin.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -264,4 +264,15 @@ class TestActionUnit:
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-234
+- Feature: abac-action-mixin
+- Implementation SHA: 94fc7fd6e17ea4e80244c97fa9a1c80da1ecc1f7
+- Closed at (UTC): 2026-12-16T20:18:53+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 343.09s · Tokens: n/a |
