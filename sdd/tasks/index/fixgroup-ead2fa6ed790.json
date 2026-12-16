@@ -41,14 +41,14 @@
       "feature_id": "FEAT-120",
       "feature": "fixgroup-ead2fa6ed790",
       "spec": "sdd/specs/fixgroup-ead2fa6ed790.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "only task of the feature; no dependencies and no shared resources",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-16T23:55:20+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-237-reject-invalid-allow-resources.md"
     }
