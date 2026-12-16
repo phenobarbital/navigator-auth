@@ -175,7 +175,7 @@ class TestActionDispatch:
             {
                 "name": "user_read",
                 "effect": "ALLOW",
-                "resource": ["uri:/api/v2/admin/users**"],
+                "resource": ["uri:/api/v2/admin/users**", "uri:/api/v2/admin/broken"],
                 "actions": ["user:read"],
                 "groups": ["readers"],
                 "priority": 10,
@@ -191,7 +191,7 @@ class TestActionDispatch:
             {
                 "name": "user_archive",
                 "effect": "ALLOW",
-                "resource": ["uri:/api/v2/admin/users**"],
+                "resource": ["uri:/api/v2/admin/archived**"],
                 "actions": ["user:archive"],
                 "groups": ["deleters"],
                 "priority": 10,
@@ -261,9 +261,11 @@ class TestActionDispatch:
         async def context(request):
             group = request.headers.get("X-Group", "")
             userinfo = {"username": "alice", "groups": [group] if group else []}
-            return EvalContext(request, request["user"], userinfo, None)
+            session = {decorators.AUTH_SESSION_OBJECT: userinfo}
+            return EvalContext(request, request["user"], userinfo, session)
 
         monkeypatch.setattr(decorators, "_abac_eval_context", context)
+        monkeypatch.setattr("socket.gethostbyname", lambda _name: "127.0.0.1")
         from navigator_auth.abac import pdp as pdp_module
 
         monkeypatch.setattr(pdp_module, "ABAC_TENANT_SQL_FILTERING", False)
@@ -316,6 +318,7 @@ class TestActionDispatch:
         from tests.conftest import build_evaluator_from_dicts
 
         monkeypatch.setattr(pdp_module, "ABAC_TENANT_SQL_FILTERING", sql_filtering)
+        monkeypatch.setattr("socket.gethostbyname", lambda _name: "127.0.0.1")
         service = AsyncMock(return_value=web.Response(text="ok"))
         policies = [
             {
@@ -341,18 +344,25 @@ class TestActionDispatch:
         storage = MagicMock()
         pdp = PDP(storage=storage, evaluator=evaluator)
         tenant_evaluator = build_evaluator_from_dicts([policies[1]])
+        scoped_evaluator = build_evaluator_from_dicts(policies)
 
         async def tenant_loader(org_id, client_id):
             if (org_id, client_id) == (9, 3):
-                return evaluator
+                return scoped_evaluator
             return tenant_evaluator
 
         pdp._build_tenant_evaluator = tenant_loader
         request = make_mocked_request("GET", "/tenant/items/1", app=web.Application())
         request["authenticated"] = True
         request["user"] = {"id": "alice"}
+        userinfo = {"username": "alice", "groups": ["members"]}
         context = EvalContext(
-            request, request["user"], {"username": "alice", "groups": ["members"]}, None, org_id=9, client_id=3
+            request,
+            request["user"],
+            userinfo,
+            {decorators.AUTH_SESSION_OBJECT: userinfo},
+            org_id=9,
+            client_id=3,
         )
         monkeypatch.setattr(decorators, "_abac_eval_context", AsyncMock(return_value=context))
 
@@ -410,15 +420,17 @@ class TestActionDispatch:
             return EvalContext(current_request, current_request["user"], effective, None)
 
         monkeypatch.setattr(decorators, "_abac_eval_context", context)
+        from navigator_auth.abac import decorators as abac_decorators
+
         monkeypatch.setattr(
-            decorators,
+            abac_decorators,
             "get_session",
             AsyncMock(return_value={decorators.AUTH_SESSION_OBJECT: base_userinfo}),
         )
 
         class SecureView(web.View):
-            @require_action("item:read")
             @scope_required("items:read")
+            @require_action("item:read")
             async def get(self):
                 return web.Response(text="ok")
 
