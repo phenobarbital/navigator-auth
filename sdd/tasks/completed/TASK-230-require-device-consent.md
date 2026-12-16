@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-117 — OAuth2 Federated Device Authorization
 **Spec**: `sdd/specs/oauth2-federated-device-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-227, TASK-228, TASK-229
@@ -157,4 +157,15 @@ Use two sessions, switched owner, changed permissions, reused code and malicious
 
 ## Completion Note
 
-Pending SDD finalization.
+
+- Task: TASK-230
+- Feature: oauth2-federated-device-authorization
+- Implementation SHA: b95e64e17ce7fb77c0a33aec03b9808063be28e8
+- Closed at (UTC): 2026-12-16T20:28:12+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 463s · Tokens: n/a |

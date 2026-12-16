@@ -29,7 +29,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, NoReturn, Optional
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
-from html import escape
 import base64
 import hashlib
 import hmac
@@ -150,6 +149,8 @@ from .metadata import (
     build_protected_resource_metadata,
 )
 from ..external import (
+    OAUTH2_DEVICE_RESUME_COOKIE,
+    OAUTH2_DEVICE_RESUME_KEY,
     OAUTH2_PENDING_FLOW_KEY,
     OAUTH2_RESUME_COOKIE,
 )
@@ -1394,6 +1395,49 @@ class Oauth2Provider(BaseAuthBackend):
         self.logger.notice(f"OAuth2: parked authorize flow {flow_id}, delegating to '{provider}'")
         return response
 
+    async def _start_device_upstream_login(self, request: web.Request, provider: str, user_code: str):
+        """Park one live device verification and send it to an upstream IdP."""
+        from .models import DeviceCodeStatus
+
+        if provider not in self._upstream_providers() or provider not in {"azure", "adfs"}:
+            raise web.HTTPBadRequest(reason="Unknown or disabled login provider.")
+        normalized_code = user_code.upper().replace("-", "").replace(" ", "")
+        if not _DEVICE_USER_CODE_RE.fullmatch(user_code) or not normalized_code:
+            raise web.HTTPBadRequest(reason="Invalid device code.")
+        device = await self.device_code_storage.get_by_user_code(normalized_code)
+        if not device or device.status != DeviceCodeStatus.PENDING or _now() >= device.expires_at:
+            raise web.HTTPBadRequest(reason="Invalid or expired user code.")
+        remaining = int((device.expires_at - _now()).total_seconds())
+        ttl = min(remaining, OAUTH_UPSTREAM_FLOW_TTL)
+        if ttl <= 0:
+            raise web.HTTPBadRequest(reason="Invalid or expired user code.")
+        handle = secrets.token_urlsafe(32)
+        browser_binding = secrets.token_urlsafe(32)
+        record = {
+            "purpose": "device_resume",
+            "provider": provider,
+            "device_id": device.device_code,
+            "user_code": normalized_code,
+            "client_id": device.client_id,
+            "browser_digest": hashlib.sha256(browser_binding.encode("utf-8")).hexdigest(),
+        }
+        try:
+            await self.flow_store.set(OAUTH2_DEVICE_RESUME_KEY.format(handle=handle), record, ttl=ttl)
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"OAuth2: cannot park device continuation: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Device login temporarily unavailable.") from err
+        response = RedirectResponse(f"/auth/{provider}/login?device_resume={handle}")
+        response.set_cookie(
+            OAUTH2_DEVICE_RESUME_COOKIE.format(handle=handle),
+            browser_binding,
+            max_age=ttl,
+            httponly=True,
+            samesite="Lax",
+            secure=(PREFERRED_AUTH_SCHEME == "https"),
+            path="/",
+        )
+        return response
+
     async def _resume_pending_authorize(self, data: dict) -> Optional[dict]:
         """Restore an authorize request parked before the upstream hop.
 
@@ -2089,7 +2133,12 @@ class Oauth2Provider(BaseAuthBackend):
             data = {key: val for (key, val) in request.query.items()}
             # Provider selected: park the authorize request and detour.
             provider = data.pop("provider", None)
-            if provider and not data.get("device_user_code"):
+            device_user_code = data.get("device_user_code")
+            if provider and device_user_code:
+                if any(data.get(key) for key in self.PENDING_AUTHORIZE_FIELDS):
+                    raise web.HTTPBadRequest(reason="Device login cannot include an authorization request.")
+                return await self._start_device_upstream_login(request, provider, str(device_user_code))
+            if provider:
                 return await self._start_upstream_login(request, provider, data)
             data["upstream_providers"] = self._upstream_providers()
             return await self._parser.view(filename="oauth/login.html", params=data)
@@ -2186,7 +2235,7 @@ class Oauth2Provider(BaseAuthBackend):
                 status=400,
             )
 
-    async def _handle_authorization_code(self, payload, request):
+    async def _handle_authorization_code(self, payload, request, *, device_origin: bool = False):
         """Handle authorization_code grant.
 
         B1: expires_in is int seconds.
@@ -2223,12 +2272,15 @@ class Oauth2Provider(BaseAuthBackend):
         if auth_code.client.client_id != client_id:
             return self._error_response("invalid_client", "client_id mismatch.")
 
-        # B3: exact-match redirect_uri.
-        # Device-origin carriers (response_type="device_code") have no redirect_uri —
-        # skip the match when the _device_origin flag is set (see RFC 8628 §3.4 and
-        # _handle_device_code which injects _device_origin=True into the payload).
-        is_device_origin = payload.get("_device_origin", False)
-        if redirect_uri and auth_code.redirect_uri != redirect_uri and not is_device_origin:
+        # Device carriers can only be exchanged by the device-code handler.  The
+        # origin is a private call argument, never a client-supplied payload flag.
+        is_device_carrier = auth_code.response_type == "device_code"
+        if is_device_carrier != device_origin:
+            return self._error_response("invalid_grant", "Authorization code grant is not valid for this carrier.")
+
+        # Device-origin carriers have no redirect URI; normal carriers retain
+        # the exact-match check.
+        if redirect_uri and auth_code.redirect_uri != redirect_uri and not device_origin:
             return self._error_response("invalid_grant", "redirect_uri does not match the authorization request.")
 
         # Fetch the live client.
@@ -2357,9 +2409,14 @@ class Oauth2Provider(BaseAuthBackend):
 
                 # TASK-029: audience = 'user' for 3LO tokens; TASK-044 appends the
                 # canonical resource when one was requested (list-valued aud).
+                token_ttl = (
+                    min(OAUTH_ACCESS_TOKEN_TTL, 600)
+                    if device_origin and client.client_type == "public"
+                    else OAUTH_ACCESS_TOKEN_TTL
+                )
                 access_token, _, exp_abs, scheme = self._idp.create_token(
                     token_data,
-                    expiration=OAUTH_ACCESS_TOKEN_TTL,
+                    expiration=token_ttl,
                     audience=self._resource_audience("user", resource),
                 )
                 try:
@@ -2378,7 +2435,7 @@ class Oauth2Provider(BaseAuthBackend):
                 # Save refresh token (only when offline_access granted).
                 refresh_token_str = None
                 scopes_list = scope.split()
-                if "offline_access" in scopes_list:
+                if "offline_access" in scopes_list and not (device_origin and client.client_type == "public"):
                     refresh_token_str = secrets.token_urlsafe(48)
                     now = _now()
                     sliding_ttl = timedelta(seconds=OAUTH_REFRESH_TOKEN_TTL)
@@ -2406,7 +2463,7 @@ class Oauth2Provider(BaseAuthBackend):
                         client_pk=client.client_pk,
                         scope=scope,
                         issued_at=_now(),
-                        expires_at=_now() + timedelta(seconds=OAUTH_ACCESS_TOKEN_TTL),
+                        expires_at=_now() + timedelta(seconds=token_ttl),
                     )
                     await self.access_token_storage.save(rec)
         except (SecurityStateError, MfaStorageError) as err:
@@ -2695,33 +2752,62 @@ class Oauth2Provider(BaseAuthBackend):
             return self._error_response("expired_token", "Unknown or expired device_code.", status=400)
 
         # Client match.
-        if client_id and not hmac.compare_digest(str(dc.client_id), str(client_id)):
+        if not client_id or not hmac.compare_digest(str(dc.client_id), str(client_id)):
             return self._error_response("invalid_client", "device_code does not belong to this client.", status=400)
 
-        now = _now()
-        decision = _poll_decision(dc, now)
+        for _ in range(3):
+            now = _now()
+            decision = _poll_decision(dc, now)
 
-        if decision == "slow_down":
-            # Bump interval server-side and persist.
-            dc.interval = dc.interval + OAUTH_DEVICE_SLOW_DOWN_INCREMENT
-            dc.last_polled_at = now
-            await self.device_code_storage.update(dc)
-            return JSONResponse({"error": "slow_down", "interval": dc.interval}, status=400)
+            if decision == "access_denied":
+                return JSONResponse({"error": "access_denied"}, status=400)
 
-        if decision == "authorization_pending":
-            dc.last_polled_at = now
-            await self.device_code_storage.update(dc)
-            return JSONResponse({"error": "authorization_pending"}, status=400)
+            if decision == "expired_token":
+                return JSONResponse({"error": "expired_token"}, status=400)
 
-        if decision == "access_denied":
-            return JSONResponse({"error": "access_denied"}, status=400)
+            if decision in {"slow_down", "authorization_pending"}:
+                replacement = dc.model_copy(deep=True)
+                replacement.last_polled_at = now
+                if decision == "slow_down":
+                    replacement.interval += OAUTH_DEVICE_SLOW_DOWN_INCREMENT
+                try:
+                    published = await self.device_code_storage.compare_and_set_device(dc, replacement)
+                except Exception:
+                    return self._error_response(
+                        "temporarily_unavailable", "Device polling temporarily unavailable.", status=503
+                    )
+                if published:
+                    if decision == "slow_down":
+                        return JSONResponse({"error": "slow_down", "interval": replacement.interval}, status=400)
+                    return JSONResponse({"error": "authorization_pending"}, status=400)
+                dc = await self.device_code_storage.get_by_device_code(device_code_str)
+                if not dc:
+                    return JSONResponse({"error": "expired_token"}, status=400)
+                continue
 
-        if decision == "expired_token":
-            return JSONResponse({"error": "expired_token"}, status=400)
+            break
+        else:
+            return self._error_response(
+                "temporarily_unavailable", "Device polling temporarily unavailable.", status=503
+            )
 
         # decision == "approved": delegate to the authorization_code exchange.
         if not dc.auth_code:
             return JSONResponse({"error": "server_error"}, status=500)
+
+        # Validate the immutable carrier binding before claiming the device
+        # record, so a rejected exchange remains retryable.
+        carrier = await self.code_storage.get_code(dc.auth_code)
+        if not carrier or carrier.response_type != "device_code" or carrier.client.client_id != dc.client_id:
+            return self._error_response("invalid_grant", "Invalid device authorization carrier.", status=400)
+        requested_resource = payload.get("resource")
+        if requested_resource:
+            if not validate_resource_uri(requested_resource) or requested_resource != getattr(
+                carrier, "resource", None
+            ):
+                return self._error_response(
+                    "invalid_target", "The 'resource' does not match the authorization request."
+                )
 
         # PKCE is verified here (against dc.code_challenge) AND again inside
         # _handle_authorization_code (against the carrier auth_code.code_challenge,
@@ -2735,10 +2821,31 @@ class Oauth2Provider(BaseAuthBackend):
             if not pkce_verify(code_verifier, dc.code_challenge, dc.code_challenge_method or "S256"):
                 return self._error_response("invalid_grant", "PKCE verification failed.", status=400)
 
-        # Mark device_code consumed before delegating (single-use guard).
-        dc.status = DeviceCodeStatus.CONSUMED
-        dc.last_polled_at = now
-        await self.device_code_storage.update(dc)
+        # Atomically claim the approved device before delegating.  A losing
+        # concurrent poll never gets the private carrier exchange path.
+        for _ in range(3):
+            replacement = dc.model_copy(deep=True)
+            replacement.status = DeviceCodeStatus.CONSUMED
+            replacement.last_polled_at = _now()
+            try:
+                claimed = await self.device_code_storage.compare_and_set_device(dc, replacement)
+            except Exception:
+                return self._error_response(
+                    "temporarily_unavailable", "Device polling temporarily unavailable.", status=503
+                )
+            if claimed:
+                break
+            dc = await self.device_code_storage.get_by_device_code(device_code_str)
+            if not dc:
+                return JSONResponse({"error": "expired_token"}, status=400)
+            if dc.status == DeviceCodeStatus.DENIED:
+                return JSONResponse({"error": "access_denied"}, status=400)
+            if dc.status != DeviceCodeStatus.APPROVED:
+                return JSONResponse({"error": "expired_token"}, status=400)
+        else:
+            return self._error_response(
+                "temporarily_unavailable", "Device polling temporarily unavailable.", status=503
+            )
 
         # Delegate to the auth_code exchange by injecting it into the payload.
         # The carrier's redirect_uri is "" (device-origin); the exchange must
@@ -2747,10 +2854,7 @@ class Oauth2Provider(BaseAuthBackend):
         injected_payload = dict(payload)
         injected_payload["grant_type"] = "authorization_code"
         injected_payload["code"] = dc.auth_code
-        # _device_origin=True signals _handle_authorization_code to skip redirect_uri
-        # exact-match validation (device flow has no redirect_uri). See RFC 8628 §3.4.
-        injected_payload["_device_origin"] = True
-        return await self._handle_authorization_code(injected_payload, request)
+        return await self._handle_authorization_code(injected_payload, request, device_origin=True)
 
     # ------------------------------------------------------------------
     # userinfo (TASK-028)
@@ -3142,6 +3246,10 @@ class Oauth2Provider(BaseAuthBackend):
         requested_scope = payload.get("scope", "default")
         scopes = requested_scope.split()
         allowed = client.default_scopes if isinstance(client.default_scopes, list) else [client.default_scopes]
+        if client.client_type == "public" and (not allowed or not scopes):
+            return self._error_response("invalid_scope", "Public clients require an explicit allowed scope.")
+        if client.client_type == "public" and "offline_access" in scopes:
+            return self._error_response("invalid_scope", "offline_access is not permitted for public device clients.")
         invalid_scopes = [s for s in scopes if s not in allowed]
         if invalid_scopes and allowed:
             return self._error_response(
@@ -3226,41 +3334,75 @@ class Oauth2Provider(BaseAuthBackend):
     # ------------------------------------------------------------------
 
     async def device_verification(self, request: web.Request):
-        """GET/POST /oauth2/device — RFC 8628 §3.3 verification page.
+        """Review or decide a live device. Validate session, owner, nonce and permissions."""
 
-        GET : show the user_code entry form (pre-filled from query param).
-        POST: process user_code entry, anti-brute-force, login, consent.
-
-        Owner-binding invariant: user_id always comes from the authenticated
-        session, never from client.user.
-        """
         from .models import DeviceCodeStatus
 
-        if request.method == "GET":
-            data = {key: val for (key, val) in request.query.items()}
-            # Try to render the device verification page.
-            try:
-                return await self._parser.view(filename="oauth/device.html", params=data)
-            except Exception:
-                # Fallback: minimal HTML form if template not found.
-                user_code_val = escape(data.get("user_code", ""), quote=True)
-                html = (
-                    "<!DOCTYPE html><html><body>"
-                    f"<form method='POST'>"
-                    f"<label>User Code: <input name='user_code' value='{user_code_val}'></label>"
-                    "<button name='action' value='approve' type='submit'>Approve</button>"
-                    "<button name='action' value='deny' type='submit'>Deny</button>"
-                    "</form></body></html>"
-                )
-                return web.Response(status=200, content_type="text/html", text=html)
+        def device_response(status: int, text: str) -> web.Response:
+            """Return a non-cacheable browser response without rendering secrets."""
+            return web.Response(
+                status=status,
+                content_type="text/html",
+                text=text,
+                headers={
+                    "Cache-Control": "no-store",
+                    "Referrer-Policy": "no-referrer",
+                    "Content-Security-Policy": "frame-ancestors 'none'",
+                },
+            )
 
-        # POST: process user_code entry.
-        data = await self.get_payload(request)
-        action = data.get("action", "approve")
+        def has_duplicate_values(payload, name: str) -> bool:
+            """Return whether a form/query parameter was submitted more than once."""
+            getall = getattr(payload, "getall", None)
+            return bool(getall and len(getall(name, [])) != 1) if name in payload else False
+
+        async def session_binding(session_user: str) -> str:
+            """Derive a stable binding for the current browser session."""
+            session = request.get("session") if hasattr(request, "get") else None
+            if session is None:
+                try:
+                    session = await get_session(request, None, new=False, ignore_cookie=False)
+                except Exception:
+                    session = None
+            session_id = getattr(session, "session_id", None)
+            if not isinstance(session_id, (str, int)):
+                session_id = None
+            if session_id is None and isinstance(session, dict):
+                session_id = session.get(SESSION_ID)
+            material = str(session_id if session_id is not None else session_user)
+            return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+        async def render(filename: str, params: dict) -> web.Response:
+            """Render a device page with browser security headers."""
+            response = await self._parser.view(filename=filename, params=params)
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+            return response
+
+        if request.method == "GET":
+            data = request.query
+            if any(key != "user_code" for key in data) or has_duplicate_values(data, "user_code"):
+                return device_response(400, "Invalid or expired user code.")
+            try:
+                return await render("oauth/device.html", {"user_code": data.get("user_code", "")})
+            except Exception:
+                return device_response(503, "Device review is temporarily unavailable.")
+
+        if any(key in request.query for key in ("action", "decision_nonce")):
+            return device_response(400, "Invalid or expired user code.")
+        data = await request.post()
+        if any(key not in {"user_code", "action", "decision_nonce"} for key in data):
+            return device_response(400, "Invalid or expired user code.")
+        if any(has_duplicate_values(data, key) for key in ("user_code", "action", "decision_nonce")):
+            return device_response(400, "Invalid or expired user code.")
+        action = data.get("action", "review")
+        if action not in {"review", "approve", "deny"}:
+            return device_response(400, "Invalid or expired user code.")
         raw_user_code = data.get("user_code", "").upper().replace("-", "").replace(" ", "")
 
         if not raw_user_code:
-            return self._error_response("invalid_request", "user_code required.", status=400)
+            return device_response(400, "Invalid or expired user code.")
 
         # --- Anti-brute-force: Redis-backed rate-limit + lockout (D3) ---
         # Proxy-aware identity: forwarding headers count only from a trusted proxy.
@@ -3278,22 +3420,14 @@ class Oauth2Provider(BaseAuthBackend):
                 pass
 
         if locked_out:
-            return self._error_response(
-                "access_denied",
-                "Too many failed attempts. Please try again later.",
-                status=400,
-            )
+            return device_response(429, "Too many failed attempts. Please try again later.")
 
         # Look up user_code.
         dc = await self.device_code_storage.get_by_user_code(raw_user_code)
         if not dc or dc.status != DeviceCodeStatus.PENDING or _now() >= dc.expires_at:
             # Increment bad-attempt counter (generic error — no info leakage).
             await self._record_device_attempt(attempt_key, lockout_key)
-            return self._error_response(
-                "access_denied",
-                "Invalid or expired user code.",
-                status=400,
-            )
+            return device_response(400, "Invalid or expired user code.")
 
         # Reset attempt counter on valid code.
         if hasattr(self.device_code_storage, "redis"):
@@ -3310,14 +3444,14 @@ class Oauth2Provider(BaseAuthBackend):
 
         user_obj = self._decode_session_user(session_user)
         if not user_obj:
-            return self._error_response("access_denied", "Cannot resolve session user.", status=401)
+            return device_response(403, "Device review requires an authenticated session.")
         try:
             await self._resolve_resource_owner(user_obj.user_id)
         except (UserNotFound, FailedAuth):
             # FEAT-108 D5: re-authenticate; the device code stays pending.
             self._redirect_to_login(request, {"device_user_code": raw_user_code})
         except IdentityStoreUnavailable:
-            return self._owner_store_unavailable()
+            return device_response(503, "Device review is temporarily unavailable.")
 
         try:
             await self._session_auth_context(request)
@@ -3325,18 +3459,9 @@ class Oauth2Provider(BaseAuthBackend):
             location = request.app.router["nav_oauth2_login"].url_for()
             raise web.HTTPFound(location.with_query(action_url=str(location), device_user_code=raw_user_code))
 
-        if action == "deny":
-            dc.status = DeviceCodeStatus.DENIED
-            await self.device_code_storage.update(dc)
-            try:
-                return await self._parser.view(filename="oauth/device_denied.html", params={})
-            except Exception:
-                return web.Response(status=200, text="Authorization denied.")
-
-        # --- Consent-skip via GrantStorage (FEAT-093 pattern) ---
         client = await self.client_storage.get_client(dc.client_id, request=request)
         if not client:
-            return self._error_response("invalid_client", "Unknown client.", status=400)
+            return device_response(400, "Invalid or expired user code.")
 
         # FEAT-095 TASK-042: ACCESS GATE — device-flow parity is a security
         # requirement: without this check the device grant is a way around
@@ -3344,32 +3469,94 @@ class Oauth2Provider(BaseAuthBackend):
         # device flow, so denial renders instead of redirecting.
         gate_denied = await self._enforce_access_gate(request, client, user_obj.user_id, redirect_uri=None, state="")
         if gate_denied is not None:
+            gate_denied.headers["Cache-Control"] = "no-store"
+            gate_denied.headers["Referrer-Policy"] = "no-referrer"
+            gate_denied.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
             return gate_denied
 
         scopes = dc.scopes
-        if self.grant_storage:
-            existing_grant = await self.grant_storage.get_grant(user_obj.user_id, dc.client_id)
-            if existing_grant and not existing_grant.revoked:
-                granted = set(existing_grant.scopes)
-                requested = set(scopes)
-                if requested.issubset(granted):
-                    # Consent already granted — proceed to approval.
-                    return await self._approve_device_code(dc, user_obj, scopes, client, request)
+        allowed_scopes = client.default_scopes if isinstance(client.default_scopes, list) else [client.default_scopes]
+        if not set(scopes).issubset(set(allowed_scopes)):
+            return device_response(403, "Device review is no longer permitted.")
 
-        # Show consent page.
+        binding = await session_binding(session_user)
+        if action == "review":
+            nonce = secrets.token_urlsafe(32)
+            nonce_key = f"oauth2:device:decision:{hashlib.sha256(nonce.encode('utf-8')).hexdigest()}"
+            ttl = max(int((dc.expires_at - _now()).total_seconds()), 1)
+            try:
+                await self.flow_store.set(
+                    nonce_key,
+                    {
+                        "device_code": dc.device_code,
+                        "owner_id": user_obj.user_id,
+                        "session_binding": binding,
+                        "client_id": client.client_id,
+                        "scopes": list(scopes),
+                    },
+                    ttl,
+                )
+                return await render(
+                    "oauth/device_consent.html",
+                    {
+                        "action_url": self.device_uri,
+                        "client_name": client.client_name,
+                        "account_label": user_obj.email or user_obj.username,
+                        "scopes": scopes,
+                        "user_code": raw_user_code,
+                        "decision_nonce": nonce,
+                    },
+                )
+            except Exception:
+                return device_response(503, "Device review is temporarily unavailable.")
+
+        origin = request.headers.get("Origin")
+        expected_origin = f"{getattr(request, 'scheme', 'https')}://{getattr(request, 'host', '')}"
+        if not origin or not request.host or not hmac.compare_digest(origin, expected_origin):
+            return device_response(403, "Device decision was rejected.")
+        nonce = data.get("decision_nonce", "")
+        if not nonce:
+            return device_response(403, "Device decision was rejected.")
+        nonce_key = f"oauth2:device:decision:{hashlib.sha256(nonce.encode('utf-8')).hexdigest()}"
         try:
-            return await self._parser.view(
-                filename="oauth/device_consent.html",
-                params={
-                    "client_name": client.client_name,
-                    "scopes": scopes,
-                    "user_code": raw_user_code,
-                    "device_code": dc.device_code,
-                },
-            )
+            decision = await self.flow_store.getdel(nonce_key)
         except Exception:
-            # Fallback: approve directly.
-            return await self._approve_device_code(dc, user_obj, scopes, client, request)
+            return device_response(503, "Device review is temporarily unavailable.")
+        expected_decision = {
+            "device_code": dc.device_code,
+            "owner_id": user_obj.user_id,
+            "session_binding": binding,
+            "client_id": client.client_id,
+            "scopes": list(scopes),
+        }
+        if not isinstance(decision, dict) or any(
+            not hmac.compare_digest(str(decision.get(key, "")), str(value)) for key, value in expected_decision.items()
+        ):
+            return device_response(403, "Device decision was rejected.")
+
+        if action == "deny":
+            for _ in range(3):
+                replacement = dc.model_copy(deep=True)
+                replacement.status = DeviceCodeStatus.DENIED
+                try:
+                    published = await self.device_code_storage.compare_and_set_device(dc, replacement)
+                except Exception:
+                    return device_response(503, "Device decision is temporarily unavailable.")
+                if published:
+                    try:
+                        return await render("oauth/device_denied.html", {})
+                    except Exception:
+                        return device_response(200, "Authorization denied.")
+                dc = await self.device_code_storage.get_by_device_code(dc.device_code)
+                if not dc or dc.status != DeviceCodeStatus.PENDING or _now() >= dc.expires_at:
+                    return device_response(403, "Device decision was rejected.")
+            return device_response(503, "Device decision is temporarily unavailable.")
+
+        response = await self._approve_device_code(dc, user_obj, scopes, client, request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+        return response
 
     async def _record_device_attempt(self, attempt_key: str, lockout_key: str) -> None:
         """Increment the bad-attempt counter; lock out if threshold exceeded."""
@@ -3384,58 +3571,92 @@ class Oauth2Provider(BaseAuthBackend):
             pass
 
     async def _approve_device_code(self, dc, user_obj, scopes, client, request):
-        """Stamp the device record APPROVED + mint the D-2 auth-code carrier."""
+        """Publish a durable candidate before recording grant history."""
         from .models import OauthAuthorizationCode, DeviceCodeStatus, OauthGrant
-
-        # Upsert grant record (consent recorded).
-        if self.grant_storage:
-            grant = OauthGrant(
-                user_id=user_obj.user_id,
-                client_id=client.client_id,
-                scopes=scopes,
-            )
-            await self.grant_storage.save_grant(grant)
-
-        # D-2: mint an internal owner-bound OauthAuthorizationCode carrier.
-        # This carrier has no redirect_uri (device-origin; the exchange must
-        # accept it without requiring a matching redirect_uri).
-        auth_code_str = secrets.token_urlsafe(32)
-        now = _now()
-        try:
-            async with self._user_generation(request, user_obj.user_id) as (_conn, generation):
-                carrier = OauthAuthorizationCode(
-                    client=client,
-                    user_id=user_obj.user_id,  # owner-binding: from session
-                    code=auth_code_str,
-                    redirect_uri="",  # no redirect_uri for device flow
-                    scope=" ".join(scopes),
-                    state="",
-                    response_type="device_code",  # marker so exchange allows it
-                    code_challenge=dc.code_challenge,
-                    code_challenge_method=dc.code_challenge_method,
-                    expires_at=now + timedelta(seconds=OAUTH_DEVICE_CODE_TTL),
-                    # FEAT-106 review fixes (M9): the approving event's assurance.
-                    **await self._session_auth_context(request),
-                    generation=generation,
+        for _ in range(3):
+            auth_code_str = secrets.token_urlsafe(32)
+            now = _now()
+            try:
+                async with self._user_generation(request, user_obj.user_id) as (_conn, generation):
+                    carrier = OauthAuthorizationCode(
+                        client=client,
+                        user_id=user_obj.user_id,
+                        code=auth_code_str,
+                        redirect_uri="",
+                        scope=" ".join(scopes),
+                        state="",
+                        response_type="device_code",
+                        code_challenge=dc.code_challenge,
+                        code_challenge_method=dc.code_challenge_method,
+                        expires_at=min(now + timedelta(seconds=OAUTH_DEVICE_CODE_TTL), dc.expires_at),
+                        **await self._session_auth_context(request),
+                        generation=generation,
+                    )
+                    if not await self.code_storage.save_code(carrier):
+                        return self._error_response(
+                            "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
+                        )
+            except (SecurityStateError, MfaStorageError) as err:
+                self.logger.error(f"Oauth2: cannot read the credential generation: {type(err).__name__}")
+                return self._error_response(
+                    "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
                 )
-                await self.code_storage.save_code(carrier)
-        except (SecurityStateError, MfaStorageError) as err:
-            self.logger.error(f"Oauth2: cannot read the credential generation: {type(err).__name__}")
-            return self._error_response(
-                "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
-            )
-
-        # Stamp device record.
-        dc.status = DeviceCodeStatus.APPROVED
-        dc.user_id = user_obj.user_id  # owner-binding invariant
-        dc.granted_scopes = scopes
-        dc.auth_code = auth_code_str
-        await self.device_code_storage.update(dc)
-
-        try:
-            return await self._parser.view(filename="oauth/device_approved.html", params={})
-        except Exception:
-            return web.Response(status=200, text="Authorization approved. You may close this window.")
+            except Exception as err:
+                self.logger.error(f"Oauth2: cannot persist device carrier: {type(err).__name__}")
+                return self._error_response(
+                    "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
+                )
+            replacement = dc.model_copy(deep=True)
+            replacement.status = DeviceCodeStatus.APPROVED
+            replacement.user_id = user_obj.user_id
+            replacement.granted_scopes = list(scopes)
+            replacement.auth_code = auth_code_str
+            try:
+                published = await self.device_code_storage.compare_and_set_device(dc, replacement)
+            except Exception as err:
+                self.logger.error(f"Oauth2: cannot publish device decision: {type(err).__name__}")
+                try:
+                    await self.code_storage.delete_code(auth_code_str)
+                except Exception:
+                    self.logger.error("Oauth2: unable to discard unpublished device carrier")
+                return self._error_response(
+                    "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
+                )
+            if published:
+                if self.grant_storage:
+                    try:
+                        await self.grant_storage.save_grant(
+                            OauthGrant(user_id=user_obj.user_id, client_id=client.client_id, scopes=scopes)
+                        )
+                    except Exception as err:
+                        self.logger.error(f"Oauth2: unable to save device grant history: {type(err).__name__}")
+                try:
+                    response = await self._parser.view(filename="oauth/device_approved.html", params={})
+                    response.headers["Cache-Control"] = "no-store"
+                    response.headers["Referrer-Policy"] = "no-referrer"
+                    response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+                    return response
+                except Exception:
+                    return web.Response(
+                        status=200,
+                        text="Authorization approved. You may close this window.",
+                        headers={
+                            "Cache-Control": "no-store",
+                            "Referrer-Policy": "no-referrer",
+                            "Content-Security-Policy": "frame-ancestors 'none'",
+                        },
+                    )
+            try:
+                await self.code_storage.delete_code(auth_code_str)
+            except Exception:
+                self.logger.error("Oauth2: unable to discard losing device carrier")
+                return self._error_response(
+                    "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
+                )
+            dc = await self.device_code_storage.get_by_device_code(dc.device_code)
+            if not dc or dc.status != DeviceCodeStatus.PENDING or _now() >= dc.expires_at:
+                return self._error_response("access_denied", "Device decision was rejected.", status=403)
+        return self._error_response("temporarily_unavailable", "Device approval temporarily unavailable.", status=503)
 
     def _get_request_user_id(self, request) -> Optional[int]:
         """Extract user_id from the authenticated request.

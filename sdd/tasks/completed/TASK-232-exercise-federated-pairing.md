@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-117 — OAuth2 Federated Device Authorization
 **Spec**: `sdd/specs/oauth2-federated-device-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-227, TASK-229, TASK-230, TASK-231
@@ -125,4 +125,15 @@ Required deterministic scenario `federated-device-approval`. Frozen node IDs are
 
 ## Completion Note
 
-Pending SDD finalization.
+
+- Task: TASK-232
+- Feature: oauth2-federated-device-authorization
+- Implementation SHA: e77038a9fa2336d8e32ca80a67a6ca03baf1a3d9
+- Closed at (UTC): 2026-12-16T21:24:06+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 414s · Tokens: n/a |

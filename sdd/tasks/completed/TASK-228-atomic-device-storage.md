@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-117 — OAuth2 Federated Device Authorization
 **Spec**: `sdd/specs/oauth2-federated-device-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -143,4 +143,15 @@ Use barriers for approve versus deny, two approvals, cadence versus denial and t
 
 ## Completion Note
 
-Pending SDD finalization.
+
+- Task: TASK-228
+- Feature: oauth2-federated-device-authorization
+- Implementation SHA: 1076d520adb70e9e79be414070870dc75c5a2319
+- Closed at (UTC): 2026-12-16T20:19:51+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 273s · Tokens: n/a |

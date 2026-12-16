@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-16T18:32:18+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-16T21:25:12+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -41,16 +41,17 @@
       "feature": "oauth2-federated-device-authorization",
       "feature_id": "FEAT-117",
       "spec": "sdd/specs/oauth2-federated-device-authorization.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent. Owns navigator_auth/backends/oauth2/backend.py, navigator_auth/backends/external.py, navigator_auth/backends/azure.py, navigator_auth/backends/adfs.py, tests/test_oauth2_upstream_idp.py against the approved §3 contract.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-227-bind-federated-device.md"
+      "started_at": "2026-12-16T20:12:18+00:00",
+      "completed_at": "2026-12-16T20:19:46+00:00",
+      "file": "sdd/tasks/completed/TASK-227-bind-federated-device.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-228",
@@ -59,16 +60,17 @@
       "feature": "oauth2-federated-device-authorization",
       "feature_id": "FEAT-117",
       "spec": "sdd/specs/oauth2-federated-device-authorization.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent. Owns navigator_auth/backends/oauth2/code_backend.py, tests/test_device_code_storage.py against the approved §3 contract.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-228-atomic-device-storage.md"
+      "started_at": "2026-12-16T20:12:18+00:00",
+      "completed_at": "2026-12-16T20:19:51+00:00",
+      "file": "sdd/tasks/completed/TASK-228-atomic-device-storage.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-229",
@@ -77,16 +79,17 @@
       "feature": "oauth2-federated-device-authorization",
       "feature_id": "FEAT-117",
       "spec": "sdd/specs/oauth2-federated-device-authorization.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent. Owns templates/oauth/login.html, templates/oauth/device.html, templates/oauth/device_consent.html, templates/oauth/device_approved.html, templates/oauth/device_denied.html, tests/test_device_verification.py against the approved §3 contract.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-229-render-device-views.md"
+      "started_at": "2026-12-16T20:12:18+00:00",
+      "completed_at": "2026-12-16T20:19:52+00:00",
+      "file": "sdd/tasks/completed/TASK-229-render-device-views.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-230",
@@ -95,7 +98,7 @@
       "feature": "oauth2-federated-device-authorization",
       "feature_id": "FEAT-117",
       "spec": "sdd/specs/oauth2-federated-device-authorization.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -106,9 +109,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-227: consume the browser-bound resume reference in backend.py. TASK-228: use compare_and_set_device from code_backend.py. TASK-229: render device_consent.html and extend tests/test_device_verification.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-230-require-device-consent.md"
+      "started_at": "2026-12-16T20:12:18+00:00",
+      "completed_at": "2026-12-16T20:28:12+00:00",
+      "file": "sdd/tasks/completed/TASK-230-require-device-consent.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-231",
@@ -117,7 +121,7 @@
       "feature": "oauth2-federated-device-authorization",
       "feature_id": "FEAT-117",
       "spec": "sdd/specs/oauth2-federated-device-authorization.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -127,9 +131,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-230: serialize backend.py changes and consume the approved carrier from _approve_device_code. TASK-228: apply compare_and_set_device to poll cadence and consumption.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-231-restrict-device-exchange.md"
+      "started_at": "2026-12-16T20:12:18+00:00",
+      "completed_at": "2026-12-16T21:16:27+00:00",
+      "file": "sdd/tasks/completed/TASK-231-restrict-device-exchange.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-232",
@@ -138,7 +143,7 @@
       "feature": "oauth2-federated-device-authorization",
       "feature_id": "FEAT-117",
       "spec": "sdd/specs/oauth2-federated-device-authorization.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -150,9 +155,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-227: exercise AzureAuth and ADFSAuth callbacks. TASK-229: submit the rendered device_consent.html form. TASK-230: consume device_verification decision nonces. TASK-231: assert _handle_device_code issuance policy.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-232-exercise-federated-pairing.md"
+      "started_at": "2026-12-16T20:12:18+00:00",
+      "completed_at": "2026-12-16T21:24:07+00:00",
+      "file": "sdd/tasks/completed/TASK-232-exercise-federated-pairing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-233",
@@ -161,7 +167,7 @@
       "feature": "oauth2-federated-device-authorization",
       "feature_id": "FEAT-117",
       "spec": "sdd/specs/oauth2-federated-device-authorization.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -175,9 +181,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-227: document provider callbacks and browser binding from ExternalAuth. TASK-228: document RedisDeviceCodeStorage expiry guarantees. TASK-229: describe the deployed device.html and consent screens. TASK-230: document Oauth2Provider.device_verification. TASK-231: document public exchange via _handle_device_code. TASK-232: verify examples against captured test_full_device_flow requests.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-233-document-federated-device.md"
+      "started_at": "2026-12-16T20:12:18+00:00",
+      "completed_at": "2026-12-16T21:25:12+00:00",
+      "file": "sdd/tasks/completed/TASK-233-document-federated-device.md",
+      "verification": "verified"
     }
   ]
 }

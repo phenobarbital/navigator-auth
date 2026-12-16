@@ -94,7 +94,7 @@ async def test_device_authorization_response_public_client():
 
     request = _make_post_request({
         "client_id": client.client_id,
-        "scope": "default offline_access",
+        "scope": "default",
         "code_challenge": challenge,
         "code_challenge_method": "S256",
     })
