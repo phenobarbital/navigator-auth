@@ -306,9 +306,7 @@ class TestActionDispatch:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("sql_filtering", [False, True])
-    async def test_named_tenant_isolation(
-        self, monkeypatch: pytest.MonkeyPatch, sql_filtering: bool
-    ) -> None:
+    async def test_named_tenant_isolation(self, monkeypatch: pytest.MonkeyPatch, sql_filtering: bool) -> None:
         """Deny foreign grants and failed tenant lookups in both evaluator modes."""
         from unittest.mock import MagicMock
 
@@ -353,7 +351,9 @@ class TestActionDispatch:
         request = make_mocked_request("GET", "/tenant/items/1", app=web.Application())
         request["authenticated"] = True
         request["user"] = {"id": "alice"}
-        context = EvalContext(request, request["user"], {"username": "alice", "groups": ["members"]}, None, org_id=9, client_id=3)
+        context = EvalContext(
+            request, request["user"], {"username": "alice", "groups": ["members"]}, None, org_id=9, client_id=3
+        )
         monkeypatch.setattr(decorators, "_abac_eval_context", AsyncMock(return_value=context))
 
         class TenantView(ABACMixin, web.View):
