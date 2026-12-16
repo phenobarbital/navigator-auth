@@ -2235,7 +2235,7 @@ class Oauth2Provider(BaseAuthBackend):
                 status=400,
             )
 
-    async def _handle_authorization_code(self, payload, request):
+    async def _handle_authorization_code(self, payload, request, *, device_origin: bool = False):
         """Handle authorization_code grant.
 
         B1: expires_in is int seconds.
@@ -2272,12 +2272,15 @@ class Oauth2Provider(BaseAuthBackend):
         if auth_code.client.client_id != client_id:
             return self._error_response("invalid_client", "client_id mismatch.")
 
-        # B3: exact-match redirect_uri.
-        # Device-origin carriers (response_type="device_code") have no redirect_uri —
-        # skip the match when the _device_origin flag is set (see RFC 8628 §3.4 and
-        # _handle_device_code which injects _device_origin=True into the payload).
-        is_device_origin = payload.get("_device_origin", False)
-        if redirect_uri and auth_code.redirect_uri != redirect_uri and not is_device_origin:
+        # Device carriers can only be exchanged by the device-code handler.  The
+        # origin is a private call argument, never a client-supplied payload flag.
+        is_device_carrier = auth_code.response_type == "device_code"
+        if is_device_carrier != device_origin:
+            return self._error_response("invalid_grant", "Authorization code grant is not valid for this carrier.")
+
+        # Device-origin carriers have no redirect URI; normal carriers retain
+        # the exact-match check.
+        if redirect_uri and auth_code.redirect_uri != redirect_uri and not device_origin:
             return self._error_response("invalid_grant", "redirect_uri does not match the authorization request.")
 
         # Fetch the live client.
@@ -2406,9 +2409,14 @@ class Oauth2Provider(BaseAuthBackend):
 
                 # TASK-029: audience = 'user' for 3LO tokens; TASK-044 appends the
                 # canonical resource when one was requested (list-valued aud).
+                token_ttl = (
+                    min(OAUTH_ACCESS_TOKEN_TTL, 600)
+                    if device_origin and client.client_type == "public"
+                    else OAUTH_ACCESS_TOKEN_TTL
+                )
                 access_token, _, exp_abs, scheme = self._idp.create_token(
                     token_data,
-                    expiration=OAUTH_ACCESS_TOKEN_TTL,
+                    expiration=token_ttl,
                     audience=self._resource_audience("user", resource),
                 )
                 try:
@@ -2427,7 +2435,7 @@ class Oauth2Provider(BaseAuthBackend):
                 # Save refresh token (only when offline_access granted).
                 refresh_token_str = None
                 scopes_list = scope.split()
-                if "offline_access" in scopes_list:
+                if "offline_access" in scopes_list and not (device_origin and client.client_type == "public"):
                     refresh_token_str = secrets.token_urlsafe(48)
                     now = _now()
                     sliding_ttl = timedelta(seconds=OAUTH_REFRESH_TOKEN_TTL)
@@ -2455,7 +2463,7 @@ class Oauth2Provider(BaseAuthBackend):
                         client_pk=client.client_pk,
                         scope=scope,
                         issued_at=_now(),
-                        expires_at=_now() + timedelta(seconds=OAUTH_ACCESS_TOKEN_TTL),
+                        expires_at=_now() + timedelta(seconds=token_ttl),
                     )
                     await self.access_token_storage.save(rec)
         except (SecurityStateError, MfaStorageError) as err:
@@ -2744,33 +2752,67 @@ class Oauth2Provider(BaseAuthBackend):
             return self._error_response("expired_token", "Unknown or expired device_code.", status=400)
 
         # Client match.
-        if client_id and not hmac.compare_digest(str(dc.client_id), str(client_id)):
+        if not client_id or not hmac.compare_digest(str(dc.client_id), str(client_id)):
             return self._error_response("invalid_client", "device_code does not belong to this client.", status=400)
 
-        now = _now()
-        decision = _poll_decision(dc, now)
+        for _ in range(3):
+            now = _now()
+            decision = _poll_decision(dc, now)
 
-        if decision == "slow_down":
-            # Bump interval server-side and persist.
-            dc.interval = dc.interval + OAUTH_DEVICE_SLOW_DOWN_INCREMENT
-            dc.last_polled_at = now
-            await self.device_code_storage.update(dc)
-            return JSONResponse({"error": "slow_down", "interval": dc.interval}, status=400)
+            if decision == "access_denied":
+                return JSONResponse({"error": "access_denied"}, status=400)
 
-        if decision == "authorization_pending":
-            dc.last_polled_at = now
-            await self.device_code_storage.update(dc)
-            return JSONResponse({"error": "authorization_pending"}, status=400)
+            if decision == "expired_token":
+                return JSONResponse({"error": "expired_token"}, status=400)
 
-        if decision == "access_denied":
-            return JSONResponse({"error": "access_denied"}, status=400)
+            if decision in {"slow_down", "authorization_pending"}:
+                replacement = dc.model_copy(deep=True)
+                replacement.last_polled_at = now
+                if decision == "slow_down":
+                    replacement.interval += OAUTH_DEVICE_SLOW_DOWN_INCREMENT
+                try:
+                    published = await self.device_code_storage.compare_and_set_device(dc, replacement)
+                except Exception:
+                    return self._error_response(
+                        "temporarily_unavailable", "Device polling temporarily unavailable.", status=503
+                    )
+                if published:
+                    if decision == "slow_down":
+                        return JSONResponse({"error": "slow_down", "interval": replacement.interval}, status=400)
+                    return JSONResponse({"error": "authorization_pending"}, status=400)
+                dc = await self.device_code_storage.get_by_device_code(device_code_str)
+                if not dc:
+                    return JSONResponse({"error": "expired_token"}, status=400)
+                continue
 
-        if decision == "expired_token":
-            return JSONResponse({"error": "expired_token"}, status=400)
+            break
+        else:
+            return self._error_response(
+                "temporarily_unavailable", "Device polling temporarily unavailable.", status=503
+            )
 
         # decision == "approved": delegate to the authorization_code exchange.
         if not dc.auth_code:
             return JSONResponse({"error": "server_error"}, status=500)
+
+        # Validate the immutable carrier binding before claiming the device
+        # record, so a rejected exchange remains retryable.
+        carrier = await self.code_storage.get_code(dc.auth_code)
+        if (
+            not carrier
+            or carrier.response_type != "device_code"
+            or carrier.client.client_id != dc.client_id
+        ):
+            return self._error_response("invalid_grant", "Invalid device authorization carrier.", status=400)
+        requested_resource = payload.get("resource")
+        if requested_resource:
+            if (
+                not validate_resource_uri(requested_resource)
+                or requested_resource != getattr(carrier, "resource", None)
+            ):
+                return self._error_response(
+                    "invalid_target", "The 'resource' does not match the authorization request."
+                )
 
         # PKCE is verified here (against dc.code_challenge) AND again inside
         # _handle_authorization_code (against the carrier auth_code.code_challenge,
@@ -2784,10 +2826,31 @@ class Oauth2Provider(BaseAuthBackend):
             if not pkce_verify(code_verifier, dc.code_challenge, dc.code_challenge_method or "S256"):
                 return self._error_response("invalid_grant", "PKCE verification failed.", status=400)
 
-        # Mark device_code consumed before delegating (single-use guard).
-        dc.status = DeviceCodeStatus.CONSUMED
-        dc.last_polled_at = now
-        await self.device_code_storage.update(dc)
+        # Atomically claim the approved device before delegating.  A losing
+        # concurrent poll never gets the private carrier exchange path.
+        for _ in range(3):
+            replacement = dc.model_copy(deep=True)
+            replacement.status = DeviceCodeStatus.CONSUMED
+            replacement.last_polled_at = _now()
+            try:
+                claimed = await self.device_code_storage.compare_and_set_device(dc, replacement)
+            except Exception:
+                return self._error_response(
+                    "temporarily_unavailable", "Device polling temporarily unavailable.", status=503
+                )
+            if claimed:
+                break
+            dc = await self.device_code_storage.get_by_device_code(device_code_str)
+            if not dc:
+                return JSONResponse({"error": "expired_token"}, status=400)
+            if dc.status == DeviceCodeStatus.DENIED:
+                return JSONResponse({"error": "access_denied"}, status=400)
+            if dc.status != DeviceCodeStatus.APPROVED:
+                return JSONResponse({"error": "expired_token"}, status=400)
+        else:
+            return self._error_response(
+                "temporarily_unavailable", "Device polling temporarily unavailable.", status=503
+            )
 
         # Delegate to the auth_code exchange by injecting it into the payload.
         # The carrier's redirect_uri is "" (device-origin); the exchange must
@@ -2796,10 +2859,7 @@ class Oauth2Provider(BaseAuthBackend):
         injected_payload = dict(payload)
         injected_payload["grant_type"] = "authorization_code"
         injected_payload["code"] = dc.auth_code
-        # _device_origin=True signals _handle_authorization_code to skip redirect_uri
-        # exact-match validation (device flow has no redirect_uri). See RFC 8628 §3.4.
-        injected_payload["_device_origin"] = True
-        return await self._handle_authorization_code(injected_payload, request)
+        return await self._handle_authorization_code(injected_payload, request, device_origin=True)
 
     # ------------------------------------------------------------------
     # userinfo (TASK-028)
@@ -3191,6 +3251,10 @@ class Oauth2Provider(BaseAuthBackend):
         requested_scope = payload.get("scope", "default")
         scopes = requested_scope.split()
         allowed = client.default_scopes if isinstance(client.default_scopes, list) else [client.default_scopes]
+        if client.client_type == "public" and (not allowed or not scopes):
+            return self._error_response("invalid_scope", "Public clients require an explicit allowed scope.")
+        if client.client_type == "public" and "offline_access" in scopes:
+            return self._error_response("invalid_scope", "offline_access is not permitted for public device clients.")
         invalid_scopes = [s for s in scopes if s not in allowed]
         if invalid_scopes and allowed:
             return self._error_response(
