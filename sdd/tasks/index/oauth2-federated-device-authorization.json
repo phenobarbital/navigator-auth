@@ -121,7 +121,7 @@
       "feature": "oauth2-federated-device-authorization",
       "feature_id": "FEAT-117",
       "spec": "sdd/specs/oauth2-federated-device-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -132,8 +132,9 @@
       "parallelism_notes": "TASK-230: serialize backend.py changes and consume the approved carrier from _approve_device_code. TASK-228: apply compare_and_set_device to poll cadence and consumption.",
       "assigned_to": null,
       "started_at": "2026-12-16T20:12:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-231-restrict-device-exchange.md"
+      "completed_at": "2026-12-16T21:16:27+00:00",
+      "file": "sdd/tasks/completed/TASK-231-restrict-device-exchange.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-232",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-117 — OAuth2 Federated Device Authorization
 **Spec**: `sdd/specs/oauth2-federated-device-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-230, TASK-228
@@ -153,4 +153,16 @@ Use a fake clock with TTL below and above 600, two public registrations with dis
 
 ## Completion Note
 
-Pending SDD finalization.
+
+- Task: TASK-231
+- Feature: oauth2-federated-device-authorization
+- Implementation SHA: f7c6acf836852c9c72d89f20dcd6212f5cd51a80
+- Closed at (UTC): 2026-12-16T21:16:27+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| integration_fix | e174689: orchestrator updated stale tests/test_device_authorization.py (offline_access rejected for public device clients per spec); separate commit, not a coder defect |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 412s · Tokens: n/a |
