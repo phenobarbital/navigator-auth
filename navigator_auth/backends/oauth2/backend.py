@@ -150,6 +150,8 @@ from .metadata import (
     build_protected_resource_metadata,
 )
 from ..external import (
+    OAUTH2_DEVICE_RESUME_COOKIE,
+    OAUTH2_DEVICE_RESUME_KEY,
     OAUTH2_PENDING_FLOW_KEY,
     OAUTH2_RESUME_COOKIE,
 )
@@ -1394,6 +1396,49 @@ class Oauth2Provider(BaseAuthBackend):
         self.logger.notice(f"OAuth2: parked authorize flow {flow_id}, delegating to '{provider}'")
         return response
 
+    async def _start_device_upstream_login(self, request: web.Request, provider: str, user_code: str):
+        """Park one live device verification and send it to an upstream IdP."""
+        from .models import DeviceCodeStatus
+
+        if provider not in self._upstream_providers() or provider not in {"azure", "adfs"}:
+            raise web.HTTPBadRequest(reason="Unknown or disabled login provider.")
+        normalized_code = user_code.upper().replace("-", "").replace(" ", "")
+        if not _DEVICE_USER_CODE_RE.fullmatch(user_code) or not normalized_code:
+            raise web.HTTPBadRequest(reason="Invalid device code.")
+        device = await self.device_code_storage.get_by_user_code(normalized_code)
+        if not device or device.status != DeviceCodeStatus.PENDING or _now() >= device.expires_at:
+            raise web.HTTPBadRequest(reason="Invalid or expired user code.")
+        remaining = int((device.expires_at - _now()).total_seconds())
+        ttl = min(remaining, OAUTH_UPSTREAM_FLOW_TTL)
+        if ttl <= 0:
+            raise web.HTTPBadRequest(reason="Invalid or expired user code.")
+        handle = secrets.token_urlsafe(32)
+        browser_binding = secrets.token_urlsafe(32)
+        record = {
+            "purpose": "device_resume",
+            "provider": provider,
+            "device_id": device.device_code,
+            "user_code": normalized_code,
+            "client_id": device.client_id,
+            "browser_digest": hashlib.sha256(browser_binding.encode("utf-8")).hexdigest(),
+        }
+        try:
+            await self.flow_store.set(OAUTH2_DEVICE_RESUME_KEY.format(handle=handle), record, ttl=ttl)
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"OAuth2: cannot park device continuation: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Device login temporarily unavailable.") from err
+        response = RedirectResponse(f"/auth/{provider}/login?device_resume={handle}")
+        response.set_cookie(
+            OAUTH2_DEVICE_RESUME_COOKIE.format(handle=handle),
+            browser_binding,
+            max_age=ttl,
+            httponly=True,
+            samesite="Lax",
+            secure=(PREFERRED_AUTH_SCHEME == "https"),
+            path="/",
+        )
+        return response
+
     async def _resume_pending_authorize(self, data: dict) -> Optional[dict]:
         """Restore an authorize request parked before the upstream hop.
 
@@ -2089,7 +2134,12 @@ class Oauth2Provider(BaseAuthBackend):
             data = {key: val for (key, val) in request.query.items()}
             # Provider selected: park the authorize request and detour.
             provider = data.pop("provider", None)
-            if provider and not data.get("device_user_code"):
+            device_user_code = data.get("device_user_code")
+            if provider and device_user_code:
+                if any(data.get(key) for key in self.PENDING_AUTHORIZE_FIELDS):
+                    raise web.HTTPBadRequest(reason="Device login cannot include an authorization request.")
+                return await self._start_device_upstream_login(request, provider, str(device_user_code))
+            if provider:
                 return await self._start_upstream_login(request, provider, data)
             data["upstream_providers"] = self._upstream_providers()
             return await self._parser.view(filename="oauth/login.html", params=data)

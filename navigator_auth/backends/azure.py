@@ -252,6 +252,7 @@ class AzureAuth(ExternalAuth):
                 async with aioredis.Redis(connection_pool=self._pool) as redis:
                     state = flow["state"]
                     flow["internal_redirect"] = redirect
+                    flow["_nav_device_resume"] = qs.get("device_resume")
                     await redis.setex(f"azure_auth_{state}", AZURE_FLOW_TTL, json_encoder(flow))
                 login_url = flow["auth_uri"]
                 return self.redirect(login_url)
@@ -278,6 +279,8 @@ class AzureAuth(ExternalAuth):
             cache = msal.SerializableTokenCache()
             app = self.get_msal_app(token_cache=cache)
             internal_redirect = flow.pop("internal_redirect", None)
+            await self._bind_device_resume(request, flow)
+            flow.pop("_nav_device_resume", None)
             try:
                 result = app.acquire_token_by_auth_code_flow(auth_code_flow=flow, auth_response=auth_response)
                 if "token_type" not in result:
@@ -349,6 +352,9 @@ class AzureAuth(ExternalAuth):
                     token = data["token"]
                 except (KeyError, TypeError):
                     token = None
+                device_resume = await self._finish_device_resume(request, flow)
+                if device_resume is not None:
+                    return device_resume
                 return self.home_redirect(request, token=token, token_type=token_type, uri=internal_redirect)
             except Exception as err:
                 logging.exception(f"Azure: invalid user information: {err}")
@@ -357,6 +363,8 @@ class AzureAuth(ExternalAuth):
                     error="ERROR_INVALID_REQUEST",
                     message="Invalid user information.",
                 )
+        except web.HTTPException:
+            raise
         except Exception as err:
             logging.exception(f"Azure: authentication callback failed: {err}")
             return self.failed_redirect(request, error="ERROR_UNKNOWN", message="Authentication failed.")

@@ -4,6 +4,8 @@ Abstract Model to any Oauth2 or external Auth Support.
 """
 
 import asyncio
+import hashlib
+import hmac
 import secrets
 from typing import Any, Optional
 from datetime import datetime
@@ -72,6 +74,8 @@ CAPTURED_LOGIN_GRANT = "_nav_captured_login_grant"
 
 #: IdentityFlowStore key holding the parked authorize request.
 OAUTH2_PENDING_FLOW_KEY: str = "oauth2_pending_{flow_id}"
+OAUTH2_DEVICE_RESUME_KEY: str = "oauth2_device_resume_{handle}"
+OAUTH2_DEVICE_RESUME_COOKIE: str = "nav_oauth2_device_{handle}"
 
 
 class OauthUser(AuthUser):
@@ -414,6 +418,45 @@ class ExternalAuth(BaseAuthBackend):
         response = await self.auth_callback(request)
         if resume_flow_id:
             return await self._resume_oauth2_authorize(request, resume_flow_id, response)
+        return response
+
+    async def _bind_device_resume(self, request: web.Request, flow: dict) -> None:
+        """Claim and validate a device continuation before creating a session.
+
+        ``device_resume`` is only an opaque correlation handle.  The browser
+        binding itself remains in a per-flow HttpOnly cookie and its digest is
+        stored server-side, so a copied callback URL cannot approve a device.
+        """
+        handle = flow.get("_nav_device_resume")
+        if not handle:
+            return
+        cookie_name = OAUTH2_DEVICE_RESUME_COOKIE.format(handle=handle)
+        binding = request.cookies.get(cookie_name)
+        if not binding:
+            raise web.HTTPBadRequest(reason="Missing device login binding.")
+        try:
+            record = await self._flow_store.getdel(OAUTH2_DEVICE_RESUME_KEY.format(handle=handle))
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"{self._service_name}: cannot read device continuation: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Device login temporarily unavailable.") from err
+        digest = hashlib.sha256(binding.encode("utf-8")).hexdigest()
+        if not record or record.get("purpose") != "device_resume":
+            raise web.HTTPBadRequest(reason="Invalid device login continuation.")
+        if record.get("provider") != self._service_name or not hmac.compare_digest(record.get("browser_digest", ""), digest):
+            raise web.HTTPBadRequest(reason="Invalid device login continuation.")
+        request["_nav_device_resume"] = record
+        request["_nav_device_resume_handle"] = handle
+
+    async def _finish_device_resume(self, request: web.Request, flow: dict):
+        """Return a successful provider login to the original device review."""
+        record = request.get("_nav_device_resume")
+        if not record:
+            return None
+        if record.get("provider") != self._service_name:
+            raise web.HTTPBadRequest(reason="Invalid device login continuation.")
+        location = request.app.router["nav_oauth2_device"].url_for()
+        response = web.HTTPSeeOther(location.with_query(user_code=record["user_code"]))
+        response.del_cookie(OAUTH2_DEVICE_RESUME_COOKIE.format(handle=request["_nav_device_resume_handle"]), path="/")
         return response
 
     # ------------------------------------------------------------------
