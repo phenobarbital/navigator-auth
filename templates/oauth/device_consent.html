@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Allow access?</title>
+<style>main {max-width:30rem;margin:2rem auto;padding:1rem;overflow-wrap:anywhere}
+:focus-visible {outline:3px solid #164ca2}
+@media(max-width:30rem) {button {display:block;width:100%;margin-block:1rem}}</style>
+</head><body><main><h1>Allow access?</h1>
+<p>Signed in as {{ account_label|e }}</p><p>Application: {{ client_name|e }}</p>
+<p>Compare this code with the one in your panel</p><strong>{{ user_code|e }}</strong>
+<h2>Requested access</h2><ul>{% for scope in scopes %}<li>{{ scope|e }}</li>{% endfor %}</ul>
+<p>Only approve a request you started. Navigator cannot verify the local file. If the codes differ, deny access.</p>
+<form method="post" action="{{ action_url|e }}">
+<input type="hidden" name="user_code" value="{{ user_code|e }}">
+<input type="hidden" name="decision_nonce" value="{{ decision_nonce|e }}">
+<button name="action" value="deny">Deny access</button>
+<button name="action" value="approve">Allow access</button></form>
+</main></body></html>

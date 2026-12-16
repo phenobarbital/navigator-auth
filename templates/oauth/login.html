@@ -44,6 +44,18 @@
         {% endif %}
     </form>
   </div>
+  {% if device_user_code and upstream_providers %}
+  <div>
+    {% for provider in upstream_providers %}
+    {% if provider in ['azure', 'adfs'] %}
+    <form method="get" action="{{ action_url|e }}">
+      <input type="hidden" name="device_user_code" value="{{ device_user_code|e }}">
+      <button name="provider" value="{{ provider|e }}">Continue with {{ 'Microsoft' if provider == 'azure' else 'ADFS' }}</button>
+    </form>
+    {% endif %}
+    {% endfor %}
+  </div>
+  {% endif %}
   {% if upstream_providers and not device_user_code %}
   <div>
     <hr />
