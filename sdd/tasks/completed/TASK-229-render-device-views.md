@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-117 — OAuth2 Federated Device Authorization
 **Spec**: `sdd/specs/oauth2-federated-device-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -227,4 +227,15 @@ Exercise manual and prefilled entry, invalid and throttled alerts, enabled and d
 
 ## Completion Note
 
-Pending SDD finalization.
+
+- Task: TASK-229
+- Feature: oauth2-federated-device-authorization
+- Implementation SHA: 1076d520adb70e9e79be414070870dc75c5a2319
+- Closed at (UTC): 2026-12-16T20:19:52+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 30s · Tokens: n/a |
