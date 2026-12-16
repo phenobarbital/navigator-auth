@@ -19,6 +19,8 @@ import json
 
 import pytest
 import jsonpickle
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 
 from navigator_auth.backends.oauth2.models import (
     OAuthClient,
@@ -29,6 +31,8 @@ from navigator_auth.backends.oauth2.models import (
 )
 from navigator_auth.backends.oauth2.code_backend import MemoryDeviceCodeStorage
 from navigator_auth.backends.oauth2.pkce import generate_challenge
+from navigator_auth.backends.adfs import ADFSAuth
+from navigator_auth.backends.azure import AzureAuth
 
 # ---------------------------------------------------------------------------
 # Shared memory storages (also available via conftest fixtures)
@@ -135,6 +139,19 @@ class _MemAccessStorage:
         return str(jti) in self._revoked
 
 
+class _MemFlowStore:
+    """Small one-use flow store used by the browser decision route."""
+
+    def __init__(self):
+        self._flows = {}
+
+    async def set(self, key, value, ttl=None):
+        self._flows[key] = dict(value)
+
+    async def getdel(self, key):
+        return self._flows.pop(key, None)
+
+
 # ---------------------------------------------------------------------------
 # Provider builder
 # ---------------------------------------------------------------------------
@@ -148,7 +165,7 @@ def _public_device_client(client_id: str = "device_public_client") -> OAuthClien
         client_secret=None,
         client_type="public",
         redirect_uris=[],
-        default_scopes=["default", "offline_access"],
+        default_scopes=["default"],
         allowed_grant_types=["urn:ietf:params:oauth:grant-type:device_code"],
     )
 
@@ -202,6 +219,8 @@ def _make_provider(
     provider.refresh_token_storage = refresh_store or _MemRefreshStorage()
     provider.access_token_storage = access_store or _MemAccessStorage()
     provider.grant_storage = grant_store
+    provider._flow_store = _MemFlowStore()
+    provider.rendered_params = []
 
     # FEAT-106 review fixes TASK-185: this memory harness has no authdb.
     @asynccontextmanager
@@ -222,6 +241,7 @@ def _make_provider(
     async def _view(filename, params=None):
         from aiohttp import web
 
+        provider.rendered_params.append((filename, params or {}))
         return web.Response(status=200, text=f"TEMPLATE:{filename}")
 
     provider._parser.view = _view
@@ -240,9 +260,26 @@ def _make_post_request(form_data: dict) -> MagicMock:
     req.method = "POST"
     req.content_type = "application/x-www-form-urlencoded"
     req.post = AsyncMock(return_value=form_data)
-    req.headers = {}
+    req.headers = {"Origin": "https://testserver"}
     req.remote = "127.0.0.1"
+    req.host = "testserver"
+    req.scheme = "https"
+    req.query = {}
     return req
+
+
+def _register_device_routes(provider, provider_name):
+    """Register device and provider callback routes on a real aiohttp app."""
+    app = web.Application()
+    app.router.add_post("/oauth2/device_authorization", provider.device_authorization)
+    app.router.add_route("*", "/oauth2/device", provider.device_verification)
+    app.router.add_post("/oauth2/token", provider.token_request)
+    backend_type = {"azure": AzureAuth, "adfs": ADFSAuth}[provider_name]
+    callback_backend = backend_type.__new__(backend_type)
+    callback_backend._auth_callback_dispatch = AsyncMock(return_value=web.Response(status=303))
+    app.router.add_get(f"/auth/{provider_name}/callback/", callback_backend._auth_callback_dispatch)
+    app["upstream_callback"] = callback_backend
+    return app
 
 
 # ---------------------------------------------------------------------------
@@ -251,14 +288,9 @@ def _make_post_request(form_data: dict) -> MagicMock:
 
 
 @pytest.mark.asyncio
-async def test_full_device_flow():
-    """End-to-end: device_authorization → user verifies → polls → gets tokens.
-
-    RFC 8628 §3 flow without a live HTTP server:
-    1. POST /oauth2/device_authorization  → device code issued.
-    2. POST /oauth2/device (verification) → device code approved.
-    3. POST /oauth2/token (polling)       → access_token + refresh_token issued.
-    """
+@pytest.mark.parametrize("provider_name", ["azure", "adfs"], ids=["azure", "adfs"])
+async def test_full_device_flow(provider_name):
+    """End-to-end device approval through the registered browser route."""
     client = _public_device_client()
     user = OauthUser(user_id=55, username="eve", given_name="Eve", family_name="Doe")
 
@@ -271,15 +303,6 @@ async def test_full_device_flow():
     access_store = _MemAccessStorage()
     grant_store = _MemGrantStorage()
 
-    # Pre-seed an existing grant (consent-skip) to allow inline approval.
-    grant = OauthGrant(
-        user_id=user.user_id,
-        client_id=client.client_id,
-        scopes=["default", "offline_access"],
-        revoked=False,
-    )
-    await grant_store.save_grant(grant)
-
     provider = _make_provider(
         client,
         device_store=device_store,
@@ -289,60 +312,80 @@ async def test_full_device_flow():
         grant_store=grant_store,
         session_user=user,
     )
+    provider._upstream_provider_name = provider_name
 
-    # Step 1: POST /oauth2/device_authorization
-    resp1 = await provider.device_authorization(
-        _make_post_request(
-            {
+    app = _register_device_routes(provider, provider_name)
+    async with TestClient(TestServer(app)) as http:
+        callback_query = {"state": f"{provider_name}-state"}
+        if provider_name == "adfs":
+            callback_query["RelayState"] = "synthetic-device-relay"
+        callback = await http.get(f"/auth/{provider_name}/callback/", params=callback_query)
+        assert callback.status == 303
+        callback_backend = app["upstream_callback"]
+        callback_backend._auth_callback_dispatch.assert_awaited_once()
+        callback_request = callback_backend._auth_callback_dispatch.await_args.args[0]
+        assert callback_request.rel_url.query["state"] == f"{provider_name}-state"
+        if provider_name == "adfs":
+            assert callback_request.rel_url.query["RelayState"] == "synthetic-device-relay"
+
+        # Step 1: the requesting application receives only the private device
+        # code and the public comparison URL.
+        resp1 = await http.post(
+            "/oauth2/device_authorization",
+            data={
                 "client_id": client.client_id,
-                "scope": "default offline_access",
+                "scope": "default",
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
-            }
+            },
         )
-    )
-    assert resp1.status == 200
-    body1 = json.loads(resp1.body)
-    device_code = body1["device_code"]
-    user_code = body1["user_code"]
-    assert "verification_uri" in body1
-    assert user_code in body1["verification_uri_complete"]
+        assert resp1.status == 200
+        body1 = await resp1.json()
+        device_code = body1["device_code"]
+        user_code = body1["user_code"]
+        assert "verification_uri" in body1
+        assert user_code in body1["verification_uri_complete"]
 
-    # Step 2: POST /oauth2/device (user verifies + approves)
-    resp2 = await provider.device_verification(
-        _make_post_request(
-            {
-                "action": "approve",
-                "user_code": user_code,
-            }
+        # Step 2a: review creates an opaque, one-use decision nonce. Existing
+        # grants are deliberately not consulted by the device route.
+        review = await http.post("/oauth2/device", data={"action": "review", "user_code": user_code})
+        assert review.status == 200
+        assert provider.rendered_params[-1][0] == "oauth/device_consent.html"
+        decision_nonce = provider.rendered_params[-1][1]["decision_nonce"]
+
+        # Step 2b: submit an explicit same-origin decision. The browser never
+        # receives a token or a redirect containing a bearer.
+        origin = str(http.make_url("/")).rstrip("/")
+        approved = await http.post(
+            "/oauth2/device",
+            data={"action": "approve", "user_code": user_code, "decision_nonce": decision_nonce},
+            headers={"Origin": origin},
         )
-    )
-    assert resp2.status == 200
+        assert approved.status == 200
+        assert "access_token" not in await approved.text()
 
-    # Verify device code status.
-    dc = await device_store.get_by_device_code(device_code)
-    assert dc.status == DeviceCodeStatus.APPROVED
-    assert dc.user_id == user.user_id  # owner-binding from session
-    assert dc.auth_code is not None
+        dc = await device_store.get_by_device_code(device_code)
+        assert dc.status == DeviceCodeStatus.APPROVED
+        assert dc.user_id == user.user_id
+        assert dc.auth_code is not None
 
-    # Step 3: POST /oauth2/token (device_code polling)
-    resp3 = await provider._handle_device_code(
-        {
-            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-            "device_code": device_code,
-            "client_id": client.client_id,
-            "code_verifier": verifier,
-        },
-        MagicMock(),
-    )
-    assert resp3.status == 200
-    body3 = json.loads(resp3.body)
-    assert "access_token" in body3
-    assert "refresh_token" in body3  # offline_access was granted
+        # Step 3: one successful token exchange consumes the device record.
+        resp3 = await http.post(
+            "/oauth2/token",
+            data={
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                "device_code": device_code,
+                "client_id": client.client_id,
+                "code_verifier": verifier,
+            },
+        )
+        assert resp3.status == 200
+        body3 = await resp3.json()
+        assert "access_token" in body3
+        assert "refresh_token" not in body3
 
-    # Device code should now be consumed.
-    dc2 = await device_store.get_by_device_code(device_code)
-    assert dc2.status == DeviceCodeStatus.CONSUMED
+        dc2 = await device_store.get_by_device_code(device_code)
+        assert dc2.status == DeviceCodeStatus.CONSUMED
 
 
 # ---------------------------------------------------------------------------
@@ -365,7 +408,7 @@ async def test_device_user_id_survives():
         client_secret=None,
         client_type="public",
         redirect_uris=[],
-        default_scopes=["default", "offline_access"],
+        default_scopes=["default"],
         allowed_grant_types=["urn:ietf:params:oauth:grant-type:device_code"],
         user=OauthUser(user_id=999, username="robot", given_name="R", family_name="Bot"),
     )
@@ -383,7 +426,7 @@ async def test_device_user_id_survives():
     grant = OauthGrant(
         user_id=session_user.user_id,
         client_id=client.client_id,
-        scopes=["default", "offline_access"],
+        scopes=["default"],
         revoked=False,
     )
     await grant_store.save_grant(grant)
@@ -401,7 +444,7 @@ async def test_device_user_id_survives():
         _make_post_request(
             {
                 "client_id": client.client_id,
-                "scope": "default offline_access",
+                "scope": "default",
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
             }
@@ -412,12 +455,17 @@ async def test_device_user_id_survives():
     device_code = body1["device_code"]
     user_code = body1["user_code"]
 
-    # User approves.
+    # Review and explicit approval are separate browser actions.  The
+    # pre-existing grant above must not authorize this new pairing implicitly.
+    review = await provider.device_verification(_make_post_request({"action": "review", "user_code": user_code}))
+    assert review.status == 200
+    decision_nonce = provider.rendered_params[-1][1]["decision_nonce"]
     resp2 = await provider.device_verification(
         _make_post_request(
             {
                 "action": "approve",
                 "user_code": user_code,
+                "decision_nonce": decision_nonce,
             }
         )
     )
