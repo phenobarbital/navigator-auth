@@ -10,7 +10,6 @@ import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
-import json
 from ipaddress import ip_address
 
 import pytest
@@ -98,6 +97,19 @@ class _MemCodeStorage:
         return True
 
 
+class _MemFlowStore:
+    """In-memory one-use decision store for device verification tests."""
+
+    def __init__(self):
+        self._entries = {}
+
+    async def set(self, key: str, payload: dict, ttl: int) -> None:
+        self._entries[key] = payload
+
+    async def getdel(self, key: str):
+        return self._entries.pop(key, None)
+
+
 def _make_provider(
     client: OAuthClient,
     device_store: MemoryDeviceCodeStorage = None,
@@ -135,11 +147,14 @@ def _make_provider(
 
     provider._user_generation = _no_generation
     provider._parser = MagicMock()
+    provider._flow_store = _MemFlowStore()
+    provider.rendered_params = []
 
     # Simulate rendering templates by returning a simple Response.
     from aiohttp import web
 
     async def _view(filename, params=None):
+        provider.rendered_params.append((filename, params or {}))
         return web.Response(status=200, text=f"TEMPLATE:{filename}")
 
     provider._parser.view = _view
@@ -159,9 +174,22 @@ def _make_post_request(form_data: dict, remote: str = "127.0.0.1") -> MagicMock:
     request.method = "POST"
     request.content_type = "application/x-www-form-urlencoded"
     request.post = AsyncMock(return_value=form_data)
-    request.headers = {}
+    request.headers = {"Origin": "https://testserver"}
     request.remote = remote
+    request.host = "testserver"
+    request.scheme = "https"
+    request.query = {}
     return request
+
+
+async def _review_then_decide(provider, user_code: str, action: str):
+    """Review a code, then submit an explicit same-origin decision."""
+    review = await provider.device_verification(_make_post_request({"action": "review", "user_code": user_code}))
+    assert review.status == 200
+    _, params = provider.rendered_params[-1]
+    return await provider.device_verification(
+        _make_post_request({"action": action, "user_code": user_code, "decision_nonce": params["decision_nonce"]})
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -220,11 +248,7 @@ async def test_device_templates_render():
 
 @pytest.mark.asyncio
 async def test_device_approval_binds_user():
-    """Approval stamps user_id from session (owner-binding invariant), not client.user.
-
-    Uses the consent-skip path (existing unrevoked grant) so the approval
-    happens directly in device_verification without a separate consent POST.
-    """
+    """Only an explicit one-use consent binds the authenticated owner."""
     client = _public_client()
     user = OauthUser(user_id=99, username="alice", given_name="Alice", family_name="Smith")
 
@@ -234,7 +258,7 @@ async def test_device_approval_binds_user():
 
     code_store = _MemCodeStorage()
     grant_store = _MemGrantStorage()
-    # Pre-existing grant so consent is skipped → approval happens inline.
+    # A previous grant must not skip the decision review.
     grant = OauthGrant(
         user_id=user.user_id,
         client_id=client.client_id,
@@ -247,13 +271,15 @@ async def test_device_approval_binds_user():
         client, device_store=store, grant_store=grant_store, session_user=user, code_store=code_store
     )
 
-    request = _make_post_request(
-        {
-            "action": "approve",
-            "user_code": dc.user_code,
-        }
+    review = await provider.device_verification(_make_post_request({"action": "review", "user_code": dc.user_code}))
+    assert review.status == 200
+    _, params = provider.rendered_params[-1]
+    nonce = params["decision_nonce"]
+    assert "device_code" not in params
+
+    resp = await provider.device_verification(
+        _make_post_request({"action": "approve", "user_code": dc.user_code, "decision_nonce": nonce})
     )
-    resp = await provider.device_verification(request)
     assert resp.status == 200
 
     # Device code should now be APPROVED with user_id from session (not client.user).
@@ -267,6 +293,11 @@ async def test_device_approval_binds_user():
     carrier = await code_store.get_code(updated_dc.auth_code)
     assert carrier is not None
     assert carrier.user_id == user.user_id  # carrier bound to session user
+
+    replay = await provider.device_verification(
+        _make_post_request({"action": "approve", "user_code": dc.user_code, "decision_nonce": nonce})
+    )
+    assert replay.status == 400
 
 
 @pytest.mark.asyncio
@@ -282,13 +313,7 @@ async def test_device_denial_sets_denied_status():
     provider = _make_provider(client, device_store=store, session_user=user)
     provider.grant_storage = None
 
-    request = _make_post_request(
-        {
-            "action": "deny",
-            "user_code": dc.user_code,
-        }
-    )
-    resp = await provider.device_verification(request)
+    resp = await _review_then_decide(provider, dc.user_code, "deny")
     assert resp.status == 200
 
     updated_dc = await store.get_by_device_code(dc.device_code)
@@ -296,13 +321,13 @@ async def test_device_denial_sets_denied_status():
 
 
 # ---------------------------------------------------------------------------
-# test_device_consent_skip_with_grant
+# test_device_prior_grant_requires_review
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_device_consent_skip_with_grant():
-    """Existing unrevoked OauthGrant covering scopes skips consent → direct approval."""
+async def test_device_prior_grant_requires_review():
+    """An existing grant cannot authorize a different pairing."""
     client = _public_client()
     user = OauthUser(user_id=77, username="carol", given_name="Carol", family_name="Doe")
 
@@ -330,18 +355,12 @@ async def test_device_consent_skip_with_grant():
         code_store=code_store,
     )
 
-    request = _make_post_request(
-        {
-            "action": "approve",
-            "user_code": dc.user_code,
-        }
-    )
-    resp = await provider.device_verification(request)
+    resp = await provider.device_verification(_make_post_request({"action": "review", "user_code": dc.user_code}))
     assert resp.status == 200
 
     updated_dc = await store.get_by_device_code(dc.device_code)
-    assert updated_dc.status == DeviceCodeStatus.APPROVED
-    assert updated_dc.user_id == user.user_id  # still from session
+    assert updated_dc.status == DeviceCodeStatus.PENDING
+    assert updated_dc.user_id is None
 
 
 # ---------------------------------------------------------------------------
@@ -362,8 +381,7 @@ async def test_device_invalid_user_code_returns_error():
     request = _make_post_request({"action": "approve", "user_code": "XXXXXXXX"})
     resp = await provider.device_verification(request)
     assert resp.status == 400
-    body = json.loads(resp.body)
-    assert body["error"] == "access_denied"
+    assert resp.text == "Invalid or expired user code."
 
 
 @pytest.mark.asyncio
@@ -556,7 +574,7 @@ async def test_device_login_resumes_verification():
             user_id=user.user_id, client_id=client.client_id, scopes=["default", "offline_access"], revoked=False
         )
     )
-    resp = await approver.device_verification(_routed_request({"action": "approve", "user_code": dc.user_code}))
+    resp = await _review_then_decide(approver, dc.user_code, "approve")
     assert resp.status == 200
     current = await store.get_by_device_code(dc.device_code)
     assert current.status == DeviceCodeStatus.APPROVED
