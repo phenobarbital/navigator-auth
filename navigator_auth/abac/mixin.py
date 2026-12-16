@@ -139,6 +139,7 @@ async def _evaluate(
                 policies = decorators._pdp_policies(pdp)
                 named = [policy for policy in policies if getattr(policy, "name", None) == policy_name]
                 negated = [policy for policy in policies if getattr(policy, "name", None) == f"{policy_name}_negated"]
+
             def tenant_matches(policy: Any) -> bool:
                 """Accept global policies and policies of the current tenant axes."""
                 return getattr(policy, "org_id", 1) in (1, ctx.org_id) and getattr(policy, "client_id", 1) in (
