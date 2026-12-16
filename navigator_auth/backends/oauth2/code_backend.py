@@ -420,42 +420,85 @@ class MemoryDeviceCodeStorage:
         self._by_user_code: dict = {}
         self._lock = asyncio.Lock()
 
+    @staticmethod
+    def _user_code_key(user_code: str) -> str:
+        """Return the canonical key used by the user-code index."""
+        return user_code.upper().replace("-", "").replace(" ", "")
+
+    @staticmethod
+    def _copy(dc):
+        """Return a detached device-code snapshot."""
+        return dc.model_copy(deep=True)
+
+    @staticmethod
+    def _valid_replacement(expected, replacement) -> bool:
+        """Validate the device-code CAS transition and immutable fields."""
+        from .models import DeviceCodeStatus
+
+        immutable = (
+            "device_code", "user_code", "client_id", "client_pk", "scopes",
+            "code_challenge", "code_challenge_method", "issued_at", "expires_at",
+        )
+        if any(getattr(expected, field) != getattr(replacement, field) for field in immutable):
+            return False
+        transitions = {
+            DeviceCodeStatus.PENDING: {DeviceCodeStatus.PENDING, DeviceCodeStatus.APPROVED, DeviceCodeStatus.DENIED},
+            DeviceCodeStatus.APPROVED: {DeviceCodeStatus.CONSUMED},
+        }
+        return replacement.status in transitions.get(expected.status, set())
+
     async def save(self, dc) -> bool:
         """Persist an OauthDeviceCode record."""
+        dc = self._copy(dc)
         async with self._lock:
             self._by_device_code[dc.device_code] = dc
-            self._by_user_code[dc.user_code.upper()] = dc.device_code
+            self._by_user_code[self._user_code_key(dc.user_code)] = dc.device_code
         return True
 
     async def get_by_device_code(self, device_code: str):
         """Return an OauthDeviceCode by device_code, or None."""
-        return self._by_device_code.get(device_code)
+        async with self._lock:
+            dc = self._by_device_code.get(device_code)
+            return self._copy(dc) if dc is not None else None
 
     async def get_by_user_code(self, user_code: str):
         """Return an OauthDeviceCode by (normalised) user_code, or None."""
-        key = user_code.upper().replace("-", "").replace(" ", "")
-        device_code = self._by_user_code.get(key)
-        if device_code:
-            return self._by_device_code.get(device_code)
-        return None
+        async with self._lock:
+            device_code = self._by_user_code.get(self._user_code_key(user_code))
+            dc = self._by_device_code.get(device_code) if device_code else None
+            return self._copy(dc) if dc is not None else None
 
     async def update(self, dc) -> bool:
         """Update a stored OauthDeviceCode record (status/user_id/interval etc.)."""
+        dc = self._copy(dc)
         async with self._lock:
             if dc.device_code not in self._by_device_code:
                 return False
+            old = self._by_device_code[dc.device_code]
             self._by_device_code[dc.device_code] = dc
             # Rebuild user_code index entry in case user_code changed (shouldn't
             # happen in practice, but be safe).
-            self._by_user_code[dc.user_code.upper()] = dc.device_code
+            self._by_user_code.pop(self._user_code_key(old.user_code), None)
+            self._by_user_code[self._user_code_key(dc.user_code)] = dc.device_code
         return True
+
+    async def compare_and_set_device(self, expected, replacement) -> bool:
+        """Atomically replace a matching unexpired snapshot. Reject stale or illegal writes."""
+        if replacement.expires_at <= _now() or not self._valid_replacement(expected, replacement):
+            return False
+        async with self._lock:
+            current = self._by_device_code.get(expected.device_code)
+            if current is None or current != expected or current.expires_at <= _now():
+                return False
+            self._by_device_code[expected.device_code] = self._copy(replacement)
+            return True
 
     async def delete(self, device_code: str) -> bool:
         """Remove a device code record from storage."""
         async with self._lock:
             dc = self._by_device_code.pop(device_code, None)
             if dc:
-                self._by_user_code.pop(dc.user_code.upper(), None)
+                self._by_user_code.pop(self._user_code_key(dc.user_code), None)
             return dc is not None
 
 
@@ -481,7 +524,7 @@ class RedisDeviceCodeStorage:
         ttl = max(int(remaining.total_seconds()), 1)
         data = dc.model_dump_json()
         await self.redis.set(key, data, ex=ttl)
-        user_key = f"{self.user_index_prefix}{dc.user_code.upper()}"
+        user_key = f"{self.user_index_prefix}{dc.user_code.upper().replace('-', '').replace(' ', '')}"
         await self.redis.set(user_key, dc.device_code, ex=ttl)
         return True
 
@@ -510,7 +553,7 @@ class RedisDeviceCodeStorage:
     async def update(self, dc) -> bool:
         """Update a stored OauthDeviceCode (re-save with remaining TTL)."""
         key = f"{self.prefix}{dc.device_code}"
-        user_key = f"{self.user_index_prefix}{dc.user_code.upper()}"
+        user_key = f"{self.user_index_prefix}{dc.user_code.upper().replace('-', '').replace(' ', '')}"
         remaining = dc.expires_at - _now()
         ttl = max(int(remaining.total_seconds()), 1)
         await self.redis.set(key, dc.model_dump_json(), ex=ttl)
@@ -518,13 +561,39 @@ class RedisDeviceCodeStorage:
         await self.redis.expire(user_key, ttl)
         return True
 
+    async def compare_and_set_device(self, expected, replacement) -> bool:
+        """Atomically replace a matching unexpired snapshot. Reject stale or illegal writes."""
+        if replacement.expires_at <= _now() or not MemoryDeviceCodeStorage._valid_replacement(expected, replacement):
+            return False
+        key = f"{self.prefix}{expected.device_code}"
+        async with self.redis.pipeline() as pipe:
+            try:
+                await pipe.watch(key)
+                raw = await pipe.get(key)
+                if not raw:
+                    return False
+                from .models import OauthDeviceCode
+
+                current = OauthDeviceCode.model_validate_json(raw)
+                if current != expected or current.expires_at <= _now():
+                    return False
+                ttl = await pipe.ttl(key)
+                if ttl <= 0:
+                    return False
+                pipe.multi()
+                pipe.set(key, replacement.model_dump_json(), ex=ttl)
+                result = await pipe.execute()
+                return bool(result and result[0])
+            except redis.WatchError:
+                return False
+
     async def delete(self, device_code: str) -> bool:
         """Remove a device code record from Redis."""
         dc = await self.get_by_device_code(device_code)
         key = f"{self.prefix}{device_code}"
         await self.redis.delete(key)
         if dc:
-            user_key = f"{self.user_index_prefix}{dc.user_code.upper()}"
+            user_key = f"{self.user_index_prefix}{dc.user_code.upper().replace('-', '').replace(' ', '')}"
             await self.redis.delete(user_key)
         return True
 

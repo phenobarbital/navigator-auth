@@ -10,6 +10,7 @@ Tests:
                                        update/delete.
 """
 
+import asyncio
 import secrets
 from datetime import datetime, timedelta
 
@@ -27,7 +28,7 @@ from navigator_auth.backends.oauth2.devicecode import (
     poll_decision,
 )
 from navigator_auth.backends.oauth2.models import DeviceCodeStatus, OauthDeviceCode
-from navigator_auth.backends.oauth2.code_backend import MemoryDeviceCodeStorage
+from navigator_auth.backends.oauth2.code_backend import MemoryDeviceCodeStorage, RedisDeviceCodeStorage
 
 
 # ---------------------------------------------------------------------------
@@ -270,3 +271,72 @@ async def test_device_storage_user_code_normalization():
     assert await store.get_by_user_code("bc-df") is not None
     # Mixed case
     assert await store.get_by_user_code("BCDf") is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["memory", "redis"])
+async def test_device_snapshot_conflict(kind):
+    """Two updates from one snapshot have at most one winner."""
+    if kind == "memory":
+        store = MemoryDeviceCodeStorage()
+    else:
+        fakeredis = pytest.importorskip("fakeredis.aioredis")
+        store = RedisDeviceCodeStorage.__new__(RedisDeviceCodeStorage)
+        store.redis = fakeredis.FakeRedis(decode_responses=True)
+        store.prefix = "oauth2:test:device:"
+        store.user_index_prefix = "oauth2:test:device:user:"
+
+    original = _make_dc(user_code="BCDF-BCDF")
+    await store.save(original)
+    expected = await store.get_by_device_code(original.device_code)
+    approve = expected.model_copy(update={"status": DeviceCodeStatus.APPROVED, "user_id": 7})
+    deny = expected.model_copy(update={"status": DeviceCodeStatus.DENIED})
+
+    results = await asyncio.gather(
+        store.compare_and_set_device(expected, approve),
+        store.compare_and_set_device(expected, deny),
+    )
+    assert sum(results) == 1
+    stored = await store.get_by_device_code(original.device_code)
+    assert stored.status in {DeviceCodeStatus.APPROVED, DeviceCodeStatus.DENIED}
+    assert await store.get_by_user_code("bcdf bcdf") is not None
+
+    if kind == "redis":
+        await store.redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_memory_device_snapshot_is_detached_and_freezes_authorization_fields():
+    """Read-side mutation cannot alter the committed snapshot or bypass CAS."""
+    store = MemoryDeviceCodeStorage()
+    original = _make_dc(scopes=["profile"])
+    await store.save(original)
+
+    read = await store.get_by_device_code(original.device_code)
+    read.scopes.append("admin")
+    read.status = DeviceCodeStatus.APPROVED
+    assert (await store.get_by_device_code(original.device_code)).scopes == ["profile"]
+
+    expected = await store.get_by_device_code(original.device_code)
+    changed = expected.model_copy(update={"status": DeviceCodeStatus.APPROVED, "scopes": ["admin"]})
+    assert await store.compare_and_set_device(expected, changed) is False
+    assert await store.get_by_device_code(original.device_code) == expected
+
+
+@pytest.mark.asyncio
+async def test_memory_device_snapshot_expiry_and_illegal_transition_are_rejected():
+    """Expired and terminal snapshots cannot be recreated or advanced."""
+    store = MemoryDeviceCodeStorage()
+    expired = _make_dc(expires_at=datetime.now() - timedelta(seconds=1))
+    await store.save(expired)
+    replacement = expired.model_copy(update={"status": DeviceCodeStatus.APPROVED})
+    assert await store.compare_and_set_device(expired, replacement) is False
+    assert (await store.get_by_device_code(expired.device_code)).status == DeviceCodeStatus.PENDING
+
+    live = _make_dc()
+    await store.save(live)
+    approved = live.model_copy(update={"status": DeviceCodeStatus.APPROVED, "user_id": 9})
+    assert await store.compare_and_set_device(live, approved) is True
+    consumed = approved.model_copy(update={"status": DeviceCodeStatus.CONSUMED})
+    assert await store.compare_and_set_device(approved, consumed) is True
+    assert await store.compare_and_set_device(consumed, live) is False
