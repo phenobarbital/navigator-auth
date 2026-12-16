@@ -143,7 +143,7 @@
       "feature": "oauth2-federated-device-authorization",
       "feature_id": "FEAT-117",
       "spec": "sdd/specs/oauth2-federated-device-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -156,8 +156,9 @@
       "parallelism_notes": "TASK-227: exercise AzureAuth and ADFSAuth callbacks. TASK-229: submit the rendered device_consent.html form. TASK-230: consume device_verification decision nonces. TASK-231: assert _handle_device_code issuance policy.",
       "assigned_to": null,
       "started_at": "2026-12-16T20:12:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-232-exercise-federated-pairing.md"
+      "completed_at": "2026-12-16T21:24:07+00:00",
+      "file": "sdd/tasks/completed/TASK-232-exercise-federated-pairing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-233",
