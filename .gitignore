@@ -177,3 +177,6 @@ agents/
 artifacts/logs/identity-update-tokens-timeout.txt
 artifacts/logs/sdd-coder-usage/
 plugins/
+.agents/hooks.json
+sdd/procedures/
+sdd/state/.brief/
