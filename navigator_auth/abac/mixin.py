@@ -139,7 +139,7 @@ async def _evaluate(
             negated = [policy for policy in negated if tenant_matches(policy)]
             if not named:
                 return False, "forbidden", response
-            allowed, _, named_response = decorators._decide_policies(
+            allowed, named_response = decorators._decide_policies(
                 named, negated, ctx, Environment(), qualified, request.path, ResourceType.URI, request.path
             )
             if not allowed:
