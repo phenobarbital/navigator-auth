@@ -151,3 +151,291 @@ class TestActionUnit:
                 [sys.executable, "-c", code], check=False, capture_output=True, cwd=worktree, text=True
             )
             assert completed.returncode == 0, completed.stderr
+
+
+class TestActionDispatch:
+    """Verify real policy decisions and observable view effects."""
+
+    @pytest.mark.asyncio
+    async def test_view_dispatch(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Exercise CRUD, explicit, inherited, framework, and error dispatch paths."""
+        from aiohttp.test_utils import TestClient, TestServer
+        from navigator.views import BaseView
+        from navigator_auth.abac.context import EvalContext
+
+        from tests.conftest import build_evaluator_from_dicts
+
+        users_delete = AsyncMock(return_value=web.Response(text="deleted"))
+        users_read = AsyncMock(return_value=web.Response(text="read"))
+        archived = AsyncMock(return_value=web.Response(text="archived"))
+        approved = AsyncMock(return_value=web.Response(text="approved"))
+        failing = AsyncMock(side_effect=RuntimeError("service failure"))
+
+        policies = [
+            {
+                "name": "user_read",
+                "effect": "ALLOW",
+                "resource": ["uri:/api/v2/admin/users**"],
+                "actions": ["user:read"],
+                "groups": ["readers"],
+                "priority": 10,
+            },
+            {
+                "name": "user_delete",
+                "effect": "ALLOW",
+                "resource": ["uri:/api/v2/admin/users**"],
+                "actions": ["user:delete"],
+                "groups": ["deleters"],
+                "priority": 10,
+            },
+            {
+                "name": "user_archive",
+                "effect": "ALLOW",
+                "resource": ["uri:/api/v2/admin/users**"],
+                "actions": ["user:archive"],
+                "groups": ["deleters"],
+                "priority": 10,
+            },
+            {
+                "name": "invoice_approval",
+                "effect": "ALLOW",
+                "resource": ["uri:/api/v2/invoices**"],
+                "actions": ["invoice:approve"],
+                "groups": ["approvers"],
+                "priority": 10,
+            },
+        ]
+        evaluator = build_evaluator_from_dicts(policies)
+
+        class Users(ABACMixin, web.View):
+            abac_namespace = "user"
+            abac_enforce = True
+
+            async def get(self):
+                return await users_read(self.request)
+
+            async def delete(self):
+                return await users_delete(self.request)
+
+        class ArchivedUsers(Users):
+            abac_actions = {"DELETE": "archive"}
+
+            async def delete(self):
+                return await archived(self.request)
+
+        class Invoices(web.View):
+            @require_action("invoice:approve")
+            async def post(self):
+                return await approved(self.request)
+
+        class BrokenUsers(ABACMixin, web.View):
+            abac_namespace = "user"
+            abac_enforce = True
+
+            async def get(self):
+                return await failing(self.request)
+
+        class DatabaseView(ABACMixin, BaseView):
+            abac_namespace = "user"
+            abac_enforce = True
+
+        assert not getattr(DatabaseView.connect, "__abac_guarded__", False)
+
+        app = web.Application()
+        app["abac"] = type("PDPStub", (), {})()
+        app["abac"]._evaluator = evaluator
+        app["abac"].is_allowed = AsyncMock()
+
+        @web.middleware
+        async def identity(request, handler):
+            request["authenticated"] = request.headers.get("X-Authenticated", "1") == "1"
+            request["user"] = {"id": "alice"}
+            return await handler(request)
+
+        app.middlewares.append(identity)
+        app.router.add_route("*", "/api/v2/admin/users/{user_id}", Users)
+        app.router.add_route("*", "/api/v2/admin/archived/{user_id}", ArchivedUsers)
+        app.router.add_route("*", "/api/v2/invoices/{invoice_id}", Invoices)
+        app.router.add_route("*", "/api/v2/admin/broken", BrokenUsers)
+
+        async def context(request):
+            group = request.headers.get("X-Group", "")
+            userinfo = {"username": "alice", "groups": [group] if group else []}
+            return EvalContext(request, request["user"], userinfo, None)
+
+        monkeypatch.setattr(decorators, "_abac_eval_context", context)
+        from navigator_auth.abac import pdp as pdp_module
+
+        monkeypatch.setattr(pdp_module, "ABAC_TENANT_SQL_FILTERING", False)
+        from navigator_auth.abac.pdp import PDP
+
+        app["abac"] = PDP(storage=type("Storage", (), {})(), evaluator=evaluator)
+
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get("/api/v2/admin/users/42", headers={"X-Group": "readers"})
+            assert response.status == 200
+            users_read.assert_awaited_once()
+
+            response = await client.delete("/api/v2/admin/users/42", headers={"X-Group": "readers"})
+            assert response.status == 403
+            assert users_delete.await_count == 0
+
+            response = await client.delete("/api/v2/admin/users/42", headers={"X-Group": "deleters"})
+            assert response.status == 200
+            users_delete.assert_awaited_once()
+
+            response = await client.delete("/api/v2/admin/archived/42", headers={"X-Group": "deleters"})
+            assert response.status == 200
+            archived.assert_awaited_once()
+
+            response = await client.post("/api/v2/invoices/7", headers={"X-Group": "approvers"})
+            assert response.status == 200
+            approved.assert_awaited_once()
+
+            response = await client.get("/api/v2/admin/users/42", headers={"X-Authenticated": "0"})
+            assert response.status == 401
+            assert users_read.await_count == 1
+
+            response = await client.post("/api/v2/admin/users/42", headers={"X-Group": "deleters"})
+            assert response.status == 405
+            assert "POST" not in response.headers.get("Allow", "")
+
+            response = await client.get("/api/v2/admin/broken", headers={"X-Group": "readers"})
+            assert response.status == 500
+            failing.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("sql_filtering", [False, True])
+    async def test_named_tenant_isolation(self, monkeypatch: pytest.MonkeyPatch, sql_filtering: bool) -> None:
+        """Deny foreign grants and failed tenant lookups in both evaluator modes."""
+        from unittest.mock import MagicMock
+
+        from navigator_auth.abac import pdp as pdp_module
+        from navigator_auth.abac.context import EvalContext
+        from navigator_auth.abac.pdp import PDP
+        from tests.conftest import build_evaluator_from_dicts
+
+        monkeypatch.setattr(pdp_module, "ABAC_TENANT_SQL_FILTERING", sql_filtering)
+        service = AsyncMock(return_value=web.Response(text="ok"))
+        policies = [
+            {
+                "name": "tenant_read",
+                "effect": "ALLOW",
+                "resource": ["uri:/tenant/items**"],
+                "actions": ["item:read"],
+                "groups": ["members"],
+                "org_id": 9,
+                "client_id": 3,
+            },
+            {
+                "name": "global_read",
+                "effect": "ALLOW",
+                "resource": ["uri:/tenant/items**"],
+                "actions": ["item:read"],
+                "groups": ["members"],
+                "org_id": 1,
+                "client_id": 1,
+            },
+        ]
+        evaluator = build_evaluator_from_dicts(policies)
+        storage = MagicMock()
+        pdp = PDP(storage=storage, evaluator=evaluator)
+        tenant_evaluator = build_evaluator_from_dicts([policies[1]])
+
+        async def tenant_loader(org_id, client_id):
+            if (org_id, client_id) == (9, 3):
+                return evaluator
+            return tenant_evaluator
+
+        pdp._build_tenant_evaluator = tenant_loader
+        request = make_mocked_request("GET", "/tenant/items/1", app=web.Application())
+        request["authenticated"] = True
+        request["user"] = {"id": "alice"}
+        context = EvalContext(
+            request, request["user"], {"username": "alice", "groups": ["members"]}, None, org_id=9, client_id=3
+        )
+        monkeypatch.setattr(decorators, "_abac_eval_context", AsyncMock(return_value=context))
+
+        class TenantView(ABACMixin, web.View):
+            abac_namespace = "item"
+            abac_enforce = True
+            abac_policy = "tenant_read"
+
+            async def get(self):
+                return await service(self.request)
+
+        request.app["abac"] = pdp
+        allowed = TenantView(request)
+        await allowed.get()
+        service.assert_awaited_once()
+
+        context.org_id = 10
+        context.client_id = 3
+        with pytest.raises(web.HTTPForbidden):
+            await TenantView(request).get()
+        assert service.await_count == 1
+
+        if sql_filtering:
+            pdp._tenant_evaluators.clear()
+            pdp._build_tenant_evaluator = AsyncMock(side_effect=RuntimeError("database unavailable"))
+            context.org_id = 9
+            with pytest.raises(web.HTTPForbidden):
+                await TenantView(request).get()
+            assert service.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_bearer_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Keep assurance and scope decisions isolated for the same identity."""
+        from navigator_auth.abac.context import EvalContext, bearer_context_from_claims, effective_userinfo
+        from navigator_auth.conf import AUTH_BEARER_CONTEXT_KEY, AUTH_MECHANISM_BEARER, AUTH_MECHANISM_KEY
+        from navigator_auth.abac.decorators import scope_required
+        from navigator_auth.abac.policies.evaluator import PolicyEvaluator
+
+        pdp = _PDP(_response(PolicyEffect.ALLOW))
+        request = make_mocked_request("GET", "/secure", app=web.Application())
+        request["authenticated"] = True
+        request["user"] = {"id": "alice"}
+        request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_BEARER
+        request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims(
+            {"user_id": "alice", "mfa": True, "amr": ["mfa"], "auth_method": "webauthn"}
+        )
+        request.app["abac"] = pdp
+        base_userinfo = {"username": "alice", "groups": ["members"], "scopes": ["items:read"], "mfa": False}
+        effective = effective_userinfo(request, base_userinfo)
+        assert effective["mfa"] is True
+        assert effective["amr"] == ["mfa"]
+        assert base_userinfo["mfa"] is False
+
+        async def context(current_request):
+            return EvalContext(current_request, current_request["user"], effective, None)
+
+        monkeypatch.setattr(decorators, "_abac_eval_context", context)
+        monkeypatch.setattr(
+            decorators,
+            "get_session",
+            AsyncMock(return_value={decorators.AUTH_SESSION_OBJECT: base_userinfo}),
+        )
+
+        class SecureView(web.View):
+            @require_action("item:read")
+            @scope_required("items:read")
+            async def get(self):
+                return web.Response(text="ok")
+
+        await SecureView(request).get()
+        assert pdp.is_allowed.await_count == 1
+
+        request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims({"user_id": "alice", "scopes": []})
+        base_userinfo["scopes"] = []
+        pdp.is_allowed.reset_mock()
+        with pytest.raises(web.HTTPForbidden) as error:
+            await SecureView(request).get()
+        assert error.value.reason == "insufficient_scope"
+        assert pdp.is_allowed.await_count == 0
+
+        cache = PolicyEvaluator()
+        first = cache._make_cache_key(
+            "alice", {"members"}, "uri", "/secure", "item:read", scope_key=frozenset({"items:read"})
+        )
+        second = cache._make_cache_key("alice", {"members"}, "uri", "/secure", "item:read", scope_key=frozenset())
+        assert first != second
