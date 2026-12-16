@@ -5,10 +5,11 @@ description: Decompose an approved SDD spec into atomic task files, validate the
 
 # SDD Task
 
-## Full procedure and Codex adaptations
+## Full procedure and host adaptations
 
 Before executing, read the [full sdd-task procedure](../../../.claude/commands/sdd-task.md)
-and the [Codex adaptation contract](../../../docs/sdd/CODEX.md#codex-adaptation-contract).
+and your host's adaptation contract: the [Codex adaptation contract](../../../docs/sdd/CODEX.md#codex-adaptation-contract)
+on Codex, or the [Antigravity adaptation contract](../../../docs/sdd/AGY.md#antigravity-adaptation-contract) on Google Antigravity (`agy`).
 Follow the full procedure for details omitted from this summary. The adaptation
 contract and the Codex-specific instructions below override Claude runtime syntax
 and legacy shell examples; retain all workflow gates and evidence requirements.
@@ -33,12 +34,15 @@ them to the spec's base branch. This command creates no worktree (FEAT-552);
 - Do not implement code.
 - Only decompose an approved spec. If status is not `approved`, warn and ask
   for confirmation before proceeding.
-- Must run from the main repo, not inside `.claude/worktrees/`.
+- Must run from the main repo, not inside a linked worktree.
 - Must run on the spec's `base_branch`.
 - Do not hand-compute `TASK-NNN` IDs for feature work.
 - Use per-spec indexes under `sdd/tasks/index/`; ignore the historical
   monolithic `sdd/tasks/.index.json`.
 - Commit only the task files and the per-spec index.
+- When the spec has a §3 `#### Necessity Ladder` table it is binding: copy each module's row
+  into its task's `## Scope` as a `**Ladder**:` line and never add a public symbol, file or
+  dependency the spec does not declare — report the gap instead.
 
 ## Workflow
 
@@ -50,7 +54,7 @@ them to the spec's base branch. This command creates no worktree (FEAT-552);
    - `feature` must not use `main`
    - `staging` is valid for feature stabilization during release freeze
 3. Sync:
-   - refuse if inside `.claude/worktrees/`
+   - refuse if `git rev-parse --git-dir` differs from `--git-common-dir` (a linked worktree)
    - refuse dirty worktree
    - `git checkout <base_branch>`
    - `git pull --ff-only origin <base_branch>`
