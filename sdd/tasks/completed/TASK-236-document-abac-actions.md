@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-119 — ABAC business actions for class-based views
 **Spec**: `sdd/specs/abac-action-mixin.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-234
@@ -180,4 +180,7 @@ Compare examples against the §2 outcomes, inspect the toctree entry and verify 
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-236 (closed via `parrot sdd task close`; `finalize` refused because the review head predated the merge order)
+- Implementation: a4b2e20 (merged 14abe71). Seat: gpt-5.6-luna · Backend: codex · Attempts: 1 · Duration: 131.1s · Tokens: n/a
+- Review: docs read against mixin behavior; fix commits: none (review ref 863868485c5f…)
+- Validation: merge tier green, 37 passed; techwiki check ok.
