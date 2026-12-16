@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-119
 **Date**: 2026-12-16
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor release (proposed)
 
 ## 1. Motivation & Business Requirements
