@@ -15,6 +15,8 @@ from .policies.resources import ResourceType
 
 logger = logging.getLogger(__name__)
 
+_DENY_ACTION = "\x00deny"
+
 _CRUD_ACTIONS = {
     hdrs.METH_GET: "read",
     hdrs.METH_HEAD: "read",
@@ -71,7 +73,7 @@ async def _evaluate(
     request: web.Request | None, action: str | None, owner: type | None
 ) -> tuple[bool, str, PolicyResponse | None]:
     """Run the shared, fail-closed action decision path."""
-    if request is None or action is None:
+    if request is None or action is None or action == _DENY_ACTION:
         return False, "forbidden", None
 
     from navigator_auth import decorators
@@ -163,7 +165,7 @@ def _method_action(cls: type, method: str, explicit: str | None = None, automati
     if method.upper() in actions:
         return actions[method.upper()]
     if automatic:
-        return _CRUD_ACTIONS.get(method.upper())
+        return _CRUD_ACTIONS.get(method.upper(), _DENY_ACTION)
     return None
 
 
@@ -247,7 +249,7 @@ class ABACMixin:
             action = _method_action(cls, method, explicit, automatic)
             if action is None:
                 continue
-            if _qualify_action(action, getattr(cls, "abac_namespace", None)) is None:
+            if action != _DENY_ACTION and _qualify_action(action, getattr(cls, "abac_namespace", None)) is None:
                 raise ValueError("a namespace is required for short guarded actions")
             if not getattr(target, "__abac_guarded__", False):
                 setattr(cls, name, _guard(target, explicit))

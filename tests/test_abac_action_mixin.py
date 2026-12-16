@@ -451,3 +451,39 @@ class TestActionDispatch:
         )
         second = cache._make_cache_key("alice", {"members"}, "uri", "/secure", "item:read", scope_key=frozenset())
         assert first != second
+
+
+class TestUnmappedVerbs:
+    """Automatic mode must not leave non-CRUD handlers open."""
+
+    def test_trace_is_guarded_and_denied(self) -> None:
+        """A TRACE handler is guarded and denies in automatic mode."""
+
+        class View(ABACMixin, web.View):
+            abac_namespace = "item"
+            abac_enforce = True
+
+            async def trace(self):
+                return web.Response()
+
+            async def options(self):
+                return web.Response()
+
+        assert getattr(View.trace, "__abac_guarded__", False)
+        assert not getattr(View.options, "__abac_guarded__", False)
+
+    @pytest.mark.asyncio
+    async def test_trace_denied_at_runtime(self) -> None:
+        """Calling the guarded TRACE handler raises 403 without side effects."""
+        request = make_mocked_request("TRACE", "/x", app=web.Application())
+        request["authenticated"] = True
+
+        class View(ABACMixin, web.View):
+            abac_namespace = "item"
+            abac_enforce = True
+
+            async def trace(self):
+                raise AssertionError("handler must not run")
+
+        with pytest.raises(web.HTTPForbidden):
+            await View(request).trace()
