@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-121 — Stored policies fail closed on restrictions the engine cannot enforce
 **Spec**: `sdd/specs/fixgroup-a23317ac9485.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-238
@@ -190,10 +190,15 @@ def test_yaml_scopes_and_extra_conditions_reach_adapter(tmp_path, policy_type, e
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-239
+- Feature: fixgroup-a23317ac9485
+- Implementation SHA: 45663fff9faebf9a08885dc7a841b129a61017c2
+- Closed at (UTC): 2026-12-17T00:14:22+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 190.7s · Tokens: n/a |

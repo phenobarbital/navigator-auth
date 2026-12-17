@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-121 — Stored policies fail closed on restrictions the engine cannot enforce
 **Spec**: `sdd/specs/fixgroup-a23317ac9485.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -141,10 +141,8 @@ policies pre-loaded with PolicyLoader do not go through this check.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (attempt 3, direct) — seats gemini (missing `parrot.clients.google` module) and codex-spark (model unsupported on ChatGPT account) both failed at dispatch.
+**Date**: 2026-12-17
+**Notes**: Added "Restrictions on stored policies" to `documentation/pdp.md` (behaviour table, listing query, rewrite guidance, `PolicyLoader` limit). Merge-tier validation green (207 passed, 2 skipped). Implementation commit 7b57524.
 
-**Completed by**:
-**Date**:
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-17T00:03:21+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-17T00:22:37+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -44,16 +44,17 @@
       "feature_id": "FEAT-121",
       "feature": "fixgroup-a23317ac9485",
       "spec": "sdd/specs/fixgroup-a23317ac9485.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "root: creates PolicyAdapter._stored_restriction_error (adapter.py); sole editor of CHANGELOG.md",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-238-storage-restriction-check.md"
+      "started_at": "2026-12-17T00:04:03+00:00",
+      "completed_at": "2026-12-17T00:10:35+00:00",
+      "file": "sdd/tasks/completed/TASK-238-storage-restriction-check.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-239",
@@ -62,7 +63,7 @@
       "feature_id": "FEAT-121",
       "feature": "fixgroup-a23317ac9485",
       "spec": "sdd/specs/fixgroup-a23317ac9485.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -71,9 +72,10 @@
       "parallel": true,
       "parallelism_notes": "needs the skip rule in PolicyAdapter.adapt from TASK-238 (navigator_auth/abac/policies/adapter.py); its tests assert it",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-239-yaml-restriction-passthrough.md"
+      "started_at": "2026-12-17T00:04:03+00:00",
+      "completed_at": "2026-12-17T00:14:22+00:00",
+      "file": "sdd/tasks/completed/TASK-239-yaml-restriction-passthrough.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-240",
@@ -82,16 +84,17 @@
       "feature_id": "FEAT-121",
       "feature": "fixgroup-a23317ac9485",
       "spec": "sdd/specs/fixgroup-a23317ac9485.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "documentation/pdp.md only; no shared file or symbol with the code tasks",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-240-stored-restriction-docs.md"
+      "started_at": "2026-12-17T00:04:03+00:00",
+      "completed_at": "2026-12-17T00:14:22+00:00",
+      "file": "sdd/tasks/completed/TASK-240-stored-restriction-docs.md",
+      "verification": "verified"
     }
   ]
 }
