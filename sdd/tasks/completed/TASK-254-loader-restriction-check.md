@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-123 — PolicyLoader fails closed on restrictions the engine cannot enforce
 **Spec**: `sdd/specs/fixgroup-4e1f3b339a07.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -305,10 +305,15 @@ def _doc(effect: str, **conditions) -> dict:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-254
+- Feature: fixgroup-4e1f3b339a07
+- Implementation SHA: 8f59564c4bdcbd80bffe9b2a0516e597944c7fe4
+- Closed at (UTC): 2026-12-17T00:37:36+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 63s · Tokens: n/a |

@@ -12,6 +12,7 @@ from typing import Optional, List, Dict, Set, Tuple, Any
 from dataclasses import dataclass, field
 from pathlib import Path
 from collections import defaultdict
+from collections.abc import Mapping
 import time
 import json
 import yaml
@@ -30,6 +31,7 @@ from navigator_auth.abac.policies.environment import Environment
 from navigator_auth.abac.policies import PolicyEffect
 from navigator_auth.abac.policies.resources import ResourceType
 from navigator_auth.abac.policies.resource_policy import ResourcePolicy
+from navigator_auth.abac.policies.adapter import PolicyAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +182,42 @@ class PolicyLoader:
         return PolicyLoader.load_from_dict(data)
 
     @staticmethod
+    def _stored_form(policy_data: dict) -> Tuple[dict, dict]:
+        """Describe a YAML policy the way the storage path hands it to the adapter.
+
+        Args:
+            policy_data: One entry of the YAML ``policies`` list. Never mutated.
+
+        Returns:
+            ``(stored, enforced)``. ``stored`` is the mapping for
+            ``PolicyAdapter._stored_restriction_error``; ``enforced`` holds the one
+            condition the engine reads from ``ResourcePolicy.conditions`` (a boolean
+            ``is_manager``), empty when there is none.
+        """
+        conditions_data = policy_data.get('conditions', {})
+        context = conditions_data.get('context') or {}
+        extra = {
+            key: value
+            for key, value in conditions_data.items()
+            if key not in ('context', 'environment')
+        }
+        enforced: dict = {}
+        if isinstance(context, Mapping):
+            context = dict(context)
+            if isinstance(context.get('is_manager'), bool):
+                enforced['is_manager'] = context.pop('is_manager')
+        if isinstance(extra.get('is_manager'), bool):
+            enforced['is_manager'] = extra['is_manager']
+        stored = {
+            'policy_type': 'resource',
+            'context': context,
+            'conditions': extra,
+            'scopes': policy_data.get('scopes'),
+            'environment': conditions_data.get('environment'),
+        }
+        return stored, enforced
+
+    @staticmethod
     def load_from_dict(data: dict) -> List[ResourcePolicy]:
         """Load policies from parsed YAML dict."""
         policies = []
@@ -194,6 +232,26 @@ class PolicyLoader:
                 # Parse subjects
                 subjects_data = policy_data.get('subjects', {})
 
+                stored, enforced = PolicyLoader._stored_form(policy_data)
+                environment, restriction_error = PolicyAdapter._stored_restriction_error(stored)
+                if restriction_error:
+                    if effect == PolicyEffect.ALLOW:
+                        logger.error(
+                            "Pre-loaded ALLOW policy '%s' was not loaded: %s",
+                            policy_data['name'], restriction_error
+                        )
+                        continue
+                    logger.error(
+                        "Pre-loaded DENY policy '%s' was loaded without its restriction, "
+                        "so it denies more than written: %s",
+                        policy_data['name'], restriction_error
+                    )
+                # An ALLOW takes the normalised environment (day_of_week -> dow); a DENY keeps
+                # what it has always had, because normalising could narrow it.
+                if effect == PolicyEffect.ALLOW:
+                    environment = environment or {}
+                else:
+                    environment = stored['environment'] or {}
                 policy = ResourcePolicy(
                     name=policy_data['name'],
                     description=policy_data.get('description'),
@@ -201,8 +259,8 @@ class PolicyLoader:
                     resources=policy_data.get('resources', []),
                     actions=policy_data.get('actions', []),
                     subjects=subjects_data,
-                    conditions=policy_data.get('conditions', {}).get('context', {}),
-                    environment=policy_data.get('conditions', {}).get('environment', {}),
+                    conditions=enforced,
+                    environment=environment,
                     priority=policy_data.get('priority', 0),
                     enforcing=policy_data.get('enforcing', False)
                 )
