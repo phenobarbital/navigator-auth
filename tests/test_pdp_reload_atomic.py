@@ -453,6 +453,40 @@ async def test_success_after_failure_clears_error(
     assert succeeded.last_attempt_at >= failed.last_attempt_at
 
 
+async def test_startup_failure_is_recorded(aiohttp_client, tmp_path: Path) -> None:
+    """A source that fails at startup shows in reload_status until a reload succeeds."""
+    storage = _storage()
+    storage.load_policies.side_effect = RuntimeError("database unavailable")
+    pdp, _ = await _started(aiohttp_client, tmp_path, storage)
+    status = pdp.reload_status
+    assert status.last_error == "DB storage: database unavailable"
+    assert status.last_attempt_at is not None and status.last_success_at is None
+    assert "abac_policies_admin_access" in _names(pdp)  # the YAML source still loaded
+
+    storage.load_policies.side_effect = None
+    storage.load_policies.return_value = [_row("after")]
+    await pdp.reload_policies()
+    assert pdp.reload_status.last_error is None
+    assert pdp.reload_status.last_success_at is not None
+
+
+async def test_startup_records_every_failed_source(
+    aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both sources failing at startup are reported together."""
+    storage = _storage()
+    storage.load_policies.side_effect = RuntimeError("db down")
+    monkeypatch.setattr(YAMLStorage, "load_policies", AsyncMock(side_effect=OSError("unreadable")))
+    pdp, _ = await _started(aiohttp_client, tmp_path, storage)
+    assert pdp.reload_status.last_error == "DB storage: db down; YAML storage: unreadable"
+
+
+async def test_clean_startup_records_no_error(aiohttp_client, tmp_path: Path) -> None:
+    """A startup whose sources all load leaves no error."""
+    pdp, _ = await _started(aiohttp_client, tmp_path, _storage([_row("prior")]))
+    assert pdp.reload_status.last_error is None
+
+
 async def test_concurrent_reloads_serialize(aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Concurrent reloads serialize."""
     storage = _storage([_row("initial")])

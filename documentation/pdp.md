@@ -170,7 +170,16 @@ continues serving decisions:
 Reloads are serialized; a concurrent reload waits and then reads fresh data.
 Cancellation propagates without publishing or changing status. The read-only
 `PDP.reload_status` exposes `last_attempt_at`, `last_success_at`, `last_error`
-and the last successful `policies` count. Direct callers of
+and the last successful `policies` count. A source that fails at startup is
+recorded in `last_attempt_at` and `last_error` until a reload succeeds; a
+successful startup leaves the record empty. YAML files skipped at startup are
+only logged.
+
+A custom storage must raise from `load_policies()` when its source cannot be
+read. Returning cached rows or an empty list instead makes the reload look
+successful, and an empty list removes the policies in force.
+
+Direct callers of
 `PDP.reload_policies()` (including applications that expose the otherwise
 unregistered `PEP.reload`) must handle `PolicyReloadError`.
 

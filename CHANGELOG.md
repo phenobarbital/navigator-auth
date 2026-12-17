@@ -1,5 +1,13 @@
 # Unreleased
 
+- **Fix — a policy source that fails at startup now shows in `PDP.reload_status`.**
+  With the DB down when the application started, the failure was only logged and
+  `reload_status` stayed empty until the first reload. `last_attempt_at` and
+  `last_error` are now set, and cleared by the next successful reload. The
+  `AbstractStorage.load_policies()` contract now says that implementations must
+  raise when the source cannot be read: a storage that returns cached rows
+  instead makes `POST /api/v1/abac/reload` answer 200 with the DB down.
+
 - **Security fix — policy CRUD now requires named admin grants (FEAT-122).**
   `auth_crud_admin_access.yaml` adds `abac_policies_admin_access` for reads and
   reloads by `superuser` and `security_admin`,
