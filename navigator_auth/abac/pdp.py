@@ -29,7 +29,7 @@ from .guardian import Guardian, PEP
 from .policyhandler import PolicyHandler
 from .storages.abstract import AbstractStorage
 from .storages.yaml_storage import YAMLStorage
-from .required_policies import required_policies
+from .required_policies import require_policy, required_policies
 from .audit import AuditLog
 from .middleware import abac_middleware
 from ..middlewares.protected_paths import install_protected_paths
@@ -566,6 +566,9 @@ class PDP:
         self.app.router.add_post("/api/v1/abac/is_allowed", pep.is_allowed)
         self.app.router.add_post("/api/v1/abac/check", pep.check)
         ## Policy Handler:
+        require_policy(self.app, "abac_policies_admin_access", "/api/v1/abac/policies")
+        require_policy(self.app, "abac_policies_admin_access", "/api/v1/abac/reload")
+        require_policy(self.app, "abac_policies_write_access", "/api/v1/abac/policies (writes)")
         self.app.router.add_view(r"/api/v1/abac/policies/{id:.*}", PolicyHandler, name="api_abac_policies_id")
         self.app.router.add_view(r"/api/v1/abac/policies/{meta:\:?.*}", PolicyHandler, name="api_abac_policies")
         ## end
