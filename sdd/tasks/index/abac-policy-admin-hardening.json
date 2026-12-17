@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-17T01:27:53+01:00",
-  "completed_at": null,
+  "completed_at": "2026-12-17T01:05:10+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -256,7 +256,7 @@
       "feature": "abac-policy-admin-hardening",
       "feature_id": "FEAT-122",
       "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -272,8 +272,9 @@
       "parallelism_notes": "TASK-241 supplies guard configuration. TASK-242 supplies strict YAML reload behavior. TASK-243 supplies PostgreSQL empty result semantics. TASK-244 supplies PolicyHandler and the shipped pack. TASK-245 supplies ReloadStatus and PolicyReloadError. TASK-246 supplies tenant snapshot visibility. TASK-247 supplies PolicyReloadView HTTP behavior.",
       "assigned_to": null,
       "started_at": "2026-12-17T00:31:59+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-251-document-policy-admin.md"
+      "completed_at": "2026-12-17T01:05:10+00:00",
+      "file": "sdd/tasks/completed/TASK-251-document-policy-admin.md",
+      "verification": "verified"
     }
   ]
 }
