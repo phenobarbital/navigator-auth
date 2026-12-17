@@ -156,23 +156,72 @@ def _signature(result):
 
 
 ROUND_TRIP = [
-    {"name": "c1", "policy_type": "policy", "effect": "ALLOW", "resource": ["uri:/a", "!uri:/b"],
-     "actions": ["uri:read"], "groups": ["g"], "subject": ["al"]},
+    {
+        "name": "c1",
+        "policy_type": "policy",
+        "effect": "ALLOW",
+        "resource": ["uri:/a", "!uri:/b"],
+        "actions": ["uri:read"],
+        "groups": ["g"],
+        "subject": ["al"],
+    },
     {"name": "c2", "effect": "ALLOW", "resource": ["uri:/a"], "actions": ["uri:read"], "groups": ["g"]},
-    {"name": "c3", "policy_type": "policy", "effect": "ALLOW", "resource": ["uri:/a"],
-     "actions": ["uri:read"], "groups": ["g"], "environment": {"hour": [9]}},
-    {"name": "c4", "policy_type": "policy", "effect": "ALLOW", "resource": ["uri:/a"],
-     "actions": ["uri:read"], "groups": ["g"], "context": {"u": 1}},
-    {"name": "c5", "policy_type": "policy", "effect": "DENY", "resource": ["uri:/a"],
-     "actions": ["uri:read"], "groups": ["g"], "exclude_users": ["bob"]},
-    {"name": "o1", "policy_type": "object", "effect": "ALLOW", "objects": ["w1"], "type": "widget",
-     "actions": ["widget:read"], "groups": ["g"]},
-    {"name": "t1", "policy_type": "policy", "effect": "ALLOW", "resource": ["uri:/a"],
-     "actions": ["uri:read"], "groups": ["g"], "org_id": 5, "client_id": 3},
-    {"name": "n1", "policy_type": "resource", "effect": "ALLOW", "resources": ["uri:/a"],
-     "actions": ["uri:read"],
-     "subjects": {"roles": ["boss"], "groups": ["g"], "exclude_users": ["bob"]},
-     "conditions": {"is_manager": True}, "environment": {"hour": [9]}},
+    {
+        "name": "c3",
+        "policy_type": "policy",
+        "effect": "ALLOW",
+        "resource": ["uri:/a"],
+        "actions": ["uri:read"],
+        "groups": ["g"],
+        "environment": {"hour": [9]},
+    },
+    {
+        "name": "c4",
+        "policy_type": "policy",
+        "effect": "ALLOW",
+        "resource": ["uri:/a"],
+        "actions": ["uri:read"],
+        "groups": ["g"],
+        "context": {"u": 1},
+    },
+    {
+        "name": "c5",
+        "policy_type": "policy",
+        "effect": "DENY",
+        "resource": ["uri:/a"],
+        "actions": ["uri:read"],
+        "groups": ["g"],
+        "exclude_users": ["bob"],
+    },
+    {
+        "name": "o1",
+        "policy_type": "object",
+        "effect": "ALLOW",
+        "objects": ["w1"],
+        "type": "widget",
+        "actions": ["widget:read"],
+        "groups": ["g"],
+    },
+    {
+        "name": "t1",
+        "policy_type": "policy",
+        "effect": "ALLOW",
+        "resource": ["uri:/a"],
+        "actions": ["uri:read"],
+        "groups": ["g"],
+        "org_id": 5,
+        "client_id": 3,
+    },
+    {
+        "name": "n1",
+        "policy_type": "resource",
+        "effect": "ALLOW",
+        "resources": ["uri:/a"],
+        "actions": ["uri:read"],
+        "subjects": {"roles": ["boss"], "groups": ["g"], "exclude_users": ["bob"]},
+        "conditions": {"is_manager": True},
+        "environment": {"hour": [9]},
+    },
 ]
 
 
@@ -200,8 +249,12 @@ async def test_pdp_denies_excluded_user_from_yaml(tmp_path):
     storage.load_policies = AsyncMock(return_value=[])
     (tmp_path / "p.yaml").write_text(
         yaml.safe_dump(
-            {"version": "1.0",
-             "policies": [{**BASE, "policy_type": "policy", "subjects": {"groups": ["*"], "exclude_users": ["bob"]}}]}
+            {
+                "version": "1.0",
+                "policies": [
+                    {**BASE, "policy_type": "policy", "subjects": {"groups": ["*"], "exclude_users": ["bob"]}}
+                ],
+            }
         )
     )
     pdp = PDP(storage=storage, yaml_storage=YAMLStorage(tmp_path))
