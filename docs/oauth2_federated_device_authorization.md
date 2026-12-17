@@ -54,7 +54,25 @@ Read the OAuth JSON body even on HTTP 400. Follow [RFC 8628 §3.5](https://www.r
 | Success | Check token_type, access_token and expires_in. Stop polling and erase pairing secrets. |
 | Cancel or component unmount | Abort fetch, clear timers and discard state. Cancellation is local. The server transaction expires independently. |
 
-5. For a Bearer response, call only the configured API over HTTPS with `Authorization: Bearer <access_token>` and credentials omitted. Honor the token response's own expires_in. On expiry or 401 clear the token and offer reconnection. On 403 show insufficient permissions. Never cache bearer responses, persist tokens in Web Storage or include them in analytics.
+5. For a Bearer response, call only the configured API over HTTPS with `Authorization: Bearer <access_token>` and credentials omitted. Honor the token response's own expires_in. If renewal is unavailable, clear the token on expiry or 401 and offer reconnection. On 403 show insufficient permissions. Never cache bearer responses, persist tokens in Web Storage or include them in analytics.
+
+#### Optional dashboard renewal
+
+Set `OAUTH_DEVICE_REFRESH_CLIENT_ID` on all auth workers to the exact ID of a dedicated, statically registered public dashboard client. Leave it empty to disable issuance and renewal. Keep PKCE S256 enabled and omit `offline_access`. Configure Core CORS for the dashboard origin on both POST endpoints.
+
+After pairing, keep the returned `refresh_token` in memory. Before the access token expires, send one form request at a time with credentials omitted.
+
+```http
+POST /oauth2/token HTTP/1.1
+Host: auth.example.org
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=refresh_token&client_id=reports-panel&refresh_token=<current-refresh-token>
+```
+
+Replace both tokens together after each success. Reusing an old refresh token can revoke the chain. On `invalid_grant`, discard both tokens and pair again. Reloading the page also requires pairing when using in-memory storage.
+
+Redis stores the rotating refresh token for up to 30 days from pairing. Shorter server limits still apply. Rotation never extends the absolute deadline. Each access token lasts at most 600 seconds.
 
 #### Optional Svelte entry
 

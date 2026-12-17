@@ -469,6 +469,8 @@ class TestCodeGrantOwnerCheck:
 def _refresh_token(client):
     rt = MagicMock()
     rt.refresh_token = "rt-1"
+    rt.public_device = False
+    rt.resource = None
     rt.revoked = False
     rt.revoked_reason = None
     rt.user_id = OWNER_ID
@@ -529,13 +531,14 @@ class TestDeviceGrantOwnerCheck:
     async def test_device_poll_for_a_missing_or_disabled_owner_is_invalid_grant(self, provider, error):
         await _grant_provider(provider, {"side_effect": error})
         provider.code_storage = _GrantCodes(_auth_code())
+        provider.code_storage.auth_code.response_type = "device_code"
         device = MagicMock()
         device.client_id = CLIENT_UID
         device.auth_code = "code-dev"
         device.code_challenge = None
         provider.device_code_storage = MagicMock()
         provider.device_code_storage.get_by_device_code = AsyncMock(return_value=device)
-        provider.device_code_storage.update = AsyncMock()
+        provider.device_code_storage.compare_and_set_device = AsyncMock(return_value=True)
         payload = {"device_code": "dc-1", "client_id": CLIENT_UID, "code_verifier": VERIFIER}
         with patch("navigator_auth.backends.oauth2.backend._poll_decision", return_value="approved"):
             response = await provider._handle_device_code(payload, MagicMock())

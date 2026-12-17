@@ -689,6 +689,8 @@ class TestRefreshGrantIsGated:
 
         rt = MagicMock()
         rt.refresh_token = "rt-live"
+        rt.public_device = False
+        rt.resource = None
         rt.revoked = revoked
         rt.revoked_reason = None
         rt.user_id = USER_ID

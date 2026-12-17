@@ -879,6 +879,9 @@ OAUTH_INTROSPECT_INCLUDE_ABAC_SCOPES = config.getboolean("OAUTH_INTROSPECT_INCLU
 # Lifetime of a device_code in seconds (RFC 8628 §3.2 default 600 s).
 OAUTH_DEVICE_CODE_TTL = config.getint("OAUTH_DEVICE_CODE_TTL", fallback=600)
 
+# Explicit opt-in for one public dashboard. Empty disables device refresh.
+OAUTH_DEVICE_REFRESH_CLIENT_ID = config.get("OAUTH_DEVICE_REFRESH_CLIENT_ID", fallback="")
+
 # Initial poll interval returned to the device client in seconds.
 OAUTH_DEVICE_POLL_INTERVAL = config.getint("OAUTH_DEVICE_POLL_INTERVAL", fallback=5)
 

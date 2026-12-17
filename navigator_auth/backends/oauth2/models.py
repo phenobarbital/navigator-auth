@@ -264,6 +264,9 @@ class OauthRefreshToken(BaseModel):
     user_id: int = Field()
     refresh_token: str = Field()
     scope: str = Field()
+    # Preserve the public device grant restrictions across rotations.
+    public_device: bool = False
+    resource: Optional[str] = None
     # Rotation chain: new token sets parent_token = old token's refresh_token.
     parent_token: Optional[str] = Field(default=None)
     issued_at: datetime = Field(default_factory=datetime.now)
