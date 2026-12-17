@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-120 — Reject stored ALLOW policies with invalid resource patterns
 **Spec**: `sdd/specs/fixgroup-ead2fa6ed790.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -339,10 +339,15 @@ See the CREATE blocks in the Implementation Blueprint.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-237
+- Feature: fixgroup-ead2fa6ed790
+- Implementation SHA: 7b25fb23773afa6eb98b2bcaae695cbbe5ef0f09
+- Closed at (UTC): 2026-12-16T23:59:55+00:00
+- Fix commits: none
 
-**Deviations from spec**:
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 220.9s · Tokens: n/a |
