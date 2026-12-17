@@ -103,7 +103,7 @@
       "feature": "abac-policy-admin-hardening",
       "feature_id": "FEAT-122",
       "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -113,8 +113,9 @@
       "parallelism_notes": "TASK-241 supplies requires_superuser and action_policies on OwnerOrSuperuserGuard.",
       "assigned_to": null,
       "started_at": "2026-12-17T00:31:59+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-244-guard-policy-crud.md"
+      "completed_at": "2026-12-17T00:46:12+00:00",
+      "file": "sdd/tasks/completed/TASK-244-guard-policy-crud.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-245",
