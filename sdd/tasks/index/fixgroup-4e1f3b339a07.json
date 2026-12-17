@@ -42,7 +42,7 @@
       "feature_id": "FEAT-123",
       "feature": "fixgroup-4e1f3b339a07",
       "spec": "sdd/specs/fixgroup-4e1f3b339a07.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -50,8 +50,9 @@
       "parallelism_notes": "root: edits navigator_auth/abac/policies/evaluator.py, creates the loader tests, sole editor of CHANGELOG.md",
       "assigned_to": null,
       "started_at": "2026-12-17T00:34:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-254-loader-restriction-check.md"
+      "completed_at": "2026-12-17T00:37:36+00:00",
+      "file": "sdd/tasks/completed/TASK-254-loader-restriction-check.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-255",
