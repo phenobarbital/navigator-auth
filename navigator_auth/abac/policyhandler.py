@@ -4,7 +4,9 @@ from datamodel import BaseModel
 from navigator_auth.handlers.guards import OwnerOrSuperuserGuard
 from navigator_auth.handlers.model import ModelHandler
 from navigator_auth.abac.storages.pg import ModelPolicy
-from navigator_auth.abac.decorators import groups_protected
+from navigator.views import BaseView
+from navigator_auth.abac.mixin import ABACMixin, require_action
+from navigator_auth.exceptions import PolicyReloadError
 
 
 class PolicyHandler(OwnerOrSuperuserGuard, ModelHandler):
@@ -75,26 +77,26 @@ class PolicyHandler(OwnerOrSuperuserGuard, ModelHandler):
         await self.authorize_row("policy:delete", None)
         return await super().delete()
 
-    @groups_protected(groups=['superuser'])
-    async def reload(self, request: web.Request) -> web.Response:
-        """Hot-reload policies from Storage."""
-        pdp = request.app.get('abac')
-        if not pdp:
-            return self.error(
-                reason="ABAC System is not Installed.",
-                status=503
-            )
+
+class PolicyReloadView(ABACMixin, BaseView):
+    """POST /api/v1/abac/reload."""
+
+    abac_policy = "abac_policies_admin_access"
+
+    @require_action("policy:reload")
+    async def post(self) -> web.Response:
+        """Return the published count or a stale response."""
+        pdp = self.request.app["abac"]
         try:
             count = await pdp.reload_policies()
-            return self.json_response(
-                response={
-                    "message": "Policies reloaded successfully",
-                    "reloaded": count
+        except PolicyReloadError as exc:
+            last = pdp.reload_status.last_success_at
+            return web.json_response(
+                {
+                    "status": "stale",
+                    "error": str(exc),
+                    "last_success_at": last.isoformat() if last else None,
                 },
-                status=202
+                status=503,
             )
-        except Exception as exc:
-            return self.error(
-                reason=f"Failed to reload policies: {exc}",
-                status=500
-            )
+        return web.json_response({"status": "ok", "reloaded": count})

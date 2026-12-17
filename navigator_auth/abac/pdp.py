@@ -29,7 +29,7 @@ from .policies.resources import ResourceType
 from .errors import PreconditionFailed, AccessDenied
 from .context import EvalContext
 from .guardian import Guardian, PEP
-from .policyhandler import PolicyHandler
+from .policyhandler import PolicyHandler, PolicyReloadView
 from .storages.abstract import AbstractStorage
 from .storages.yaml_storage import YAMLStorage
 from .required_policies import require_policy, required_policies
@@ -616,7 +616,7 @@ class PDP:
         install_protected_paths(self.app)
         ### create the API endpoint for this ABAC
         pep = PEP()
-        self.app.router.add_post("/api/v1/abac/reload", PolicyHandler.reload)
+        self.app.router.add_post("/api/v1/abac/reload", PolicyReloadView)
         self.app.router.add_post("/api/v1/abac/authorize", pep.authorize)
         self.app.router.add_get("/api/v1/abac/authorize", pep.authorize)
         self.app.router.add_post("/api/v1/abac/is_allowed", pep.is_allowed)
