@@ -158,7 +158,10 @@ WHERE enabled = TRUE
   lines logged at startup are authoritative.
 - Rewrite the restriction as something the engine enforces. A `context` of `{"username": "alice"}` becomes the policy's
   subject (`users: [alice]`); a department restriction becomes a group (`groups: [<department>]`).
-- Policies pre-loaded with `PolicyLoader` do not go through this check.
+- `PolicyLoader` (and `PolicyEvaluator.load_from_file` / `load_from_directory`, which use it) applies the same check to YAML
+  files. An ALLOW with a restriction the engine does not enforce (a `conditions.context` or `conditions` entry other than a
+  boolean `is_manager`, `scopes`, or an unsupported environment key) is not loaded, and an ERROR is logged. A DENY is loaded
+  without that restriction, and an ERROR is logged. On an ALLOW, `day_of_week` is read as `dow`.
 
 
 ## Unauthenticated requests and system paths
