@@ -407,7 +407,7 @@ class _PolicyOnlyHost(OwnerlessHost):
 
 @pytest.mark.asyncio
 async def test_policy_only_path() -> None:
-    '''Exercise named decisions without superuser membership.'''
+    """Exercise named decisions without superuser membership."""
     from types import MappingProxyType
 
     class MappedHost(_PolicyOnlyHost):
@@ -439,7 +439,7 @@ async def test_policy_only_path() -> None:
 
 @pytest.mark.asyncio
 async def test_action_policies_select_name() -> None:
-    '''Verify mapped and default policy names.'''
+    """Verify mapped and default policy names."""
     from types import MappingProxyType
 
     class MappedHost(_PolicyOnlyHost):
