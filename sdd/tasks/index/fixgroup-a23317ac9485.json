@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-17T00:03:21+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-17T00:14:22+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -84,7 +84,7 @@
       "feature_id": "FEAT-121",
       "feature": "fixgroup-a23317ac9485",
       "spec": "sdd/specs/fixgroup-a23317ac9485.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -92,8 +92,9 @@
       "parallelism_notes": "documentation/pdp.md only; no shared file or symbol with the code tasks",
       "assigned_to": null,
       "started_at": "2026-12-17T00:04:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-240-stored-restriction-docs.md"
+      "completed_at": "2026-12-17T00:14:22+00:00",
+      "file": "sdd/tasks/completed/TASK-240-stored-restriction-docs.md",
+      "verification": "verified"
     }
   ]
 }
