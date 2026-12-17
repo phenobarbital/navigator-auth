@@ -1,0 +1,269 @@
+{
+  "feature": "abac-policy-admin-hardening",
+  "feature_id": "FEAT-122",
+  "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-17T01:27:53+01:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_policy_crud_guard.py",
+          "tests/test_pdp_reload_endpoint.py",
+          "tests/test_pdp_reload_atomic.py",
+          "tests/unit/handlers/test_owner_superuser_guard.py",
+          "tests/unit/handlers/test_auth_crud_policy_pack.py",
+          "tests/test_pdp_required_policies.py",
+          "tests/test_pdp_registry_hardening.py",
+          "tests/test_yaml_storage_double_load.py",
+          "tests/test_tenant_sql_filtering.py",
+          "tests/test_auth_crud_write_envelope.py",
+          "tests/test_abac_action_mixin.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:bfe36dc1830b029b03c374e043e49e7ecf3ce289bd7d9a557dee81ecb27dd228"
+  },
+  "tasks": [
+    {
+      "id": "TASK-241",
+      "slug": "guard-action-policies",
+      "title": "Select guard policies by action",
+      "feature": "abac-policy-admin-hardening",
+      "feature_id": "FEAT-122",
+      "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "The unconditional superuser check rejects a security administrator before the named policy runs.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-241-guard-action-policies.md"
+    },
+    {
+      "id": "TASK-242",
+      "slug": "strict-yaml-reload",
+      "title": "Stage and validate YAML reloads",
+      "feature": "abac-policy-admin-hardening",
+      "feature_id": "FEAT-122",
+      "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "The startup parser skips unreadable entries. Reload must report partial reads before replacing the cache.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-242-strict-yaml-reload.md"
+    },
+    {
+      "id": "TASK-243",
+      "slug": "pg-policy-results",
+      "title": "Distinguish empty PostgreSQL reads from failures",
+      "feature": "abac-policy-admin-hardening",
+      "feature_id": "FEAT-122",
+      "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "A cancelled driver call may return two nulls. Treating that pair as empty could clear the active policies.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-243-pg-policy-results.md"
+    },
+    {
+      "id": "TASK-244",
+      "slug": "guard-policy-crud",
+      "title": "Guard policy CRUD and register the admin pack",
+      "feature": "abac-policy-admin-hardening",
+      "feature_id": "FEAT-122",
+      "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-241"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-241 supplies requires_superuser and action_policies on OwnerOrSuperuserGuard.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-244-guard-policy-crud.md"
+    },
+    {
+      "id": "TASK-245",
+      "slug": "atomic-pdp-reload",
+      "title": "Serialize reloads and publish only complete indexes",
+      "feature": "abac-policy-admin-hardening",
+      "feature_id": "FEAT-122",
+      "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-242",
+        "TASK-243",
+        "TASK-244"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-242 supplies strict YAMLStorage.reload(). TASK-243 supplies pgStorage.load_policies result semantics. TASK-244 supplies the preceding PDP.setup edit in navigator_auth/abac/pdp.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-245-atomic-pdp-reload.md"
+    },
+    {
+      "id": "TASK-246",
+      "slug": "published-tenant-policies",
+      "title": "Build tenant evaluators from the published generation",
+      "feature": "abac-policy-admin-hardening",
+      "feature_id": "FEAT-122",
+      "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-245"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-245 supplies PDP._published, _generation and the reload publication in navigator_auth/abac/pdp.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-246-published-tenant-policies.md"
+    },
+    {
+      "id": "TASK-247",
+      "slug": "policy-reload-view",
+      "title": "Bind the authorized POST reload view",
+      "feature": "abac-policy-admin-hardening",
+      "feature_id": "FEAT-122",
+      "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-244",
+        "TASK-245",
+        "TASK-246"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-244 supplies the admin grant and previous policyhandler.py edit. TASK-245 supplies PolicyReloadError and PDP.reload_status. TASK-246 supplies the preceding pdp.py tenant publication edit.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-247-policy-reload-view.md"
+    },
+    {
+      "id": "TASK-248",
+      "slug": "policy-crud-tests",
+      "title": "Verify policy CRUD authorization and subtree matching",
+      "feature": "abac-policy-admin-hardening",
+      "feature_id": "FEAT-122",
+      "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-244"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-244 supplies guarded PolicyHandler and all three pack entries.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-248-policy-crud-tests.md"
+    },
+    {
+      "id": "TASK-249",
+      "slug": "atomic-reload-tests",
+      "title": "Verify publication, cancellation and tenant consistency",
+      "feature": "abac-policy-admin-hardening",
+      "feature_id": "FEAT-122",
+      "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-245",
+        "TASK-246",
+        "TASK-247"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-245 supplies reload_status and PolicyReloadError. TASK-246 supplies generation-aware tenant builds. TASK-247 supplies the POST view for stale response checks.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-249-atomic-reload-tests.md"
+    },
+    {
+      "id": "TASK-250",
+      "slug": "reload-endpoint-tests",
+      "title": "Verify reload HTTP outcomes and recovery",
+      "feature": "abac-policy-admin-hardening",
+      "feature_id": "FEAT-122",
+      "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-247"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-247 supplies PolicyReloadView and POST registration.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-250-reload-endpoint-tests.md"
+    },
+    {
+      "id": "TASK-251",
+      "slug": "document-policy-admin",
+      "title": "Documentation — documentation/pdp.md and CHANGELOG.md",
+      "feature": "abac-policy-admin-hardening",
+      "feature_id": "FEAT-122",
+      "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-241",
+        "TASK-242",
+        "TASK-243",
+        "TASK-244",
+        "TASK-245",
+        "TASK-246",
+        "TASK-247"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-241 supplies guard configuration. TASK-242 supplies strict YAML reload behavior. TASK-243 supplies PostgreSQL empty result semantics. TASK-244 supplies PolicyHandler and the shipped pack. TASK-245 supplies ReloadStatus and PolicyReloadError. TASK-246 supplies tenant snapshot visibility. TASK-247 supplies PolicyReloadView HTTP behavior.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-251-document-policy-admin.md"
+    }
+  ]
+}
