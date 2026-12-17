@@ -4,7 +4,7 @@
   enforced (FEAT-121).** ALLOW policies from the DB or YAML with `context`, `conditions`, `scopes` or
   unsupported environment keys were loaded without them; they are now skipped with an ERROR log. DENY policies stay
   active without the restriction. **Some users may lose access after upgrading**: see `documentation/pdp.md` for the
-  query that lists affected policies. Keep the wrapping of the neighbouring entries.
+  query that lists affected policies.
 
 - **Fix — ABAC admin routes answered 500 when their policy was not loaded
   (0.26.0 – 0.29.2).** The policy lookup used by `check_access` and
