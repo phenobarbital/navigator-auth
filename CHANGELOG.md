@@ -30,6 +30,16 @@
   visible only after a successful reload in each worker. Use
   `ABAC_RELOAD_INTERVAL` for cross-worker refresh.
 
+- **Security fix — pre-loaded ALLOW policies with unenforceable restrictions were widened (FEAT-123).**
+  `PolicyLoader.load_from_dict` (used by `PolicyLoader.load_from_file/load_from_directory` and
+  `PolicyEvaluator.load_from_file/load_from_directory`) built its policies without the `PolicyAdapter`, so the
+  FEAT-121 check never ran on them: an ALLOW restricted by `conditions.context`, other `conditions` keys, `scopes` or
+  an unsupported environment key loaded without that restriction and granted more than it said. The loader now
+  runs the same check: such an ALLOW is skipped with an ERROR log naming the policy and the restriction, while a DENY
+  is still loaded without the restriction (also with an ERROR log). An ALLOW takes the normalised environment
+  (`day_of_week` becomes `dow`); a DENY keeps its environment as written. A boolean `is_manager` keeps working.
+  Behaviour change: such an ALLOW no longer grants anything.
+
 - **Security fix — stored ALLOW policies with an invalid resource pattern were
   widened (FEAT-120).** `PolicyAdapter` dropped a resource that did not compile
   and loaded the rest of the policy: an ALLOW on `urn:uri:/admin[` ended with no
@@ -39,6 +49,12 @@
   naming the policy and the pattern. DENY policies keep their valid resources as
   before. **Behaviour change:** a malformed stored ALLOW no longer grants
   anything; check the log for `Skipped policy` and fix the pattern.
+
+- **Security — stored policies no longer widen when a restriction cannot be
+  enforced (FEAT-121).** ALLOW policies from the DB or YAML with `context`, `conditions`, `scopes` or
+  unsupported environment keys were loaded without them; they are now skipped with an ERROR log. DENY policies stay
+  active without the restriction. **Some users may lose access after upgrading**: see `documentation/pdp.md` for the
+  query that lists affected policies.
 
 - **Fix — ABAC admin routes answered 500 when their policy was not loaded
   (0.26.0 – 0.29.2).** The policy lookup used by `check_access` and

@@ -1,0 +1,80 @@
+{
+  "feature": "fixgroup-d9f95fc7e120",
+  "feature_id": "FEAT-124",
+  "spec": "sdd/specs/fixgroup-d9f95fc7e120.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-17T00:31:56+00:00",
+  "completed_at": "2026-12-17T00:37:39+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_yaml_storage_lossless.py",
+          "tests/test_yaml_storage_double_load.py",
+          "tests/test_yaml_storage_restrictions.py",
+          "tests/test_policy_adapter_storage_restrictions.py",
+          "tests/test_policy_adapter_from_policy.py",
+          "tests/test_mfa_policy_pack.py",
+          "tests/test_tenant_scoping.py",
+          "tests/test_unified_evaluation.py",
+          "tests/unit/handlers/test_auth_crud_policy_pack.py",
+          "tests/unit/handlers/test_auth_model_policy_pack.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:a93f128738d1f6337fb8db010f162cfe182921f03d437fae613d9bd8465d192e"
+  },
+  "tasks": [
+    {
+      "id": "TASK-252",
+      "slug": "yaml-lossless-entries",
+      "title": "Carry every narrowing field through YAMLStorage",
+      "feature_id": "FEAT-124",
+      "feature": "fixgroup-d9f95fc7e120",
+      "spec": "sdd/specs/fixgroup-d9f95fc7e120.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "root: yaml_storage.py, adapter.py and CHANGELOG.md have no other editor in this feature",
+      "assigned_to": null,
+      "started_at": "2026-12-17T00:33:29+00:00",
+      "completed_at": "2026-12-17T00:37:23+00:00",
+      "file": "sdd/tasks/completed/TASK-252-yaml-lossless-entries.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-253",
+      "slug": "yaml-policy-fields-docs",
+      "title": "Document the fields YAML policies accept",
+      "feature_id": "FEAT-124",
+      "feature": "fixgroup-d9f95fc7e120",
+      "spec": "sdd/specs/fixgroup-d9f95fc7e120.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "documentation/pdp.md only; no shared file or symbol with the code task",
+      "assigned_to": null,
+      "started_at": "2026-12-17T00:33:29+00:00",
+      "completed_at": "2026-12-17T00:37:39+00:00",
+      "file": "sdd/tasks/completed/TASK-253-yaml-policy-fields-docs.md",
+      "verification": "verified"
+    }
+  ]
+}
