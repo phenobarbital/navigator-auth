@@ -1,4 +1,5 @@
 """Tests for PolicyLoader's fail-closed handling of unenforceable restrictions (FEAT-123)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -23,8 +24,13 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def _doc(effect: str, scopes=None, **conditions) -> dict:
     """One-policy YAML document with the given effect and `conditions` block."""
-    policy = {"name": "p", "effect": effect, "resources": ["uri:/admin"], "actions": ["uri:read"],
-              "subjects": {"users": ["alice"]}}
+    policy = {
+        "name": "p",
+        "effect": effect,
+        "resources": ["uri:/admin"],
+        "actions": ["uri:read"],
+        "subjects": {"users": ["alice"]},
+    }
     if conditions:
         policy["conditions"] = conditions
     if scopes is not None:
@@ -105,14 +111,29 @@ def test_loader_default_packs_all_load():
 
 
 def test_loader_matches_storage_path(tmp_path):
-    (tmp_path / "main.yaml").write_text(yaml.safe_dump({
-        "policies": [
-            {"name": "ok", "effect": "allow", "resources": ["uri:/a"], "actions": ["uri:read"],
-             "subjects": {"users": ["alice"]}},
-            {"name": "ctx", "effect": "allow", "resources": ["uri:/b"], "actions": ["uri:read"],
-             "subjects": {"users": ["alice"]}, "conditions": {"context": {"username": "alice"}}},
-        ]
-    }))
+    (tmp_path / "main.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "policies": [
+                    {
+                        "name": "ok",
+                        "effect": "allow",
+                        "resources": ["uri:/a"],
+                        "actions": ["uri:read"],
+                        "subjects": {"users": ["alice"]},
+                    },
+                    {
+                        "name": "ctx",
+                        "effect": "allow",
+                        "resources": ["uri:/b"],
+                        "actions": ["uri:read"],
+                        "subjects": {"users": ["alice"]},
+                        "conditions": {"context": {"username": "alice"}},
+                    },
+                ]
+            }
+        )
+    )
     loader_names = {p.name for p in PolicyLoader.load_from_directory(tmp_path)}
     loop = asyncio.new_event_loop()
     try:
@@ -138,14 +159,24 @@ def _ctx(username: str, groups=None) -> EvalContext:
     return EvalContext(request, User(), info, None)
 
 
-@pytest.mark.parametrize("label,extra", [
-    ("context", {"conditions": {"context": {"username": "alice"}}}),
-    ("scopes", {"scopes": ["admin"]}),
-    ("dow", {"conditions": {"environment": {"day_of_week": [9]}}}),
-], ids=["context", "scopes", "dow"])
+@pytest.mark.parametrize(
+    "label,extra",
+    [
+        ("context", {"conditions": {"context": {"username": "alice"}}}),
+        ("scopes", {"scopes": ["admin"]}),
+        ("dow", {"conditions": {"environment": {"day_of_week": [9]}}}),
+    ],
+    ids=["context", "scopes", "dow"],
+)
 def test_preloaded_evaluator_denies_user_outside_context(tmp_path, label, extra):
-    policy = {"name": f"p_{label}", "effect": "allow", "resources": ["uri:/admin"],
-              "actions": ["uri:read"], "subjects": {"users": ["alice"]}, **extra}
+    policy = {
+        "name": f"p_{label}",
+        "effect": "allow",
+        "resources": ["uri:/admin"],
+        "actions": ["uri:read"],
+        "subjects": {"users": ["alice"]},
+        **extra,
+    }
     path = tmp_path / f"{label}.yaml"
     path.write_text(yaml.safe_dump({"policies": [policy]}))
     evaluator = PolicyEvaluator()
