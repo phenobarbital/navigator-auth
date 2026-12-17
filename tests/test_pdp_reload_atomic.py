@@ -1,4 +1,4 @@
-'''Verify publication, cancellation and tenant consistency.'''
+"""Verify publication, cancellation and tenant consistency."""
 
 import asyncio
 from pathlib import Path
@@ -24,7 +24,7 @@ def _row(
     org_id: int = 1,
     client_id: int = 1,
 ) -> dict:
-    '''Return a complete classic storage row.'''
+    """Return a complete classic storage row."""
     return {
         "name": name,
         "policy_type": "policy",
@@ -38,7 +38,7 @@ def _row(
 
 
 def _storage(rows: list[dict] | None = None) -> MagicMock:
-    '''Build an async storage double.'''
+    """Build an async storage double."""
     storage = MagicMock()
     storage.load_policies = AsyncMock(return_value=list(rows or []))
     storage.close = AsyncMock()
@@ -46,7 +46,7 @@ def _storage(rows: list[dict] | None = None) -> MagicMock:
 
 
 async def _app(tmp_path: Path, storage: MagicMock) -> tuple[web.Application, PDP]:
-    '''Build an isolated app with the actual admin pack.'''
+    """Build an isolated app with the actual admin pack."""
     (tmp_path / PACK.name).write_bytes(PACK.read_bytes())
 
     @web.middleware
@@ -66,13 +66,13 @@ test_utils = pytest.importorskip("aiohttp.test_utils")
 
 @pytest.fixture(autouse=True)
 def _local_audit_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    '''Keep AuditLog construction independent of sandbox DNS.'''
+    """Keep AuditLog construction independent of sandbox DNS."""
     monkeypatch.setattr("socket.gethostbyname", lambda *_: "127.0.0.1")
 
 
 @pytest_asyncio.fixture
 async def aiohttp_client():
-    '''Provide real aiohttp clients without binding sandbox-forbidden sockets.'''
+    """Provide real aiohttp clients without binding sandbox-forbidden sockets."""
     clients = []
 
     async def factory(app: web.Application):
@@ -90,12 +90,12 @@ async def aiohttp_client():
 
 
 def _names(pdp: PDP) -> list[str]:
-    '''Return the published policy names in index order.'''
+    """Return the published policy names in index order."""
     return [policy.name for policy in pdp.evaluator._index.all()]
 
 
 def _snapshot(pdp: PDP) -> tuple:
-    '''Capture all publication state that a failed reload must preserve.'''
+    """Capture all publication state that a failed reload must preserve."""
     return (
         pdp.evaluator._index,
         pdp.evaluator._policies_json,
@@ -106,7 +106,7 @@ def _snapshot(pdp: PDP) -> tuple:
 
 
 async def _started(aiohttp_client, tmp_path: Path, storage: MagicMock) -> tuple[PDP, object]:
-    '''Start the real router and return its PDP and client.'''
+    """Start the real router and return its PDP and client."""
     app, pdp = await _app(tmp_path, storage)
     client = await aiohttp_client(app)
     assert app["abac"] is pdp
@@ -115,7 +115,7 @@ async def _started(aiohttp_client, tmp_path: Path, storage: MagicMock) -> tuple[
 
 
 async def test_db_failure_keeps_previous_index(aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    '''Db failure keeps previous index.'''
+    """Db failure keeps previous index."""
     storage = _storage([_row("db_before")])
     pdp, _ = await _started(aiohttp_client, tmp_path, storage)
     before = _snapshot(pdp)
@@ -130,8 +130,10 @@ async def test_db_failure_keeps_previous_index(aiohttp_client, tmp_path: Path, m
     assert "db_before" in _names(pdp)
 
 
-async def test_broken_yaml_keeps_previous_index(aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    '''Broken yaml keeps previous index.'''
+async def test_broken_yaml_keeps_previous_index(
+    aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Broken yaml keeps previous index."""
     pdp, _ = await _started(aiohttp_client, tmp_path, _storage())
     policy_path = tmp_path / PACK.name
     cached = list(pdp.yaml_storage._policies)
@@ -146,8 +148,10 @@ async def test_broken_yaml_keeps_previous_index(aiohttp_client, tmp_path: Path, 
         assert _snapshot(pdp) == before
 
 
-async def test_yaml_directory_removed_after_load(aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    '''Yaml directory removed after load.'''
+async def test_yaml_directory_removed_after_load(
+    aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Yaml directory removed after load."""
     pdp, _ = await _started(aiohttp_client, tmp_path, _storage())
     before = _snapshot(pdp)
     (tmp_path / PACK.name).unlink()
@@ -163,7 +167,7 @@ async def test_yaml_directory_removed_after_load(aiohttp_client, tmp_path: Path,
 
 
 async def test_strict_yaml_document(aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    '''Strict yaml document.'''
+    """Strict yaml document."""
     pdp, _ = await _started(aiohttp_client, tmp_path, _storage())
     policy_path = tmp_path / PACK.name
     before = _snapshot(pdp)
@@ -197,7 +201,7 @@ async def test_strict_yaml_document(aiohttp_client, tmp_path: Path, monkeypatch:
 async def test_startup_publishes_tolerant_snapshot(
     aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    '''Startup publishes tolerant snapshot.'''
+    """Startup publishes tolerant snapshot."""
     (tmp_path / "broken.yaml").write_text("policies: [")
     storage = _storage()
     pdp, _ = await _started(aiohttp_client, tmp_path, storage)
@@ -216,10 +220,8 @@ async def test_startup_publishes_tolerant_snapshot(
     assert "abac_policies_admin_access" in [policy.name for policy in tenant._index.all()]
 
 
-async def test_cold_tenant_after_failed_reload(
-    aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    '''Cold tenant after failed reload.'''
+async def test_cold_tenant_after_failed_reload(aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cold tenant after failed reload."""
     rows = [
         _row("global"),
         _row("org_only", org_id=7),
@@ -260,7 +262,7 @@ async def test_cold_tenant_after_failed_reload(
 async def test_tenant_build_crosses_publication(
     aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    '''Tenant build crosses publication.'''
+    """Tenant build crosses publication."""
     storage = _storage([_row("old", org_id=7, client_id=9)])
     pdp, _ = await _started(aiohttp_client, tmp_path, storage)
     pdp._tenant_evaluators.clear()
@@ -294,7 +296,7 @@ async def test_tenant_build_crosses_publication(
 async def test_index_build_failure_keeps_generation(
     aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    '''Index build failure keeps generation.'''
+    """Index build failure keeps generation."""
     storage = _storage([_row("before")])
     pdp, _ = await _started(aiohttp_client, tmp_path, storage)
     tenant = await pdp._get_tenant_evaluator(7, 9)
@@ -333,7 +335,7 @@ async def test_index_build_failure_keeps_generation(
 
 
 class _Connection:
-    '''Async connection context returning a chosen query pair.'''
+    """Async connection context returning a chosen query pair."""
 
     def __init__(self, result, error):
         self.query = AsyncMock(return_value=(result, error))
@@ -355,7 +357,7 @@ async def test_pg_null_is_not_empty(
     result,
     error,
 ) -> None:
-    '''Pg null is not empty.'''
+    """Pg null is not empty."""
     storage = object.__new__(pgStorage)
     connection = _Connection(result, error)
     monkeypatch.setattr(storage, "connection", lambda: connection)
@@ -373,7 +375,7 @@ async def test_pg_null_is_not_empty(
 
 
 async def test_reload_cancellation(aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    '''Reload cancellation.'''
+    """Reload cancellation."""
     storage = _storage([_row("prior")])
     pdp, _ = await _started(aiohttp_client, tmp_path, storage)
     before = _snapshot(pdp)
@@ -417,7 +419,7 @@ async def test_reload_cancellation(aiohttp_client, tmp_path: Path, monkeypatch: 
 async def test_empty_table_is_success(
     aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result, error
 ) -> None:
-    '''Empty table is success.'''
+    """Empty table is success."""
     storage = object.__new__(pgStorage)
     connection = _Connection(result, error)
     monkeypatch.setattr(storage, "connection", lambda: connection)
@@ -433,7 +435,7 @@ async def test_empty_table_is_success(
 async def test_success_after_failure_clears_error(
     aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    '''Success after failure clears error.'''
+    """Success after failure clears error."""
     storage = _storage([_row("prior")])
     pdp, _ = await _started(aiohttp_client, tmp_path, storage)
     storage.load_policies.side_effect = RuntimeError("failed")
@@ -451,10 +453,8 @@ async def test_success_after_failure_clears_error(
     assert succeeded.last_attempt_at >= failed.last_attempt_at
 
 
-async def test_concurrent_reloads_serialize(
-    aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    '''Concurrent reloads serialize.'''
+async def test_concurrent_reloads_serialize(aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Concurrent reloads serialize."""
     storage = _storage([_row("initial")])
     pdp, _ = await _started(aiohttp_client, tmp_path, storage)
     first_entered = asyncio.Event()
