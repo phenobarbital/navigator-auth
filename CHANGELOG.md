@@ -1,5 +1,60 @@
 # Unreleased
 
+- **Security fix — policy CRUD now requires named admin grants (FEAT-122).**
+  `auth_crud_admin_access.yaml` adds `abac_policies_admin_access` for reads and
+  reloads by `superuser` and `security_admin`,
+  `abac_policies_write_access` for writes by `security_admin` only, and the
+  separate coarse `abac_policies_uri_access` grant. All three are limited to
+  the registered `/api/v1/abac/policies/**` subtree. Deployments that do not
+  load the pack lose policy CRUD and get a startup warning. The package does
+  not provision `security_admin`; seed its first member out of band or nobody
+  can write policies through the API. Group membership, not the superuser
+  flag, controls these grants.
+
+- **Fix — `POST /api/v1/abac/reload` is bound and authorized (FEAT-122).** It
+  now returns 200 with `{"status":"ok","reloaded":<count>}` instead of
+  failing with an unbound-handler 500 (the old dead code said 202).
+  Unauthenticated callers receive 401, signed-in callers without
+  `policy:reload` receive 403, and other methods receive 405. A reload failure
+  returns 503 with `status: "stale"`, the error and `last_success_at`.
+
+- **Fix — hot reload is serialized and preserves the last published policies
+  on every read or index failure (FEAT-122).** `PDP.reload_policies()` now
+  raises `PolicyReloadError`; direct callers, including applications exposing
+  the otherwise unregistered `PEP.reload`, must handle it. Cancellation
+  propagates without publishing or changing `PDP.reload_status`. Empty or
+  malformed YAML documents now block reload; use `policies: []` for an
+  intentional empty pack, and repair a broken pack before DB changes can be
+  published. With `ABAC_TENANT_SQL_FILTERING`, cold tenant evaluators use the
+  published snapshot instead of querying storage, so DB and YAML edits become
+  visible only after a successful reload in each worker. Use
+  `ABAC_RELOAD_INTERVAL` for cross-worker refresh.
+
+- **Security fix — pre-loaded ALLOW policies with unenforceable restrictions were widened (FEAT-123).**
+  `PolicyLoader.load_from_dict` (used by `PolicyLoader.load_from_file/load_from_directory` and
+  `PolicyEvaluator.load_from_file/load_from_directory`) built its policies without the `PolicyAdapter`, so the
+  FEAT-121 check never ran on them: an ALLOW restricted by `conditions.context`, other `conditions` keys, `scopes` or
+  an unsupported environment key loaded without that restriction and granted more than it said. The loader now
+  runs the same check: such an ALLOW is skipped with an ERROR log naming the policy and the restriction, while a DENY
+  is still loaded without the restriction (also with an ERROR log). An ALLOW takes the normalised environment
+  (`day_of_week` becomes `dow`); a DENY keeps its environment as written. A boolean `is_manager` keeps working.
+  Behaviour change: such an ALLOW no longer grants anything.
+
+- **Security fix — stored ALLOW policies with an invalid resource pattern were
+  widened (FEAT-120).** `PolicyAdapter` dropped a resource that did not compile
+  and loaded the rest of the policy: an ALLOW on `urn:uri:/admin[` ended with no
+  resources, which the engine reads as unrestricted, and an invalid `!`
+  resource lost its exclusion. Such an ALLOW from DB or YAML storage is now
+  skipped whole, on startup, reload and in tenant evaluators, with a warning
+  naming the policy and the pattern. DENY policies keep their valid resources as
+  before. **Behaviour change:** a malformed stored ALLOW no longer grants
+  anything; check the log for `Skipped policy` and fix the pattern.
+
+- **Security — stored policies no longer widen when a restriction cannot be
+  enforced (FEAT-121).** ALLOW policies from the DB or YAML with `context`, `conditions`, `scopes` or
+  unsupported environment keys were loaded without them; they are now skipped with an ERROR log. DENY policies stay
+  active without the restriction. **Some users may lose access after upgrading**: see `documentation/pdp.md` for the
+  query that lists affected policies.
 - **Fix — `password_reset` answered 500 for an unknown user, and 406
   "Session Missing" for a non-superuser.** The 404 that
   `POST /api/v2/user/password_reset/{userid}` raises for a user that does not

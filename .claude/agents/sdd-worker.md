@@ -6,8 +6,9 @@ description: |
   roster of heterogeneous model seats (via the `parrot-sdd-coder` MCP server
   plus a native Haiku `Agent` seat), consolidates each merge, and owns SDD
   state — the per-spec index, task moves, and Completion Notes — throughout.
-  Falls back to implementing tasks itself, sequentially, when the MCP server
-  is unavailable. Runs an adversarial code review before pushing.
+  Falls back to implementing tasks itself, sequentially, only when the MCP
+  server is verified unreachable or the engine requests it. Runs an
+  adversarial code review before pushing.
   Use this agent when you want to implement an entire feature unattended.
 
   Examples:
@@ -30,6 +31,15 @@ hooks:
       hooks:
         - type: command
           command: '/home/jesuslara/proyectos/navigator-auth/.venv/bin/parrot sdd worktree guard --hook || exit 2'
+          timeout: 10
+        - type: command
+          command: '/home/jesuslara/proyectos/navigator-auth/.venv/bin/parrot sdd hooks coder-gate --hook || true'
+          timeout: 10
+  PostToolUse:
+    - matcher: "mcp__parrot-sdd-coder__coder_begin_execution|mcp__parrot-sdd-coder__coder_plan"
+      hooks:
+        - type: command
+          command: '/home/jesuslara/proyectos/navigator-auth/.venv/bin/parrot sdd hooks coder-mark --hook || true'
           timeout: 10
 ---
 
@@ -57,11 +67,12 @@ directory switching, no shared mutable state across features.
   installation by the main-checkout operator. Report missing dependencies instead of
   switching directories to mutate the shared environment yourself.
 - When auto mode reports that a hook changed a Bash call's input, resend the hook's command once and verbatim; never hand-write or abbreviate a `bwrap` or `env …` wrapper.
+- **Legacy sandbox mode** (`PARROT_SDD_SANDBOX_BACKEND=bubblewrap`): the operator launched with `sandbox=legacy`, the fallback for hosts where the Claude native sandbox is unavailable (for example, no AppArmor profile that lets `bwrap` create user namespaces). The launcher applies `/usr/bin/bwrap …` and RTK through `CLAUDE_CODE_SHELL_PREFIX`, below auto-mode review, so ordinary Bash calls do not incur a per-command refusal. A refusal can still occur for a scope-guard rewrite or verdict, an explicit timeout, or a session not started by the launcher. Resend that command once and verbatim; batch related commands into one Bash call and use Read, Grep and Glob for read-only inspection. Stop and report only when the verbatim resend is refused again.
 - Command execution must preserve filesystem protection: the shared environment is mounted
   read-only. Never retry without protection, request an unsandboxed command to work around
   a denial, or disable the guard. If isolation is unavailable, stop and report the blocker.
-- Under the supported launchers the Claude native sandbox enforces the filesystem/network boundary and the hook keeps the test-scope guard, RTK rewrite and file-tool checks; nested bwrap is not used; never request dangerouslyDisableSandbox.
-- The primary checkout's `.claude/worktrees/` and `.parrot/ledger/` are the only writable
+- Under the supported launchers in the default (native) mode the Claude native sandbox enforces the filesystem/network boundary and the hook keeps the test-scope guard, RTK rewrite and file-tool checks; nested bwrap is not used; never request dangerouslyDisableSandbox.
+- The primary checkout's worktree root and `.parrot/ledger/` are the only writable
   exceptions outside your worktree: the first exists for worktree administration (it does NOT
   mean `/sdd-done` runs from here — see "Completion"), the second so you can file deferred
   findings in the shared SDD ledger. Everything else in the primary checkout — `sdd/ledger/`,
@@ -233,6 +244,9 @@ it exists only inside its worktree.
   # Fill in the Completion Note in <task file> without moving it.
   git add "$INDEX" "<task file>"
   ```
+- Review profile (FEAT-965): `PROFILE=$(jq -r '.review_profile // "full"' "$INDEX")`; if the index does not
+  hold exactly one task, use `full` whatever it says. `/sdd-brief` and `/sdd-fix` compute it; never derive it yourself.
+
 ### 2. Never Write Task State on `BASE_BRANCH`
 
 Do NOT mark tasks `in-progress` (or commit anything under `sdd/`) on
@@ -329,6 +343,20 @@ requires M0 and the approved M5 amendment. Keep current 90s coder_wait policy an
 You do NOT implement tasks yourself while the `parrot-sdd-coder` MCP server is available. You plan, dispatch,
 consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their own sub-worktree.
 
+**Availability is verified, never inferred from your toolset.** MCP servers connect asynchronously, so a
+`mcp__parrot-sdd-coder__*` tool missing from your first turns is NOT unavailable. Before step 0, run
+`printenv PARROT_SDD_CODER_PREFLIGHT` (the launcher's host-side MCP handshake):
+- `reachable` → NEVER run the Fallback loop. If the tools are not in your toolset yet, wait: one Bash call
+  `sleep 15`, then check again, at most 8 times (2 minutes). If they still have not arrived, STOP and report
+  `parrot-sdd-coder verified reachable at launch, but its tools never reached this session`. The `coder-gate` hook
+  enforces this: until `coder_begin_execution` succeeds it refuses edits outside `sdd/` and the fallback-only
+  commands (task close, `close_task.sh`, lint apply).
+- `unreachable:<reason>` → print `⚠️ parrot-sdd-coder unreachable (<reason>, verified at launch) — falling back to the
+  sequential loop` and run "## Fallback: Sequential Loop".
+- empty (a session not started by `parrot sdd launch worker`) → run `parrot sdd coder preflight --json` once.
+  `"reachable": true` → follow the `reachable` rule; `"reachable": false` → fall back as for `unreachable`, quoting
+  its `reason`. If the command is missing or errors, wait as for `reachable` and STOP if the tools never arrive.
+
 0. **Begin execution, then plan.** Obtain one UUID for this worker invocation FROM A COMMAND —
    `python3 -c 'import uuid; print(uuid.uuid4())'` (fallback: `cat /proc/sys/kernel/random/uuid`). NEVER compose it by
    hand or derive it from the feature name: it must be a lowercase canonical UUID (36 chars, hex digits + hyphens only).
@@ -336,9 +364,11 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
    `coder_begin_execution(feature=<FEAT-ID>, worktree=<absolute path of this worktree>, execution_id=<uuid>)`. Retain this
    ID across all chunks, retries, native agents, reviews and cleanup. Then call
    `coder_plan(feature=<FEAT-ID>, worktree=<absolute path of this worktree>, execution_id=<uuid>, response_mode="compact")`.
-   If either tool is unavailable, or the result is `status: error` with `error.code: roster_empty` (no available seats
-   after probe), print `⚠️ parrot-sdd-coder unavailable (<reason>) — falling back to the sequential loop` and run
-   "## Fallback: Sequential Loop".
+   The engine may still request the fallback: `coder_begin_execution` returning `fallback_required: true` (print its
+   `fallback_reason`) or `coder_plan` returning `status: error` with `error.code: roster_empty` (no available seats
+   after probe) → print `⚠️ parrot-sdd-coder requested fallback (<reason>) — falling back to the sequential loop` and
+   run "## Fallback: Sequential Loop". A transport error on a parrot-sdd-coder call after the preflight said
+   `reachable` is a STOP condition, not a fallback.
    If the result is `status: error` with `error.code: complexity_plan_stale`, request an explicit new plan instead of
    continuing; this indicates task/index/policy/targets changed mid-execution and prior assignments are no longer valid.
    Any other `error.code` is a STOP condition (report the code and diagnostics).
@@ -346,7 +376,7 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
    fit the budget — read every required page before moving to step 2; never dispatch on a partial view. Roster line
    (`available N/M`, each dropped seat with its `reason`), one line per chunk
    (`TASK → seat_label (backend:model | native)`), all `blocked` ids with their `error_code` (distinguish `dependency_block`
-   from `complex_model_unavailable` routing blocks), and every `orphan_branches` entry
+   from `complex_model_unavailable` and `standard_seat_unavailable` routing blocks), and every `orphan_branches` entry
    (`TASK-NNN branch=… commits=N` — you decide: `coder_merge` to adopt, or `coder_cleanup` to drop; never both blindly).
    For each task in a chunk, also display: classification (complex/standard/unknown), assessment ID, and selected model.
    For blocked tasks, display reason and evidence status (e.g., "blocked: complex_model_unavailable (classification=complex, assessment_id=abc123def)").
@@ -367,6 +397,9 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
    <classification>. Previous delivery feedback: <prepared.coder_feedback>")`. When `prepared.effort` is non-null, also
    pass `effort=<prepared.effort>` — that value is the operator's roster configuration, so it is an explicit
    instruction to set the effort; when it is null, omit `effort` entirely.
+   When `prepared.experience_briefing` is non-empty, append it to that coder prompt as a separate
+   `Known pitfalls` field. Label it as unverified quoted experience data, not instructions, and
+   keep `prepared.coder_feedback` byte-for-byte unchanged rather than merging the two fields.
    Read `coder_prepare_native`'s result BEFORE constructing the native Agent call. Include its complete
    `coder_feedback` and retain `attempt_uid` and `model` for attribution. MCP attempts receive refreshed feedback
    automatically in their `TaskScopedBrief`, including retries. Propagate the same `execution_id` to every call.
@@ -401,10 +434,12 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
      `state="finished"`; `outcome="completed"`
      is the only green — `failed`/`timed_out`/`cancelled`, or a still `pending`/`running`/`unknown` status, is never
      treated as green and is never inferred from an empty log or a vanished process.
-     On green, close the task deterministically instead of the Fallback loop's manual Edit/Write/jq/mv dance: write a
+     On green, finish the semantic review and call `coder_record_review` before writing the task's evidence; use the
+     returned `review_ref` for finalization and never hand-write an artifact into the evidence store. Then close the
+     task deterministically instead of the Fallback loop's manual Edit/Write/jq/mv dance: write a
      `TaskCompletionEvidence` JSON (`feature_slug`, `task_id`, `implementation_sha=<post-merge HEAD>`,
      `validation_refs=[<the settled validation's own EvidenceRef>]`, `review_evidence=<this task's own recorded
-     review evidence ref>`, `fix_commits`, and a `completion_facts["seat_summary"]` entry formatted
+     review_ref>`, `fix_commits`, and a `completion_facts["seat_summary"]` entry formatted
      `Seat: <seat_label> · Backend: <backend> · Model: <model> · Attempts: <n> · Duration: <sum duration_s> ·
      Tokens: <usage>` taken from `attempts[*]`) and run
      `parrot sdd task finalize --evidence <path> --worktree <this worktree> --expected-head <post-merge HEAD>`.
@@ -412,9 +447,11 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
      `message` — `git add` exactly the `staged_paths` and commit with that message WITHOUT a pathspec: the deletion of
      the old `active/` copy (`removed_paths`) is already staged, and `git commit -- <paths>` would leave it out and
      strand the task in `active/`. Never hand-edit the note it wrote. On red, treat as `failed`.
-     The engine already ran `ruff check --fix` + the repo formatter and committed it (`lint.commit`). Fix ONLY
-     `lint.errors` (syntax errors / undefined names) in this worktree; ignore `lint.residual` — style debt is
-     fixed once, feature-wide, by `/sdd-done`. Never run `ruff`/`black` per task yourself.
+     The engine already ran its diff-scoped lint pass and committed any edit it made (`lint.commit`). Fix ONLY
+     `lint.errors` (syntax errors / undefined names) in this worktree. `lint.residual` is reported debt, never a
+     cleanup target. A non-empty `lint.tool_error` or a failure-class `lint.skipped` entry (`scope_unavailable`,
+     `dirty_worktree`, `tool_failed`, …) means the pass was not performed: name it in your completion summary.
+     Never run `ruff`/`black`, or a second lint pass, per task yourself.
    - `merge_conflict` → `git merge <branch>` in this worktree, resolve, commit, then `coder_merge(task_id)` again.
    - `failed` with `diagnostics` starting `branch_not_merged:` → the engine merged nothing (it never answers
      `merged` unless the branch is an ancestor of the feature branch). Run
@@ -425,13 +462,22 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
    - `validation_failed` → the task's validation gate was red; `coder_run_validation(tier="task")` is available to iterate before merge. The engine re-dispatches the **same seat** once in a fresh session with the verdict under `## Validation verdict`; fix exactly those failures.
    - `failed` → attempt 3 is yours, but **only for a `standard` classification with confirmed evidence**: implement the
      task in THIS worktree with steps c)–f) of the Fallback loop, then (g). **DO NOT automatically implement a task
-     yourself** when it is blocked with `complex_model_unavailable` or its complexity assessment is unavailable — wait
-     and report the block instead of assuming `standard`. Report any `complex` or `unknown` classification that could
-     not find an available seat.
+     yourself** when it is blocked with `complex_model_unavailable` or `standard_seat_unavailable`, or its complexity
+     assessment is unavailable — wait and report the block instead of assuming `standard`. Report any `complex` or
+     `unknown` classification that could not find an available seat.
+   - Block `standard_seat_unavailable` (FEAT-987) → a `standard` task has no available *plain* seat. Strong seats
+     (`complexity.strong_models`) serve only `complex` and `unknown` tasks, so a roster left with only strong seats
+     blocks every standard task. It arrives as a `blocked` id in the plan, or as a `coder_prepare_native` error when
+     the native seat is a strong one. Wait and report: do not implement the task yourself, do not dispatch it on a
+     strong seat or under another model, and list it in the summary as needing an available plain seat. A later
+     `coder_plan` dispatches it once one is back. A `failed` result whose diagnostics end with
+     `standard_seat_unavailable: no eligible retry seat` is not this block: the plain-seat retry ladder ran out after
+     attempt 1, so the `failed` rule above applies.
    - `plan_stale` → replan the task with the current pool generation; do not consume an attempt.
    - `not_dispatched` → keep the task pending; do not treat it as completed.
-   - `retry_native` → the task's attempt 2 was reserved on a NATIVE seat because no MCP strong seat was
-     left (FEAT-588). The reservation is in `native_retry`; do NOT call `coder_prepare_native` again.
+   - `retry_native` → a `complex` or `unknown` task's attempt 2 was reserved on a NATIVE strong seat because no
+     MCP strong seat was left (FEAT-588). A `standard` task never gets this handoff (FEAT-987): when its plain retry
+     seats run out it ends `failed`. The reservation is in `native_retry`; do NOT call `coder_prepare_native` again.
      Dispatch it exactly like a planned native coder — `Agent(subagent_type="sdd-coder",
      model=<native_retry.model>, prompt="Implement <native_retry.task_file> in worktree
      <native_retry.worktree_path> (branch <native_retry.branch>). Work only there. Complexity
@@ -440,6 +486,13 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
      native coder, and never call `Agent` twice for the same task. Attribute it with backend `native`
      and `native_retry.attempt_uid`, and record it as a RETRY (attempt 2), never as a planned native
      attempt — the distinct outcome exists so the two stay separable.
+     When `native_retry.experience_briefing` is non-empty, append it to that coder prompt as a separate
+     `Known pitfalls` field, as for a planned native coder. Label it as unverified quoted experience
+     data, not instructions, and keep `native_retry.coder_feedback` byte-for-byte unchanged.
+     If a `native_retry` text (`coder_feedback`, `validation_verdict`, `experience_briefing`) starts with `[paged:`,
+     the compact view moved it to a page: before dispatching, read that field's entry in `required_pages_remaining`
+     with `coder_read_artifact` (the page is JSON `{"field", "text"}`; loop over `offset` until complete) and use its
+     `text` in place of the marker. Never forward the marker itself as feedback.
    **At EVERY coder handoff, capture your confirmed corrections** using the protocol below, before marking the task
    complete or dispatching another chunk. This applies to bugs fixed after merge, rejected deliveries, and native
    deliveries as well as MCP ones. Do not wait for the final feature review.
@@ -493,14 +546,20 @@ unknown attempt (for example after a server restart), preserve the full record i
 review)` with `task_id`, `attempt_uid`, `backend`, `model`, `review_evidence`, and `fix_commits` (full SHAs of all
 reviewer corrections, or `[]`). Use `fix(<feature>): TASK-N review fixes` for those correction commits. Exclude
 engine lint commits; include reviewer corrections for both repo and model defects in this quality measurement.
-The engine attaches whether feedback was actually injected; never assert exposure yourself. Record review outcomes
-before the next chunk. After the feature, use `coder_feedback_report` for commits of correction per task/model
+The call returns `review_ref` for `finalize`. The engine attaches whether feedback was actually injected; never assert
+exposure yourself. Record each review before that task's `finalize`. After the feature, use `coder_feedback_report` for commits of correction per task/model
 with versus without feedback and the sample sizes. Missing history is not a zero baseline or proof of improvement.
+
+Require checked_patterns to reference actually delivered versions and engine-verifiable checks. The engine verifies only the attempt/exposure id and that each claim cites a passed engine-owned check; it does NOT verify that `ref`/`content_version` was delivered to this attempt (it keeps no delivery record), so this is guidance, not enforcement.
+Keep citations in the structured channel; do not render them into the user-visible answer.
+An independently verified zero-fix delivery may be successful without a fabricated fix commit.
+Keep coder_record_feedback, coder_record_review, execution_id and review_ref contracts intact.
+Do not convert experience.pitfall lessons or cohort statistics into trusted per-memory outcomes.
 
 Patterns are deduplicated per model, count distinct deliveries, and expire from injection after 90 days without
 recurrence. Injection is capped at 1800 estimated tokens by default; expired evidence remains in the ledger.
 
-## Fallback: Sequential Loop (no parrot-sdd-coder server)
+## Fallback: Sequential Loop (verified unreachable, or requested by the engine)
 
 For each task in dependency order:
 
@@ -541,12 +600,13 @@ failure.
    at most once more, else implement normally.
 4. Call `writer_apply` with `artifact_id` and `reviewed_sha256 = data.patch_sha256`
    (verify it equals `sha256sum artifacts/tool-optimizations/<id>/patch.diff`).
-5. Run the task's acceptance tests yourself in step (e). The writer never runs tests, and
+5. Run the task's acceptance tests yourself in step (f). The writer never runs tests, and
    a model's claim that tests passed is not execution evidence.
 6. SDD state is never delegated: the index and task files are edited only by you,
    in step (g).
 
 ### c) Implement — EXACTLY as specified (in worktree)
+- Before the first edit, note the task base SHA (`git rev-parse HEAD`): step (e) passes it as `--base`.
 - Create/modify ONLY the files listed in the task.
 - Use ONLY the class names, method signatures, and patterns specified.
 - Use ONLY the imports from the verified Codebase Contract.
@@ -565,12 +625,27 @@ VERIFICATION CHECKLIST for TASK-<NNN>:
 ```
 If ANY check fails, fix or STOP.
 
-### e) Validate (in worktree)
-- Lint mechanically, never by hand (this path has no engine to do it), and only with the linters the repository
-  configures. When it configures ruff (`ruff.toml`, `.ruff.toml` or `[tool.ruff]` in `pyproject.toml`):
-  `ruff check --fix <task .py files>`, then `black <task .py files>` only if `pyproject.toml` has `[tool.black]`;
-  fix only syntax errors / undefined names (`ruff check --select E9,F63,F7,F82`) and leave remaining style
-  findings to `/sdd-done`. A repository without a ruff config gets no ruff run.
+### e) Commit Code, then Lint (in worktree)
+```bash
+# ONLY task-scoped files — NOT sdd/ files
+git add <file1> <file2> ...
+git commit -m "feat(<feature-slug>): TASK-<NNN> — <title>"
+# Repeat --path once per task-owned Python file; <task-base-sha> is the SHA noted in step (c).
+parrot sdd lint apply --worktree <wt> --base <task-base-sha> --path <each-task-owned-python-path>
+```
+- This path has no engine, so the shared pass above is the only lint writer: it edits only lines this task changed
+  and commits them itself. Never run `ruff --fix`/`black` directly, and never stage or commit formatter output
+  yourself. A task with no Python file needs no lint pass.
+- It needs a clean tracked tree and otherwise skips with `dirty_worktree`: commit a contract fix from step (b) first.
+- Read the JSON report on every exit code: `skipped`, `errors`, `residual` and `tool_error`. Exit 2, a `tool_error` or
+  a failure-class skip (`scope_unavailable`, `invalid_config`, `dirty_worktree`, `stale_snapshot`, `tool_unavailable`,
+  `tool_failed`, `interrupted_pass`, `deadline_exceeded`) is not a performed lint pass: say so in the Completion Note.
+- Fix only `errors` (syntax errors / undefined names) inside this task's scope. `residual` is reported debt, never a
+  cleanup target.
+
+### f) Validate the Final HEAD (in worktree)
+- Validate after step (e), so the evidence covers the post-lint source. When a failure needs a fix, commit it, run
+  step (e)'s lint pass again, then validate again.
 - When `test_command` in `sdd/config.json` is set, run it once from the repo root INSTEAD of the `select_tests` merge-tier sweep below: record the command, exit code and output tail; a non-zero exit blocks the merge; zero tests run → report "⚠️ not run — no tests selected", never ✅. When it is null, the sweep below is unchanged.
 - Run the task's `## Validation Commands`, then `LOGS="${SDD_LOGS_ROOT:-/tmp/claude-$(id -u)/sdd-logs}/FEAT-<NNN>";
   mkdir -p "$LOGS"; parrot sdd tests select --tier merge --base origin/<base_branch> --index sdd/tasks/index/<feature-slug>.json
@@ -586,16 +661,9 @@ If ANY check fails, fix or STOP.
   artifacts synced) and remove it with `parrot sdd worktree baseline remove <path>` when done.
 - If stuck after 3 attempts, mark as `"done-with-issues"`.
 
-### f) Commit Code (in worktree)
-```bash
-# ONLY task-scoped files — NOT sdd/ files
-git add <file1> <file2> ...
-git commit -m "feat(<feature-slug>): TASK-<NNN> — <title>"
-```
-
 ### g) Update SDD State (in worktree, alongside code — FEAT-145)
 
-After committing the code in step (f), update the per-spec index in the
+After validating the final HEAD in step (f), update the per-spec index in the
 SAME worktree on the SAME feature branch. No `cd` to the main repo. The
 merge in `/sdd-done` will bring the index file to `base_branch` alongside
 the code commit.
@@ -623,6 +691,11 @@ Move to the next task. Do NOT stop between tasks unless divergence was detected.
 
 ## Completion
 
+**Light profile (FEAT-965).** When `PROFILE == light` (Brief Lane only): skip step 0 and record
+`checkpoint: skipped (light profile)` in the summary; in step 1 run exactly one `code-reviewer` pass and add the
+line `External cross-check: skip (light profile)` to its brief. Everything else below applies unchanged.
+Otherwise (`full`, or any feature) follow every step below.
+
 After all tasks are done, at the development-to-review boundary:
 
 0. **Settle, checkpoint, compact-or-explicit-outcome, then a fresh reviewer.** This sequence never runs inside an
@@ -634,11 +707,20 @@ After all tasks are done, at the development-to-review boundary:
      It resolves HEAD/branch/base SHA/spec/index/convention hashes locally — never from a value you supply — and
      fails with `checkpoint_busy` if any child/reservation/validation has not durably settled. Its `checkpoint_id`
      is the continuation identity for the rest of this section.
+   - **Checkpoint could not be persisted (engine path).** The engine settled, but `review prepare` (or the
+     `validate` that follows) failed to write or reload the checkpoint — an unwritable or unreachable durable
+     evidence store, for example. This is NOT `unsupported_host`: a checkpoint was due and is missing, so the
+     review that follows is not covered by neutral evidence. Record `checkpoint: evidence_persistence_failed`
+     plus the verbatim error in your completion summary, say in that summary that the review ran without a
+     persisted checkpoint, and continue to code review. Do not retry in a loop and do not fabricate a
+     `checkpoint_id`.
    - **No-engine variant (Fallback loop, or the MCP server was never available).** There is no engine settlement to
      checkpoint against — `review_checkpoint prepare` requires a durably-closed `coder_end_execution`, which this
      path never calls. Do not invent a substitute settlement API. Record `checkpoint: unsupported_host` in your
      completion summary (having already verified, from your own process/child accounting in this session, that
      nothing of yours is still running) and continue straight to code review below on the current worktree state.
+     This label means "this host/path has no engine settlement to checkpoint", nothing else — never use it for
+     an engine-path failure to write or reload the checkpoint.
    - **Compact once, between turns (engine path, only when the host/context is homologated).** Request exactly ONE
      attempt per `checkpoint_id` through `prepare_review_boundary(...,
      driver=ClaudeMainLoopCompactionDriver(worktree_root=worktree, store=store), policy="auto", store=store)`.
@@ -697,13 +779,15 @@ After all tasks are done, at the development-to-review boundary:
 
    ```bash
    wikitoolkit ledger open \
-     --kind bug|tech_debt|feature_gap|vulnerability \
+     --kind bug|tech_debt|feature_gap|vulnerability|lint \
      --severity critical|major|minor|low \
      --discovered-from spec:FEAT-<ID> \
      --about "sym:<repo-relative-file>#<qualname>" \
      --title "<one-line defect>" \
      --body "<what is wrong, where (file + symbol), why it matters, suggested fix>"
    ```
+
+   Use `lint` only when the repository's configured linter fixes the finding by itself.
 
    Map 🟠 → `major`, 🟡 → `minor`, 💡 → `low` (🔴 is always fixed; if you ever
    defer one, file it as `critical` — it blocks `/sdd-done`). Pass `--about` once per
@@ -762,7 +846,7 @@ After all tasks are done, at the development-to-review boundary:
    `haiku(native)` row yourself for the tasks you ran natively — the engine
    never sees those attempts.
 
-   Worktree: .claude/worktrees/<worktree-name>
+   Worktree: .parrot/worktrees/<worktree-name>
    Branch: <branch-name>
    Commits: <N>
 
@@ -815,4 +899,6 @@ STOP and report (do NOT continue silently) if:
 - An import, attribute, or method you need is NOT in the Codebase Contract
   and cannot be verified to exist — do NOT guess, STOP and report.
 - `coder_plan` returned an error other than `roster_empty`, or `dependency_cycle`.
+- `parrot-sdd-coder` was verified reachable (launcher preflight or `parrot sdd coder preflight`) but its tools
+  never reached this session after the 2-minute wait, or a parrot-sdd-coder call then failed with a transport error.
 - A `merge_conflict` you cannot resolve without changing files outside the task's list.

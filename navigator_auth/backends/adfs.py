@@ -160,7 +160,11 @@ class ADFSAuth(ExternalAuth):
             # Saving redirect info on Redis, scoped to this flow's nonce:
             await self._flow_store.set(
                 f"adfs_auth_{state}",
-                {"internal_redirect": redirect, "redirect_uri": redirect_uri},
+                {
+                    "internal_redirect": redirect,
+                    "redirect_uri": redirect_uri,
+                    "_nav_device_resume": qs.get("device_resume"),
+                },
                 ttl=600,
             )
             # Step A: redirect
@@ -192,11 +196,12 @@ class ADFSAuth(ExternalAuth):
             # racing within the TTL window.
             try:
                 flow = await self._flow_store.getdel(f"adfs_auth_{state}")
-                if flow:
-                    internal_redirect = self._validate_internal_redirect(flow.get("internal_redirect"))
-                    redirect_uri = flow.get("redirect_uri", redirect_uri)
             except Exception:
-                pass
+                flow = None
+            if flow:
+                internal_redirect = self._validate_internal_redirect(flow.get("internal_redirect"))
+                redirect_uri = flow.get("redirect_uri", redirect_uri)
+                await self._bind_device_resume(request, flow)
         except web.HTTPForbidden:
             raise
         except Exception as err:
@@ -281,12 +286,15 @@ class ADFSAuth(ExternalAuth):
         # The browser still has the ADFS session cookie from the
         # OIDC login, so ADFS will issue the SAML assertion
         # without re-prompting for credentials.
-        if ADFS_SAML_RELAY_RP:
+        if ADFS_SAML_RELAY_RP and not request.get("_nav_device_resume"):
             idp_sso_url = (
                 f"https://{self.server}/adfs/ls/IdpInitiatedSignOn.aspx" f"?loginToRp={quote(ADFS_SAML_RELAY_RP)}"
             )
             self.logger.info(f"SAML Relay: redirecting to IdP-initiated SSO " f"for RP '{ADFS_SAML_RELAY_RP}'")
             return RedirectResponse(idp_sso_url)
+        device_resume = await self._finish_device_resume(request, flow)
+        if device_resume is not None:
+            return device_resume
         return self.home_redirect(request, token=token, token_type=token_type, uri=internal_redirect)
 
     async def logout(self, request):

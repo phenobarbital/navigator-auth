@@ -111,20 +111,49 @@ class PolicyAdapter:
 
         Returns:
             The adapted policy result. Conversion failures are represented by a
-            skipped result rather than raised to the caller.
+            skipped result rather than raised to the caller. Stored ALLOW
+            policies with unenforceable restrictions are skipped; stored DENY
+            policies are retained with a warning so they cannot be narrowed.
         """
         try:
             policy_type = policy_dict.get("policy_type", "policy")
             if policy_type == "resource":
-                return PolicyAdapter._adapt_resource(policy_dict)
+                result = PolicyAdapter._adapt_resource(policy_dict)
             elif policy_type == "file":
-                return PolicyAdapter._adapt_file(policy_dict)
+                result = PolicyAdapter._adapt_file(policy_dict)
             elif policy_type == "object":
-                return PolicyAdapter._adapt_object(policy_dict)
+                result = PolicyAdapter._adapt_object(policy_dict)
             else:
-                return PolicyAdapter._adapt_classic(policy_dict)
+                result = PolicyAdapter._adapt_classic(policy_dict)
         except Exception as e:
             return AdapterResult(skipped=True, reason=f"Unexpected error during adaptation: {e}")
+        if result.skipped or result.policy is None:
+            return result
+
+        environment, error = PolicyAdapter._stored_restriction_error(policy_dict)
+        is_allow = result.policy.effect == PolicyEffect.ALLOW
+        if error is None:
+            # Only an ALLOW takes the normalised environment: renaming an ignored
+            # day_of_week on a DENY would narrow a DENY that applies at all times today.
+            if is_allow and environment is not None:
+                result.policy._env_conditions = environment  # pylint: disable=W0212
+            return result
+        if is_allow:
+            logger.error("Stored ALLOW policy '%s' was not loaded: %s", result.policy.name, error)
+            # Keep the derived "_negated" DENY: dropping it could open what another ALLOW grants.
+            return AdapterResult(
+                skipped=True,
+                reason=error,
+                warnings=result.warnings,
+                additional_policies=result.additional_policies,
+            )
+        logger.error(
+            "Stored DENY policy '%s' was loaded without its restriction, so it denies more than written: %s",
+            result.policy.name,
+            error,
+        )
+        result.warnings.append(error)
+        return result
 
     @staticmethod
     def _adapt_resource(policy_dict: dict) -> AdapterResult:
@@ -158,7 +187,13 @@ class PolicyAdapter:
 
     @staticmethod
     def _adapt_classic(policy_dict: dict) -> AdapterResult:
-        """Convert classic Policy dict."""
+        """Convert classic Policy dict.
+
+        An ALLOW policy with any invalid resource (``!`` ones included) is returned
+        skipped, with no policies: dropping the pattern would widen the grant, and an
+        empty resource list is unrestricted for the engine. A DENY policy keeps its
+        valid resources and carries a warning, so no restriction is lost.
+        """
         warnings = []
         name = policy_dict.get("name", "unnamed")
 
@@ -188,6 +223,16 @@ class PolicyAdapter:
             else:
                 final_resources.append(conv)
 
+        # Dropping an invalid pattern from an ALLOW widens it: the engine reads an empty
+        # resource list as unrestricted, and a lost "!" resource loses its DENY. A DENY is
+        # kept, because skipping it would remove a restriction.
+        if warnings and effect == PolicyEffect.ALLOW:
+            return AdapterResult(
+                skipped=True,
+                reason="invalid resources in ALLOW policy: " + "; ".join(warnings),
+                warnings=warnings,
+            )
+
         # 3. Actions
         raw_actions = policy_dict.get("actions") or []
         if isinstance(raw_actions, str):
@@ -209,22 +254,13 @@ class PolicyAdapter:
         if isinstance(raw_subject, str):
             raw_subject = [raw_subject]
         subjects_data = {"groups": set(policy_dict.get("groups") or []), "users": set(raw_subject)}
+        # Only YAML policies carry these: the DB table has no columns for them.
+        for key in ("roles", "exclude_groups", "exclude_users"):
+            subjects_data[key] = set(policy_dict.get(key) or [])
         subjects = SubjectSpec.from_dict(subjects_data)
 
-        # 5. Conditions (context attributes)
+        # 5. Conditions: none reach the engine; adapt() handles policies that carry them.
         conditions = {}
-        python_conditions = {}
-        raw_context = policy_dict.get("context") or {}
-        for k, v in raw_context.items():
-            python_conditions[k] = v
-        if python_conditions:
-            logger.warning(
-                "Policy '%s': context conditions %s are not evaluated "
-                "by the Rust engine and will be ignored. "
-                "Python post-filter not yet implemented.",
-                name,
-                list(python_conditions.keys()),
-            )
 
         # 6. Create Policy
         try:
@@ -242,10 +278,6 @@ class PolicyAdapter:
                 org_id=org_id,
                 client_id=client_id,
             )
-            # Attach python conditions for later use
-            if python_conditions:
-                p.python_conditions = python_conditions
-
             # 7. Handle Negated Resources (create separate DENY policies)
             # Negated deny inherits the SAME tenant as the parent (security requirement).
             if negated_resources:
@@ -457,6 +489,73 @@ class PolicyAdapter:
         return None
 
     @staticmethod
+    def _stored_environment(environment: Any) -> Tuple[Optional[dict], Optional[str]]:
+        """Normalise a stored policy's environment for the evaluator.
+
+        Args:
+            environment: The stored environment (None or a mapping). Never mutated.
+
+        Returns:
+            ``(environment, None)`` with ``day_of_week`` renamed to ``dow`` and ``is_manager``
+            kept, or ``(None, reason)`` when a key or value is not enforced.
+        """
+        if not isinstance(environment, Mapping) or "is_manager" not in environment:
+            return PolicyAdapter._normalize_environment(environment)
+        # PolicyEvaluator lifts environment.is_manager for every policy type, but
+        # _normalize_environment rejects it: check it here so it is not lost.
+        rest = dict(environment)
+        is_manager = rest.pop("is_manager")
+        error = PolicyAdapter._environment_value_error("is_manager", is_manager)
+        if error:
+            return None, error
+        normalized, error = PolicyAdapter._normalize_environment(rest)
+        if error:
+            return None, error
+        return {**(normalized or {}), "is_manager": is_manager}, None
+
+    @staticmethod
+    def _stored_restriction_error(policy_dict: dict) -> Tuple[Optional[dict], Optional[str]]:
+        """Find restrictions of a stored policy that the evaluator does not enforce.
+
+        Args:
+            policy_dict: The stored policy mapping. Never mutated.
+
+        Returns:
+            ``(normalized environment, None)`` when everything is enforced, otherwise
+            ``(None, reason)`` naming every lost restriction. Never raises: an
+            unexpected error is returned as the reason.
+        """
+        try:
+            conditions = policy_dict.get("conditions")
+            if policy_dict.get("policy_type", "policy") == "resource" and isinstance(conditions, Mapping):
+                # The evaluator enforces a native policy's boolean is_manager.
+                conditions = {
+                    key: value
+                    for key, value in conditions.items()
+                    if key != "is_manager" or not isinstance(value, bool)
+                }
+            lost = [
+                label
+                for label, value in (
+                    ("context", policy_dict.get("context")),
+                    ("conditions", conditions),
+                    ("scopes", policy_dict.get("scopes")),
+                )
+                if value
+            ]
+            reasons = []
+            if lost:
+                reasons.append(f"{', '.join(lost)} restrictions are not enforced by the policy evaluator")
+            environment, error = PolicyAdapter._stored_environment(policy_dict.get("environment"))
+            if error:
+                reasons.append(error)
+            if reasons:
+                return None, "; ".join(reasons)
+            return environment, None
+        except Exception as exc:  # pylint: disable=W0703
+            return None, f"cannot validate restrictions: {exc}"
+
+    @staticmethod
     def _resource_policy_error(policy: ResourcePolicy) -> Optional[str]:
         """Validate a native ResourcePolicy's environment without reinterpreting it.
 
@@ -597,14 +696,13 @@ class PolicyAdapter:
             result = PolicyAdapter.adapt(d)
             if result.skipped:
                 all_warnings.append(f"Skipped policy '{d.get('name')}': {result.reason}")
-                continue
-
             if result.policy:
                 all_policies.append(result.policy)
-            if result.additional_policies:
-                all_policies.extend(result.additional_policies)
-
+            # A skipped ALLOW still contributes its derived "_negated" DENY.
+            all_policies.extend(result.additional_policies)
             for w in result.warnings:
+                if result.skipped and w in result.reason:
+                    continue  # already reported in the "Skipped policy" line
                 all_warnings.append(f"Policy '{d.get('name')}': {w}")
 
         return all_policies, all_warnings

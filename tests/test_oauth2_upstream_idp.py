@@ -9,11 +9,14 @@ request:
 """
 
 from unittest.mock import AsyncMock, MagicMock
+from datetime import datetime, timedelta
 
 import pytest
 from aiohttp import web
 
 from navigator_auth.backends.external import (
+    OAUTH2_DEVICE_RESUME_COOKIE,
+    OAUTH2_DEVICE_RESUME_KEY,
     OAUTH2_PENDING_FLOW_KEY,
     OAUTH2_RESUME_COOKIE,
 )
@@ -71,6 +74,51 @@ def _get_request(query: dict):
 # ---------------------------------------------------------------------------
 
 class TestParkPendingRequest:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("provider_name", ["azure", "adfs"])
+    async def test_device_resume_binding(self, provider, monkeypatch, provider_name):
+        """Only the initiating browser may resume each live pairing once."""
+        from navigator_auth.backends.oauth2.models import DeviceCodeStatus
+
+        device = MagicMock(
+            device_code="immutable-device-id",
+            client_id="cli_abc123",
+            status=DeviceCodeStatus.PENDING,
+            expires_at=datetime.now() + timedelta(minutes=5),
+        )
+        provider.device_code_storage = MagicMock()
+        provider.device_code_storage.get_by_user_code = AsyncMock(return_value=device)
+        monkeypatch.setattr(
+            "navigator_auth.backends.oauth2.backend.OAUTH_UPSTREAM_IDP_BACKENDS",
+            [provider_name],
+        )
+
+        response = await provider._start_device_upstream_login(
+            _get_request({}), provider_name, "BCDF-BCDF"
+        )
+        handle = response.headers["Location"].rsplit("=", 1)[1]
+        cookie_name = OAUTH2_DEVICE_RESUME_COOKIE.format(handle=handle)
+        binding = response.cookies[cookie_name].value
+        record = provider._flow_store.data[OAUTH2_DEVICE_RESUME_KEY.format(handle=handle)]
+
+        class DeviceRequest(dict):
+            def __init__(self, cookie_value):
+                super().__init__()
+                self.cookies = {cookie_name: cookie_value}
+
+        backend = MagicMock()
+        backend._service_name = provider_name
+        backend._flow_store = provider._flow_store
+        backend.logger = MagicMock()
+        from navigator_auth.backends.external import ExternalAuth
+
+        bind = ExternalAuth._bind_device_resume.__get__(backend)
+        request = DeviceRequest(binding)
+        await bind(request, {"_nav_device_resume": handle})
+        assert request["_nav_device_resume"]["device_id"] == device.device_code
+        assert record["user_code"] == "BCDFBCDF"
+        with pytest.raises(web.HTTPBadRequest):
+            await bind(DeviceRequest(binding), {"_nav_device_resume": handle})
     @pytest.mark.asyncio
     async def test_park_stores_every_security_critical_field(
         self, provider, monkeypatch

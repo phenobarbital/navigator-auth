@@ -1,0 +1,77 @@
+{
+  "feature": "fixgroup-4e1f3b339a07",
+  "feature_id": "FEAT-123",
+  "spec": "sdd/specs/fixgroup-4e1f3b339a07.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-17T00:33:30+00:00",
+  "completed_at": "2026-12-17T00:46:40+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_policy_loader_restrictions.py",
+          "tests/test_policy_adapter_storage_restrictions.py",
+          "tests/test_yaml_storage_restrictions.py",
+          "tests/test_pdp_add_policy.py",
+          "tests/test_policy_server_example.py",
+          "tests/test_yaml_storage_double_load.py",
+          "tests/test_unified_evaluation.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:f55373dc977c190b1a3d423ecd7327b48e10dc769e6b9a1e6bf35b43ca0b0596"
+  },
+  "tasks": [
+    {
+      "id": "TASK-254",
+      "slug": "loader-restriction-check",
+      "title": "Fail closed on unenforceable restrictions in PolicyLoader.load_from_dict",
+      "feature_id": "FEAT-123",
+      "feature": "fixgroup-4e1f3b339a07",
+      "spec": "sdd/specs/fixgroup-4e1f3b339a07.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "root: edits navigator_auth/abac/policies/evaluator.py, creates the loader tests, sole editor of CHANGELOG.md",
+      "assigned_to": null,
+      "started_at": "2026-12-17T00:34:29+00:00",
+      "completed_at": "2026-12-17T00:37:36+00:00",
+      "file": "sdd/tasks/completed/TASK-254-loader-restriction-check.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-255",
+      "slug": "loader-restriction-docs",
+      "title": "Document that PolicyLoader now applies the restriction check",
+      "feature_id": "FEAT-123",
+      "feature": "fixgroup-4e1f3b339a07",
+      "spec": "sdd/specs/fixgroup-4e1f3b339a07.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "documentation/pdp.md only; no shared file or symbol with the code task",
+      "assigned_to": null,
+      "started_at": "2026-12-17T00:34:29+00:00",
+      "completed_at": "2026-12-17T00:38:47+00:00",
+      "file": "sdd/tasks/completed/TASK-255-loader-restriction-docs.md",
+      "verification": "verified"
+    }
+  ]
+}

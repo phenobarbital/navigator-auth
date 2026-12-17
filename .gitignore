@@ -156,7 +156,7 @@ navigator_auth/rs_pep/target/
 
 # >>> parrot sdd (managed) >>>
 # SDD feature worktrees (parrot sdd worktree ensure)
-.claude/worktrees/
+/.parrot/worktrees/
 # parrot's local state (ledger index, wiki store), ignored as parrot claude|codex|google install do
 .parrot/
 # Claude Code per-user settings (personal permissions written by parrot claude install)
@@ -177,3 +177,6 @@ agents/
 artifacts/logs/identity-update-tokens-timeout.txt
 artifacts/logs/sdd-coder-usage/
 plugins/
+.agents/hooks.json
+sdd/procedures/
+sdd/state/.brief/

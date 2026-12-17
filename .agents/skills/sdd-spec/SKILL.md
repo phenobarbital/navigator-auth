@@ -5,10 +5,11 @@ description: Convert a brainstorm, proposal, or direct feature request into a fo
 
 # SDD Spec
 
-## Full procedure and Codex adaptations
+## Full procedure and host adaptations
 
 Before executing, read the [full sdd-spec procedure](../../../.claude/commands/sdd-spec.md)
-and the [Codex adaptation contract](../../../docs/sdd/CODEX.md#codex-adaptation-contract).
+and your host's adaptation contract: the [Codex adaptation contract](../../../docs/sdd/CODEX.md#codex-adaptation-contract)
+on Codex, or the [Antigravity adaptation contract](../../../docs/sdd/AGY.md#antigravity-adaptation-contract) on Google Antigravity (`agy`).
 Follow the full procedure for details omitted from this summary. The adaptation
 contract and the Codex-specific instructions below override Claude runtime syntax
 and legacy shell examples; retain all workflow gates and evidence requirements.
@@ -34,6 +35,10 @@ feature. Hotfixes are not specs: use `$sdd-brief <source>` (FEAT-698).
 - Build a verified Codebase Contract with file paths and line numbers.
 - Identify delegation-eligible modules (see the workflow note below).
 - Commit only the spec and this run's promoted design-research/intake artifacts.
+- Least new code: every §3 module passes the Necessity Ladder (R1–R7) and has one row in the
+  spec's `#### Necessity Ladder` table; a module is new code only when a recorded search shows
+  nothing existing covers it. Never cut validation at trust boundaries, error handling that
+  prevents data loss, security, accessibility or anything explicitly requested.
 
 ## Workflow
 
@@ -76,7 +81,7 @@ stay with the thinking model — eligibility never delegates a design choice.
      `⚠️  /sdd-spec no longer scaffolds hotfixes — use /sdd-brief <source> (FEAT-698).`
    - feature must not use `main`
 6. Sync base branch:
-   - refuse if inside `.claude/worktrees/`
+   - refuse if `git rev-parse --git-dir` differs from `--git-common-dir` (a linked worktree)
    - refuse dirty worktree
    - `git checkout <base_branch>`
    - `git pull --ff-only origin <base_branch>`
@@ -84,6 +89,20 @@ stay with the thinking model — eligibility never delegates a design choice.
    - missing target version/status/author preferences
    - unresolved questions that block design
    - contradictions discovered during codebase research
+7b. Consult experts (optional, advisory — FEAT-890):
+   - Run `parrot sdd experts consult --doc <source-doc> [--feature <FEAT-ID>]`, where `<source-doc>` is the brainstorm or proposal the spec derives from (the spec itself does not exist yet).
+   - This is optional and non-blocking — it gathers advisory contributions from domain experts
+     before drafting the spec. The command writes findings to `sdd/state/.contributions/<doc-slug>/`.
+   - List findings: read each `<expert>.json` in the contributions directory.
+   - Record each decision with `parrot sdd experts triage <contribution> <finding-id> confirm|reject|escalate --reason "..."`;
+     a confirmed finding can later become an unreviewed decision with `parrot sdd experts promote <contribution> <finding-id>`.
+   - Triage each finding as CONFIRM, REJECT, or ESCALATE:
+     - CONFIRM: fold the finding into the spec with a reference to the contribution file.
+     - REJECT: note the rejection reason in a brief comment; do not include in spec.
+     - ESCALATE: move the finding to Open Questions — it requires human clarification.
+   - Promote contributions (if FEAT-ID is known): after triage, promote
+     `sdd/state/.contributions/<doc-slug>/` to `sdd/state/<FEAT-ID>/contributions/`
+     like design research.
 8. Research codebase:
    - run `wikitoolkit query "<focused question>"` before source scans
    - inspect at least one wiki result when available
@@ -91,6 +110,8 @@ stay with the thinking model — eligibility never delegates a design choice.
    - read every file before citing imports, methods, classes, signatures, or
      paths
    - record plausible things that do not exist
+   - Build the Necessity Ladder (full procedure §4c): walk each candidate module R1–R7 and stop
+     at the first rung that fully covers it.
 8b. Optional independent design research, before drafting the spec:
    - when prior exploration is accepted or intake reached `rounds_complete`,
      follow the full procedure's collaborative research step using
@@ -154,6 +175,8 @@ stay with the thinking model — eligibility never delegates a design choice.
      `e2e-plan.md` frontmatter is generated later, at task decomposition,
      once pytest node IDs are frozen
    - Open Questions with resolved/unresolved state preserved
+   - Run the Lean Review (full procedure §5a, checks L1–L10) before the consequence gate; never
+     set `**Status**: approved` while a check fails. Print the `Ladder:` line in the output.
 10b. Consequence gate (FEAT-784):
    - `parrot sdd spec consequences <spec> --render`, then the same without `--render`
    - exit 0 pass/skipped · 1 conflict · 2 invalid · 3 incomplete/stale/missing

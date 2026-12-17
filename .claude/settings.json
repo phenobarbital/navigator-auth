@@ -1,7 +1,4 @@
 {
-  "env": {
-    "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1"
-  },
   "hooks": {
     "PreToolUse": [
       {
@@ -47,10 +44,45 @@
           }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/jesuslara/proyectos/navigator-auth/.venv/bin/wikitoolkit glossary-hook --host claude",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "parrot sdd experience hook --host claude --event post",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "parrot sdd experience hook --host claude --event post-failure",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   },
-  "enabledPlugins": {
-    "fast-jev-compaction@fast-jev-compaction": true
+  "env": {
+    "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1"
   },
   "extraKnownMarketplaces": {
     "fast-jev-compaction": {
@@ -59,5 +91,8 @@
         "repo": "tamaratran/fast-jev-compaction"
       }
     }
+  },
+  "enabledPlugins": {
+    "fast-jev-compaction@fast-jev-compaction": true
   }
 }

@@ -78,7 +78,7 @@ CURRENT_BRANCH=$(git branch --show-current)
 # (the sdd-worker agent runs it from its own worktree). Resolve the primary
 # checkout once and address it ONLY through these variables afterwards.
 MAIN_ROOT=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
-WORKTREES_DIR="$MAIN_ROOT/.claude/worktrees"
+WORKTREES_DIR=$(parrot sdd worktree root --root "$MAIN_ROOT") || exit $?
 IN_WORKTREE=0
 if [[ "$(git rev-parse --path-format=absolute --git-dir)" != "$(git rev-parse --path-format=absolute --git-common-dir)" ]]; then
     IN_WORKTREE=1
@@ -129,6 +129,16 @@ gets its own lane instead of conditionals threaded through the feature lane.
 4. Skip `parrot sdd task close`, the ledger snapshot (Step 9.1) and E2E (as `TYPE == hotfix`
    does). Briefs close in place — there is no `active/` → `completed/` move.
 5. Continue at Step 8 / 9.2 using `$BRANCH` for every push and PR head.
+6. **Fix-group issues (FEAT-965).** Read `ledger_issues` (fallback `[ledger_issue]`) and `claim_actor` (fallback
+   `agent:sdd-brief`) from the brief frontmatter. Before any push, evaluate the two keys:
+   ```bash
+   parrot sdd closeout resolve-issues --worktree "$WORKTREE_PATH" --index sdd/briefs/<slug>.index.json \
+       --base "origin/$BASE_BRANCH" --actor "<claim_actor>" --dry-run
+   ```
+   Keep the `would-close` ids for the brief ledger close in Step 9.2: after the merge the diff against the base is
+   empty, so the close uses this result and never evaluates the keys a second time. For every `skipped` id run
+   `wikitoolkit ledger unclaim <id> --reason "<detail>" --actor <claim_actor>` and report it; never fail `/sdd-done`.
+   A brief without `ledger_issue` skips this step.
 
 ### 3. Locate the Worktree
 Find the feature's worktree:
@@ -161,43 +171,26 @@ test -f <worktree-path>/<filepath>
 
 ### 4.5. Full Lint Pass (once per feature)
 
-Per-task lint is engine-owned and only auto-fixes (`sdd-coder` engine, merge
-boundary). This step is the ONE place the repo's full ruff rule set is enforced
-for the feature — never per task. With `--dry-run`, run only the final
-`ruff check` and report; do not fix or commit. It runs only in a repository that
-configures ruff (`ruff.toml`, `.ruff.toml` or `[tool.ruff]` in `pyproject.toml`);
-anywhere else it is skipped and the report says "lint: ruff not configured".
+Per-task lint is engine-owned. This step is the ONE place the feature's lint is applied,
+through the shared diff-scoped command; it never runs `ruff --fix`/`black` directly and
+never stages or commits formatter output itself. Use the feature index's own `base_branch`:
 
 ```bash
 WT="<worktree-path>"
-git -C "$WT" fetch origin <base_branch>
-mapfile -t PY < <(git -C "$WT" diff --name-only --diff-filter=ACMR "origin/<base_branch>...HEAD" -- '*.py')
-RUFF_CONFIGURED=0
-{ [ -f "$WT/ruff.toml" ] || [ -f "$WT/.ruff.toml" ] || grep -q '^\[tool\.ruff' "$WT/pyproject.toml" 2>/dev/null; } && RUFF_CONFIGURED=1
-if [ "$RUFF_CONFIGURED" -eq 1 ] && ! command -v ruff >/dev/null 2>&1; then
-  echo "lint: the repository configures ruff but ruff is not installed — skipped (report it under Lint residual)"
-  RUFF_CONFIGURED=0
-fi
-if [ "$RUFF_CONFIGURED" -eq 1 ] && [ ${#PY[@]} -gt 0 ]; then
-  (cd "$WT" && ruff check --fix --exit-zero --quiet "${PY[@]}")
-  if grep -q '^\[tool\.black\]' "$WT/pyproject.toml" 2>/dev/null && command -v black >/dev/null 2>&1; then (cd "$WT" && black -q "${PY[@]}"); fi
-  git -C "$WT" add -- "${PY[@]}"
-  git -C "$WT" diff --cached --quiet || git -C "$WT" commit -m "style(<slug>): FEAT-<ID> — full lint pass"
-  (cd "$WT" && ruff check --output-format concise "${PY[@]}")
-fi
+# Normal run: apply only verified edits to lines this feature changed, committed by the command.
+parrot sdd lint apply --worktree "$WT" --base "origin/<base_branch>"
+# --dry-run: report only; check never writes source, index or commits.
+parrot sdd lint check --worktree "$WT" --base "origin/<base_branch>"
 ```
 
-Then fix what `ruff check` still reports, in those files only (pre-existing
-violations in a touched file included — that is deliberate code improvement):
-- Keep each fix behavior-neutral; when one is not (e.g. narrowing a blind
-  `except Exception`), run `TASK_FILES=$(jq -r '.tasks[].file' "sdd/tasks/index/<feature-slug>.json");
-  parrot sdd tests select --tier feature --base origin/<base_branch> --worktree "$WT" \
-  --index "sdd/tasks/index/<feature-slug>.json"
-  $(printf -- '--task-file %s ' $TASK_FILES) --run` before committing (when `test_command` is set, run it from the repo root instead — see Step 4.7).
-- Commit as `style(<slug>): FEAT-<ID> — lint fixes`.
-- A finding you cannot fix safely goes under **Lint residual** in the report.
-  Residual syntax errors / undefined names (`E9`, `F63`, `F7`, `F82`) are merge
-  blockers: they turn Step 6 into the "issues" branch. Other residue does not.
+Read the JSON report on EVERY exit, including exit 1: `skipped`, `errors`, `residual` and
+`tool_error`. Exit 2, or a failure-class skip (`scope_unavailable`, `invalid_config`,
+`dirty_worktree`, `stale_snapshot`, `tool_unavailable`, `tool_failed`, `interrupted_pass`,
+`deadline_exceeded`) even with exit 1, is NOT a performed lint pass: report it under Lint residual
+and do not claim success. Findings on lines this feature did not change are residual debt, never
+something to clean up deliberately. Correctness errors (`E9`, `F63`, `F7`, `F82`) are merge blockers:
+they turn Step 6 into the "issues" branch. Refresh checkpoint/review evidence after any commit the
+command made, and keep the tool-failure handling that already exists.
 
 #### Hook-context helper (FEAT-764)
 
@@ -403,7 +396,7 @@ Present the report:
 ```
 📋 Verification Report: FEAT-<ID> — <title>
 
-Worktree: .claude/worktrees/feat-<ID>-<slug>
+Worktree: .parrot/worktrees/feat-<ID>-<slug>
 Branch: feat-<ID>-<slug>
 Commits found: <N>
 Tasks: <total> total, <verified> verified, <partial> partial, <missing> missing
@@ -498,9 +491,25 @@ jq --arg now "$NOW" '
   if all(.tasks[]; .status == "done") then .completed_at = $now else . end
 ' "$WORKTREE_PATH/$INDEX" > tmp && mv tmp "$WORKTREE_PATH/$INDEX"
 
+# Sync is advisory. Export runs in the feature worktree and returns one newly-created shared definition path.
+# Stage only that returned path; never stage the whole lessons directory.
+(cd "$WORKTREE_PATH" && parrot sdd experience sync) || echo "warning: experience sync skipped"
+EXPERIENCE_EXPORT="$(cd "$WORKTREE_PATH" && parrot sdd experience export)"
+if [[ -n "$EXPERIENCE_EXPORT" ]]; then
+  case "$EXPERIENCE_EXPORT" in
+    "$WORKTREE_PATH"/sdd/experience/lessons/*.jsonl)
+      git -C "$WORKTREE_PATH" add -- "$EXPERIENCE_EXPORT"
+      ;;
+    *)
+      echo "refusing unexpected experience export path: $EXPERIENCE_EXPORT" >&2
+      exit 2
+      ;;
+  esac
+fi
+
 # Commit on the feature branch (inside the worktree) — never on base_branch.
 git -C "$WORKTREE_PATH" add "$INDEX" sdd/tasks/completed/
-git -C "$WORKTREE_PATH" diff --cached --name-only   # sanity-check: only the index + this feature's task files
+git -C "$WORKTREE_PATH" diff --cached --name-only   # sanity-check: index, this feature's task files, and returned experience export only
 git -C "$WORKTREE_PATH" commit -m "sdd: close tasks for FEAT-<ID> — <slug>"
 ```
 
@@ -561,6 +570,7 @@ fi
 # Contamination is reported, not repaired here, and does not block the code PR.
 # FEAT-813: a sandboxed worker left `remote.origin.pushurl=no_push` on this worktree; drop it
 # (idempotent, a no-op when never enabled) so the host push below can reach origin.
+# Never use 'git remote set-url --push' or 'git config remote.origin.pushurl' to get past the guard: from a worktree they write the shared '.git/config' and block every checkout (issue:d0c89274743b). If 'push-protection disable' refuses, stop and report its message to the operator.
 parrot sdd worktree push-protection disable "<worktree-path>" || echo "⚠️  push-protection disable failed; push may be refused"
 git -C <worktree-path> push origin "$BRANCH"
 ```
@@ -683,13 +693,20 @@ If `gh` is missing, unauthenticated, or fails, fail closed: keep the worktree an
       --title "feat(<feature-slug>): FEAT-<ID> — <title>" "${BODY[@]}"
 ```
 
-**Brief ledger close (FEAT-698):** a brief with `ledger_issue` set closes its ledger issue
-only once the fix is confirmed merged. PR-only finish: print the exact command next to the
-PR URL and do not close it yet:
+**Brief ledger close (FEAT-698, FEAT-965):** a brief with `ledger_issue` set closes its ledger issue — every
+`would-close` id of Step 2b.6 for a fix-group brief — only once the fix is confirmed merged, with the brief's
+`claim_actor` (fallback `agent:sdd-brief`). PR-only finish: print one command per id next to the PR URL and
+close nothing yet:
 ```bash
-wikitoolkit ledger close <ledger_issue> --reason "fixed by <PR url>" --resolved-by commit:<merge-sha> --actor agent:sdd-brief
+wikitoolkit ledger close <ledger_issue> --reason "fixed by <PR url>" --resolved-by commit:<merge-sha> --actor <claim_actor>
 ```
-After a confirmed `--merge` on a dev-based brief, run that command.
+(`<ledger_issue>` stands for each id.) After a confirmed `--merge` on a dev-based brief, run those commands.
+
+When `sdd/config.json` has a `jira` block, follow each close with the command below, so the issue's Jira Task is
+finished too (FEAT-986); a PR-only finish prints it next to the close command. A Jira failure never fails the finish.
+```bash
+wikitoolkit ledger jira push --close-only --issue <ledger_issue>
+```
 
 **Feature flow with `--merge` — direct merge (old behavior):**
 
@@ -948,7 +965,7 @@ PR opened: feat-<ID>-<slug> → <BASE_BRANCH>  <PR-URL>
 E2E: <policy> — <status>
 Hooks: pre_pr <n pass / m fail>, post_pr <n pass / m fail, or skipped (--dry-run)>
 Hook evidence: <absolute artifact paths from §4.8 evidence_md, or none>
-Worktree removed: .claude/worktrees/feat-<ID>-<slug>
+Worktree removed: .parrot/worktrees/feat-<ID>-<slug>
 Local branch deleted: feat-<ID>-<slug>
 ```
 
@@ -966,7 +983,7 @@ Merged into <BASE_BRANCH>: feat-<ID>-<slug> ✅
 E2E: <policy> — <status>
 Hooks: pre_pr <n pass / m fail>, post_pr <n pass / m fail, or skipped (--dry-run)>
 Hook evidence: <absolute artifact paths from §4.8 evidence_md, or none>
-Worktree removed: .claude/worktrees/feat-<ID>-<slug>
+Worktree removed: .parrot/worktrees/feat-<ID>-<slug>
 Local branch deleted: feat-<ID>-<slug>
 ```
 

@@ -12,6 +12,8 @@ from typing import Optional
 
 import yaml
 
+from navigator_auth.exceptions import ConfigError
+
 from .abstract import AbstractStorage
 
 logger = logging.getLogger(__name__)
@@ -38,7 +40,9 @@ class YAMLStorage(AbstractStorage):
         Returns:
             List of policy dicts compatible with PDP._load_policies format.
             Each dict contains: name, effect, resource, actions, conditions,
-            groups, context, environment, priority, enforcing, policy_type, etc.
+            scopes, groups, context, environment, priority, enforcing,
+            policy_type, etc. Extra YAML ``conditions`` keys are retained so
+            PolicyAdapter can evaluate whether the engine supports them.
         """
         self._policies = []
         if not self._directory.exists():
@@ -70,6 +74,10 @@ class YAMLStorage(AbstractStorage):
 
         Args:
             policy: Policy dict to persist.
+
+        Raises:
+            yaml.YAMLError: If the policy holds a value that ``safe_load`` could
+                not read back (e.g. an enum); nothing is written then.
         """
         self._directory.mkdir(parents=True, exist_ok=True)
         name = policy.get('name', 'unnamed')
@@ -81,17 +89,54 @@ class YAMLStorage(AbstractStorage):
             'version': '1.0',
             'policies': [policy],
         }
+        # safe_dump before opening: a value load_policies() could not read back must
+        # fail here, not leave a file that is silently ignored on load.
+        content = yaml.safe_dump(data, default_flow_style=False, sort_keys=False)
         with open(path, 'w') as f:
-            yaml.dump(data, f, default_flow_style=False, sort_keys=False)
+            f.write(content)
         logger.info(f"Saved policy '{name}' to {path}")
 
     async def reload(self) -> list[dict]:
-        """Reload all policies (hot-reload support).
+        """Stage every YAML file and report all failures together.
 
         Returns:
             Freshly loaded list of policy dicts.
+
+        Raises:
+            ConfigError: If a previously loaded directory disappears or any
+                YAML document or policy entry cannot be read completely.
         """
-        return await self.load_policies()
+        errors: list[str] = []
+        staged: list[dict] = []
+
+        if not self._directory.exists():
+            if self._loaded:
+                errors.append(
+                    f"YAML policy directory does not exist: {self._directory}"
+                )
+            else:
+                return []
+        else:
+            try:
+                paths = sorted(self._directory.iterdir())
+            except Exception as exc:
+                errors.append(
+                    f"Failed to read YAML policy directory "
+                    f"{self._directory}: {exc}"
+                )
+                paths = []
+
+            for path in paths:
+                if path.suffix not in ('.yaml', '.yml'):
+                    continue
+                staged.extend(self._parse_file(path, errors))
+
+        if errors:
+            raise ConfigError("\n".join(errors))
+
+        self._policies = staged
+        self._loaded = True
+        return staged
 
     async def close(self) -> None:
         """No-op for file-based storage."""
@@ -101,8 +146,41 @@ class YAMLStorage(AbstractStorage):
     # Internal
     # ------------------------------------------------------------------
 
+    #: ``SubjectSpec`` field -> key of the flat (classic/DB) policy dict.
+    _SUBJECT_KEYS = {
+        'groups': 'groups',
+        'users': 'subject',
+        'roles': 'roles',
+        'exclude_groups': 'exclude_groups',
+        'exclude_users': 'exclude_users',
+    }
+
     @staticmethod
-    def _parse_file(path: Path) -> list[dict]:
+    def _union(*values) -> list:
+        """Merge scalar or collection values into one list, in order, without duplicates."""
+        merged = []
+        for value in values:
+            if not value:
+                continue
+            items = value if isinstance(value, (list, tuple, set)) else [value]
+            merged.extend(item for item in items if item not in merged)
+        return merged
+
+    @staticmethod
+    def _infer_type(policy_data: dict) -> str:
+        """Return the entry's policy type; flat classic keys mean a classic policy."""
+        if policy_data.get('policy_type'):
+            return policy_data['policy_type']
+        if policy_data.get('objects'):
+            return 'object'
+        if any(policy_data.get(key) for key in ('resource', 'groups', 'subject')):
+            return 'policy'
+        return 'resource'
+
+    @staticmethod
+    def _parse_file(
+        path: Path, errors: Optional[list[str]] = None
+    ) -> list[dict]:
         """Parse a YAML policy file into PDP-compatible policy dicts.
 
         The YAML schema supports:
@@ -119,24 +197,77 @@ class YAMLStorage(AbstractStorage):
         - ``policy_type='policy'`` (classic/DB format): uses ``resource``
           (singular) and flat ``groups``/``subject`` keys — consumed by
           ``PolicyAdapter._adapt_classic()``.
-        """
-        with open(path, 'r') as f:
-            data = yaml.safe_load(f)
 
+        Both the nested shape (``subjects``/``conditions``/``resources``) and
+        the flat classic keys (``groups``, ``subject``, ``roles``,
+        ``exclude_groups``, ``exclude_users``, ``resource``, ``context``,
+        ``environment``) are accepted and merged; ``objects``/``type`` and the
+        tenant keys ``org_id``/``client_id`` are carried through. A restriction
+        that cannot be carried is reported as a condition so ``PolicyAdapter``
+        skips an ALLOW and keeps a DENY.
+
+        Args:
+            path: YAML file to parse.
+            errors: Optional accumulator enabling strict reload validation.
+
+        Returns:
+            Parsed policy dictionaries. Invalid entries are omitted only in
+            tolerant startup mode.
+        """
+        strict = errors is not None
+        try:
+            with open(path, 'r') as f:
+                data = yaml.safe_load(f)
+        except Exception as exc:
+            if strict:
+                errors.append(f"{path}: failed to read YAML document: {exc}")
+                return []
+            raise
+
+        if strict and not isinstance(data, dict):
+            errors.append(f"{path}: YAML document must be a mapping")
+            return []
         if data is None:
+            return []
+        if strict and 'policies' not in data:
+            errors.append(f"{path}: YAML document must contain 'policies'")
+            return []
+        if strict and not isinstance(data['policies'], list):
+            errors.append(f"{path}: 'policies' must be a list")
             return []
 
         policies = []
-        default_effect = data.get('defaults', {}).get('effect', 'deny')
+        try:
+            default_effect = data.get('defaults', {}).get('effect', 'deny')
+        except Exception as exc:
+            if strict:
+                errors.append(f"{path}: invalid defaults: {exc}")
+                return []
+            raise
 
-        for policy_data in data.get('policies', []):
+        for position, policy_data in enumerate(data.get('policies', []), 1):
             try:
+                if not isinstance(policy_data, dict):
+                    raise TypeError("policy entry must be a mapping")
+                if not policy_data.get('name'):
+                    raise ValueError("policy entry must have a name")
                 effect_str = policy_data.get('effect', default_effect)
                 effect = 'ALLOW' if effect_str.lower() == 'allow' else 'DENY'
 
-                subjects = policy_data.get('subjects', {})
-                conditions = policy_data.get('conditions', {})
-                policy_type = policy_data.get('policy_type', 'resource')
+                policy_type = YAMLStorage._infer_type(policy_data)
+                raw_subjects = policy_data.get('subjects') or {}
+                unreadable_subjects = None
+                if not isinstance(raw_subjects, dict):
+                    # Not a mapping: nothing can be read from it, so report it as a lost restriction.
+                    unreadable_subjects, raw_subjects = raw_subjects, {}
+                subjects = {
+                    field: YAMLStorage._union(raw_subjects.get(field), policy_data.get(flat))
+                    for field, flat in YAMLStorage._SUBJECT_KEYS.items()
+                }
+                resources = YAMLStorage._union(policy_data.get('resources'), policy_data.get('resource'))
+                conditions = policy_data.get('conditions') or {}
+                context = conditions.get('context') or policy_data.get('context') or {}
+                environment = conditions.get('environment') or policy_data.get('environment') or {}
 
                 if policy_type == 'resource':
                     policy_dict = {
@@ -144,11 +275,11 @@ class YAMLStorage(AbstractStorage):
                         'policy_type': 'resource',
                         'effect': effect,
                         'description': policy_data.get('description', ''),
-                        'resources': policy_data.get('resources', []),
+                        'resources': resources,
                         'actions': policy_data.get('actions', []),
-                        'subjects': subjects,
-                        'conditions': conditions.get('context', {}),
-                        'environment': conditions.get('environment', {}),
+                        'subjects': {field: values for field, values in subjects.items() if values},
+                        'conditions': context,
+                        'environment': environment,
                         'priority': policy_data.get('priority', 0),
                         'enforcing': policy_data.get('enforcing', False),
                     }
@@ -158,21 +289,76 @@ class YAMLStorage(AbstractStorage):
                         'policy_type': policy_type,
                         'effect': effect,
                         'description': policy_data.get('description', ''),
-                        'resource': policy_data.get('resources', []),
+                        'resource': resources,
                         'actions': policy_data.get('actions', []),
-                        'groups': subjects.get('groups', []),
-                        'subject': subjects.get('users', []),
-                        'context': conditions.get('context', {}),
-                        'environment': conditions.get('environment', {}),
-                        'conditions': conditions.get('context', {}),
+                        'context': context,
+                        'environment': environment,
+                        'conditions': context,
                         'priority': policy_data.get('priority', 0),
                         'enforcing': policy_data.get('enforcing', False),
                     }
+                    policy_dict.update(
+                        {flat: subjects[field] for field, flat in YAMLStorage._SUBJECT_KEYS.items()}
+                    )
+                    # ObjectPolicy: the adapter builds the resources from these.
+                    policy_dict.update(
+                        {key: policy_data[key] for key in ('objects', 'type') if policy_data.get(key)}
+                    )
+                # Tenant scope: without it the adapter makes the policy global.
+                policy_dict.update(
+                    {key: policy_data[key] for key in ('org_id', 'client_id') if key in policy_data}
+                )
+                # PolicyAdapter decides what to do with restrictions the engine
+                # cannot enforce, so every one of them must reach it.
+                policy_dict['scopes'] = policy_data.get('scopes', [])
+                extra = {
+                    key: value
+                    for key, value in conditions.items()
+                    if key not in ('context', 'environment')
+                }
+                # A subject field nobody reads, or a second context/environment that
+                # differs, is a restriction that would be lost: report it as a condition, so
+                # the adapter skips an ALLOW and keeps a DENY.
+                # A blank field with nobody else included would mean "everyone".
+                included = subjects['groups'] or subjects['users'] or subjects['roles']
+                if unreadable_subjects is not None:
+                    extra['subjects'] = unreadable_subjects
+                extra.update(
+                    {
+                        key: None
+                        for key in YAMLStorage._SUBJECT_KEYS.values()
+                        if key in policy_data and policy_data[key] is None and not included
+                    }
+                )
+                extra.update(
+                    {
+                        f'subjects.{key}': value
+                        for key, value in raw_subjects.items()
+                        if (value and key not in YAMLStorage._SUBJECT_KEYS) or (value is None and not included)
+                    }
+                )
+                for key, used in (('context', context), ('environment', environment)):
+                    flat_value = policy_data.get(key)
+                    if flat_value and flat_value != used:
+                        extra[key] = flat_value
+                if extra:
+                    context = policy_dict['conditions'] or {}
+                    if not isinstance(context, dict):
+                        context = {'context': context}
+                    policy_dict['conditions'] = {**context, **extra}
                 policies.append(policy_dict)
             except Exception as exc:
+                if strict:
+                    errors.append(f"{path}: policy entry {position}: {exc}")
+                    continue
+                policy_name = (
+                    policy_data.get('name', 'unknown')
+                    if isinstance(policy_data, dict)
+                    else 'unknown'
+                )
                 logger.error(
                     f"Failed to parse policy "
-                    f"'{policy_data.get('name', 'unknown')}' "
+                    f"'{policy_name}' "
                     f"in {path}: {exc}"
                 )
                 continue
