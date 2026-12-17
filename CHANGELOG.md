@@ -1,10 +1,14 @@
 # Unreleased
 
-- **Security — stored policies no longer widen when a restriction cannot be
-  enforced (FEAT-121).** ALLOW policies from the DB or YAML with `context`, `conditions`, `scopes` or
-  unsupported environment keys were loaded without them; they are now skipped with an ERROR log. DENY policies stay
-  active without the restriction. **Some users may lose access after upgrading**: see `documentation/pdp.md` for the
-  query that lists affected policies.
+- **Security fix — stored ALLOW policies with an invalid resource pattern were
+  widened (FEAT-120).** `PolicyAdapter` dropped a resource that did not compile
+  and loaded the rest of the policy: an ALLOW on `urn:uri:/admin[` ended with no
+  resources, which the engine reads as unrestricted, and an invalid `!`
+  resource lost its exclusion. Such an ALLOW from DB or YAML storage is now
+  skipped whole, on startup, reload and in tenant evaluators, with a warning
+  naming the policy and the pattern. DENY policies keep their valid resources as
+  before. **Behaviour change:** a malformed stored ALLOW no longer grants
+  anything; check the log for `Skipped policy` and fix the pattern.
 
 - **Fix — ABAC admin routes answered 500 when their policy was not loaded
   (0.26.0 – 0.29.2).** The policy lookup used by `check_access` and

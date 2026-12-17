@@ -187,7 +187,13 @@ class PolicyAdapter:
 
     @staticmethod
     def _adapt_classic(policy_dict: dict) -> AdapterResult:
-        """Convert classic Policy dict."""
+        """Convert classic Policy dict.
+
+        An ALLOW policy with any invalid resource (``!`` ones included) is returned
+        skipped, with no policies: dropping the pattern would widen the grant, and an
+        empty resource list is unrestricted for the engine. A DENY policy keeps its
+        valid resources and carries a warning, so no restriction is lost.
+        """
         warnings = []
         name = policy_dict.get("name", "unnamed")
 
@@ -216,6 +222,16 @@ class PolicyAdapter:
                 negated_resources.append(conv)
             else:
                 final_resources.append(conv)
+
+        # Dropping an invalid pattern from an ALLOW widens it: the engine reads an empty
+        # resource list as unrestricted, and a lost "!" resource loses its DENY. A DENY is
+        # kept, because skipping it would remove a restriction.
+        if warnings and effect == PolicyEffect.ALLOW:
+            return AdapterResult(
+                skipped=True,
+                reason="invalid resources in ALLOW policy: " + "; ".join(warnings),
+                warnings=warnings,
+            )
 
         # 3. Actions
         raw_actions = policy_dict.get("actions") or []
