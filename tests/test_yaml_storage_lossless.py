@@ -116,6 +116,9 @@ def test_yaml_tenant_is_kept(tmp_path, policy_type):
     [
         {"subjects": {"user": ["bob"]}},
         {"subjects": {"groups": None}},
+        {"groups": None},
+        {"subjects": "bob"},
+        {"subjects": ["bob"]},
         {"conditions": {"environment": {"hour": [9]}}, "environment": {"dow": [1]}},
         {"conditions": {"context": {"is_manager": True}}, "context": {"u": 1}},
     ],

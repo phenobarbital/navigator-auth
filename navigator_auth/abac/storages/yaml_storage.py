@@ -184,6 +184,10 @@ class YAMLStorage(AbstractStorage):
 
                 policy_type = YAMLStorage._infer_type(policy_data)
                 raw_subjects = policy_data.get('subjects') or {}
+                unreadable_subjects = None
+                if not isinstance(raw_subjects, dict):
+                    # Not a mapping: nothing can be read from it, so report it as a lost restriction.
+                    unreadable_subjects, raw_subjects = raw_subjects, {}
                 subjects = {
                     field: YAMLStorage._union(raw_subjects.get(field), policy_data.get(flat))
                     for field, flat in YAMLStorage._SUBJECT_KEYS.items()
@@ -245,6 +249,15 @@ class YAMLStorage(AbstractStorage):
                 # the adapter skips an ALLOW and keeps a DENY.
                 # A blank field with nobody else included would mean "everyone".
                 included = subjects['groups'] or subjects['users'] or subjects['roles']
+                if unreadable_subjects is not None:
+                    extra['subjects'] = unreadable_subjects
+                extra.update(
+                    {
+                        key: None
+                        for key in YAMLStorage._SUBJECT_KEYS.values()
+                        if key in policy_data and policy_data[key] is None and not included
+                    }
+                )
                 extra.update(
                     {
                         f'subjects.{key}': value
