@@ -65,7 +65,7 @@
       "feature": "abac-policy-admin-hardening",
       "feature_id": "FEAT-122",
       "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -73,8 +73,9 @@
       "parallelism_notes": "The startup parser skips unreadable entries. Reload must report partial reads before replacing the cache.",
       "assigned_to": null,
       "started_at": "2026-12-17T00:31:59+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-242-strict-yaml-reload.md"
+      "completed_at": "2026-12-17T00:43:01+00:00",
+      "file": "sdd/tasks/completed/TASK-242-strict-yaml-reload.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-243",

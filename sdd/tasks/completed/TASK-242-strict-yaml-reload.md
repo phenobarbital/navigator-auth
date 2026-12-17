@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-122 — Policy administration hardening — guarded policy CRUD, working reload, no-loss hot reload
 **Spec**: `sdd/specs/abac-policy-admin-hardening.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -135,4 +135,15 @@ Use the feature worktree and read the approved spec. Check dependencies in `sdd/
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-242
+- Feature: abac-policy-admin-hardening
+- Implementation SHA: f1974e1e7f02aa0146f4bbd5e2347d953d9742b4
+- Closed at (UTC): 2026-12-17T00:43:01+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 211.8s · Tokens: n/a |
