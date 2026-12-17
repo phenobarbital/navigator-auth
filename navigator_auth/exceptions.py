@@ -25,6 +25,14 @@ class AuthException(Exception):
 
 
 #### Exceptions:
+class PolicyReloadError(AuthException):
+    """A policy reload failed. The previous policies stay in force."""
+
+    def __init__(self, source: str, cause: BaseException, status: int = 503):
+        self.source = source
+        super().__init__(f"{source}: {cause}", status=status)
+
+
 class ConfigError(AuthException):
 
     def __init__(self, message: str = None, status=500):
