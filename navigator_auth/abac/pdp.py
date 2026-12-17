@@ -202,8 +202,8 @@ class PDP:
         self._registered.extend(adapted)
         self._policies.extend(adapted)
         self._evaluator.invalidate_cache()
-        if self._tenant_evaluators:
-            self._invalidate_tenant_evaluators()
+        self._generation += 1
+        self._invalidate_tenant_evaluators()
         self.sorted_policies()
         return adapted
 
@@ -332,7 +332,7 @@ class PDP:
         self._policies.extend(resource_policies)
 
     async def _get_tenant_evaluator(self, org_id: int, client_id: int) -> PolicyEvaluator:
-        """Return a per-tenant PolicyEvaluator, building and caching it if needed.
+        """Retry builds crossing a publication before returning or caching.
 
         Only active when ``ABAC_TENANT_SQL_FILTERING`` is ``True``.  The LRU is
         bounded by ``_TENANT_EVALUATOR_LRU_SIZE``; the oldest entry is evicted
@@ -346,32 +346,44 @@ class PDP:
             return self._evaluator
 
         key = (org_id, client_id)
-        if key in self._tenant_evaluators:
-            # LRU: move to end (most recently used)
-            self._tenant_evaluators.move_to_end(key)
-            return self._tenant_evaluators[key]
+        while True:
+            if key in self._tenant_evaluators:
+                # LRU: move to end (most recently used)
+                self._tenant_evaluators.move_to_end(key)
+                return self._tenant_evaluators[key]
 
-        # Build a new per-tenant evaluator from the DB
-        try:
-            tenant_ev = await self._build_tenant_evaluator(org_id, client_id)
-        except Exception as exc:
-            self.logger.warning(
-                "Failed to build tenant evaluator for (%s, %s): %s — " "falling back to shared evaluator",
-                org_id,
-                client_id,
-                exc,
-            )
-            return self._evaluator
+            generation = self._generation
+            try:
+                tenant_ev = await self._build_tenant_evaluator(org_id, client_id)
+            except Exception as exc:
+                if generation != self._generation:
+                    continue
+                self.logger.warning("Tenant build failed: %s", exc)
+                return self._evaluator
+            if generation != self._generation:
+                continue
 
-        # Evict oldest entry if LRU is full
-        if len(self._tenant_evaluators) >= _TENANT_EVALUATOR_LRU_SIZE:
-            self._tenant_evaluators.popitem(last=False)
+            # Evict oldest entry if LRU is full
+            if len(self._tenant_evaluators) >= _TENANT_EVALUATOR_LRU_SIZE:
+                self._tenant_evaluators.popitem(last=False)
 
-        self._tenant_evaluators[key] = tenant_ev
-        return tenant_ev
+            self._tenant_evaluators[key] = tenant_ev
+            return tenant_ev
 
     async def _build_tenant_evaluator(self, org_id: int, client_id: int) -> PolicyEvaluator:
-        """Fetch global + tenant rows from DB and build a fresh PolicyEvaluator."""
+        """Filter the published index or use lazy storage before publication."""
+        if self._published:
+            index = self._evaluator._index
+            ev = PolicyEvaluator()
+            ev.load_policies(
+                [
+                    policy
+                    for policy in index.all()
+                    if policy.org_id in (1, org_id) and policy.client_id in (1, client_id)
+                ]
+            )
+            return ev
+
         policy_dicts = []
 
         # DB: only global + this tenant (parameterized query in pgStorage)
@@ -467,6 +479,9 @@ class PDP:
         """Signal Handler for loading Policies from Storage."""
         # Call the _load_policies function
         await self._load_policies()
+        self._published = True
+        self._generation += 1
+        self._invalidate_tenant_evaluators()
         try:
             self._warn_missing_required_policies(app)
         except Exception as exc:  # noqa: BLE001 - a diagnostic must never stop startup
