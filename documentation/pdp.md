@@ -140,6 +140,41 @@ A policy from the DB or YAML that carries one of those restrictions is handled s
 
 An ALLOW with an environment key or value the engine does not enforce is skipped in the same way.
 
+### Fields a YAML policy accepts
+
+```yaml
+policies:
+  - name: reports_team
+    policy_type: policy        # resource (default), policy, file or object
+    effect: allow
+    resources: ["uri:/reports/*"]
+    actions: ["uri:read"]
+    subjects:
+      groups: [reports]
+      roles: [analyst]
+      exclude_users: [bob]
+    org_id: 5                  # optional; without it the policy applies to every tenant
+    client_id: 3
+```
+
+The subject fields are `groups`, `users`, `roles`, `exclude_groups` and `exclude_users`. Exclusions win: a user named in
+`exclude_users`, or belonging to an `exclude_groups` group, never matches. Otherwise the policy applies when the user is in
+one of `groups`, is one of `users`, or has one of `roles`. The example above therefore covers members of `reports` and
+holders of `analyst`, except `bob`.
+
+Object policies (`policy_type: object`) read `objects` and `type`. A bare object name becomes `<type>:<name>`, so
+`type: widget` with `objects: [w1]` covers `widget:w1`; `type:pattern` strings and URNs are kept as written. `type`
+defaults to `object`.
+
+`org_id` and `client_id` set the tenant. Both default to `1`, the unrestricted tenant, so a policy without them applies to
+every tenant. The flat form written by `YAMLStorage.save_policy` (`resource`, `groups`, `subject`, `context`,
+`environment`) is read too.
+
+An ALLOW whose subjects cannot be read fails closed: an unknown subject field, or a blank one when no other subject is
+included, skips the ALLOW and logs an ERROR, so nobody gets the access it granted. A DENY with the same problem stays
+active. A policy with no subjects at all still means everyone. Unknown top-level keys are ignored; they are not reported
+as errors.
+
 ### Before upgrading
 
 The upgrade can remove access, so list the candidates first. The query only reads:
