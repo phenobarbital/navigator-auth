@@ -84,7 +84,7 @@
       "feature": "abac-policy-admin-hardening",
       "feature_id": "FEAT-122",
       "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -92,8 +92,9 @@
       "parallelism_notes": "A cancelled driver call may return two nulls. Treating that pair as empty could clear the active policies.",
       "assigned_to": null,
       "started_at": "2026-12-17T00:31:59+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-243-pg-policy-results.md"
+      "completed_at": "2026-12-17T00:46:11+00:00",
+      "file": "sdd/tasks/completed/TASK-243-pg-policy-results.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-244",
