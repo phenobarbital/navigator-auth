@@ -124,6 +124,43 @@ pdp = PDP(storage=storage, yaml_storage=YAMLStorage(directory=POLICY_STORAGE_DIR
   protected groups, by design.
 
 
+## Restrictions on stored policies
+
+The engine decides on resource, action, subject, tenant and a fixed set of environment keys: `hour`, `dow`,
+`is_business_hours`, `is_weekend`, `day_segment` and `is_manager`. It does not evaluate `context`, `conditions` (other than
+`is_manager` on a `resource` policy) or `scopes`.
+
+A policy from the DB or YAML that carries one of those restrictions is handled so that it never grants more than written:
+
+| Effect | What happens | Log |
+|---|---|---|
+| ALLOW | Not loaded. Nobody gets the access it granted. | ERROR |
+| DENY | Loaded **without** the restriction, so it denies more than written. | ERROR |
+| ALLOW with `day_of_week` | Loaded; `day_of_week` is read as `dow`. | none |
+
+An ALLOW with an environment key or value the engine does not enforce is skipped in the same way.
+
+### Before upgrading
+
+The upgrade can remove access, so list the candidates first. The query only reads:
+
+```sql
+SELECT name, policy_type, effect, context, conditions, scopes, environment
+FROM auth.policies
+WHERE enabled = TRUE
+  AND (COALESCE(context::jsonb, '{}') NOT IN ('{}', 'null')
+       OR COALESCE(conditions::jsonb, '{}') NOT IN ('{}', 'null')
+       OR COALESCE(scopes::jsonb, '[]') NOT IN ('[]', 'null')
+       OR COALESCE(environment::jsonb, '{}') NOT IN ('{}', 'null'));
+```
+
+- The query lists candidates, not certain failures: a row whose `environment` only has supported keys is fine. The ERROR
+  lines logged at startup are authoritative.
+- Rewrite the restriction as something the engine enforces. A `context` of `{"username": "alice"}` becomes the policy's
+  subject (`users: [alice]`); a department restriction becomes a group (`groups: [<department>]`).
+- Policies pre-loaded with `PolicyLoader` do not go through this check.
+
+
 ## Unauthenticated requests and system paths
 
 `abac_middleware` does **not** block unauthenticated requests: it logs

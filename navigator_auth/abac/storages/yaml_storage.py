@@ -38,7 +38,9 @@ class YAMLStorage(AbstractStorage):
         Returns:
             List of policy dicts compatible with PDP._load_policies format.
             Each dict contains: name, effect, resource, actions, conditions,
-            groups, context, environment, priority, enforcing, policy_type, etc.
+            scopes, groups, context, environment, priority, enforcing,
+            policy_type, etc. Extra YAML ``conditions`` keys are retained so
+            PolicyAdapter can evaluate whether the engine supports them.
         """
         self._policies = []
         if not self._directory.exists():
@@ -168,6 +170,19 @@ class YAMLStorage(AbstractStorage):
                         'priority': policy_data.get('priority', 0),
                         'enforcing': policy_data.get('enforcing', False),
                     }
+                # PolicyAdapter decides what to do with restrictions the engine
+                # cannot enforce, so every one of them must reach it.
+                policy_dict['scopes'] = policy_data.get('scopes', [])
+                extra = {
+                    key: value
+                    for key, value in conditions.items()
+                    if key not in ('context', 'environment')
+                }
+                if extra:
+                    context = policy_dict['conditions'] or {}
+                    if not isinstance(context, dict):
+                        context = {'context': context}
+                    policy_dict['conditions'] = {**context, **extra}
                 policies.append(policy_dict)
             except Exception as exc:
                 logger.error(
