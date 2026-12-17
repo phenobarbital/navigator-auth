@@ -1,6 +1,8 @@
 from typing import List, Optional, Union, Any, Tuple
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
 import asyncio
 import contextlib
 from aiohttp import web
@@ -13,6 +15,7 @@ from navigator_auth.conf import (
     ABAC_DEBUG_AUTHORIZATION,
     POLICY_STORAGE_DIR,
 )
+from navigator_auth.exceptions import PolicyReloadError
 from .policies import (
     Policy,
     PolicyEffect,
@@ -36,6 +39,16 @@ from ..middlewares.protected_paths import install_protected_paths
 
 # Maximum number of per-tenant evaluator instances kept in the LRU.
 _TENANT_EVALUATOR_LRU_SIZE = 128
+
+
+@dataclass(frozen=True)
+class ReloadStatus:
+    """Latest reload attempt and last successful publication, in UTC."""
+
+    last_attempt_at: Optional[datetime] = None
+    last_success_at: Optional[datetime] = None
+    last_error: Optional[str] = None
+    policies: int = 0
 
 
 def _client_info(request: web.Request) -> dict:
@@ -106,6 +119,10 @@ class PDP:
         self._auditlog = AuditLog()
         self._evaluator: PolicyEvaluator = evaluator if evaluator is not None else PolicyEvaluator()
         self._reload_task: Optional[asyncio.Task] = None
+        self._reload_lock = asyncio.Lock()
+        self._reload_status = ReloadStatus()
+        self._generation = 0
+        self._published = False
         # Per-tenant evaluator LRU (ABAC_TENANT_SQL_FILTERING mode).
         # Keyed by (org_id, client_id) tuple; evicts LRU entries when full.
         self._tenant_evaluators: OrderedDict[Tuple[int, int], PolicyEvaluator] = OrderedDict()
@@ -127,6 +144,12 @@ class PDP:
         """
 
         return self._evaluator
+
+    @property
+    def reload_status(self) -> ReloadStatus:
+        """Return the immutable reload record."""
+
+        return self._reload_status
 
     def policies(self):
         """Return the locally registered adapted policies.
@@ -464,59 +487,77 @@ class PDP:
             await self.yaml_storage.close()
 
     async def reload_policies(self) -> int:
-        """Hot-reload storage policies while retaining registered policies.
+        """Reload every source atomically or raise PolicyReloadError."""
+        async with self._reload_lock:
+            attempt = datetime.now(timezone.utc)
 
-        Returns:
-            The number of policies loaded into the evaluator after the reload.
-        """
-        policy_dicts = []
+            async def read_sources() -> list[dict]:
+                """Read both configured slots without touching the live evaluator."""
+                policy_dicts: list[dict] = []
+                sources = ((self.storage, "DB storage"), (self.yaml_storage, "YAML storage"))
+                for storage, source in sources:
+                    if storage is None:
+                        continue
+                    try:
+                        if isinstance(storage, YAMLStorage):
+                            policies = await storage.reload()
+                        else:
+                            policies = await storage.load_policies()
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        raise PolicyReloadError(source, exc) from exc
+                    if policies:
+                        policy_dicts.extend(policies)
+                return policy_dicts
 
-        # Re-load from DB
-        try:
-            db_policies = await self.storage.load_policies()
-            if db_policies:
-                policy_dicts.extend(db_policies)
-        except Exception as exc:
-            self.logger.error("Reload: Error loading from DB: %s", exc)
-
-        # Re-load from YAML
-        if self.yaml_storage is not None:
+            reader = asyncio.create_task(read_sources())
             try:
-                yaml_policies = await self.yaml_storage.load_policies()
-                if yaml_policies:
-                    policy_dicts.extend(yaml_policies)
+                policy_dicts = await asyncio.shield(reader)
+                resource_policies, warnings = PolicyAdapter.adapt_batch(policy_dicts)
+                for warning in warnings:
+                    self.logger.warning("Reload warning: %s", warning)
+                self._warn_registered_name_collisions(resource_policies, "storage reload")
+                self._warn_duplicate_names(resource_policies, "storage reload")
+                resource_policies.extend(self._registered)
+
+                new_index = PolicyIndex()
+                for policy in resource_policies:
+                    new_index.add(policy)
+                new_index.finalize()
+                new_json = self._evaluator._serialize_policies_from_index(new_index)
+                count = len(resource_policies)
+                success_status = ReloadStatus(
+                    last_attempt_at=attempt,
+                    last_success_at=datetime.now(timezone.utc),
+                    policies=count,
+                )
+            except asyncio.CancelledError:
+                reader.cancel()
+                with contextlib.suppress(BaseException):
+                    await reader
+                raise
             except Exception as exc:
-                self.logger.error("Reload: Error loading from YAML: %s", exc)
+                error = exc if isinstance(exc, PolicyReloadError) else PolicyReloadError("policy index", exc)
+                self.logger.error("Policy reload failed: %s", error)
+                self._reload_status = ReloadStatus(
+                    last_attempt_at=attempt,
+                    last_success_at=self._reload_status.last_success_at,
+                    last_error=str(error),
+                    policies=self._reload_status.policies,
+                )
+                if error is exc:
+                    raise
+                raise error from exc
 
-        # Convert and swap
-        resource_policies, warnings = PolicyAdapter.adapt_batch(policy_dicts)
-        for w in warnings:
-            self.logger.warning("Reload warning: %s", w)
-
-        # Registered policies survive a reload (storage alone does not hold them).
-        self._warn_registered_name_collisions(resource_policies, "storage reload")
-        self._warn_duplicate_names(resource_policies, "storage reload")
-        resource_policies.extend(self._registered)
-
-        # Build new index
-        new_index = PolicyIndex()
-        for p in resource_policies:
-            new_index.add(p)
-        new_index.finalize()
-
-        # Atomic swap (serialization handled internally)
-        self._evaluator.swap_index(new_index)
-
-        # Invalidate per-tenant LRU so stale evaluators are rebuilt on next access
-        if self._tenant_evaluators:
-            n_evicted = self._invalidate_tenant_evaluators()
-            self.logger.debug("Reload: invalidated %d per-tenant evaluator(s)", n_evicted)
-
-        # Update local list for compatibility
-        self._policies = resource_policies
-
-        self.logger.info("Hot-reloaded %d policies", len(resource_policies))
-        return len(resource_policies)
+            self._evaluator.swap_index(new_index, new_json)
+            self._policies = resource_policies
+            self._published = True
+            self._generation += 1
+            self._invalidate_tenant_evaluators()
+            self._reload_status = success_status
+            self.logger.info("Hot-reloaded %d policies", count)
+            return count
 
     async def _periodic_reload(self):
         """Background task for periodic policy reload."""
