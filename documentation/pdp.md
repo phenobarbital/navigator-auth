@@ -79,7 +79,7 @@ pdp = PDP(storage=storage, yaml_storage=YAMLStorage(directory=POLICY_STORAGE_DIR
 
 | Pack | Policies | Routes |
 |---|---|---|
-| `auth_crud_admin_access.yaml` | `users_admin_access`, `groups_admin_access`, `user_groups_admin_access`, `group_permissions_admin_access`, `permissions_admin_access`, `users_grant_role` | `/api/v1/users`, `/api/v1/users/{id}/role`, `/api/v1/groups`, `/api/v1/user_groups`, `/api/v1/usergroups`, `/api/v1/group_permissions`, `/api/v1/permissions` |
+| `auth_crud_admin_access.yaml` | `users_admin_access`, `groups_admin_access`, `user_groups_admin_access`, `group_permissions_admin_access`, `permissions_admin_access`, `users_grant_role`, `abac_policies_admin_access`, `abac_policies_write_access`, `abac_policies_uri_access` | `/api/v1/users`, `/api/v1/users/{id}/role`, `/api/v1/groups`, `/api/v1/user_groups`, `/api/v1/usergroups`, `/api/v1/group_permissions`, `/api/v1/permissions`, `/api/v1/abac/policies/`, `/api/v1/abac/policies/{id}`, `POST /api/v1/abac/reload` |
 | `auth_model_admin_access.yaml` | `user_identities_admin_access`, `user_accounts_admin_access`, `partner_keys_admin_access` | `/api/v1/user_identity`, `/api/v1/user_accounts`, `/api/v1/partner/tokens` |
 | `mfa_admin_access.yaml` | `mfa_admin_access` | `DELETE /auth/mfa/{user_id}` (only with `AUTH_BASIC_2FA_ENABLED`) |
 
@@ -122,6 +122,69 @@ pdp = PDP(storage=storage, yaml_storage=YAMLStorage(directory=POLICY_STORAGE_DIR
 - `users_grant_role` is held by `security_admin`, not `superuser`: with the
   pack loaded a plain superuser is still refused role changes and changes to
   protected groups, by design.
+
+
+## Policy administration
+
+The policy administration entries in `auth_crud_admin_access.yaml` separate
+read and reload access from policy writes:
+
+| Policy | Actions | Default groups |
+|---|---|---|
+| `abac_policies_admin_access` | `policy:read`, `policy:reload` | `superuser`, `security_admin` |
+| `abac_policies_write_access` | `policy:create`, `policy:update`, `policy:delete` | `security_admin` |
+| `abac_policies_uri_access` | `uri:read`, `uri:write`, `uri:delete` | `superuser`, `security_admin` |
+
+The URI policy only lets a request pass `abac_middleware`; the named read or
+write policy still decides whether the handler accepts it. The grants use
+`uri:/api/v1/abac/policies/**`: the slash before `**` covers the registered
+list and item subtree without granting sibling paths such as
+`/api/v1/abac/policies-export`.
+
+These are group-membership checks, not checks of the `is_superuser` flag. The
+package does not create `security_admin` or add members to it. Seed the first
+member out of band using [Protected groups](../docs/auth_crud_authorization.rst#protected-groups).
+Without a member, nobody can write policies through the API. A deployment may
+explicitly add another group to `abac_policies_write_access`, but granting
+plain superusers write access weakens the separation of duties: a writer can
+create an ALLOW for their own group and reload it. If the pack is absent,
+policy CRUD and reload fail closed and startup logs the missing named grants.
+
+After changing a policy, publish the complete new snapshot explicitly:
+
+```console
+$ curl -X POST -b session.cookie https://auth.example/api/v1/abac/reload
+{"status": "ok", "reloaded": 42}
+```
+
+An unauthenticated caller receives 401, an authenticated caller without
+`policy:reload` receives 403, and methods other than POST receive 405. A
+middleware URI denial on policy CRUD may return 428 before the named guard is
+reached. A source or index failure returns 503 while the previous snapshot
+continues serving decisions:
+
+```json
+{"status": "stale", "error": "YAML storage: ...", "last_success_at": "2026-12-17T09:30:00+00:00"}
+```
+
+Reloads are serialized; a concurrent reload waits and then reads fresh data.
+Cancellation propagates without publishing or changing status. The read-only
+`PDP.reload_status` exposes `last_attempt_at`, `last_success_at`, `last_error`
+and the last successful `policies` count. Direct callers of
+`PDP.reload_policies()` (including applications that expose the otherwise
+unregistered `PEP.reload`) must handle `PolicyReloadError`.
+
+Hot reload treats each source atomically. An empty, comment-only, null or
+malformed YAML document is an error; use an explicit `policies: []` to clear a
+pack. Fix every reported file or entry and POST reload again to recover. Until
+that succeeds, DB changes are also withheld and the last published policies
+remain active.
+
+With tenant SQL filtering enabled, cold tenant evaluators use the published
+snapshot rather than rereading storage. DB or YAML edits therefore become
+visible to shared and tenant decisions only after a successful reload. Each
+worker has its own PDP; configure `ABAC_RELOAD_INTERVAL` or reload every worker
+so all processes publish the change.
 
 
 ## Restrictions on stored policies
