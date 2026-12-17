@@ -43,7 +43,10 @@ _TENANT_EVALUATOR_LRU_SIZE = 128
 
 @dataclass(frozen=True)
 class ReloadStatus:
-    """Latest reload attempt and last successful publication, in UTC."""
+    """Latest reload attempt and last successful reload, in UTC.
+
+    A source that fails while loading at startup is recorded as a failed attempt.
+    """
 
     last_attempt_at: Optional[datetime] = None
     last_success_at: Optional[datetime] = None
@@ -289,12 +292,16 @@ class PDP:
             )
             return
 
+        attempt = datetime.now(timezone.utc)
+        errors: list[str] = []
+
         # Load policies from DB storage
         try:
             policies = await self.storage.load_policies()
             self._load_policy_dicts(policies, "DB storage")
         except Exception as exc:
             self.logger.error("Error loading policies from DB storage: %s", exc)
+            errors.append(f"DB storage: {exc}")
 
         # Load policies from YAML storage (if configured)
         if self.yaml_storage is not None:
@@ -303,6 +310,10 @@ class PDP:
                 self._load_policy_dicts(yaml_policies, "YAML storage")
             except Exception as exc:
                 self.logger.error(f"Error loading policies from YAML storage: {exc}")
+                errors.append(f"YAML storage: {exc}")
+
+        if errors:
+            self._reload_status = ReloadStatus(last_attempt_at=attempt, last_error="; ".join(errors))
 
         self._policies.sort(key=lambda policy: policy.priority)
 
