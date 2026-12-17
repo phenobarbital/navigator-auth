@@ -1,5 +1,35 @@
 # Unreleased
 
+- **Security fix — policy CRUD now requires named admin grants (FEAT-122).**
+  `auth_crud_admin_access.yaml` adds `abac_policies_admin_access` for reads and
+  reloads by `superuser` and `security_admin`,
+  `abac_policies_write_access` for writes by `security_admin` only, and the
+  separate coarse `abac_policies_uri_access` grant. All three are limited to
+  the registered `/api/v1/abac/policies/**` subtree. Deployments that do not
+  load the pack lose policy CRUD and get a startup warning. The package does
+  not provision `security_admin`; seed its first member out of band or nobody
+  can write policies through the API. Group membership, not the superuser
+  flag, controls these grants.
+
+- **Fix — `POST /api/v1/abac/reload` is bound and authorized (FEAT-122).** It
+  now returns 200 with `{"status":"ok","reloaded":<count>}` instead of
+  failing with an unbound-handler 500 (the old dead code said 202).
+  Unauthenticated callers receive 401, signed-in callers without
+  `policy:reload` receive 403, and other methods receive 405. A reload failure
+  returns 503 with `status: "stale"`, the error and `last_success_at`.
+
+- **Fix — hot reload is serialized and preserves the last published policies
+  on every read or index failure (FEAT-122).** `PDP.reload_policies()` now
+  raises `PolicyReloadError`; direct callers, including applications exposing
+  the otherwise unregistered `PEP.reload`, must handle it. Cancellation
+  propagates without publishing or changing `PDP.reload_status`. Empty or
+  malformed YAML documents now block reload; use `policies: []` for an
+  intentional empty pack, and repair a broken pack before DB changes can be
+  published. With `ABAC_TENANT_SQL_FILTERING`, cold tenant evaluators use the
+  published snapshot instead of querying storage, so DB and YAML edits become
+  visible only after a successful reload in each worker. Use
+  `ABAC_RELOAD_INTERVAL` for cross-worker refresh.
+
 - **Security fix — stored ALLOW policies with an invalid resource pattern were
   widened (FEAT-120).** `PolicyAdapter` dropped a resource that did not compile
   and loaded the rest of the policy: an ALLOW on `urn:uri:/admin[` ended with no
