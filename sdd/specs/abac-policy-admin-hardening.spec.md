@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-122
 **Date**: 2026-12-16 (revised 2026-12-17)
 **Author**: Juan (Juan2coder) / Claude, for Jesus Lara
-**Status**: review
+**Status**: approved
 **Target version**: next patch release after 0.29.3
 **Requested by**: navigator-api FEAT-180 rev 0.3 (`dashboard-slug-pbac`), which stores per-slug grants in
 `auth.policies` and needs them to (a) be writable only by administrators, (b) be reloadable on demand, and
@@ -60,7 +60,8 @@ Three defects in the policy-administration surface, verified on `dev` @ `5d12ab9
   not authenticated, 403 when not allowed. It never answers 500 for an authorization reason.
 - **G3** — A reload is all-or-nothing. If a configured source cannot be read completely (DB error, YAML file
   or entry that does not parse), or the new index cannot be built, the evaluator keeps the index it had.
-  The failure is raised (`PolicyReloadError`) and recorded in `PDP.reload_status`.
+  Both shared and tenant decisions use the last published policies. Read and build failures raise
+  `PolicyReloadError` and update `PDP.reload_status`. Cancellation propagates without publishing or recording a failure.
 - **G4** — Reloads are serialized. A reload requested while another one runs waits for it, then runs (it reads
   fresh data; it is not skipped).
 - **G5** — No change to evaluation semantics, the policy schema, `auth.policies`, the startup load path
@@ -143,21 +144,31 @@ decision audit not configured in this repository
 
    ```yaml
    - name: abac_policies_admin_access
-     resources: ["uri:/api/v1/abac/policies**", "uri:/api/v1/abac/reload"]
+     effect: allow
+     priority: 90
+     enforcing: true
+     resources: ["uri:/api/v1/abac/policies/**", "uri:/api/v1/abac/reload"]
      actions: ["policy:read", "policy:reload"]
      subjects: {groups: ["superuser", "security_admin"]}
    - name: abac_policies_write_access
-     resources: ["uri:/api/v1/abac/policies**"]
+     effect: allow
+     priority: 90
+     enforcing: true
+     resources: ["uri:/api/v1/abac/policies/**"]
      actions: ["policy:create", "policy:update", "policy:delete"]
      subjects: {groups: ["security_admin"]}
    - name: abac_policies_uri_access
-     resources: ["uri:/api/v1/abac/policies**"]
+     effect: allow
+     priority: 90
+     enforcing: true
+     resources: ["uri:/api/v1/abac/policies/**"]
      actions: ["uri:read", "uri:write", "uri:delete"]
      subjects: {groups: ["superuser", "security_admin"]}
    ```
 
-   **Two stars, not one.** In the evaluator (middleware, `ABACMixin`) `*` does not cross `/`: `policies*` matches
-   neither `/policies/` nor `/policies/42`. `policies**` matches in the evaluator and in `policy_allows`.
+   **Match the registered subtree.** The slash before `**` is significant. In both the Rust evaluator and
+   `policy_allows`, `policies/**` covers the list (`policies/`) and item paths, excluding sibling names such
+   as `policies-export`. The broader `policies**` also grants siblings. In Rust, a single `*` cannot cross `/`.
 
 6. **Required-policy registration.** `PDP.setup()` declares `abac_policies_admin_access` for `/api/v1/abac/policies` and
    `/api/v1/abac/reload`, and `abac_policies_write_access` for `/api/v1/abac/policies (writes)`. The URI entry is not
@@ -180,21 +191,42 @@ decision audit not configured in this repository
    - `_periodic_reload()` keeps catching and logging; the next tick retries.
 
 9. **Storage failure contract.** A partial read must be visible to the reload without making the startup stricter:
-   - **YAML** — `YAMLStorage.reload()`, which exists for hot reload and has no caller today, becomes strict: it reads
-     everything and raises `ConfigError` naming each file or entry that failed, leaving its own cached list unchanged.
-     `load_policies()` keeps its tolerant behaviour, used by the startup and by `_build_tenant_evaluator` — raising
-     there would drop *all* YAML policies because of one bad file.
-     A directory that is missing is a failure only after an earlier successful load (`_loaded`); one that never
-     existed stays an empty source.
-   - **DB** — `pgStorage.load_policies()` already raises `ConfigError` on a query error. **No enabled rows is a success
-     and returns `[]`.** asyncdb's `pg.query()` reports an empty result with `"Data was not found"`. In 2.16.5 (installed)
-     a `return` inside its `finally` happens to overwrite it and yields `([], None)`; `pyproject.toml` only asks for
-     `asyncdb>=2.8.0`, so `pgStorage` must treat that message as empty instead of relying on the accident.
-     Otherwise a deployment with an empty table would answer 503 on every reload.
-   - **Other storages** — `load_policies()`: only an exception is a failure; `None` and `[]` are successes.
+   - **YAML** — `YAMLStorage.reload()` stages all files and aggregates file and entry errors into a
+     `ConfigError` with paths and entry positions. Replace its cache only after the entire directory passes.
+     Require a mapping with an explicit list-valued `policies` key in each file. Reject empty, comment-only or
+     null documents, missing or misspelled keys, non-list values, non-mapping entries and unreadable entries
+     (including missing names). Validate before the tolerant parser's early returns and defaults.
+     An explicit `policies: []` or an existing directory with no policy files is a valid empty source.
+     A missing directory fails if previously loaded (`_loaded`). A directory that never existed stays empty.
+     Keep `load_policies()` tolerant for startup. Adapter skips remain governed by §1.
+   - **PostgreSQL** — accept a successful row collection (including `[]`) and normalize only the exact
+     `"Data was not found"` error with absent or empty rows to `[]`. Raise `ConfigError` for every other error,
+     contradictory rows plus error, or unexplained `(None, None)`. Apply this to both query branches.
+     With asyncdb 2.16.5 a return in `pg.query()`'s `finally` can turn a cancelled fetch into `(None, None)`
+     under the configured iterable serializer. The reload caller must retain cancellation independently of
+     the driver's return value (§3 M4). A cancelled read never counts as a successful empty table.
+   - **Other storages** — preserve the existing `load_policies()` contract where `None` and `[]` can mean empty.
+     The PostgreSQL check belongs in `pgStorage`, before this generic handling.
 
 10. **`PDP.reload_status`.** Read-only property returning a frozen `ReloadStatus`, for callers such as navigator-api, which
     reports `X-PBAC-Reload: ok|stale|failed`. It describes reloads only; the startup load does not set it.
+
+11. **Tenant consistency with SQL filtering enabled.** Use the published shared index as the source for
+    tenant builds. After `_load_policies()` returns in `on_startup`, mark the current index as published,
+    including an externally preloaded or empty index. A successful direct reload also establishes publication.
+    Before either event, retain the existing lazy tenant storage path for standalone callers.
+    - After publication, build cold tenants from the captured index's `all()` in order. Include a policy iff
+      `org_id in (1, requested_org)` **and** `client_id in (1, requested_client)` using the policy's axes.
+      Preserve duplicates and negated companions. Registered policies are already present. Never append them
+      twice or reread live DB or YAML on a cache miss. Global (1, 1) still uses the shared evaluator.
+    - Use a private generation counter. Advance it and clear the LRU on startup publication, each successful
+      reload and each successful `add_policy` (registration alone does not establish startup publication).
+      Advance even for an empty LRU. Publish the index, compatibility list, generation, cache invalidation
+      and success status without an intervening await. Stage all fallible work, including serialization, first.
+    - Capture the generation before awaiting a tenant build. If it changed, discard the result or error and
+      retry from cache lookup before returning, caching or falling back. Keep the existing LRU limit and
+      exception fallback for the current generation. Failed or cancelled reloads leave the published index,
+      generation and LRU intact. Existing requests already holding an evaluator may finish on it.
 
 ### Expected status codes
 
@@ -219,7 +251,7 @@ HTTP /api/v1/abac/policies/… ─► abac_middleware (uri:read|write|delete) �
 HTTP POST /api/v1/abac/reload ─► PolicyReloadView (@require_action policy:reload) ─► 401 | 403 | PDP.reload_policies()
 PDP._periodic_reload ──────────────────────────────────────────────────────────────────────────────┘
 PDP.reload_policies: async with _reload_lock → read DB + YAML (any failure → PolicyReloadError, index untouched)
-                                             → adapt → + _registered → PolicyIndex → swap_index → reload_status
+                                             → adapt → + _registered → PolicyIndex → serialize → publish index + generation + status
 ```
 
 ### Integration Points
@@ -230,9 +262,9 @@ PDP.reload_policies: async with _reload_lock → read DB + YAML (any failure →
 | `abac/policyhandler.py::PolicyHandler` | modifies | guard mixin + verbs; `reload` removed |
 | `abac/policyhandler.py` | extends | `PolicyReloadView` |
 | `abac/mixin.py::ABACMixin`, `require_action` (FEAT-119) | uses | unchanged |
-| `abac/pdp.py::PDP` | modifies | route, three `require_policy` calls, lock, all-or-nothing reload, `reload_status` |
+| `abac/pdp.py::PDP` | modifies | route, three `require_policy` calls, lock, atomic publication, tenant generation checks, `reload_status` |
 | `abac/storages/yaml_storage.py::YAMLStorage.reload` | modifies | strict; `load_policies` stays tolerant |
-| `abac/storages/pg.py::pgStorage.load_policies` | modifies | empty result is `[]` |
+| `abac/storages/pg.py::pgStorage.load_policies` | modifies | distinguish empty rows, errors and unexplained nulls |
 | `exceptions.py` | extends | `PolicyReloadError` |
 | `default_policies/auth_crud_admin_access.yaml` | modifies | three entries |
 | `abac/middleware.py` exceptions, `decorators.py::policy_allows`, `abac/required_policies.py` | uses | unchanged |
@@ -278,10 +310,10 @@ class PolicyReloadView(ABACMixin, BaseView):           # new, POST only
 | M1 Guard: policy-only path | R6 | `authorize_row` — verified: `handlers/guards.py:137` | G1, G5 | 2 attributes, 2 changed lines | ~15 |
 | M2 Guarded PolicyHandler + pack + require_policy | R2 | M1; verb pattern `handlers/permissions.py`; `require_policy` — verified: `abac/required_policies.py` | G1 | attributes + 6 verbs + 3 YAML entries | ~110 |
 | M3 PolicyReloadView | R2 | `require_action` — verified: `abac/mixin.py:300`; `ABACMixin.abac_policy` — `abac/mixin.py:231` | G2 | 1 small view, route swap | ~30 |
-| M4 Strict reads, all-or-nothing locked reload, status | R2 | `reload_policies` — `pdp.py:466`; `YAMLStorage.reload` — `yaml_storage.py:88` | G3, G4 | lock, raise-before-swap, strict `reload`, dataclass, exception | ~95 |
+| M4 Strict reads, all-or-nothing locked reload, status | R2 | `reload_policies` — `pdp.py:466`; `YAMLStorage.reload` — `yaml_storage.py:88` | G3, G4 | strict reads, cancellation, status, tenant publication | ~165 |
 | M5 Docs + CHANGELOG | R2 | `documentation/pdp.md` "Loading the admin policy packs" | all | text | ~50 |
 
-Totals: 5 modules — reuse 4 · single change 1 · new 0 · est. new LOC ~300 (text included)
+Totals: 5 modules — reuse 4 · single change 1 · new 0 · est. new LOC ~370 (text included)
 
 #### Delegation-eligible modules
 
@@ -290,7 +322,7 @@ Totals: 5 modules — reuse 4 · single change 1 · new 0 · est. new LOC ~300 (
 | M1 | yes | §2 pt 2 | — |
 | M2 | yes | §2 pt 3-6 | — |
 | M3 | yes | §2 pt 7 | — |
-| M4 | yes | §2 pt 8-10 | — |
+| M4 | yes | §2 pt 8-11 | — |
 | M5 | yes | §3 Module 5 | — |
 
 ### Module 1: Guard, policy-only path
@@ -368,7 +400,7 @@ Totals: 5 modules — reuse 4 · single change 1 · new 0 · est. new LOC ~300 (
   # modifies navigator_auth/abac/storages/yaml_storage.py:105 (existing callers pass only path)
   @staticmethod
   def _parse_file(path: Path, errors: Optional[list[str]] = None) -> list[dict]:
-      """Entry errors are logged as today and also appended to ``errors`` when given."""
+      """Use strict document and entry checks when errors is not None, even for an empty list."""
 
   # modifies navigator_auth/abac/pdp.py:466
   async def reload_policies(self) -> int:
@@ -379,7 +411,12 @@ Totals: 5 modules — reuse 4 · single change 1 · new 0 · est. new LOC ~300 (
   are `MagicMock`s, which have every attribute.
 - The lock wraps the whole method body. `_periodic_reload` calls `reload_policies()`; do not take the lock twice.
 - Read `self._registered` after the last `await`, as today, so an `add_policy` during the read is kept.
-- Chain the cause (`raise … from exc`) and log it. `asyncio.CancelledError` propagates and is not recorded as a failure.
+- Chain read and build errors (`raise … from exc`) and log them. Keep cancellation distinct on Python 3.10+.
+  Run the read phase in an owned task under `asyncio.shield`. On caller cancellation, cancel and drain that
+  task under the lock, discard its result or cleanup error and re-raise the original `asyncio.CancelledError`.
+  Only the caller may publish. Cancellation while queued or reading leaves the prior status unchanged.
+- In `on_startup`, `add_policy`, `_get_tenant_evaluator` and `_build_tenant_evaluator`, implement §2 pt 11.
+  Use the index as the snapshot, never the mutable YAML storage cache or the compatibility list.
 - FEAT-121 also edits `YAMLStorage._parse_file`. Implement this on top of it, or rebase.
 
 ### Module 5: Docs
@@ -387,8 +424,9 @@ Totals: 5 modules — reuse 4 · single change 1 · new 0 · est. new LOC ~300 (
   - the three entries in the pack table, with their routes, the group defaults and why `superuser` does not write;
   - **`security_admin` is not created by navigator-auth**: without members in that group nobody can write policies
     through the API. Say it next to the pack entry and link the seeding steps in `docs/auth_crud_authorization.rst`;
-  - `*` versus `**` in `uri:` resources;
-  - reload semantics: all-or-nothing, serialized, `reload_status`, 503 `stale`.
+  - why `policies/**` confines all three grants to the registered subtree;
+  - serialized publication, `reload_status`, 503 `stale`, cancellation and explicit empty YAML packs;
+  - tenant cache misses use published data, so storage edits require a successful reload in each worker.
 - A comment in the YAML pack with the same `security_admin` note, as `mfa_admin_access.yaml` has.
 - `CHANGELOG.md` "Unreleased": one entry per defect, with the behaviour changes of §7.
 
@@ -408,6 +446,7 @@ never "403 or 404".
 | `tests/unit/handlers/test_owner_superuser_guard.py::test_policy_only_path` | M1 | `requires_superuser=False`: a non-superuser is allowed when the policy allows, refused when it does not, when the action is not listed and when there is no policy name |
 | `…::test_action_policies_select_name` | M1 | the mapped action evaluates its own policy; an unmapped one uses `policy_name` |
 | `tests/test_policy_crud_guard.py::test_security_admin_reads_and_writes` | M2 | not a superuser; GET, PUT, PATCH, POST, DELETE reach the model |
+| `…::test_policy_grants_are_subtree_only` | M2 | For each of the three entries, check a permitted group and action against both the real evaluator and named check. Match `policies/` and `policies/42`, reject `policies-export` and `policies_backup/42`. Exercise matching directly so a router 404 cannot mask an overbroad grant |
 | `…::test_superuser_reads_but_cannot_write` | M2 | GET 200; PUT, PATCH, POST, DELETE → 403; no write reaches the model |
 | `…::test_broad_uri_grant_is_not_enough` | M2 | `staff` with an application ALLOW on `uri:/**` for every `uri:*` action → 403 from the guard on every verb |
 | `…::test_no_uri_grant_is_refused` | M2 | `staff` without it → 428; anonymous → 401 |
@@ -421,8 +460,14 @@ never "403 or 404".
 | `tests/test_pdp_reload_atomic.py::test_db_failure_keeps_previous_index` | M4 | DB + YAML loaded; storage raises → `PolicyReloadError`; the DB policy's decision is unchanged |
 | `…::test_broken_yaml_keeps_previous_index` | M4 | **real `YAMLStorage`**, a file then overwritten with invalid YAML; also an entry without `name`. A stub that raises would hide the defect |
 | `…::test_yaml_directory_removed_after_load` | M4 | failure; a directory that never existed → success |
-| `…::test_startup_and_tenant_load_stay_tolerant` | M4 | one broken file beside a good one: `_load_policies` and `_build_tenant_evaluator` still load the good one |
-| `…::test_empty_table_is_success` | M4 | storage returns `[]`, and `pgStorage` with a connection whose `query` returns `(None, "Data was not found")`: no error, YAML and registered policies kept |
+| `…::test_strict_yaml_document` | M4 | Replace a working pack with zero bytes, comments only, null, a non-mapping root, missing or misspelled `policies`, a non-list value or a scalar entry. Each causes 503 `stale`, names the file in diagnostics and preserves the YAML cache and decisions. An explicit `policies: []` then succeeds and removes the old entries |
+| `…::test_startup_publishes_tolerant_snapshot` | M4 | A broken file beside a good one leaves the good policy in both shared and cold tenant decisions. With a preloaded evaluator, assert startup skips storage and tenant builds use that index |
+| `…::test_cold_tenant_after_failed_reload` | M4 | Enable SQL filtering. Change DB rows and break YAML, then repeat with valid changed YAML and a DB failure. Warm and previously uncached tenants retain prior decisions without live reads. Check both tenant axes, global rows, duplicate names, negations and registrations |
+| `…::test_tenant_build_crosses_publication` | M4 | Pause a build with an event while the LRU is empty, publish changed policies by reload or registration, then release the old result or exception. Assert the caller and cache see only the new generation |
+| `…::test_index_build_failure_keeps_generation` | M4 | Fail adaptation, finalization or serialization after successful reads. Assert `PolicyReloadError` with source `policy index`, unchanged shared and tenant state, and a successful retry |
+| `…::test_pg_null_is_not_empty` | M4 | Exercise both pg query branches with `(None, None)`, unexpected errors and rows plus error. Expect `ConfigError`. Through reload assert 503 `stale`, prior count, decisions and generation |
+| `…::test_reload_cancellation` | M4 | Cancel while queued and during a blocked fetch that suppresses cancellation and returns `(None, None)`. Assert `CancelledError`, unchanged status and published state, no pending reader and successful subsequent reload |
+| `…::test_empty_table_is_success` | M4 | storage returns `[]`, and both `pgStorage` query branches return `([], None)` or `(None, "Data was not found")`: no error, YAML and registered policies kept |
 | `…::test_success_after_failure_clears_error` | M4 | `last_error` set, then `None`; `last_success_at` advances |
 | `…::test_concurrent_reloads_serialize` | M4 | `load_policies` blocks on an `asyncio.Event`; the second reload starts reading only after the first swapped |
 | `tests/unit/handlers/test_auth_crud_policy_pack.py` | M2 | updated: nine policies and the groups of §2 pt 1 |
@@ -454,12 +499,15 @@ markers: none
 - [ ] AC2 — With only the shipped pack loaded, a `security_admin` who is not a superuser can read, create, update and delete policies, and a `superuser` can read them but gets 403 on every write.
 - [ ] AC3 — Without the pack no verb succeeds, and the PDP logs the startup warning naming both policies and their routes.
 - [ ] AC4 — `POST /api/v1/abac/reload`: `superuser` and `security_admin` → 200 with the count; other user → 403; anonymous → 401; other methods → 405.
-- [ ] AC5 — A reload with a DB error, an unparseable YAML file or an unreadable YAML entry leaves every decision as it was, raises `PolicyReloadError`, and the endpoint answers 503 `stale`.
-- [ ] AC6 — A reload with no enabled rows in `auth.policies` succeeds.
+- [ ] AC5 — A reload with a DB error, an unparseable YAML file or an unreadable YAML entry leaves every decision as it was, raises `PolicyReloadError`, and the endpoint answers 503 `stale` after authorization. Include malformed YAML documents (§2 pt 9), unexplained null DB results and index build failures. Warm and cold tenants retain the published decisions.
+- [ ] AC6 — A reload with no enabled rows in `auth.policies` succeeds for both supported empty results. Explicit `policies: []` clears that pack successfully.
 - [ ] AC7 — Concurrent reloads never interleave their read and swap.
 - [ ] AC8 — `PDP.reload_status` reports attempt, success, error and count.
-- [ ] AC9 — Startup load, tenant evaluators, evaluation results, the policy schema and the other `OwnerOrSuperuserGuard` handlers are unchanged; their existing tests pass without edits.
+- [ ] AC9 — Startup tolerance and preloaded skip, tenant scope and decision semantics, policy schema and existing guard defaults are preserved. Existing tenant tests pass unchanged. Only the planned guard and pack test edits are needed in existing suites.
 - [ ] AC10 — CHANGELOG and `documentation/pdp.md` describe the fixes, the pack entries and the `security_admin` requirement.
+- [ ] AC11 — Cancellation propagates without changing status or publishing, even if the driver swallows cancellation. The next reload can acquire the lock.
+- [ ] AC12 — Once published, tenant builds use only committed data. A build spanning publication retries before returning or caching. Storage changes become visible on successful reload.
+- [ ] AC13 — All three grants cover the registered policy subtree and exclude sibling paths in both matching engines.
 - [ ] No public symbol, file or dependency beyond §3 and §6 Edit Sites.
 
 ---
@@ -522,6 +570,10 @@ Registered policy routes, as aiohttp resolves them:
 | `navigator_auth/handlers/guards.py` | MODIFY | `if not self.policy_name:` | `guards.py:185` |
 | `navigator_auth/abac/policyhandler.py` | MODIFY | `class PolicyHandler(ModelHandler):` | `policyhandler.py:8` |
 | `navigator_auth/abac/pdp.py` | MODIFY | `self._reload_task: Optional[asyncio.Task] = None` | `pdp.py:108` |
+| `navigator_auth/abac/pdp.py` | MODIFY | `self._registered.extend(adapted)` | `pdp.py:179` |
+| `navigator_auth/abac/pdp.py` | MODIFY | `tenant_ev = await self._build_tenant_evaluator(org_id, client_id)` | `pdp.py:333` |
+| `navigator_auth/abac/pdp.py` | MODIFY | `async def _build_tenant_evaluator(self, org_id: int, client_id: int) -> PolicyEvaluator:` | `pdp.py:350` |
+| `navigator_auth/abac/pdp.py` | MODIFY | `await self._load_policies()` | `pdp.py:446` |
 | `navigator_auth/abac/pdp.py` | MODIFY | `async def reload_policies(self) -> int:` | `pdp.py:466` |
 | `navigator_auth/abac/pdp.py` | MODIFY | `self.app.router.add_post("/api/v1/abac/reload", PolicyHandler.reload)` | `pdp.py:563` |
 | `navigator_auth/abac/storages/yaml_storage.py` | MODIFY | `async def reload(self) -> list[dict]:` | `yaml_storage.py:88` |
@@ -542,6 +594,10 @@ Behaviour changes, all for the CHANGELOG:
 - **`reload_policies()` raises.** A failure no longer drops a source silently. `_periodic_reload` already catches;
   applications that call it directly, or that route the unregistered `PEP.reload` (`guardian.py`), must handle
   `PolicyReloadError`.
+- **Tenant visibility changes with `ABAC_TENANT_SQL_FILTERING`.** After startup, even a new tenant reads
+  the published snapshot. Direct DB edits and YAML changes become visible on the next successful reload in
+  each worker. Tenant evaluators still filter on both axes. A cache miss no longer issues a tenant SQL query.
+- **Empty YAML documents block reload.** Use `policies: []` to remove every policy in a pack intentionally.
 - **A YAML pack broken on disk blocks reloads until it is fixed**, DB changes included. That is G3: the previous
   policies stay and `reload_status.last_error` names the file.
 - **The reload endpoint** answers 200 (the dead code said 202) and 403, not 401, for a signed-in user who is not allowed.
@@ -553,8 +609,8 @@ Behaviour changes, all for the CHANGELOG:
 Other notes:
 
 - The pack grants by group, like every other admin pack. A user who only has the `superuser` flag is refused.
-- With `ABAC_TENANT_SQL_FILTERING`, FEAT-119 denies when a tenant evaluator cannot be built. During a DB outage a caller of a
-  non-global tenant may therefore get 403 from the reload endpoint instead of 503.
+- With `ABAC_TENANT_SQL_FILTERING`, FEAT-119 denies when a tenant evaluator cannot be built. A tenant build failure
+  can return 403 before reload. Once authorized, a DB read failure during reload returns 503.
 - No new dependencies.
 
 ## Consequences
@@ -588,6 +644,15 @@ Other notes:
 | `policies*` versus `policies**` | CONFIRM, reproduced | §2 pt 5 |
 | Groups per action, guard change, URI grant for both groups, `security_admin` not provisioned | CONFIRM | §2 pt 1-5, §3 M5, §7 |
 
+### FEAT-122 review follow-up
+
+| Finding | Design change | Acceptance |
+|---|---|---|
+| `68b0a19a60b8` — cancelled PostgreSQL fetch | Distinguish nulls from empty rows and isolate cancellation (§2 pt 9, M4) | AC5, AC6, AC11 |
+| `42cafebca3e7` — truncated YAML | Validate the document before applying defaults (§2 pt 9) | AC5, AC6 |
+| `904ea9f9b022` — inconsistent tenant decisions | Publish one snapshot and retry stale builds (§2 pt 11) | AC5, AC9, AC12 |
+| Overbroad URI prefix | Require a slash before the recursive wildcard (§2 pt 5) | AC13 |
+
 ## 10. Documentation
 
 - **Policy**: required
@@ -599,3 +664,4 @@ Other notes:
 |---|---|---|---|
 | 0.1 | 2026-12-16 | Juan / Claude | Initial draft, requested by navigator-api FEAT-180 rev 0.3 |
 | 0.2 | 2026-12-17 | Jesus Lara / Claude | PR #656 review: groups per action, policy-only guard path, URI grant, strict YAML reload, empty table, real routes, reload on FEAT-119; FEAT-122 reserved |
+| 0.3 | 2026-12-17 | Codex | Review follow-up covering PostgreSQL cancellation, strict YAML documents, tenant publication and subtree-only URI grants |
