@@ -80,3 +80,29 @@ policies:
       groups: ["security_admin"]
     priority: 90
     enforcing: true
+
+  # security_admin is not provisioned. Seed a member out of band to enable writes.
+  - name: abac_policies_admin_access
+    effect: allow
+    priority: 90
+    enforcing: true
+    resources: ["uri:/api/v1/abac/policies/**", "uri:/api/v1/abac/reload"]
+    actions: ["policy:read", "policy:reload"]
+    subjects:
+      groups: ["superuser", "security_admin"]
+  - name: abac_policies_write_access
+    effect: allow
+    priority: 90
+    enforcing: true
+    resources: ["uri:/api/v1/abac/policies/**"]
+    actions: ["policy:create", "policy:update", "policy:delete"]
+    subjects:
+      groups: ["security_admin"]
+  - name: abac_policies_uri_access
+    effect: allow
+    priority: 90
+    enforcing: true
+    resources: ["uri:/api/v1/abac/policies/**"]
+    actions: ["uri:read", "uri:write", "uri:delete"]
+    subjects:
+      groups: ["superuser", "security_admin"]

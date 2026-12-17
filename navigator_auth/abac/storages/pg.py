@@ -52,7 +52,9 @@ class pgStorage(DBStorage):
             async with self.connection() as conn:
                 result, error = await conn.query(policy_table)
 
-        if error:
+        if error == "Data was not found" and (result is None or len(result) == 0):
+            return []
+        if error or result is None:
             raise ConfigError(
                 f"ABAC: Error loading policies: {error}"
             )
