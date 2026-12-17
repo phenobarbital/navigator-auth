@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-124 — YAMLStorage keeps every field that narrows a policy
 **Spec**: `sdd/specs/fixgroup-d9f95fc7e120.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -400,10 +400,15 @@ def test_yaml_exclude_users_is_enforced(tmp_path, policy_type, excluded):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-252
+- Feature: fixgroup-d9f95fc7e120
+- Implementation SHA: 84c05cf94afd213d488e6257b82df0bbfe3a2e63
+- Closed at (UTC): 2026-12-17T00:37:23+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 87s · Tokens: n/a |

@@ -45,7 +45,7 @@
       "feature_id": "FEAT-124",
       "feature": "fixgroup-d9f95fc7e120",
       "spec": "sdd/specs/fixgroup-d9f95fc7e120.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -53,8 +53,9 @@
       "parallelism_notes": "root: yaml_storage.py, adapter.py and CHANGELOG.md have no other editor in this feature",
       "assigned_to": null,
       "started_at": "2026-12-17T00:33:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-252-yaml-lossless-entries.md"
+      "completed_at": "2026-12-17T00:37:23+00:00",
+      "file": "sdd/tasks/completed/TASK-252-yaml-lossless-entries.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-253",
