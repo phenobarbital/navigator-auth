@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-123 — PolicyLoader fails closed on restrictions the engine cannot enforce
 **Spec**: `sdd/specs/fixgroup-4e1f3b339a07.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -112,10 +112,15 @@ None (documentation only).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-255
+- Feature: fixgroup-4e1f3b339a07
+- Implementation SHA: 8491299d134678d29f4fa22a5a7ea7fa4ad48dd7
+- Closed at (UTC): 2026-12-17T00:38:47+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 2 (first stopped: TASK-254 not yet merged) · Duration: 85s · Tokens: n/a |
