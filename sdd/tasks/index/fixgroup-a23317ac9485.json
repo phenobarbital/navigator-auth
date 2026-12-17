@@ -63,7 +63,7 @@
       "feature_id": "FEAT-121",
       "feature": "fixgroup-a23317ac9485",
       "spec": "sdd/specs/fixgroup-a23317ac9485.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -73,8 +73,9 @@
       "parallelism_notes": "needs the skip rule in PolicyAdapter.adapt from TASK-238 (navigator_auth/abac/policies/adapter.py); its tests assert it",
       "assigned_to": null,
       "started_at": "2026-12-17T00:04:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-239-yaml-restriction-passthrough.md"
+      "completed_at": "2026-12-17T00:14:22+00:00",
+      "file": "sdd/tasks/completed/TASK-239-yaml-restriction-passthrough.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-240",
