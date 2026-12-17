@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-121 — Stored policies fail closed on restrictions the engine cannot enforce
 **Spec**: `sdd/specs/fixgroup-a23317ac9485.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -392,10 +392,15 @@ def test_stored_allow_with_restriction_is_skipped(policy_type, field, value):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-238
+- Feature: fixgroup-a23317ac9485
+- Implementation SHA: e1f37bab9df4a67040b71992045b57128fd54a88
+- Closed at (UTC): 2026-12-17T00:10:35+00:00
+- Fix commits: e1f37bab9df4a67040b71992045b57128fd54a88
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 329.6s · Tokens: n/a |
