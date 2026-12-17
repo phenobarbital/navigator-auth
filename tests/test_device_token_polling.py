@@ -6,7 +6,7 @@ Tests:
   test_device_poll_denied               — DENIED state → access_denied
   test_device_poll_expired              — expired device code → expired_token
   test_device_poll_success_single_use   — approved + valid PKCE → token; second poll → expired
-  test_device_no_offline_access_no_refresh — approved without offline_access → no refresh_token
+  test_public_device_refresh_policy    — only the configured dashboard gets rotating refresh
   test_device_pkce_verify_fails         — bad code_verifier → invalid_grant
   test_device_poll_missing_device_code  — missing device_code → 400 invalid_request
   test_device_poll_unknown_device_code  — unknown device_code → 400 expired_token
@@ -415,13 +415,20 @@ async def test_device_poll_success_single_use():
 
 
 # ---------------------------------------------------------------------------
-# test_device_no_offline_access_no_refresh
+# Public device refresh policy
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_device_no_offline_access_no_refresh():
-    """Approved without offline_access → no refresh_token in response."""
+@pytest.mark.parametrize("configured_id", ["", "other", "device_client"])
+async def test_public_device_refresh_policy(monkeypatch, configured_id):
+    from navigator_auth.backends.oauth2 import backend, code_backend
+
+    monkeypatch.setattr(backend, "OAUTH_DEVICE_REFRESH_CLIENT_ID", configured_id)
+    monkeypatch.setattr(backend, "OAUTH_REFRESH_ROTATION", False)
+    monkeypatch.setattr(backend, "OAUTH_ACCESS_TOKEN_TTL", 3600)
+    monkeypatch.setattr(backend, "OAUTH_REFRESH_TOKEN_TTL", 30 * 86400)
+    monkeypatch.setattr(backend, "OAUTH_REFRESH_ABSOLUTE_TTL", 90 * 86400)
     client = _public_client()
     verifier = secrets.token_urlsafe(32)
     challenge = generate_challenge(verifier)
@@ -449,6 +456,22 @@ async def test_device_no_offline_access_no_refresh():
     await code_store.save_code(carrier)
 
     provider = _make_provider(client, device_store=device_store, code_store=code_store)
+    now = datetime.now()
+    monkeypatch.setattr(backend, "_now", lambda: now)
+    monkeypatch.setattr(code_backend, "_now", lambda: now)
+    records = {}
+    ttls = {}
+
+    async def save(key, value, ex):
+        records[key] = value
+        ttls[key] = ex
+
+    redis = AsyncMock()
+    redis.set.side_effect = save
+    redis.get.side_effect = records.get
+    monkeypatch.setattr(code_backend.redis, "from_url", MagicMock(return_value=redis))
+    store = code_backend.RefreshTokenStorage()
+    provider.refresh_token_storage = store
     resp = await provider._handle_device_code(
         {
             "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
@@ -461,7 +484,35 @@ async def test_device_no_offline_access_no_refresh():
     assert resp.status == 200
     body = json.loads(resp.body)
     assert "access_token" in body
-    assert "refresh_token" not in body
+    if configured_id != client.client_id:
+        assert "refresh_token" not in body
+        return
+
+    original = await store.get_token(body["refresh_token"])
+    assert original.scope == "default"
+    assert original.expires_at == original.absolute_expires_at == original.issued_at + timedelta(days=30)
+    assert ttls[store.prefix + original.refresh_token] == 30 * 86400
+    payload = {"client_id": client.client_id, "refresh_token": original.refresh_token}
+    now += timedelta(days=29)
+    response = await provider._handle_refresh_token(payload, MagicMock())
+    assert response.status == 200
+    renewed = json.loads(response.body)
+    assert 0 < renewed["expires_in"] <= 600
+    assert renewed["refresh_token"] != original.refresh_token
+    assert (await store.get_token(original.refresh_token)).revoked_reason == "rotated"
+    child = await store.get_token(renewed["refresh_token"])
+    assert ttls[store.prefix + child.refresh_token] == 86400
+    assert child.public_device
+    assert child.expires_at == child.absolute_expires_at == original.absolute_expires_at
+
+    payload["refresh_token"] = child.refresh_token
+    monkeypatch.setattr(backend, "OAUTH_DEVICE_REFRESH_CLIENT_ID", "")
+    disabled = await provider._handle_refresh_token(payload, MagicMock())
+    assert json.loads(disabled.body)["error"] == "invalid_grant"
+    monkeypatch.setattr(backend, "OAUTH_DEVICE_REFRESH_CLIENT_ID", configured_id)
+    now = original.absolute_expires_at
+    expired = await provider._handle_refresh_token(payload, MagicMock())
+    assert json.loads(expired.body)["error"] == "invalid_grant"
 
 
 # ---------------------------------------------------------------------------

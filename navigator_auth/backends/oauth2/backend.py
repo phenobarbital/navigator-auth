@@ -64,6 +64,7 @@ from ...conf import (
     OAUTH_SCOPES,
     # FEAT-094
     OAUTH_DEVICE_CODE_TTL,
+    OAUTH_DEVICE_REFRESH_CLIENT_ID,
     OAUTH_DEVICE_POLL_INTERVAL,
     OAUTH_DEVICE_SLOW_DOWN_INCREMENT,
     OAUTH_DEVICE_USER_CODE_LENGTH,
@@ -363,7 +364,7 @@ class Oauth2Provider(BaseAuthBackend):
 
         router.add_route("*", self.consent_uri, self.consent, name="nav_oauth2_consent")
 
-        router.add_route("*", self.token_uri, self.token_request, name="nav_oauth2_token_request")
+        router.add_route("POST", self.token_uri, self.token_request, name="nav_oauth2_token_request")
         app[AUTH_EXCLUDE_LIST_KEY].append(self.token_uri)
 
         router.add_route("GET", self.userinfo_uri, self.userinfo, name="nav_oauth2_userinfo")
@@ -2409,11 +2410,8 @@ class Oauth2Provider(BaseAuthBackend):
 
                 # TASK-029: audience = 'user' for 3LO tokens; TASK-044 appends the
                 # canonical resource when one was requested (list-valued aud).
-                token_ttl = (
-                    min(OAUTH_ACCESS_TOKEN_TTL, 600)
-                    if device_origin and client.client_type == "public"
-                    else OAUTH_ACCESS_TOKEN_TTL
-                )
+                public_device = device_origin and client.client_type == "public"
+                token_ttl = min(OAUTH_ACCESS_TOKEN_TTL, 600) if public_device else OAUTH_ACCESS_TOKEN_TTL
                 access_token, _, exp_abs, scheme = self._idp.create_token(
                     token_data,
                     expiration=token_ttl,
@@ -2432,15 +2430,26 @@ class Oauth2Provider(BaseAuthBackend):
                 now_utc = _now_utc()
                 expires_in = int(exp_abs - now_utc.timestamp())
 
-                # Save refresh token (only when offline_access granted).
                 refresh_token_str = None
-                scopes_list = scope.split()
-                if "offline_access" in scopes_list and not (device_origin and client.client_type == "public"):
+                if public_device:
+                    issue_refresh = (
+                        self._device_refresh_allowed(client)
+                        and auth_code.code_challenge
+                        and (auth_code.code_challenge_method or "S256") == "S256"
+                    )
+                else:
+                    issue_refresh = "offline_access" in scope.split()
+                if issue_refresh:
                     refresh_token_str = secrets.token_urlsafe(48)
                     now = _now()
                     sliding_ttl = timedelta(seconds=OAUTH_REFRESH_TOKEN_TTL)
                     absolute_ttl = timedelta(seconds=OAUTH_REFRESH_ABSOLUTE_TTL)
+                    if public_device:
+                        absolute_ttl = min(absolute_ttl, timedelta(days=30))
+                        sliding_ttl = min(sliding_ttl, absolute_ttl)
                     rt = OauthRefreshToken(
+                        public_device=public_device,
+                        resource=resource if public_device else None,
                         client=client,
                         user_id=user_id,
                         refresh_token=refresh_token_str,
@@ -2548,6 +2557,15 @@ class Oauth2Provider(BaseAuthBackend):
             status=200,
         )
 
+    @staticmethod
+    def _device_refresh_allowed(client):
+        return (
+            bool(OAUTH_DEVICE_REFRESH_CLIENT_ID)
+            and client.client_id == OAUTH_DEVICE_REFRESH_CLIENT_ID
+            and client.client_type == "public"
+            and client.registration_source == "static"
+        )
+
     async def _handle_refresh_token(self, payload, request):
         """Handle refresh_token grant.
 
@@ -2577,9 +2595,13 @@ class Oauth2Provider(BaseAuthBackend):
         if rt.client.client_id != client_id:
             return self._error_response("invalid_grant", "Token does not belong to this client.")
 
+        if rt.public_device and not self._device_refresh_allowed(client):
+            return self._error_response("invalid_grant", "Device refresh is disabled for this client.")
+        rotate = rt.public_device or OAUTH_REFRESH_ROTATION
+
         # TASK-026: Reuse detection — if already rotated, revoke chain.
         if rt.revoked:
-            if rt.revoked_reason == "rotated" and OAUTH_REFRESH_ROTATION:
+            if rt.revoked_reason == "rotated" and rotate:
                 await self.refresh_token_storage.revoke_chain(refresh_token)
             return self._error_response("invalid_grant", "Refresh token has been revoked.")
 
@@ -2599,11 +2621,11 @@ class Oauth2Provider(BaseAuthBackend):
         now = _now()
 
         # TASK-026: sliding expiry check.
-        if rt.expires_at < now:
+        if rt.expires_at <= now:
             return self._error_response("invalid_grant", "Refresh token expired.")
 
         # TASK-026: absolute expiry check.
-        if rt.absolute_expires_at < now:
+        if rt.absolute_expires_at <= now:
             await self.refresh_token_storage.revoke_token(refresh_token, "expired")
             return self._error_response("invalid_grant", "Refresh token absolute lifetime exceeded.")
 
@@ -2620,7 +2642,7 @@ class Oauth2Provider(BaseAuthBackend):
                 if not current:
                     return self._error_response("invalid_grant", "Invalid refresh token.")
                 if current.revoked:
-                    if current.revoked_reason == "rotated" and OAUTH_REFRESH_ROTATION:
+                    if current.revoked_reason == "rotated" and rotate:
                         await self.refresh_token_storage.revoke_chain(refresh_token)
                     return self._error_response("invalid_grant", "Refresh token has been revoked.")
                 scope = payload.get("scope", rt.scope)
@@ -2654,11 +2676,11 @@ class Oauth2Provider(BaseAuthBackend):
                     token_data["mfa"] = True
                     token_data["amr"] = list(rt.amr)
 
-                # TASK-029: audience = 'user'.
+                token_ttl = min(OAUTH_ACCESS_TOKEN_TTL, 600) if rt.public_device else OAUTH_ACCESS_TOKEN_TTL
                 access_token, _, exp_abs, scheme = self._idp.create_token(
                     token_data,
-                    expiration=OAUTH_ACCESS_TOKEN_TTL,
-                    audience="user",
+                    expiration=token_ttl,
+                    audience=self._resource_audience("user", rt.resource),
                 )
                 try:
                     encoded_payload = access_token.split(".")[1]
@@ -2680,7 +2702,7 @@ class Oauth2Provider(BaseAuthBackend):
                         client_pk=client.client_pk,
                         scope=scope,
                         issued_at=now,
-                        expires_at=now + timedelta(seconds=OAUTH_ACCESS_TOKEN_TTL),
+                        expires_at=now + timedelta(seconds=token_ttl),
                     )
                     await self.access_token_storage.save(rec)
 
@@ -2692,17 +2714,22 @@ class Oauth2Provider(BaseAuthBackend):
                 }
 
                 # TASK-026: rotation.
-                if OAUTH_REFRESH_ROTATION:
+                if rotate:
                     new_refresh_token = secrets.token_urlsafe(48)
                     sliding_ttl = timedelta(seconds=OAUTH_REFRESH_TOKEN_TTL)
+                    expires_at = now + sliding_ttl
+                    if rt.public_device:
+                        expires_at = min(expires_at, rt.absolute_expires_at)
                     new_rt = OauthRefreshToken(
+                        public_device=rt.public_device,
+                        resource=rt.resource,
                         client=client,
                         user_id=user_id,
                         refresh_token=new_refresh_token,
                         scope=scope,
                         parent_token=refresh_token,
                         issued_at=now,
-                        expires_at=now + sliding_ttl,
+                        expires_at=expires_at,
                         absolute_expires_at=rt.absolute_expires_at,  # copy from chain root
                         mfa=rt.mfa,
                         amr=list(rt.amr) if rt.amr else None,
@@ -2729,8 +2756,8 @@ class Oauth2Provider(BaseAuthBackend):
 
         D-2: on approval, delegates to the existing authorization_code exchange
         via the stored auth_code carrier.  This gives device tokens the same
-        owner-binding, single-use, and refresh-iff-offline_access behaviour as
-        regular auth-code tokens.
+        owner binding and single-use checks as regular authorization codes.
+        Public device refresh requires an explicitly configured client.
 
         State machine per RFC 8628 §3.5:
           too_soon     → slow_down  (+ bump interval)
