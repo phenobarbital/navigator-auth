@@ -491,8 +491,6 @@ tests:
 - tests/test_abac_action_mixin.py
 markers: none
 
----
-
 ## 5. Acceptance Criteria
 
 - [ ] AC1 — A signed-in user outside `superuser` and `security_admin` cannot read or write `auth.policies` through the API, whatever URI policies the application loads: 428 from the middleware or 403 from the guard, never a 2xx.
