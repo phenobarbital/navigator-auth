@@ -1,5 +1,15 @@
 # Unreleased
 
+- **Security fix — pre-loaded ALLOW policies with unenforceable restrictions were widened (FEAT-123).**
+  `PolicyLoader.load_from_dict` (used by `PolicyLoader.load_from_file/load_from_directory` and
+  `PolicyEvaluator.load_from_file/load_from_directory`) built its policies without the `PolicyAdapter`, so the
+  FEAT-121 check never ran on them: an ALLOW restricted by `conditions.context`, other `conditions` keys, `scopes` or
+  an unsupported environment key loaded without that restriction and granted more than it said. The loader now
+  runs the same check: such an ALLOW is skipped with an ERROR log naming the policy and the restriction, while a DENY
+  is still loaded without the restriction (also with an ERROR log). An ALLOW takes the normalised environment
+  (`day_of_week` becomes `dow`); a DENY keeps its environment as written. A boolean `is_manager` keeps working.
+  Behaviour change: such an ALLOW no longer grants anything.
+
 - **Security fix — stored ALLOW policies with an invalid resource pattern were
   widened (FEAT-120).** `PolicyAdapter` dropped a resource that did not compile
   and loaded the rest of the policy: an ALLOW on `urn:uri:/admin[` ended with no
