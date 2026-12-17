@@ -96,9 +96,7 @@ def test_stored_deny_day_of_week_is_unchanged():
 
 def test_negated_deny_survives_skipped_allow():
     """A skipped ALLOW retains its derived negated-resource DENY."""
-    policies, _ = PolicyAdapter.adapt_batch(
-        [_stored(resource=["uri:/a", "!uri:/b"], context={"username": "alice"})]
-    )
+    policies, _ = PolicyAdapter.adapt_batch([_stored(resource=["uri:/a", "!uri:/b"], context={"username": "alice"})])
 
     assert [policy.name for policy in policies] == ["stored_negated"]
 
@@ -144,7 +142,10 @@ def test_restriction_errors_are_logged(effect, caplog):
     with caplog.at_level(logging.ERROR, logger="navigator_auth.abac.policies.adapter"):
         PolicyAdapter.adapt(_stored(effect=effect, context={"username": "alice"}))
 
-    assert any(record.levelno == logging.ERROR and "stored" in record.message and "context" in record.message for record in caplog.records)
+    assert any(
+        record.levelno == logging.ERROR and "stored" in record.message and "context" in record.message
+        for record in caplog.records
+    )
 
 
 def test_default_packs_all_load():
