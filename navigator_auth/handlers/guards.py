@@ -12,7 +12,8 @@ a deny reaches the client with its own status. Returning a falsy value from a
 """
 
 import logging
-from typing import Any, Iterable, Optional
+from types import MappingProxyType
+from typing import Any, Iterable, Mapping, Optional
 
 from navigator_session import get_session
 
@@ -54,6 +55,10 @@ class OwnerOrSuperuserGuard:
             falsy value disables cross-user access entirely.
         superuser_actions: Actions the admin path may take. An action outside
             this set is refused even when the policy would allow it.
+        requires_superuser: When ``True`` (default) the admin path demands
+            superuser membership before the policy runs. Set ``False`` to let
+            a positive named-policy decision alone authorize.
+        action_policies: Per-action policy name overriding ``policy_name``.
         writable_by_owner: Columns the owner may update.
         writable_by_admin: Columns the authorized admin path may update.
         creatable_by_admin: Columns the authorized admin path may set when
@@ -66,6 +71,8 @@ class OwnerOrSuperuserGuard:
     public_columns: frozenset[str] = frozenset()
     policy_name: Optional[str] = None
     superuser_actions: frozenset[str] = frozenset({"read", "revoke", "delete"})
+    requires_superuser: bool = True
+    action_policies: Mapping[str, str] = MappingProxyType({})
     #: Write side (FEAT-107). Allowlists, never denylists (spec G3): a key
     #: absent from the applicable set is refused, so a column added to the
     #: model later is closed by default. All empty by default, and only
@@ -176,17 +183,18 @@ class OwnerOrSuperuserGuard:
                     payload, is_owner=True, creating=creating, action=action, owner_id=owner_id
                 )
             return True
-        if not is_superuser:
+        if self.requires_superuser and not is_superuser:
             await self.audit_decision(action, False, owner_id, f"user {user_id} is not the owner and not a superuser")
             self._refuse(not_found_on_deny)
         if action not in self.superuser_actions:
             await self.audit_decision(action, False, owner_id, f"action '{action}' is outside superuser_actions")
             self._refuse(not_found_on_deny)
-        if not self.policy_name:
+        policy_name = self.action_policies.get(action, self.policy_name)
+        if not policy_name:
             await self.audit_decision(action, False, owner_id, "handler has no policy_name: cross-user access disabled")
             self._refuse(not_found_on_deny)
         allowed, reason, _ = await policy_allows(
-            self.policy_name,
+            policy_name,
             self.request,
             action=action,
             resource=self.request.path,

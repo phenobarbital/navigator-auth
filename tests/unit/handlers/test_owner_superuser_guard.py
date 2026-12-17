@@ -399,3 +399,57 @@ class TestSafeFilter:
                 await host.safe_filter("email=a")
             sql, args = host.conn.calls[0]
             assert '"user_id" = $2' in sql and 42 in args
+
+
+class _PolicyOnlyHost(OwnerlessHost):
+    requires_superuser = False
+
+
+@pytest.mark.asyncio
+async def test_policy_only_path() -> None:
+    '''Exercise named decisions without superuser membership.'''
+    from types import MappingProxyType
+
+    class MappedHost(_PolicyOnlyHost):
+        action_policies = MappingProxyType({"identity:read": "mapped"})
+
+    target = "navigator_auth.handlers.guards.policy_allows"
+    with S(_session()), patch("navigator_auth.handlers.guards.AuditLog"):
+        with patch(target, new=AsyncMock(return_value=(True, "ok", None))):
+            assert await _PolicyOnlyHost(_request()).authorize_row("identity:read", 7) is True
+        with patch(target, new=AsyncMock(return_value=(False, "no", None))):
+            with pytest.raises(web.HTTPForbidden):
+                await _PolicyOnlyHost(_request()).authorize_row("identity:read", 7)
+        # unlisted action fails closed even with a positive decision
+        mock = AsyncMock(return_value=(True, "ok", None))
+        with patch(target, new=mock):
+            with pytest.raises(web.HTTPForbidden):
+                await _PolicyOnlyHost(_request()).authorize_row("identity:refresh", 7)
+        mock.assert_not_awaited()
+
+        class NoName(_PolicyOnlyHost):
+            policy_name = None
+
+        mock = AsyncMock(return_value=(True, "ok", None))
+        with patch(target, new=mock):
+            with pytest.raises(web.HTTPNotFound):
+                await NoName(_request()).authorize_row("identity:read", 7, not_found_on_deny=True)
+        mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_action_policies_select_name() -> None:
+    '''Verify mapped and default policy names.'''
+    from types import MappingProxyType
+
+    class MappedHost(_PolicyOnlyHost):
+        action_policies = MappingProxyType({"identity:read": "mapped"})
+
+    target = "navigator_auth.handlers.guards.policy_allows"
+    with S(_session()), patch("navigator_auth.handlers.guards.AuditLog"):
+        mock = AsyncMock(return_value=(True, "ok", None))
+        with patch(target, new=mock):
+            await MappedHost(_request()).authorize_row("identity:read", 7)
+            assert mock.await_args.args[0] == "mapped"
+            await MappedHost(_request()).authorize_row("identity:revoke", 7)
+            assert mock.await_args.args[0] == POLICY
