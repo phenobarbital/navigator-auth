@@ -1,5 +1,6 @@
 # Unreleased
 
+- **Security fix — YAML policies lost the fields that restrict them (FEAT-124).** `YAMLStorage` ignored `roles`, `exclude_groups` and `exclude_users` on classic YAML policies, dropped `objects`, `type`, `org_id` and `client_id`, and policies written by `save_policy` loaded back as "everything for everyone". All of them are now carried through to the adapter and `save_policy` refuses values it could not read back. **Behaviour change:** an ALLOW with an unknown or blank subject field is skipped with an ERROR log, and a classic DENY now honours its exclusions, so excluded users are no longer denied.
 - **Security fix — stored ALLOW policies with an invalid resource pattern were
   widened (FEAT-120).** `PolicyAdapter` dropped a resource that did not compile
   and loaded the rest of the policy: an ALLOW on `urn:uri:/admin[` ended with no
