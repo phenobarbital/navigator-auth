@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-124 — YAMLStorage keeps every field that narrows a policy
 **Spec**: `sdd/specs/fixgroup-d9f95fc7e120.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -131,10 +131,15 @@ and leaves a DENY active. Say that no subjects at all still means everyone, and 
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-253
+- Feature: fixgroup-d9f95fc7e120
+- Implementation SHA: 84c05cf94afd213d488e6257b82df0bbfe3a2e63
+- Closed at (UTC): 2026-12-17T00:37:39+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 68s · Tokens: n/a |

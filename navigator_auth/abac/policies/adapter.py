@@ -254,6 +254,9 @@ class PolicyAdapter:
         if isinstance(raw_subject, str):
             raw_subject = [raw_subject]
         subjects_data = {"groups": set(policy_dict.get("groups") or []), "users": set(raw_subject)}
+        # Only YAML policies carry these: the DB table has no columns for them.
+        for key in ("roles", "exclude_groups", "exclude_users"):
+            subjects_data[key] = set(policy_dict.get(key) or [])
         subjects = SubjectSpec.from_dict(subjects_data)
 
         # 5. Conditions: none reach the engine; adapt() handles policies that carry them.
