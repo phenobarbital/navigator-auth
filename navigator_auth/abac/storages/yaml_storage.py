@@ -12,6 +12,8 @@ from typing import Optional
 
 import yaml
 
+from navigator_auth.exceptions import ConfigError
+
 from .abstract import AbstractStorage
 
 logger = logging.getLogger(__name__)
@@ -88,12 +90,46 @@ class YAMLStorage(AbstractStorage):
         logger.info(f"Saved policy '{name}' to {path}")
 
     async def reload(self) -> list[dict]:
-        """Reload all policies (hot-reload support).
+        """Stage every YAML file and report all failures together.
 
         Returns:
             Freshly loaded list of policy dicts.
+
+        Raises:
+            ConfigError: If a previously loaded directory disappears or any
+                YAML document or policy entry cannot be read completely.
         """
-        return await self.load_policies()
+        errors: list[str] = []
+        staged: list[dict] = []
+
+        if not self._directory.exists():
+            if self._loaded:
+                errors.append(
+                    f"YAML policy directory does not exist: {self._directory}"
+                )
+            else:
+                return []
+        else:
+            try:
+                paths = sorted(self._directory.iterdir())
+            except Exception as exc:
+                errors.append(
+                    f"Failed to read YAML policy directory "
+                    f"{self._directory}: {exc}"
+                )
+                paths = []
+
+            for path in paths:
+                if path.suffix not in ('.yaml', '.yml'):
+                    continue
+                staged.extend(self._parse_file(path, errors))
+
+        if errors:
+            raise ConfigError("\n".join(errors))
+
+        self._policies = staged
+        self._loaded = True
+        return staged
 
     async def close(self) -> None:
         """No-op for file-based storage."""
@@ -104,7 +140,9 @@ class YAMLStorage(AbstractStorage):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _parse_file(path: Path) -> list[dict]:
+    def _parse_file(
+        path: Path, errors: Optional[list[str]] = None
+    ) -> list[dict]:
         """Parse a YAML policy file into PDP-compatible policy dicts.
 
         The YAML schema supports:
@@ -121,18 +159,52 @@ class YAMLStorage(AbstractStorage):
         - ``policy_type='policy'`` (classic/DB format): uses ``resource``
           (singular) and flat ``groups``/``subject`` keys — consumed by
           ``PolicyAdapter._adapt_classic()``.
-        """
-        with open(path, 'r') as f:
-            data = yaml.safe_load(f)
 
+        Args:
+            path: YAML file to parse.
+            errors: Optional accumulator enabling strict reload validation.
+
+        Returns:
+            Parsed policy dictionaries. Invalid entries are omitted only in
+            tolerant startup mode.
+        """
+        strict = errors is not None
+        try:
+            with open(path, 'r') as f:
+                data = yaml.safe_load(f)
+        except Exception as exc:
+            if strict:
+                errors.append(f"{path}: failed to read YAML document: {exc}")
+                return []
+            raise
+
+        if strict and not isinstance(data, dict):
+            errors.append(f"{path}: YAML document must be a mapping")
+            return []
         if data is None:
+            return []
+        if strict and 'policies' not in data:
+            errors.append(f"{path}: YAML document must contain 'policies'")
+            return []
+        if strict and not isinstance(data['policies'], list):
+            errors.append(f"{path}: 'policies' must be a list")
             return []
 
         policies = []
-        default_effect = data.get('defaults', {}).get('effect', 'deny')
+        try:
+            default_effect = data.get('defaults', {}).get('effect', 'deny')
+        except Exception as exc:
+            if strict:
+                errors.append(f"{path}: invalid defaults: {exc}")
+                return []
+            raise
 
-        for policy_data in data.get('policies', []):
+        for position, policy_data in enumerate(data.get('policies', []), 1):
             try:
+                if not isinstance(policy_data, dict):
+                    raise TypeError("policy entry must be a mapping")
+                if not policy_data.get('name'):
+                    raise ValueError("policy entry must have a name")
                 effect_str = policy_data.get('effect', default_effect)
                 effect = 'ALLOW' if effect_str.lower() == 'allow' else 'DENY'
 
@@ -185,9 +257,17 @@ class YAMLStorage(AbstractStorage):
                     policy_dict['conditions'] = {**context, **extra}
                 policies.append(policy_dict)
             except Exception as exc:
+                if strict:
+                    errors.append(f"{path}: policy entry {position}: {exc}")
+                    continue
+                policy_name = (
+                    policy_data.get('name', 'unknown')
+                    if isinstance(policy_data, dict)
+                    else 'unknown'
+                )
                 logger.error(
                     f"Failed to parse policy "
-                    f"'{policy_data.get('name', 'unknown')}' "
+                    f"'{policy_name}' "
                     f"in {path}: {exc}"
                 )
                 continue
