@@ -701,6 +701,8 @@ class PolicyAdapter:
             # A skipped ALLOW still contributes its derived "_negated" DENY.
             all_policies.extend(result.additional_policies)
             for w in result.warnings:
+                if result.skipped and w in result.reason:
+                    continue  # already reported in the "Skipped policy" line
                 all_warnings.append(f"Policy '{d.get('name')}': {w}")
 
         return all_policies, all_warnings
