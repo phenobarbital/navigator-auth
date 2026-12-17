@@ -46,7 +46,7 @@
       "feature": "abac-policy-admin-hardening",
       "feature_id": "FEAT-122",
       "spec": "sdd/specs/abac-policy-admin-hardening.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -54,8 +54,9 @@
       "parallelism_notes": "The unconditional superuser check rejects a security administrator before the named policy runs.",
       "assigned_to": null,
       "started_at": "2026-12-17T00:31:59+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-241-guard-action-policies.md"
+      "completed_at": "2026-12-17T00:42:44+00:00",
+      "file": "sdd/tasks/completed/TASK-241-guard-action-policies.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-242",
