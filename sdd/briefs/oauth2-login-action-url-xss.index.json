@@ -1,0 +1,34 @@
+{
+  "feature": "oauth2-login-action-url-xss",
+  "feature_id": "BRIEF-OAUTH-XSS",
+  "spec": "sdd/briefs/oauth2-login-action-url-xss.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2026-12-19",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "review_profile": "light",
+  "ledger_issues": [],
+  "claim_actor": null,
+  "tasks": [
+    {
+      "id": "HOTFIX-OAUTH-XSS-1",
+      "slug": "login-action-url",
+      "title": "Never take action_url from the query; escape login.html",
+      "feature_id": "BRIEF-OAUTH-XSS",
+      "feature": "oauth2-login-action-url-xss",
+      "spec": "sdd/briefs/oauth2-login-action-url-xss.brief.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "Single chunk.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/briefs/oauth2-login-action-url-xss/tasks/HOTFIX-OAUTH-XSS-1-login-action-url.md"
+    }
+  ]
+}
