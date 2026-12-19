@@ -2,7 +2,7 @@
 
 **Feature**: BRIEF-oauth2-login-action-url-xss — OAuth2 login page XSS
 **Spec**: `sdd/briefs/oauth2-login-action-url-xss.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none

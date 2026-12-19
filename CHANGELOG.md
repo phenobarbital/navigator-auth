@@ -1,5 +1,12 @@
 # Unreleased
 
+- **Security fix — `GET /oauth2/login` no longer reflects `action_url` from the query (XSS / credential
+  phishing).** The login page copied every query parameter into the template, so a crafted link could set
+  the `<form action>` and the provider links to another origin or inject markup. `action_url` is now always
+  the server-side `nav_oauth2_login` route, `templates/oauth/login.html` renders under
+  `{% autoescape true %}` (the redundant `|e` filters are gone) and the provider link's query values are
+  `|urlencode`d. Version 0.29.7.
+
 - **Fix — a policy source that fails at startup now shows in `PDP.reload_status`.**
   With the DB down when the application started, the failure was only logged and
   `reload_status` stayed empty until the first reload. `last_attempt_at` and
