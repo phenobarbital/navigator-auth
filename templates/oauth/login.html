@@ -1,3 +1,4 @@
+{% autoescape true %}
 <!DOCTYPE html>
 <html>
 <head>
@@ -16,7 +17,7 @@
   <div class="">
     <h1><span>Accessing</span></h1>
     <div><span>Using your Navigator Account:</span></div>
-    {% if error %}<div role="alert" id="login-error">{{ error|e }}</div>{% endif %}
+    {% if error %}<div role="alert" id="login-error">{{ error }}</div>{% endif %}
   </div>
   <div>
     <br /><br />
@@ -48,9 +49,9 @@
   <div>
     {% for provider in upstream_providers %}
     {% if provider in ['azure', 'adfs'] %}
-    <form method="get" action="{{ action_url|e }}">
-      <input type="hidden" name="device_user_code" value="{{ device_user_code|e }}">
-      <button name="provider" value="{{ provider|e }}">Continue with {{ 'Microsoft' if provider == 'azure' else 'ADFS' }}</button>
+    <form method="get" action="{{ action_url }}">
+      <input type="hidden" name="device_user_code" value="{{ device_user_code }}">
+      <button name="provider" value="{{ provider }}">Continue with {{ 'Microsoft' if provider == 'azure' else 'ADFS' }}</button>
     </form>
     {% endif %}
     {% endfor %}
@@ -63,7 +64,7 @@
     <br />
     {% for provider in upstream_providers %}
     <div>
-      <a href="{{ action_url }}?provider={{ provider }}&amp;response_type={{ response_type }}&amp;client_id={{ client_id }}&amp;redirect_uri={{ redirect_uri }}&amp;scope={{ scope }}&amp;state={{ state }}&amp;code_challenge={{ code_challenge }}&amp;code_challenge_method={{ code_challenge_method }}&amp;nonce={{ nonce }}&amp;prompt={{ prompt }}&amp;resource={{ resource }}">
+      <a href="{{ action_url }}?provider={{ provider|urlencode }}&amp;response_type={{ response_type|urlencode }}&amp;client_id={{ client_id|urlencode }}&amp;redirect_uri={{ redirect_uri|urlencode }}&amp;scope={{ scope|urlencode }}&amp;state={{ state|urlencode }}&amp;code_challenge={{ code_challenge|urlencode }}&amp;code_challenge_method={{ code_challenge_method|urlencode }}&amp;nonce={{ nonce|urlencode }}&amp;prompt={{ prompt|urlencode }}&amp;resource={{ resource|urlencode }}">
         Continue with {{ provider|capitalize }}
       </a>
       <br /><br />
@@ -202,3 +203,4 @@
   {% endif %}
 </body>
 </html>
+{% endautoescape %}
