@@ -1,5 +1,15 @@
 # Unreleased
 
+- **Fix — `GET /api/v1/user/session` no longer removes the user from the session.**
+  To hide the encoded user from its answer, the handler deleted `"user"` from
+  `session.session_data()`, which is the live session dict, not a copy. The session
+  middleware then saved the session without its user. The next request that reads
+  `session["user"]` treated the caller as signed out: the OAuth2 device verification
+  page (`/oauth2/device`) redirected a bearer caller to `/oauth2/login`. Password
+  logins usually hid it, because a later bearer request rebuilt the user; a Microsoft
+  (Azure) sign-in followed by one call to this endpoint and then `/oauth2/device` did
+  not. The handler now answers from a copy.
+
 - **Fix — a policy source that fails at startup now shows in `PDP.reload_status`.**
   With the DB down when the application started, the failure was only logged and
   `reload_status` stayed empty until the first reload. `last_attempt_at` and
