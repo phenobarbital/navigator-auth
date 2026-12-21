@@ -1,5 +1,30 @@
 # Unreleased
 
+- **Security fix — `GET /oauth2/login` no longer reflects `action_url` from the query (XSS / credential
+  phishing).** The login page copied every query parameter into the template, so a crafted link could set
+  the `<form action>` and the provider links to another origin or inject markup. `action_url` is now always
+  the server-side `nav_oauth2_login` route, `templates/oauth/login.html` renders under
+  `{% autoescape true %}` (the redundant `|e` filters are gone) and the provider link's query values are
+  `|urlencode`d. Version 0.29.7.
+
+- **Fix — `GET /api/v1/user/session` no longer removes the user from the session.**
+  To hide the encoded user from its answer, the handler deleted `"user"` from
+  `session.session_data()`, which is the live session dict, not a copy. The session
+  middleware then saved the session without its user. The next request that reads
+  `session["user"]` treated the caller as signed out: the OAuth2 device verification
+  page (`/oauth2/device`) redirected a bearer caller to `/oauth2/login`. Password
+  logins usually hid it, because a later bearer request rebuilt the user; a Microsoft
+  (Azure) sign-in followed by one call to this endpoint and then `/oauth2/device` did
+  not. The handler now answers from a copy.
+
+- **Fix — a policy source that fails at startup now shows in `PDP.reload_status`.**
+  With the DB down when the application started, the failure was only logged and
+  `reload_status` stayed empty until the first reload. `last_attempt_at` and
+  `last_error` are now set, and cleared by the next successful reload. The
+  `AbstractStorage.load_policies()` contract now says that implementations must
+  raise when the source cannot be read: a storage that returns cached rows
+  instead makes `POST /api/v1/abac/reload` answer 200 with the DB down.
+
 - **Security fix — policy CRUD now requires named admin grants (FEAT-122).**
   `auth_crud_admin_access.yaml` adds `abac_policies_admin_access` for reads and
   reloads by `superuser` and `security_admin`,
