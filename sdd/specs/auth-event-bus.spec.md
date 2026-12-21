@@ -329,7 +329,7 @@ Routes: `GET|POST /auth/welcome/{token}` and `POST /api/v2/user/invitation/{user
 | M5: Mailer and templates | R7 | `TemplateParser` — verified: `templates.py:14` (R6: `search_path` at `:45`); stdlib `email.message.EmailMessage` (R3) for the MIME message. Transport: stdlib `smtplib` fails R3 (blocking in the event loop); async-notify fails R5 (not declared, and it renders one body only, §7), so `aiosmtplib.send` 5.1.3 is declared by M1. Nothing sends mail: Does NOT Exist SMTP code (query: `rg -n "aiosmtplib\|smtplib\|EmailMessage\|EMAIL_SMTP" navigator_auth`) | G4, G5, AC19–AC21, AC23, AC24 | `send_mail`, `template_parser`, `InvitationMailer`, 3 mail templates, 5 config keys | ~150 |
 | M6: Served set-password page | R7 | recovery step 3 — verified: `handlers/recovery/handler.py:287-366`; `PasswordPolicy` — `handlers/recovery/policy.py:16`; `security_transition` — `mfa/events.py:35`; `increment_generation` — `security_state/store.py:64`; `set_basic_password` — `handlers/users/passwd.py:12`; `session_revoker` — `handlers/recovery/handler.py:175`; exclude-list append — `backends/external.py:191`. Nothing serves an HTML set-password form: Does NOT Exist `/auth/welcome` route (query: `rg -n "welcome" navigator_auth`) | G5, AC16–AC18, AC23 | `InvitationHandler`, 1 page template, 1 security event name | ~140 |
 | M7: `password_reset` link mode and wiring | R6 | `password_reset` and its transition — verified: `handlers/users/session.py:173`, `:204-221`; `AuthHandler.setup` — `auth.py:728`; NULL password fails closed — `backends/idp/__init__.py:222-223`; `allowed_groups` — `decorators.py:443`; route list — `handlers/__init__.py:91` | G6, G8, AC20, AC22, AC26 | one branch, one endpoint method + route, mailer construction | ~110 |
-| M8: Documentation | R7 | edits at `docs/password_recovery.rst:9`, `:134`; `docs/password_recovery_endpoints.md:7`. No page covers auth events or invitations: Does NOT Exist `wiki/events/`, `wiki/users/` (query: `ls -R wiki` → only `wiki/oauth2/`) | G4–G6, AC25 | 2 wiki pages, 3 corrected sentences | 0 code |
+| M8: Documentation | R7 | edits at `docs/password_recovery.rst:9`, `:134`; `docs/password_recovery_endpoints.md:7`, `docs/migrations/README.md` (Index), `CHANGELOG.md:1`. No page covers auth events or invitations: Does NOT Exist `wiki/events/`, `wiki/users/` (query: `ls -R wiki` → only `wiki/oauth2/`) | G4–G6, AC25 | 2 wiki pages, 3 corrected sentences, migration index and compatibility note | 0 code |
 
 Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 5 · deferred 6 · est. new LOC ~743
 
@@ -740,11 +740,13 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 ### Module 8: Documentation
 - **Path**: `docs/password_recovery.rst`, `docs/password_recovery_endpoints.md`,
-  `wiki/events/auth-events.md`, `wiki/users/first-access-invitation.md`
+  `wiki/events/auth-events.md`, `wiki/users/first-access-invitation.md`,
+  `docs/migrations/README.md`, `CHANGELOG.md`
 - **Responsibility**:
   - Qualify "navigator-auth never sends e-mail". Recovery and OTP mail are still the
     integrator's callbacks; welcome and set-password mail is sent by navigator-auth.
   - Document the events, the config keys, the invitation flow and link mode.
+  - Index `invitations/001_user_invitations.sql` in the migration README and record the Python 3.11 minimum in the changelog.
 - **Depends on**: Modules 2–7 (documents their final names)
 - **Interface Skeleton**: none (documentation).
 
@@ -764,6 +766,7 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `tests/unit/invitations/test_mail.py` | M5 | AC19–AC21, AC24: `aiosmtplib.send` patched; multipart text+html, link from the template, `<script>` in `first_name` escaped in HTML and kept verbatim in text, CR/LF stripped from headers, external user → no link and no `issue`, no e-mail → no send, SMTP error → raised to the caller (the background task logs it), app override wins over the package template, package templates resolvable through `importlib.resources` |
 | `tests/unit/migrations/test_catalog.py` (extend) | M4 | AC13: `invitations` in `MIGRATION_SETS`, `discover()` finds `001_user_invitations.sql`, `render_sql` substitutes `{schema}`/`{users_table}` |
 | `tests/unit/migrations/test_startup.py` (extend) | M4 | AC13: `enabled_migration_sets()` always contains `invitations`; `RUNTIME_TABLES["invitations"]` |
+| `tests/unit/migrations/test_docs_index.py` (existing) | M8 | AC25: every discovered SQL file appears in the migration README |
 
 ### Integration Tests
 
@@ -787,6 +790,7 @@ tests:
 - tests/unit/invitations/test_mail.py
 - tests/unit/migrations/test_catalog.py
 - tests/unit/migrations/test_startup.py
+- tests/unit/migrations/test_docs_index.py
 - tests/test_invitations.py
 - tests/test_password_reset_status_codes.py
 - tests/unit/handlers/test_invitation_resend.py
@@ -839,7 +843,7 @@ def sent_mail(monkeypatch) -> list:
   - 409 `user_has_password` or `user_has_no_email`;
   - 503 `mail_unavailable` or `temporarily_unavailable`;
   - 202 otherwise. Then the previous invitation is revoked, a new one exists with `created_by` = the caller, and a "resend" mail is scheduled. The password, `is_new` and the user's sessions are unchanged.
-- [ ] **AC25** — `docs/password_recovery.rst` and `docs/password_recovery_endpoints.md` no longer state an unqualified "navigator-auth never sends e-mail"; the two wiki pages of §10 exist.
+- [ ] **AC25** — `docs/password_recovery.rst` and `docs/password_recovery_endpoints.md` no longer state an unqualified "navigator-auth never sends e-mail"; the two wiki pages of §10 exist. The migration README indexes `invitations/001_user_invitations.sql`, the existing migration index test passes, and the changelog records the Python 3.11 minimum.
 
 ---
 
@@ -1040,6 +1044,8 @@ Verified against: `b5a9cdc`
 | `docs/password_recovery.rst` | MODIFY | `**navigator-auth never sends e-mail.** Step 1 hands a mail-ready payload to` | `password_recovery.rst:9` | 1 |
 | `docs/password_recovery.rst` | MODIFY | ```navigator-auth never sends e-mail. Configure ``AUTH_RECOVERY_CALLBACK`` with``` | `password_recovery.rst:134` | 1 |
 | `docs/password_recovery_endpoints.md` | MODIFY | `navigator-auth **no envía correos**: el paso 1 entrega un payload listo para` | `password_recovery_endpoints.md:7` | 1 |
+| `docs/migrations/README.md` | MODIFY | `## Adding a migration` (insert index row before this heading) | `docs/migrations/README.md:79` | 1 |
+| `CHANGELOG.md` | MODIFY | `# Unreleased` | `CHANGELOG.md:1` | 1 |
 | `navigator_auth/events/__init__.py` | CREATE | — | — | — |
 | `navigator_auth/events/types.py` | CREATE | — | — | — |
 | `navigator_auth/events/dispatcher.py` | CREATE | — | — | — |
@@ -1185,6 +1191,8 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
   - `wiki/events/auth-events.md` — create: the five events and their fields, subscribing in code and through `AUTH_EVENT_SUBSCRIBERS`, the fire-and-forget and at-most-once semantics, and what is never in a payload.
   - `wiki/users/first-access-invitation.md` — create: the welcome mail and its config keys, template overrides, the invitation lifecycle and table, the served page, `password_reset` link mode, the re-send endpoint, and the proxy-log guidance.
   - `docs/password_recovery.rst`, `docs/password_recovery_endpoints.md` — update: qualify "navigator-auth never sends e-mail".
+  - `docs/migrations/README.md` — update the migration index.
+  - `CHANGELOG.md` — record the Python 3.11 minimum.
 - **API modules**:
   - `navigator_auth.events`
   - `navigator_auth.invitations`
@@ -1198,3 +1206,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.1 | 2026-12-21 | Claude (decisions: Jesus Lara) | Initial draft |
 | 0.2 | 2026-12-21 | Claude (decisions: Jesus Lara) | Q1–Q3 resolved (link mode invalidates the password; welcome mail off by default; navigator-eventbus unpinned); approved |
 | 0.3 | 2026-12-21 | Claude (decisions: Jesus Lara) | Added the re-send endpoint `POST /api/v2/user/invitation/{userid}` (G8, AC26), gated by `allowed_groups(["superuser"])` |
+| 0.4 | 2026-12-21 | Codex (authorized by Jesus Lara) | Declare migration index and Python-floor changelog edits and migration-index validation |
