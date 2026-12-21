@@ -49,9 +49,11 @@ by e-mail. navigator-auth cannot send e-mail at all.
   user sets their own password.
 - G6: The superuser `password_reset` gains a link mode: no password in the request means
   "e-mail the user a set-password link". The password is then set by the user, on the user's
-  own behalf (actor = the user, `is_new = false`). This mode is also how an admin re-sends a
-  lost or expired invitation.
+  own behalf (actor = the user, `is_new = false`).
 - G7: navigator-auth requires Python 3.11 or newer (navigator-eventbus requires it).
+- G8: Members of the `superuser` group can re-send the first-access link to a user who has no
+  password yet through `POST /api/v2/user/invitation/{userid}`. It issues a new link, revokes the
+  previous one, and changes neither the password nor the user's sessions.
 
 ### Non-Goals (explicitly out of scope)
 - A `LoginFailed` event (decided by the user on 2026-12-21).
@@ -64,13 +66,11 @@ by e-mail. navigator-auth cannot send e-mail at all.
 - Deferred: forwarding events to the Redis bus (`forward_to_bus`) and registering `auth.*`
   sub-topics in navigator-eventbus TOPICS.md — when another process must consume auth events.
 - Deferred: delivery guarantees (outbox, retries) — accepted as at-most-once on 2026-12-21;
-  revisit if a lost welcome e-mail becomes a support problem beyond the re-send path (G6).
+  revisit if a lost welcome e-mail becomes a support problem beyond the re-send endpoint (G8).
 - Deferred: e-mail transports other than SMTP (SES, Office 365, SendGrid via async-notify) —
   when a deployment cannot reach an SMTP relay.
 - Deferred: rate limiting `/auth/welcome/*` — tokens are 256-bit random and single-use; add it
   if abuse is observed.
-- Deferred: a dedicated "resend invitation" endpoint — the G6 link mode already re-issues and
-  re-sends.
 - Deferred: purging used, revoked or expired invitation rows — they are kept as an audit trail
   until the table size warrants a purge job.
 
@@ -209,9 +209,20 @@ The superuser invalidates; the user sets. The new password is set by the user on
 page, on the user's own behalf: `actor_user_id` is the user and `is_new = false`. The superuser
 never chooses it. A `NULL` password fails closed at login: `IdentityProvider.check_password`
 raises `InvalidAuth` (`backends/idp/__init__.py:222-223`), the same state users created by
-`PUT /api/v1/users` are in today. Link mode is
-also how a lost or expired welcome invitation is re-sent. Today a body without `password`
-raises an uncaught `KeyError` (`session.py:183`), so no working client depends on that shape.
+`PUT /api/v1/users` are in today. Today a body without `password` raises an uncaught
+`KeyError` (`session.py:183`), so no working client depends on that shape.
+
+**Re-sending an invitation.** `POST /api/v2/user/invitation/{userid}` (empty body) is gated by
+`@allowed_groups(groups=["superuser"])`. It is meant for a user who never received or lost the
+welcome mail, or whose link expired:
+- It applies only to a user without a password. A user who has one gets
+  `409 {"error": "user_has_password"}`; resetting that user is the job of link mode.
+- It issues a new invitation, which revokes the previous one. The old link cannot be re-sent
+  because only its hash is stored.
+- It schedules a "resend" mail fire-and-forget and answers
+  `202 {"status": "invitation_sent", …}`.
+- It never touches the password, `is_new` or the user's sessions. It is no credential change, so
+  it runs no `security_transition`.
 
 ### Component Diagram
 ```
@@ -223,6 +234,7 @@ Oauth2Provider login sites ─────────┘                       
                                                                                           │ issue_invitation (Postgres)
 password_reset (link mode) ──issue_invitation──► user_invitations ◄──consume── InvitationHandler (/auth/welcome/{token})
         └── AuthEvents.spawn(mailer.send) ──► TemplateParser (autoescape) ──► EmailMessage ──► aiosmtplib.send
+invitation_resend (group superuser) ──mailer.issue──► user_invitations; AuthEvents.spawn(mailer.send, kind="resend")
 ```
 
 ### Integration Points
@@ -236,6 +248,7 @@ password_reset (link mode) ──issue_invitation──► user_invitations ◄�
 | `UserManager` (`handlers/users/user.py:12`) | extends | overrides navigator `ModelView` response hooks |
 | `UserRoleHandler.post` (`handlers/users/role.py:69`) | modifies | publishes `UserUpdated` |
 | `UserSession.password_reset` (`handlers/users/session.py:173`) | modifies | link mode |
+| `allowed_groups` (`decorators.py:443`) | uses | gates the new re-send endpoint |
 | `security_transition` / `SECURITY_EVENTS` (`mfa/events.py:14,35`) | uses / extends | new event `invitation_completion` |
 | `PasswordPolicy`, `SessionRevoker`, `set_basic_password`, `increment_generation` | uses | same as recovery step 3 |
 | `TemplateParser` (`templates.py:14`) | modifies | optional extra search directories |
@@ -295,8 +308,8 @@ app["auth"].events.subscribe(UserCreated, on_created)   # -> subscription id
 | `AUTH_MAIL_FROM` | unset | sender address of navigator-auth mail |
 | `EMAIL_SMTP_HOST` / `_PORT` / `_USERNAME` / `_PASSWORD` | navconfig | SMTP server; port 465 means implicit TLS, otherwise STARTTLS when the server offers it |
 
-Routes: `GET|POST /auth/welcome/{token}`. A `POST /api/v2/user/password_reset/{userid}` body
-without `password` switches to link mode.
+Routes: `GET|POST /auth/welcome/{token}` and `POST /api/v2/user/invitation/{userid}` (re-send). A
+`POST /api/v2/user/password_reset/{userid}` body without `password` switches to link mode.
 
 ---
 
@@ -315,10 +328,10 @@ without `password` switches to link mode.
 | M4: Invitation store and migration | R7 | migration layout — verified: `migrations/sql/passkey/001_passkey_credentials.sql`; `_hash_token` — `handlers/recovery/store.py:38`; `MIGRATION_SETS` — `migrations/catalog.py:20`; `RUNTIME_TABLES` — `migrations/access.py:23`; `enabled_migration_sets` — `migrations/startup.py:35`. Nothing stores long-lived single-use tokens in Postgres: Does NOT Exist `user_invitations` (query: `rg -n "invitation" navigator_auth`) | G5, G6, AC13–AC15 | 1 SQL file, 3 functions | ~80 |
 | M5: Mailer and templates | R7 | `TemplateParser` — verified: `templates.py:14` (R6: `search_path` at `:45`); stdlib `email.message.EmailMessage` (R3) for the MIME message. Transport: stdlib `smtplib` fails R3 (blocking in the event loop); async-notify fails R5 (not declared, and it renders one body only, §7), so `aiosmtplib.send` 5.1.3 is declared by M1. Nothing sends mail: Does NOT Exist SMTP code (query: `rg -n "aiosmtplib\|smtplib\|EmailMessage\|EMAIL_SMTP" navigator_auth`) | G4, G5, AC19–AC21, AC23, AC24 | `send_mail`, `template_parser`, `InvitationMailer`, 3 mail templates, 5 config keys | ~150 |
 | M6: Served set-password page | R7 | recovery step 3 — verified: `handlers/recovery/handler.py:287-366`; `PasswordPolicy` — `handlers/recovery/policy.py:16`; `security_transition` — `mfa/events.py:35`; `increment_generation` — `security_state/store.py:64`; `set_basic_password` — `handlers/users/passwd.py:12`; `session_revoker` — `handlers/recovery/handler.py:175`; exclude-list append — `backends/external.py:191`. Nothing serves an HTML set-password form: Does NOT Exist `/auth/welcome` route (query: `rg -n "welcome" navigator_auth`) | G5, AC16–AC18, AC23 | `InvitationHandler`, 1 page template, 1 security event name | ~140 |
-| M7: `password_reset` link mode and wiring | R6 | `password_reset` and its transition — verified: `handlers/users/session.py:173`, `:204-221`; `AuthHandler.setup` — `auth.py:728`; NULL password fails closed — `backends/idp/__init__.py:222-223` | G6, AC20, AC22 | one branch + mailer construction | ~70 |
+| M7: `password_reset` link mode and wiring | R6 | `password_reset` and its transition — verified: `handlers/users/session.py:173`, `:204-221`; `AuthHandler.setup` — `auth.py:728`; NULL password fails closed — `backends/idp/__init__.py:222-223`; `allowed_groups` — `decorators.py:443`; route list — `handlers/__init__.py:91` | G6, G8, AC20, AC22, AC26 | one branch, one endpoint method + route, mailer construction | ~110 |
 | M8: Documentation | R7 | edits at `docs/password_recovery.rst:9`, `:134`; `docs/password_recovery_endpoints.md:7`. No page covers auth events or invitations: Does NOT Exist `wiki/events/`, `wiki/users/` (query: `ls -R wiki` → only `wiki/oauth2/`) | G4–G6, AC25 | 2 wiki pages, 3 corrected sentences | 0 code |
 
-Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 5 · deferred 7 · est. new LOC ~703
+Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 5 · deferred 6 · est. new LOC ~743
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -335,7 +348,7 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | M4 | yes | DDL in §2 Data Models; every write through `fetchval … RETURNING` | — |
 | M5 | yes | skeleton below; `select_autoescape(["html"])`; port 465 → `use_tls=True` | — |
 | M6 | no | — | security-sensitive ordering inside the transition (policy before consume, consume + write + revoke in one transaction) |
-| M7 | no | — | the "set by the user, not the superuser" semantics and status codes need review against G6 |
+| M7 | no | — | the "set by the user, not the superuser" semantics and the status codes of both endpoints need review against G6 and G8 |
 | M8 | yes | §10 page list; sentences in §6 Edit Sites | — |
 
 ### Module 1: Python floor and dependencies
@@ -609,7 +622,7 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
       async def send(self, user: Mapping[str, Any], *, kind: str, token: Optional[str]) -> None:
           """Render email/invitation.{subject.txt,html,txt} with ``user``, ``kind``
-          ("welcome" or "reset") and ``link`` (url_template with the token, or None), then send.
+          ("welcome", "reset" or "resend") and ``link`` (url_template with the token, or None), then send.
 
           Never logs the token or the link.
           """
@@ -674,11 +687,14 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Path**: `navigator_auth/handlers/users/session.py`, `navigator_auth/auth.py`
 - **Responsibility**:
   - Add link mode to `password_reset`.
+  - Add the re-send endpoint: `UserSession.invitation_resend` and its route
+    `POST /api/v2/user/invitation/{userid:\d+}`, registered next to `password_reset`.
   - `AuthHandler.setup()` builds `self.invitations: Optional[InvitationMailer]` when
     `AUTH_MAIL_FROM` and `AUTH_WELCOME_URL_TEMPLATE` are set, and logs a warning that names
     the missing key otherwise.
   - With `AUTH_WELCOME_MAIL_ENABLED`, setup subscribes `on_user_created` to `UserCreated`.
 - **Depends on**: Module 3 (`auth.events` and the shared `auth.py`), Module 4 (`issue_invitation`), Module 5 (`InvitationMailer`)
+- **Also modifies**: `navigator_auth/handlers/__init__.py` (route, after `:91`)
 - **Interface Skeleton**:
   ```python
   # navigator_auth/handlers/users/session.py  (modifies UserSession.password_reset, verified: :173)
@@ -700,6 +716,26 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           202 {"status": "link_sent", "user": user_id}.
       The old password stops working at once (§8 Q1); the user sets the new one through the link.
       """
+
+  # navigator_auth/handlers/users/session.py  (new method on UserSession, before user_session at :246)
+  @allowed_groups(groups=["superuser"])   # verified: decorators.py:443; 401 without a session or outside the group (:459-495)
+  async def invitation_resend(self, request: web.Request) -> web.Response:
+      """Send a new first-access link to a user who has no password yet.
+
+      Only members of the "superuser" group (allowed_groups); the is_superuser flag alone does not pass.
+        - 404 when the user does not exist.
+        - 409 {"error": "user_has_password"} when the user already has a password (use
+          password_reset link mode); 409 {"error": "user_has_no_email"}.
+        - 503 {"error": "mail_unavailable"} when request.app["auth"].invitations is None;
+          503 {"error": "temporarily_unavailable"} when the invitation cannot be stored.
+        - Otherwise: mailer.issue(user_id, created_by=caller user_id) (revokes the previous
+          invitation), events.spawn(mailer.send(user, kind="resend", token=...)) and
+          202 {"status": "invitation_sent", "user": user_id}.
+      Never touches the password, is_new or the user's sessions, and writes no security transition.
+      """
+
+  # navigator_auth/handlers/__init__.py  (modifies setup_handlers, after :91)
+  # router.add_post(r"/api/v2/user/invitation/{userid:\d+}", usr.invitation_resend)
   ```
 
 ### Module 8: Documentation
@@ -735,6 +771,7 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 |---|---|---|
 | `tests/test_invitations.py` (live Postgres, skips when unavailable like `tests/test_password_recovery.py:1222`) | M4, M6, M7 | AC14–AC18, AC22, AC23: hash-only storage, one active invitation, single-use and concurrent consumption, expiry, GET without consuming, POST success path and its side effects (password, `is_new = false`, generation, revocation, 303), 422 without consuming, rollback on a revocation failure, link mode end to end with actor = the user, raw token absent from captured logs |
 | `tests/test_password_reset_status_codes.py` (extend) | M7 | AC22: link-mode status codes 403/404/409/503/202; password mode unchanged |
+| `tests/unit/handlers/test_invitation_resend.py` | M7 | AC26: 401 without a session and for a caller outside the `superuser` group (the flag alone does not pass), 404, 409 `user_has_password` / `user_has_no_email`, 503 `mail_unavailable` / `temporarily_unavailable`, 202 with `issue(created_by=caller)` and a `kind="resend"` send scheduled |
 | `tests/test_mfa_security_transitions.py` | M6 | AC17: `invitation_completion` is accepted by `security_transition` |
 
 ### Validation Contract
@@ -752,6 +789,7 @@ tests:
 - tests/unit/migrations/test_startup.py
 - tests/test_invitations.py
 - tests/test_password_reset_status_codes.py
+- tests/unit/handlers/test_invitation_resend.py
 - tests/test_mfa_security_transitions.py
 - tests/test_basic_auth.py
 markers: none
@@ -795,6 +833,12 @@ def sent_mail(monkeypatch) -> list:
 - [ ] **AC22** — `password_reset` with a `password` behaves as today. Without one, it answers 403/404/409/503/202 as §3 Module 7 specifies. On 202 the old password no longer authenticates, the user's sessions are revoked, the security generation is incremented, the `password_reset` transition is recorded with actor = the superuser, an invitation exists with `created_by` = the superuser, and the mail is scheduled. A failure inside that transaction changes nothing. Completing the link sets the new password and `is_new = false` with actor = the user, never the superuser.
 - [ ] **AC23** — The raw invitation token appears only in the mail body. It never appears in logs, events, database rows or HTTP responses.
 - [ ] **AC24** — The package templates ship with the distribution (`navigator_auth/assets/templates/...` resolvable through `importlib.resources`).
+- [ ] **AC26** — `POST /api/v2/user/invitation/{userid}` answers:
+  - 401 without a session or for a caller outside the `superuser` group;
+  - 404 for an unknown user;
+  - 409 `user_has_password` or `user_has_no_email`;
+  - 503 `mail_unavailable` or `temporarily_unavailable`;
+  - 202 otherwise. Then the previous invitation is revoked, a new one exists with `created_by` = the caller, and a "resend" mail is scheduled. The password, `is_new` and the user's sessions are unchanged.
 - [ ] **AC25** — `docs/password_recovery.rst` and `docs/password_recovery_endpoints.md` no longer state an unqualified "navigator-auth never sends e-mail"; the two wiki pages of §10 exist.
 
 ---
@@ -814,6 +858,8 @@ def sent_mail(monkeypatch) -> list:
   - `navigator_auth/auth.py` (M3, M7): serialized by the M7 → M3 edge.
   - `navigator_auth/conf.py` (M3 adds after `:194`, M5 adds after `:718`): different anchors,
     but keep M5 after M3 if both are in flight.
+  - `navigator_auth/handlers/__init__.py` (M7 adds after `:91`, M6 adds after `:105`): different
+    anchors, but keep M7 after M6 if both are in flight.
 - **Exclusive resources**:
   - M1 rewrites `uv.lock` (`parallel: false`).
   - M4 adds a migration that live-database tests apply with `navauth self upgrade`
@@ -849,6 +895,7 @@ from navigator_auth.conf import (
 )
 from navigator_session import AUTH_SESSION_OBJECT   # handlers/users/session.py:7, backends/abstract.py:18
 from navigator.views import BaseView                # handlers/recovery/handler.py:26
+from navigator_auth.decorators import allowed_groups   # decorators.py:443; used at handlers/config.py:11, :42
 from navconfig import config, BASE_DIR              # conf.py:11
 from jinja2 import select_autoescape                # jinja2 already imported by templates.py:6
 from email.message import EmailMessage              # stdlib
@@ -892,6 +939,8 @@ class Oauth2Provider(BaseAuthBackend):                                   # :289
     async def _create_user_session(self, request, user, response=None, extra=None)   # :707; callers :878 (token — no event), :1969, :2176
 # navigator_auth/backends/idp/__init__.py
 def check_password(self, current_password, password, login: str = None)   # :219; None -> InvalidAuth (fails closed) at :222-223
+# navigator_auth/decorators.py
+def allowed_groups(groups: list, content_type: str = "application/json") -> Callable   # :443; request = args[-1] (works on methods); 401 when unauthenticated or not a member
 # navigator_auth/handlers/guards.py
 async def acting_user(self) -> tuple[int, bool]                          # :115
 # navigator_auth/handlers/guard_hooks.py
@@ -979,6 +1028,9 @@ Verified against: `b5a9cdc`
 | `navigator_auth/handlers/users/session.py` | MODIFY | `    async def password_reset(self, request: web.Request):` | `session.py:173` | 1 |
 | `navigator_auth/handlers/users/session.py` | MODIFY | `            data = await self.json_data(request)` / `            new_password = data["password"]` / `        except (TypeError, ValueError, AuthException):` — inside `password_reset` | `session.py:182-184` | 2 (`new_password = data["password"]` also at :121 in `password_change`) |
 | `navigator_auth/handlers/__init__.py` | MODIFY | `    router.add_view(r"/api/v1/reset-password", PasswordRecoveryHandler, name="api_reset_password")` | `handlers/__init__.py:105` | 1 |
+| `navigator_auth/handlers/__init__.py` | MODIFY | `    router.add_post("/api/v2/user/password_reset/{userid:.*}", usr.password_reset)` | `handlers/__init__.py:91` | 1 |
+| `navigator_auth/handlers/users/session.py` | MODIFY | `from ..recovery.revoke import RevocationError` | `session.py:18` | 1 |
+| `navigator_auth/handlers/users/session.py` | MODIFY | `    async def user_session(self, request: web.Request):` | `session.py:246` | 1 |
 | `navigator_auth/mfa/events.py` | MODIFY | `        "recovery_completion",` | `mfa/events.py:18` | 1 |
 | `navigator_auth/templates.py` | MODIFY | `    def __init__(` | `templates.py:21` | 1 |
 | `navigator_auth/templates.py` | MODIFY | `            searchpath=[str(self.path)]` | `templates.py:45` | 1 |
@@ -1056,6 +1108,10 @@ Verified against: `b5a9cdc`
 - **Lockout if the mail is lost.** Link mode invalidates the password before the mail is sent.
   If the mail never arrives, the user cannot log in until an admin runs link mode again, which
   issues a fresh link. This is accepted under fire-and-forget (§8 Q1).
+- **A re-send racing a completion.** The "has no password" check of `invitation_resend` takes
+  no lock. In the worst case, a user who has just set a password also gets a fresh link in their
+  own mailbox. Using it sets a new password through the same flow, which is the trust model of
+  password recovery.
 - **Users with no password before this feature.** Users created by `PUT /api/v1/users` before
   this feature have no password and no invitation. The admin sends one through link mode
   (G6). Nothing is back-filled.
@@ -1081,7 +1137,7 @@ Why async-notify is not used:
 
 | Module | Shortcut | Limit | Upgrade when |
 |---|---|---|---|
-| M2 | in-process, at-most-once delivery; tasks still pending after the drain timeout are cancelled | an event can be lost on crash or shutdown | another process must consume auth events, or a lost welcome mail matters beyond the link-mode re-send → `forward_to_bus` / outbox |
+| M2 | in-process, at-most-once delivery; tasks still pending after the drain timeout are cancelled | an event can be lost on crash or shutdown | another process must consume auth events, or a lost welcome mail matters beyond the re-send endpoint → `forward_to_bus` / outbox |
 | M5 | SMTP TLS mode comes from the port (465 → implicit TLS, otherwise STARTTLS when offered) | no forced STARTTLS and no implicit TLS on other ports | a deployment needs either → add an `AUTH_MAIL_TLS` key |
 
 ---
@@ -1104,7 +1160,7 @@ Why async-notify is not used:
 - [x] `password_reset` link mode — *Resolved by the user*: add it. The reset happens as if the user had logged in, so the password is set on the user's behalf, not the superuser's (actor = user, `is_new = false`).
 - [x] Python floor — *Resolved by the user*: `requires-python >= 3.11`.
 - [x] Mail transport — *Resolved in spec research*: stdlib `EmailMessage` + `aiosmtplib`, not async-notify (§7 External Dependencies, template-injection risk).
-- [x] Re-sending an invitation — *Resolved in spec research*: link mode re-issues and revokes the previous invitation. No separate endpoint.
+- [x] Re-sending an invitation — *Resolved by the user (2026-12-21)*: a dedicated endpoint, `POST /api/v2/user/invitation/{userid}`, gated by `allowed_groups(["superuser"])`. It only works for users without a password and never touches the password or the sessions (G8, AC26). Link mode remains the way to reset a user who already has a password.
 - [x] **Q1** Does link mode invalidate the current password? — *Resolved by the user (2026-12-21)*: yes. The password is set to `NULL` and sessions are revoked in the same transaction that issues the link (§2, M7, AC22).
 - [x] **Q2** Default of `AUTH_WELCOME_MAIL_ENABLED`? — *Resolved by the user*: `false`. The welcome mail is enabled by configuration.
 - [x] **Q3** Upper bound for navigator-eventbus? — *Resolved by the user*: none. Follow its releases (`>=0.4.1`).
@@ -1127,7 +1183,7 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 - **Policy**: `required`
 - **Pages**:
   - `wiki/events/auth-events.md` — create: the five events and their fields, subscribing in code and through `AUTH_EVENT_SUBSCRIBERS`, the fire-and-forget and at-most-once semantics, and what is never in a payload.
-  - `wiki/users/first-access-invitation.md` — create: the welcome mail and its config keys, template overrides, the invitation lifecycle and table, the served page, `password_reset` link mode, and the proxy-log guidance.
+  - `wiki/users/first-access-invitation.md` — create: the welcome mail and its config keys, template overrides, the invitation lifecycle and table, the served page, `password_reset` link mode, the re-send endpoint, and the proxy-log guidance.
   - `docs/password_recovery.rst`, `docs/password_recovery_endpoints.md` — update: qualify "navigator-auth never sends e-mail".
 - **API modules**:
   - `navigator_auth.events`
@@ -1141,3 +1197,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-12-21 | Claude (decisions: Jesus Lara) | Initial draft |
 | 0.2 | 2026-12-21 | Claude (decisions: Jesus Lara) | Q1–Q3 resolved (link mode invalidates the password; welcome mail off by default; navigator-eventbus unpinned); approved |
+| 0.3 | 2026-12-21 | Claude (decisions: Jesus Lara) | Added the re-send endpoint `POST /api/v2/user/invitation/{userid}` (G8, AC26), gated by `allowed_groups(["superuser"])` |
