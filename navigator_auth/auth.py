@@ -667,7 +667,10 @@ class AuthHandler:
             else:
                 userdata = {}
         else:
-            userdata = session.session_data()
+            # A copy: ``session_data()`` is the live session dict. Deleting "user" from it
+            # removed the session user, and the session middleware then saved the session
+            # without it, so the next request that reads the session user found none.
+            userdata = dict(session.session_data())
         try:
             del userdata["user"]
         except (KeyError, TypeError):
