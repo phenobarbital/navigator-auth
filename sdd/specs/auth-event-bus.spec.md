@@ -15,7 +15,7 @@ docs:
 **Feature ID**: FEAT-125
 **Date**: 2026-12-21
 **Author**: Jesus Lara (decisions) / Claude (spec)
-**Status**: draft
+**Status**: approved
 **Target version**: 0.30.0
 
 ---
@@ -192,14 +192,24 @@ Templates are rendered by a dedicated `TemplateParser`:
 **`password_reset` link mode.** `POST /api/v2/user/password_reset/{userid}` keeps today's
 behaviour when the JSON body has a `password` key: an admin-chosen password with
 `is_new = true`. When the key is absent:
-1. The superuser check is the same as today.
-2. The handler issues an invitation synchronously (`created_by` = the superuser); a database
-   failure is a `503`.
-3. It schedules the "set your password" mail fire-and-forget through `AuthEvents.spawn`.
+1. The superuser check is the same as today. A user without an e-mail (409) or a missing mailer
+   (503) is refused before anything is written.
+2. One transaction, `security_transition(app, user_id, "password_reset", actor_user_id=<superuser>)`,
+   does four things:
+   - invalidates the current password (`SET password = NULL … RETURNING user_id`);
+   - issues the invitation (`created_by` = the superuser), revoking any previous one;
+   - increments the security generation;
+   - revokes the user's sessions.
+   Any failure rolls all of it back (503).
+3. After the commit, the handler schedules the "set your password" mail fire-and-forget through
+   `AuthEvents.spawn`.
 4. It answers `202 {"status": "link_sent", …}`.
 
-The password is then set by the user on the served page, on the user's own behalf:
-`actor_user_id` is the user and `is_new = false`. The superuser never sets it. Link mode is
+The superuser invalidates; the user sets. The new password is set by the user on the served
+page, on the user's own behalf: `actor_user_id` is the user and `is_new = false`. The superuser
+never chooses it. A `NULL` password fails closed at login: `IdentityProvider.check_password`
+raises `InvalidAuth` (`backends/idp/__init__.py:222-223`), the same state users created by
+`PUT /api/v1/users` are in today. Link mode is
 also how a lost or expired welcome invitation is re-sent. Today a body without `password`
 raises an uncaught `KeyError` (`session.py:183`), so no working client depends on that shape.
 
@@ -305,10 +315,10 @@ without `password` switches to link mode.
 | M4: Invitation store and migration | R7 | migration layout — verified: `migrations/sql/passkey/001_passkey_credentials.sql`; `_hash_token` — `handlers/recovery/store.py:38`; `MIGRATION_SETS` — `migrations/catalog.py:20`; `RUNTIME_TABLES` — `migrations/access.py:23`; `enabled_migration_sets` — `migrations/startup.py:35`. Nothing stores long-lived single-use tokens in Postgres: Does NOT Exist `user_invitations` (query: `rg -n "invitation" navigator_auth`) | G5, G6, AC13–AC15 | 1 SQL file, 3 functions | ~80 |
 | M5: Mailer and templates | R7 | `TemplateParser` — verified: `templates.py:14` (R6: `search_path` at `:45`); stdlib `email.message.EmailMessage` (R3) for the MIME message. Transport: stdlib `smtplib` fails R3 (blocking in the event loop); async-notify fails R5 (not declared, and it renders one body only, §7), so `aiosmtplib.send` 5.1.3 is declared by M1. Nothing sends mail: Does NOT Exist SMTP code (query: `rg -n "aiosmtplib\|smtplib\|EmailMessage\|EMAIL_SMTP" navigator_auth`) | G4, G5, AC19–AC21, AC23, AC24 | `send_mail`, `template_parser`, `InvitationMailer`, 3 mail templates, 5 config keys | ~150 |
 | M6: Served set-password page | R7 | recovery step 3 — verified: `handlers/recovery/handler.py:287-366`; `PasswordPolicy` — `handlers/recovery/policy.py:16`; `security_transition` — `mfa/events.py:35`; `increment_generation` — `security_state/store.py:64`; `set_basic_password` — `handlers/users/passwd.py:12`; `session_revoker` — `handlers/recovery/handler.py:175`; exclude-list append — `backends/external.py:191`. Nothing serves an HTML set-password form: Does NOT Exist `/auth/welcome` route (query: `rg -n "welcome" navigator_auth`) | G5, AC16–AC18, AC23 | `InvitationHandler`, 1 page template, 1 security event name | ~140 |
-| M7: `password_reset` link mode and wiring | R6 | `password_reset` — verified: `handlers/users/session.py:173`; `AuthHandler.setup` — `auth.py:728` | G6, AC20, AC22 | one branch + mailer construction | ~60 |
+| M7: `password_reset` link mode and wiring | R6 | `password_reset` and its transition — verified: `handlers/users/session.py:173`, `:204-221`; `AuthHandler.setup` — `auth.py:728`; NULL password fails closed — `backends/idp/__init__.py:222-223` | G6, AC20, AC22 | one branch + mailer construction | ~70 |
 | M8: Documentation | R7 | edits at `docs/password_recovery.rst:9`, `:134`; `docs/password_recovery_endpoints.md:7`. No page covers auth events or invitations: Does NOT Exist `wiki/events/`, `wiki/users/` (query: `ls -R wiki` → only `wiki/oauth2/`) | G4–G6, AC25 | 2 wiki pages, 3 corrected sentences | 0 code |
 
-Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 5 · deferred 7 · est. new LOC ~693
+Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 5 · deferred 7 · est. new LOC ~703
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -331,7 +341,7 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 ### Module 1: Python floor and dependencies
 - **Path**: `pyproject.toml`, `uv.lock`
 - **Responsibility**: `requires-python = ">=3.11"`; drop the 3.10 classifier; declare
-  `navigator-eventbus>=0.4.1,<0.5` and `aiosmtplib>=5.0`. Both are already installed in the venv
+  `navigator-eventbus>=0.4.1` (no upper bound, §8 Q3) and `aiosmtplib>=5.0`. Both are already installed in the venv
   (0.4.1 and 5.1.3), the first through `navigator-api[brokers]` and the second through async-notify.
 - **Depends on**: —
 - **Interface Skeleton**: none (manifest only).
@@ -668,7 +678,7 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
     `AUTH_MAIL_FROM` and `AUTH_WELCOME_URL_TEMPLATE` are set, and logs a warning that names
     the missing key otherwise.
   - With `AUTH_WELCOME_MAIL_ENABLED`, setup subscribes `on_user_created` to `UserCreated`.
-- **Depends on**: Module 3 (`auth.events` and the shared `auth.py`), Module 5 (`InvitationMailer`)
+- **Depends on**: Module 3 (`auth.events` and the shared `auth.py`), Module 4 (`issue_invitation`), Module 5 (`InvitationMailer`)
 - **Interface Skeleton**:
   ```python
   # navigator_auth/handlers/users/session.py  (modifies UserSession.password_reset, verified: :173)
@@ -680,10 +690,15 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
         - 403 when the caller is not a superuser; 404 when the user does not exist.
         - 409 {"error": "user_has_no_email"}.
         - 503 {"error": "mail_unavailable"} when request.app["auth"].invitations is None.
-        - 503 {"error": "temporarily_unavailable"} when the invitation cannot be stored.
-        - Otherwise: issue(user_id, created_by=superuser id), events.spawn(send(user, kind="reset",
-          token=...)) and 202 {"status": "link_sent", "user": user_id}.
-      The current password stays valid until the user completes the link (§8 Q1).
+        - Otherwise, inside security_transition(app, user_id, "password_reset",
+          actor_user_id=superuser id) (session.py:204 pattern): UPDATE password = NULL … RETURNING
+          user_id, issue_invitation(conn, user_id, created_by=superuser id, ttl=AUTH_INVITATION_TTL),
+          increment_generation, SessionRevoker.revoke_user(strict=True).
+        - 503 {"error": "temporarily_unavailable"} on MfaStorageError, RevocationError or
+          SecurityStateError, or when the invitation cannot be stored (all rolled back).
+        - After the commit: events.spawn(mailer.send(user, kind="reset", token=...)) and
+          202 {"status": "link_sent", "user": user_id}.
+      The old password stops working at once (§8 Q1); the user sets the new one through the link.
       """
   ```
 
@@ -756,7 +771,7 @@ def sent_mail(monkeypatch) -> list:
 
 ## 5. Acceptance Criteria
 
-- [ ] **AC1** — `pyproject.toml` has `requires-python = ">=3.11"`, no 3.10 classifier, and declares `navigator-eventbus>=0.4.1,<0.5` and `aiosmtplib>=5.0`; `uv.lock` is refreshed.
+- [ ] **AC1** — `pyproject.toml` has `requires-python = ">=3.11"`, no 3.10 classifier, and declares `navigator-eventbus>=0.4.1` (no upper bound) and `aiosmtplib>=5.0`; `uv.lock` is refreshed.
 - [ ] **AC2** — The five events are `@dataclass(frozen=True, kw_only=True)` subclasses of `LifecycleEvent`. An `ExternalUserCreated` is a `UserCreated` and a `ProfileUpdated` is a `UserUpdated`, so a subscriber to the parent receives both. `json.dumps(event.to_dict())` succeeds for each.
 - [ ] **AC3** — `user_fields()` copies only `USER_FIELDS`; no event ever carries a password hash, provider token, session id or invitation token.
 - [ ] **AC4** — `AuthEvents.publish` returns before any subscriber runs and never raises. A subscriber that raises or blocks neither fails nor delays the publishing request; its error is logged.
@@ -777,7 +792,7 @@ def sent_mail(monkeypatch) -> list:
 - [ ] **AC19** — With `AUTH_WELCOME_MAIL_ENABLED`, a `UserCreated` for a user with an e-mail sends one multipart (text + HTML) mail whose link completes the flow of AC17. An `ExternalUserCreated` sends a welcome without a link and creates no invitation. A user without an e-mail gets no mail. User-supplied values are HTML-escaped in the HTML part.
 - [ ] **AC20** — Without `AUTH_MAIL_FROM` or `AUTH_WELCOME_URL_TEMPLATE` the mailer is not built (`auth.invitations is None`) and startup logs a warning naming the missing key. With the flag off, no subscriber is registered.
 - [ ] **AC21** — A template at the same relative path under the app's `BASE_DIR/templates` overrides the package default.
-- [ ] **AC22** — `password_reset` with a `password` behaves as today. Without one, it answers 403/404/409/503/202 as §3 Module 7 specifies. On 202 an invitation exists with `created_by` = the superuser and the mail is scheduled; completing it sets `is_new = false` with actor = the user, never the superuser.
+- [ ] **AC22** — `password_reset` with a `password` behaves as today. Without one, it answers 403/404/409/503/202 as §3 Module 7 specifies. On 202 the old password no longer authenticates, the user's sessions are revoked, the security generation is incremented, the `password_reset` transition is recorded with actor = the superuser, an invitation exists with `created_by` = the superuser, and the mail is scheduled. A failure inside that transaction changes nothing. Completing the link sets the new password and `is_new = false` with actor = the user, never the superuser.
 - [ ] **AC23** — The raw invitation token appears only in the mail body. It never appears in logs, events, database rows or HTTP responses.
 - [ ] **AC24** — The package templates ship with the distribution (`navigator_auth/assets/templates/...` resolvable through `importlib.resources`).
 - [ ] **AC25** — `docs/password_recovery.rst` and `docs/password_recovery_endpoints.md` no longer state an unqualified "navigator-auth never sends e-mail"; the two wiki pages of §10 exist.
@@ -792,7 +807,7 @@ def sent_mail(monkeypatch) -> list:
   - M3 → M2 (`publish`, `AuthEvents`, event classes)
   - M5 → M2 (`UserCreated`, `ExternalUserCreated`), M5 → M4 (`issue_invitation`)
   - M6 → M4 (`invitation_user`, `consume_invitation`), M6 → M5 (`template_parser`)
-  - M7 → M3 (`AuthHandler.events`, same `auth.py`), M7 → M5 (`InvitationMailer`)
+  - M7 → M3 (`AuthHandler.events`, same `auth.py`), M7 → M4 (`issue_invitation`), M7 → M5 (`InvitationMailer`)
   - M8 → M2…M7 (documents final names)
   - M1, M2 and M4 have no incoming edge and can start together.
 - **Shared files**:
@@ -875,6 +890,8 @@ async def create_external_user(self, userdata: dict) -> Callable         # :1476
 # navigator_auth/backends/oauth2/backend.py
 class Oauth2Provider(BaseAuthBackend):                                   # :289
     async def _create_user_session(self, request, user, response=None, extra=None)   # :707; callers :878 (token — no event), :1969, :2176
+# navigator_auth/backends/idp/__init__.py
+def check_password(self, current_password, password, login: str = None)   # :219; None -> InvalidAuth (fails closed) at :222-223
 # navigator_auth/handlers/guards.py
 async def acting_user(self) -> tuple[int, bool]                          # :115
 # navigator_auth/handlers/guard_hooks.py
@@ -1033,8 +1050,12 @@ Verified against: `b5a9cdc`
   so there is no collision with ai-parrot or Flowtask names.
 - **The Python 3.10 floor.** Deployments on Python 3.10 cannot upgrade past this release. Ship
   it as a minor version (0.30.0) with a changelog note.
-- **navigator-eventbus is Alpha.** The `<0.5` upper bound protects against a breaking lifecycle
-  API; see §8 Q3.
+- **navigator-eventbus is Alpha and unpinned** (§8 Q3). A breaking change to the lifecycle API
+  (`EventRegistry`, `LifecycleEvent`, `wire_events`) shows up as failures in
+  `tests/unit/events/`. Fix forward at that point; do not add an upper bound.
+- **Lockout if the mail is lost.** Link mode invalidates the password before the mail is sent.
+  If the mail never arrives, the user cannot log in until an admin runs link mode again, which
+  issues a fresh link. This is accepted under fire-and-forget (§8 Q1).
 - **Users with no password before this feature.** Users created by `PUT /api/v1/users` before
   this feature have no password and no invitation. The admin sends one through link mode
   (G6). Nothing is back-filled.
@@ -1045,7 +1066,7 @@ Verified against: `b5a9cdc`
 
 | Package | Version | Reason |
 |---|---|---|
-| `navigator-eventbus` | `>=0.4.1,<0.5` | lifecycle registry, typed events and YAML wiring. In-house (the user's own library), already in the venv. |
+| `navigator-eventbus` | `>=0.4.1` (no upper bound) | lifecycle registry, typed events and YAML wiring. In-house (the user's own library), already in the venv. |
 | `aiosmtplib` | `>=5.0` | async SMTP for the built-in mail; already in the venv through async-notify. |
 
 Why async-notify is not used:
@@ -1084,9 +1105,9 @@ Why async-notify is not used:
 - [x] Python floor — *Resolved by the user*: `requires-python >= 3.11`.
 - [x] Mail transport — *Resolved in spec research*: stdlib `EmailMessage` + `aiosmtplib`, not async-notify (§7 External Dependencies, template-injection risk).
 - [x] Re-sending an invitation — *Resolved in spec research*: link mode re-issues and revokes the previous invitation. No separate endpoint.
-- [ ] **Q1** — Should link mode also invalidate the user's current password when it issues the link, for example when an account is suspected compromised? This spec keeps the current password valid until the user sets a new one. — *Owner: Jesus Lara*
-- [ ] **Q2** — Should `AUTH_WELCOME_MAIL_ENABLED` default to `true`? This spec uses `false`, so an upgrade never starts sending mail on its own. — *Owner: Jesus Lara*
-- [ ] **Q3** — Keep the `navigator-eventbus<0.5` upper bound while the library is Alpha, or follow its releases unpinned? — *Owner: Jesus Lara*
+- [x] **Q1** Does link mode invalidate the current password? — *Resolved by the user (2026-12-21)*: yes. The password is set to `NULL` and sessions are revoked in the same transaction that issues the link (§2, M7, AC22).
+- [x] **Q2** Default of `AUTH_WELCOME_MAIL_ENABLED`? — *Resolved by the user*: `false`. The welcome mail is enabled by configuration.
+- [x] **Q3** Upper bound for navigator-eventbus? — *Resolved by the user*: none. Follow its releases (`>=0.4.1`).
 
 ---
 
@@ -1119,3 +1140,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-21 | Claude (decisions: Jesus Lara) | Initial draft |
+| 0.2 | 2026-12-21 | Claude (decisions: Jesus Lara) | Q1–Q3 resolved (link mode invalidates the password; welcome mail off by default; navigator-eventbus unpinned); approved |
