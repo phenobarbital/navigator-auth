@@ -2142,6 +2142,9 @@ class Oauth2Provider(BaseAuthBackend):
             if provider:
                 return await self._start_upstream_login(request, provider, data)
             data["upstream_providers"] = self._upstream_providers()
+            # Always server-side: a query-supplied ``action_url`` would let a crafted link
+            # point the credential form at another origin (reflected XSS / phishing).
+            data["action_url"] = str(request.app.router["nav_oauth2_login"].url_for())
             return await self._parser.view(filename="oauth/login.html", params=data)
         elif request.method == "POST":
             username, password, data = await self.get_login_form(request)

@@ -1,5 +1,12 @@
 # Unreleased
 
+- **Security fix — `GET /oauth2/login` no longer reflects `action_url` from the query (XSS / credential
+  phishing).** The login page copied every query parameter into the template, so a crafted link could set
+  the `<form action>` and the provider links to another origin or inject markup. `action_url` is now always
+  the server-side `nav_oauth2_login` route, `templates/oauth/login.html` renders under
+  `{% autoescape true %}` (the redundant `|e` filters are gone) and the provider link's query values are
+  `|urlencode`d. Version 0.29.7.
+
 - **Fix — `GET /api/v1/user/session` no longer removes the user from the session.**
   To hide the encoded user from its answer, the handler deleted `"user"` from
   `session.session_data()`, which is the live session dict, not a copy. The session
