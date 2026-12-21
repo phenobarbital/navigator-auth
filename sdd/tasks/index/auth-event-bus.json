@@ -51,14 +51,14 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "Exclusive manifest and uv.lock resolution for navigator-eventbus and aiosmtplib.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-256-python-floor-dependencies.md"
     },
@@ -69,7 +69,7 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -78,7 +78,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes navigator-eventbus dependency declared by TASK-256.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-257-event-types-dispatcher.md"
     },
@@ -89,7 +89,7 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -98,7 +98,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes AuthEvents, user_fields, publish and the event classes from TASK-257.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-258-event-emission-sites.md"
     },
@@ -109,14 +109,14 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "Exclusive live PostgreSQL DDL application and concurrent consumption test in disposable database.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-259-invitation-store-migration.md"
     },
@@ -127,7 +127,7 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -137,7 +137,7 @@
       "parallel": true,
       "parallelism_notes": "Serializes conf.py edits after TASK-258 and consumes issue_invitation from TASK-259. Auth event types arrive transitively via TASK-257.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-260-invitation-mailer-templates.md"
     },
@@ -148,7 +148,7 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -158,7 +158,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes invitation_user and consume_invitation and extends tests/test_invitations.py from TASK-259; consumes template_parser from TASK-260.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-261-invitation-password-page.md"
     },
@@ -169,7 +169,7 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -181,7 +181,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes AuthHandler.events from TASK-258, issue_invitation from TASK-259, InvitationMailer from TASK-260, and serializes handlers/__init__.py and tests/test_invitations.py after TASK-261.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-262-password-reset-link-resend.md"
     },
@@ -192,7 +192,7 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -206,7 +206,7 @@
       "parallel": true,
       "parallelism_notes": "Documents event classes from TASK-257, emission sites from TASK-258, migration and store from TASK-259, mailer and config from TASK-260, welcome page from TASK-261 and admin endpoints from TASK-262.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-263-auth-events-invitation-documentation.md"
     }
