@@ -29,7 +29,6 @@ Execute only the declared paths. The other modules own their respective delivery
 | File | Action | Description |
 |---|---|---|
 | `pyproject.toml` | MODIFY | Module deliverable |
-| `uv.lock` | MODIFY | Module deliverable |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -58,10 +57,6 @@ import tomllib  # Python standard library (3.11)
   "targets": [
     {
       "path": "pyproject.toml",
-      "action": "MODIFY"
-    },
-    {
-      "path": "uv.lock",
       "action": "MODIFY"
     }
   ],
@@ -95,16 +90,14 @@ requires-python = ">=3.11"
 ```
 **Why** — Keep the existing behavior and attach the specified edit at the verified site. Follow the corresponding module skeleton and acceptance criteria.
 
-### `uv.lock` (MODIFY)
-```text
-# Regenerate with `uv lock` using the amended manifest. Review resolver diff for the minimum Python and both declared dependencies.
-```
-**Why** — Keep the existing behavior and attach the specified edit at the verified site. Follow the corresponding module skeleton and acceptance criteria.
+> **Contract correction (sdd-worker)**: `uv.lock` was removed from this task's targets. It is
+> gitignored (`.gitignore:145`) and untracked, so it does not exist in a worktree and cannot be
+> committed. Do NOT create or edit it. Refreshing it (`uv lock` in the main checkout) is an
+> operator step; record the "`uv.lock` is refreshed" part of AC1 as not done here.
 
 ### FILL IN checklist
 
 - [ ] `pyproject.toml` — Complete bounded edits and verify against the module skeleton (AC1).
-- [ ] `uv.lock` — Complete bounded edits and verify against the module skeleton (AC1).
 
 ## Acceptance Criteria
 
