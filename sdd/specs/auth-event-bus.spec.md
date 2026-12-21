@@ -325,11 +325,11 @@ Routes: `GET|POST /auth/welcome/{token}` and `POST /api/v2/user/invitation/{user
 | M1: Python floor and dependencies | R6 | manifest lines — verified: `pyproject.toml:15`, `:32`, `:55` | G1, G7, AC1 | 3 manifest lines + `uv.lock` refresh | ~3 |
 | M2: Event types and dispatcher | R7 | `EventRegistry`, `LifecycleEvent`, `TraceContext`, `wire_events`, `register_event_names` — verified: `navigator_eventbus/lifecycle/__init__.py:18-33`; task-set pattern — verified: `navigator_auth/backends/abstract.py:350`. Nothing covers the auth taxonomy or a non-blocking emit: Does NOT Exist `navigator_auth.events` (query: `ls navigator_auth/events`; `rg -n "LifecycleEvent\|EventRegistry\|navigator_eventbus" navigator_auth`) and `EventRegistry.emit` awaits subscribers inline (`registry.py:318-350`) | G1–G3, AC2–AC7 | 6 dataclasses, `user_fields`, `AuthEvents`, `publish` | ~170 |
 | M3: Event emission sites | R6 | `remember` — verified: `backends/abstract.py:312`; `create_external_user` — `backends/external.py:1501`; oauth2 logins — `backends/oauth2/backend.py:1969`, `:2176`; `UserRoleHandler.post` — `handlers/users/role.py:97`; ModelView hooks — `navigator/views/model.py:654`, `:967`, `:988`; `acting_user` — `handlers/guards.py:115`; `_guard_write_keys` — `handlers/guard_hooks.py:26`; `AuthHandler` — `auth.py:146`, `:239`, `:728` | G1, G3, AC5, AC6, AC8–AC11 | one `publish` call per site, 3 hook overrides, 1 config key | ~90 |
-| M4: Invitation store and migration | R7 | migration layout — verified: `migrations/sql/passkey/001_passkey_credentials.sql`; `_hash_token` — `handlers/recovery/store.py:38`; `MIGRATION_SETS` — `migrations/catalog.py:20`; `RUNTIME_TABLES` — `migrations/access.py:23`; `enabled_migration_sets` — `migrations/startup.py:35`. Nothing stores long-lived single-use tokens in Postgres: Does NOT Exist `user_invitations` (query: `rg -n "invitation" navigator_auth`) | G5, G6, AC13–AC15 | 1 SQL file, 3 functions | ~80 |
+| M4: Invitation store and migration | R7 | migration layout — verified: `migrations/sql/passkey/001_passkey_credentials.sql`; `_hash_token` — `handlers/recovery/store.py:38`; `MIGRATION_SETS` — `migrations/catalog.py:20`; `RUNTIME_TABLES` — `migrations/access.py:23`; `enabled_migration_sets` — `migrations/startup.py:35`; migration index — verified: `docs/migrations/README.md:79`. Nothing stores long-lived single-use tokens in Postgres: Does NOT Exist `user_invitations` (query: `rg -n "invitation" navigator_auth`) | G5, G6, AC13–AC15 | 1 SQL file, 3 functions, migration index | ~80 |
 | M5: Mailer and templates | R7 | `TemplateParser` — verified: `templates.py:14` (R6: `search_path` at `:45`); stdlib `email.message.EmailMessage` (R3) for the MIME message. Transport: stdlib `smtplib` fails R3 (blocking in the event loop); async-notify fails R5 (not declared, and it renders one body only, §7), so `aiosmtplib.send` 5.1.3 is declared by M1. Nothing sends mail: Does NOT Exist SMTP code (query: `rg -n "aiosmtplib\|smtplib\|EmailMessage\|EMAIL_SMTP" navigator_auth`) | G4, G5, AC19–AC21, AC23, AC24 | `send_mail`, `template_parser`, `InvitationMailer`, 3 mail templates, 5 config keys | ~150 |
 | M6: Served set-password page | R7 | recovery step 3 — verified: `handlers/recovery/handler.py:287-366`; `PasswordPolicy` — `handlers/recovery/policy.py:16`; `security_transition` — `mfa/events.py:35`; `increment_generation` — `security_state/store.py:64`; `set_basic_password` — `handlers/users/passwd.py:12`; `session_revoker` — `handlers/recovery/handler.py:175`; exclude-list append — `backends/external.py:191`. Nothing serves an HTML set-password form: Does NOT Exist `/auth/welcome` route (query: `rg -n "welcome" navigator_auth`) | G5, AC16–AC18, AC23 | `InvitationHandler`, 1 page template, 1 security event name | ~140 |
 | M7: `password_reset` link mode and wiring | R6 | `password_reset` and its transition — verified: `handlers/users/session.py:173`, `:204-221`; `AuthHandler.setup` — `auth.py:728`; NULL password fails closed — `backends/idp/__init__.py:222-223`; `allowed_groups` — `decorators.py:443`; route list — `handlers/__init__.py:91` | G6, G8, AC20, AC22, AC26 | one branch, one endpoint method + route, mailer construction | ~110 |
-| M8: Documentation | R7 | edits at `docs/password_recovery.rst:9`, `:134`; `docs/password_recovery_endpoints.md:7`, `docs/migrations/README.md` (Index), `CHANGELOG.md:1`. No page covers auth events or invitations: Does NOT Exist `wiki/events/`, `wiki/users/` (query: `ls -R wiki` → only `wiki/oauth2/`) | G4–G6, AC25 | 2 wiki pages, 3 corrected sentences, migration index and compatibility note | 0 code |
+| M8: Documentation | R7 | edits at `docs/password_recovery.rst:9`, `:134`; `docs/password_recovery_endpoints.md:7`, `CHANGELOG.md:1`. No page covers auth events or invitations: Does NOT Exist `wiki/events/`, `wiki/users/` (query: `ls -R wiki` → only `wiki/oauth2/`) | G4–G6, AC25 | 2 wiki pages, 3 corrected sentences and compatibility note | 0 code |
 
 Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 5 · deferred 6 · est. new LOC ~743
 
@@ -534,11 +534,13 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 ### Module 4: Invitation store and migration
 - **Path**: `navigator_auth/invitations/__init__.py`, `navigator_auth/invitations/store.py`,
   `navigator_auth/migrations/sql/invitations/001_user_invitations.sql`,
-  `navigator_auth/migrations/catalog.py`, `navigator_auth/migrations/access.py`, `navigator_auth/migrations/startup.py`
+  `navigator_auth/migrations/catalog.py`, `navigator_auth/migrations/access.py`, `navigator_auth/migrations/startup.py`,
+  `docs/migrations/README.md`
 - **Responsibility**:
   - The table DDL (§2 Data Models).
   - The three store functions.
   - Register the core migration set `invitations` and its runtime grant.
+  - Index the new SQL file in the migration README in the same task so the existing discovery regression passes.
 - **Depends on**: —
 - **Interface Skeleton**:
   ```python
@@ -741,12 +743,12 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 ### Module 8: Documentation
 - **Path**: `docs/password_recovery.rst`, `docs/password_recovery_endpoints.md`,
   `wiki/events/auth-events.md`, `wiki/users/first-access-invitation.md`,
-  `docs/migrations/README.md`, `CHANGELOG.md`
+  `CHANGELOG.md`
 - **Responsibility**:
   - Qualify "navigator-auth never sends e-mail". Recovery and OTP mail are still the
     integrator's callbacks; welcome and set-password mail is sent by navigator-auth.
   - Document the events, the config keys, the invitation flow and link mode.
-  - Index `invitations/001_user_invitations.sql` in the migration README and record the Python 3.11 minimum in the changelog.
+  - Record the Python 3.11 minimum in the changelog.
 - **Depends on**: Modules 2–7 (documents their final names)
 - **Interface Skeleton**: none (documentation).
 
@@ -766,7 +768,7 @@ Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `tests/unit/invitations/test_mail.py` | M5 | AC19–AC21, AC24: `aiosmtplib.send` patched; multipart text+html, link from the template, `<script>` in `first_name` escaped in HTML and kept verbatim in text, CR/LF stripped from headers, external user → no link and no `issue`, no e-mail → no send, SMTP error → raised to the caller (the background task logs it), app override wins over the package template, package templates resolvable through `importlib.resources` |
 | `tests/unit/migrations/test_catalog.py` (extend) | M4 | AC13: `invitations` in `MIGRATION_SETS`, `discover()` finds `001_user_invitations.sql`, `render_sql` substitutes `{schema}`/`{users_table}` |
 | `tests/unit/migrations/test_startup.py` (extend) | M4 | AC13: `enabled_migration_sets()` always contains `invitations`; `RUNTIME_TABLES["invitations"]` |
-| `tests/unit/migrations/test_docs_index.py` (existing) | M8 | AC25: every discovered SQL file appears in the migration README |
+| `tests/unit/migrations/test_docs_index.py` (existing) | M4 | AC13: every discovered SQL file appears in the migration README |
 
 ### Integration Tests
 
@@ -825,7 +827,7 @@ def sent_mail(monkeypatch) -> list:
 - [ ] **AC10** — A successful `create_external_user` publishes `ExternalUserCreated` with `provider` = the backend's service name; a failed one publishes nothing.
 - [ ] **AC11** — Every login that creates a session (all `remember()` callers, oauth2 browser login with and without 2FA) publishes one `UserLoggedIn`; anonymous `NoAuth` sessions, per-request API-key/Troc authentication and the oauth2 token endpoint publish none.
 - [ ] **AC12** — With no subscriber configured, login and user creation behave exactly as before; their existing tests pass unchanged.
-- [ ] **AC13** — Migration set `invitations` is core: listed in `MIGRATION_SETS`, always returned by `enabled_migration_sets()`, granted through `RUNTIME_TABLES`, and applying its SQL twice is a no-op.
+- [ ] **AC13** — Migration set `invitations` is core: listed in `MIGRATION_SETS`, always returned by `enabled_migration_sets()`, granted through `RUNTIME_TABLES`, and applying its SQL twice is a no-op. The migration README indexes `invitations/001_user_invitations.sql` and the existing migration index test passes.
 - [ ] **AC14** — An issued invitation stores only the sha256 hex of a `secrets.token_urlsafe(32)` token. Issuing again revokes the previous one, and a user never has two active invitations.
 - [ ] **AC15** — An invitation is consumed at most once. A used, revoked or expired one is rejected, and of two concurrent consumptions exactly one succeeds.
 - [ ] **AC16** — `GET /auth/welcome/{token}` works without a session, never consumes the token, answers 410 with the same page for any invalid token, and every response sets `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
@@ -843,7 +845,7 @@ def sent_mail(monkeypatch) -> list:
   - 409 `user_has_password` or `user_has_no_email`;
   - 503 `mail_unavailable` or `temporarily_unavailable`;
   - 202 otherwise. Then the previous invitation is revoked, a new one exists with `created_by` = the caller, and a "resend" mail is scheduled. The password, `is_new` and the user's sessions are unchanged.
-- [ ] **AC25** — `docs/password_recovery.rst` and `docs/password_recovery_endpoints.md` no longer state an unqualified "navigator-auth never sends e-mail"; the two wiki pages of §10 exist. The migration README indexes `invitations/001_user_invitations.sql`, the existing migration index test passes, and the changelog records the Python 3.11 minimum.
+- [ ] **AC25** — `docs/password_recovery.rst` and `docs/password_recovery_endpoints.md` no longer state an unqualified "navigator-auth never sends e-mail"; the two wiki pages of §10 exist. The changelog records the Python 3.11 minimum.
 
 ---
 
@@ -1206,4 +1208,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.1 | 2026-12-21 | Claude (decisions: Jesus Lara) | Initial draft |
 | 0.2 | 2026-12-21 | Claude (decisions: Jesus Lara) | Q1–Q3 resolved (link mode invalidates the password; welcome mail off by default; navigator-eventbus unpinned); approved |
 | 0.3 | 2026-12-21 | Claude (decisions: Jesus Lara) | Added the re-send endpoint `POST /api/v2/user/invitation/{userid}` (G8, AC26), gated by `allowed_groups(["superuser"])` |
-| 0.4 | 2026-12-21 | Codex (authorized by Jesus Lara) | Declare migration index and Python-floor changelog edits and migration-index validation |
+| 0.4 | 2026-12-21 | Codex (authorized by Jesus Lara) | Declare migration index in M4, Python-floor changelog edit in M8, and migration-index validation |
