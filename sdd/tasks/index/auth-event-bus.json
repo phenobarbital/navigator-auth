@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-21T22:05:20.076444+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-22T01:04:51+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -199,7 +199,7 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -214,8 +214,9 @@
       "parallelism_notes": "Documents event classes from TASK-257, emission sites from TASK-258, migration and store from TASK-259, mailer and config from TASK-260, welcome page from TASK-261 and admin endpoints from TASK-262.",
       "assigned_to": null,
       "started_at": "2026-12-21T22:46:15+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-263-auth-events-invitation-documentation.md"
+      "completed_at": "2026-12-22T01:04:51+00:00",
+      "file": "sdd/tasks/completed/TASK-263-auth-events-invitation-documentation.md",
+      "verification": "verified"
     }
   ]
 }
