@@ -6,8 +6,9 @@ A three-step, HMAC-signed self-service password recovery flow that splits
 write a password"* (stage 2). It replaces the non-functional draft that used
 to live in ``handlers/recovery.py``.
 
-**navigator-auth never sends e-mail.** Step 1 hands a mail-ready payload to
-a configured callback and the HTTP response never carries the token.
+**Password recovery does not send e-mail directly.** Step 1 hands a mail-ready
+payload to a configured callback and the HTTP response never carries the token.
+Welcome and first-access invitation e-mail can be sent by navigator-auth when configured.
 
 Endpoints
 ---------
@@ -131,9 +132,10 @@ address or IP is being tracked.
 The callback contract
 -----------------------
 
-navigator-auth never sends e-mail. Configure ``AUTH_RECOVERY_CALLBACK`` with
-the dotted path to a sync or async callable that accepts one positional
-argument, a ``NotificationPayload``:
+Password recovery delivers a mail-ready payload through ``AUTH_RECOVERY_CALLBACK``.
+Welcome and first-access invitation e-mail can be sent by navigator-auth when configured.
+Configure the dotted path to a sync or async callable that accepts one positional argument,
+a ``NotificationPayload``:
 
 .. code-block:: python
 

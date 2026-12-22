@@ -1,5 +1,7 @@
 # Unreleased
 
+- **Python compatibility:** navigator-auth 0.30.0 requires Python 3.11 or newer. The auth lifecycle bus and welcome/invitation mail introduce navigator-eventbus and aiosmtplib.
+
 - **Security fix — `GET /oauth2/login` no longer reflects `action_url` from the query (XSS / credential
   phishing).** The login page copied every query parameter into the template, so a crafted link could set
   the `<form action>` and the provider links to another origin or inject markup. `action_url` is now always
