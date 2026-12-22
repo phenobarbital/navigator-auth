@@ -27,6 +27,7 @@ from navigator_auth.conf import (
     AUTH_USERS_TABLE,
 )
 from navigator_auth.handlers import setup_handlers
+from navigator_auth.handlers.users import session as session_module
 from navigator_auth.handlers.recovery.revoke import RevocationError
 from navigator_auth.handlers.users.session import UserSession
 from navigator_auth.handlers.users.passwd import check_password, set_basic_password
@@ -404,58 +405,91 @@ class TestInvitationPage:
         assert db.used is False and "consume" not in db.events
 
     @pytest.mark.asyncio
-    async def test_live_rollback_then_success(self, monkeypatch, caplog):
-        """AC17/AC18 on PostgreSQL: rollback keeps the token; a retry commits every write."""
+    async def test_live_admin_reset_and_invitation_completion(self, monkeypatch, caplog):
+        """AC17/18/22: both transitions commit or roll back on the same real database."""
         caplog.set_level(logging.DEBUG, logger="navigator")
         revoker = _Revoker()
+        mailer = AsyncMock()
+        events = _AdminEvents()
+        session = _admin_session()
+        admin_id = session[AUTH_SESSION_OBJECT]["user_id"]
 
         async def read_user(conn, user_id):
-            password = await conn.fetchval(f"SELECT password FROM {USERS} WHERE user_id = $1", user_id)
-            return {"user_id": user_id, "username": "invitee", "password": password}
+            password = await conn.fetchval(f"SELECT password FROM {USERS} WHERE user_id = $1", int(user_id))
+            return SimpleNamespace(user_id=int(user_id), username="invitee", email="invitee@example.test", password=password)
 
         @asynccontextmanager
         async def no_mfa(app):
             yield None
 
-        monkeypatch.setattr("navigator_auth.mfa.events.mfa_services_lease", no_mfa)
-        monkeypatch.setattr(handler_module, "User", _fake_user_model(read_user))
-        monkeypatch.setattr(
-            handler_module,
-            "PasswordRecoveryHandler",
-            type("_Recovery", (), {"session_revoker": staticmethod(lambda: revoker)}),
-        )
-        async with invitation_db() as (dsn, conn, user_id):
-            async with runtime_role(conn) as (role, _password):
-                report = await upgrade(conn, sets=["oauth2"], runtime_role=role)
-                assert not report.failed
-                await conn.execute(f"ALTER TABLE {USERS} ADD COLUMN IF NOT EXISTS password VARCHAR(255)")
-                await conn.execute(f"ALTER TABLE {USERS} ADD COLUMN IF NOT EXISTS is_new BOOLEAN DEFAULT true")
-                token = await issue_invitation(conn, user_id, created_by=None, ttl=3600)
-                pool = AsyncPool("pg", dsn=dsn, min_size=1, max_clients=2)
-                await pool.connect()
-                try:
-                    assert await setup_security_state_tables(pool)
-                    async with invitation_client(_page_app(pool)) as client:
-                        url = f"/auth/welcome/{token}"
-                        assert (await client.get(url)).status == 200
-                        revoker.fail = True
-                        response = await client.post(url, data=_form(), allow_redirects=False)
-                        assert response.status == 503
-                        assert await invitation_user(conn, token) == user_id
-                        assert await conn.fetchval(f"SELECT password FROM {USERS} WHERE user_id = $1", user_id) is None
+        actors = []
+        real_transition = handler_module.security_transition
 
-                        revoker.fail = False
-                        response = await client.post(url, data=_form(), allow_redirects=False)
-                        assert response.status == 303
-                        assert (await client.get(url)).status == 410
-                finally:
-                    await pool.close()
+        def transition(app, user_id, event, *, actor_user_id):
+            actors.append((event, user_id, actor_user_id))
+            return real_transition(app, user_id, event, actor_user_id=actor_user_id)
+
+        monkeypatch.setattr("navigator_auth.mfa.events.mfa_services_lease", no_mfa)
+        monkeypatch.setattr(session_module, "get_session", AsyncMock(return_value=session))
+        for module in (handler_module, session_module):
+            monkeypatch.setattr(module, "User", _fake_user_model(read_user))
+            monkeypatch.setattr(module, "security_transition", transition)
+        monkeypatch.setattr(handler_module.PasswordRecoveryHandler, "session_revoker", staticmethod(lambda: revoker))
+
+        async with invitation_db() as (dsn, conn, user_id):
+            await conn.execute(f"ALTER TABLE {USERS} ADD COLUMN password VARCHAR(255), ADD COLUMN is_new BOOLEAN DEFAULT true")
+            await conn.execute(f"INSERT INTO {USERS} (user_id, username) VALUES ($1, 'admin')", admin_id)
+            old_hash = set_basic_password(OLD_PASSWORD)
+            await conn.execute(f"UPDATE {USERS} SET password = $2 WHERE user_id = $1", user_id, old_hash)
+            pool = AsyncPool("pg", dsn=dsn, min_size=1, max_clients=2)
+            await pool.connect()
+            try:
+                assert await setup_security_state_tables(pool)
+                request = _admin_request(f"/api/v2/user/password_reset/{user_id}", pool, mailer, events)
+                handler = UserSession()
+                handler.json_data = AsyncMock(return_value={})
+                stored_password = f"SELECT password FROM {USERS} WHERE user_id = $1"
+                generation = f"SELECT generation FROM {GENERATIONS} WHERE user_id = $1"
+
+                revoker.fail = True
+                assert (await handler.password_reset(request)).status == 503
+                assert await conn.fetchval(stored_password, user_id) == old_hash
+                assert await conn.fetchval(generation, user_id) is None
+                assert await conn.fetchval(ACTIVE_SQL, user_id) == 0
+                mailer.send.assert_not_called()
+
+                revoker.fail = False
+                assert (await handler.password_reset(request)).status == 202
+                assert await conn.fetchval(stored_password, user_id) is None
+                assert await conn.fetchval(generation, user_id) == 1
+                assert await conn.fetchval(f"SELECT created_by FROM {INVITATIONS} WHERE user_id = $1", user_id) == admin_id
+                mailer.send.assert_called_once()
+                assert events.names == [f"auth.invitations.password_reset.{user_id}"]
+                assert mailer.send.call_args.kwargs["kind"] == "reset"
+                token = mailer.send.call_args.kwargs["token"]
+                assert await invitation_user(conn, token) == user_id
+
+                async with invitation_client(_page_app(pool)) as client:
+                    url = f"/auth/welcome/{token}"
+                    assert (await client.get(url)).status == 200
+                    revoker.fail = True
+                    assert (await client.post(url, data=_form(), allow_redirects=False)).status == 503
+                    assert await invitation_user(conn, token) == user_id
+                    assert await conn.fetchval(stored_password, user_id) is None
+                    assert await conn.fetchval(generation, user_id) == 1
+
+                    revoker.fail = False
+                    assert (await client.post(url, data=_form(), allow_redirects=False)).status == 303
+                    assert (await client.get(url)).status == 410
                 row = await conn.fetchrow(f"SELECT password, is_new FROM {USERS} WHERE user_id = $1", user_id)
                 assert check_password(row["password"], NEW_PASSWORD) and row["is_new"] is False
+                assert await conn.fetchval(generation, user_id) == 2
                 assert await invitation_user(conn, token) is None
-                generation = f"SELECT generation FROM {GENERATIONS} WHERE user_id = $1"
-                assert await conn.fetchval(generation, user_id) == 1
+                assert actors == [("password_reset", user_id, admin_id)] * 2 + [("invitation_completion", user_id, user_id)] * 2
+                assert revoker.calls == [(user_id, True)] * 4
                 assert token not in caplog.text
+            finally:
+                await pool.close()
 
 
 class _AdminSession(dict):
