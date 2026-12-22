@@ -308,12 +308,16 @@ class UserSession(BaseHandler):
         userinfo = session[AUTH_SESSION_OBJECT]
         userid = self.match_parameters(request).get("userid")
         db = request.app["authdb"]
-        async with await db.acquire() as conn:
-            User.Meta.connection = conn
-            try:
-                user = await User.get(user_id=userid)
-            except NoDataFound:
-                user = None
+        try:
+            async with await db.acquire() as conn:
+                User.Meta.connection = conn
+                try:
+                    user = await User.get(user_id=userid)
+                except NoDataFound:
+                    user = None
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"invitation resend lookup failed for user {userid}: {type(err).__name__}")
+            return self.json_response(response={"error": "temporarily_unavailable"}, status=503)
         if not user:
             return self.error(reason="User not found", status=404)
         if user.password is not None:

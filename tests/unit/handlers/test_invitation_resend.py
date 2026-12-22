@@ -169,3 +169,15 @@ async def test_resend_success():
     )
     assert request.app["auth"].events.names == [f"auth.invitations.resend.{USER_ID}"]
     assert user.password is None and user.is_new is True
+
+
+@pytest.mark.asyncio
+async def test_resend_lookup_failure_is_503():
+    """A database failure while loading the user answers 503, not 500 (AC26)."""
+    request = _request(mailer=AsyncMock())
+    request.app["authdb"].acquire.side_effect = RuntimeError("database down")
+    response = await _call(_session(["superuser"]), request, None)
+    assert response.status == 503
+    assert _payload(response) == {"error": "temporarily_unavailable"}
+    assert not request.app["auth"].events.names
+
