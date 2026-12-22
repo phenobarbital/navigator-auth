@@ -22,19 +22,21 @@ class TemplateParser:
         self,
         directory: Path,
         filters: Optional[list] = None,
+        *,
+        search_path: Optional[list[Path]] = None,
         **kwargs
     ):
+        """Load templates from a primary directory and optional fallbacks."""
         self.template = None
         self.path = directory.resolve()
         self.filters = filters
-        if not self.path.exists():
+        fallback_paths = [path.resolve() for path in (search_path or [])]
+        if not self.path.exists() and not any(path.is_dir() for path in fallback_paths):
             raise RuntimeError(
                 f"Notify: template directory {directory} does not exist"
             )
-        if "config" in kwargs:
-            self.config = {**jinja_config, **kwargs["config"]}
-        else:
-            self.config = jinja_config
+        self.config = {**jinja_config, **kwargs.get("config", {})}
+        self.config["extensions"] = list(self.config["extensions"])
         template_debug = config.getboolean(
             "TEMPLATE_DEBUG", fallback=False
         )
@@ -42,7 +44,7 @@ class TemplateParser:
             self.config["extensions"].append("jinja2.ext.debug")
         # creating loader:
         templateLoader = FileSystemLoader(
-            searchpath=[str(self.path)]
+            searchpath=[str(self.path), *(str(path) for path in fallback_paths)]
         )
         # initialize the environment
         #

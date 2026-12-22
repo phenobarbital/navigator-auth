@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-125 — Auth Event Bus, Welcome Email and First-Access Invitation
 **Spec**: `sdd/specs/auth-event-bus.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-259, TASK-260
@@ -301,4 +301,13 @@ class TestInvitationPage:
 
 ## Completion Note
 
-*(Agent fills in when done)*
+**Done with issues (verification: partial).** Merged by the engine; review fix `5a7195f`.
+
+- `/auth/welcome/{token}` handler, page, route, exclude entry and `invitation_completion` event delivered.
+- Deviations kept: headers re-applied in `on_response_prepare` (security middleware overrode `Referrer-Policy`);
+  `app.setdefault` for the exclude list; 409 on a concurrent credential change.
+- Review fix: `tests/test_mfa_verify.py` now expects `/auth/welcome/*` in the exclude list (12 passed).
+- Merge-tier validation green (only baseline reds). The live page test and the store tests SKIPPED
+  (no PostgreSQL): real SQL, row lock and rollback are unverified.
+- The token is in the URL path, so proxy access logs can record it (spec: operator documentation).
+- Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1

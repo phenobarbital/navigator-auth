@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-125 — Auth Event Bus, Welcome Email and First-Access Invitation
 **Spec**: `sdd/specs/auth-event-bus.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M
 **Depends-on**: TASK-257, TASK-258, TASK-259, TASK-260, TASK-261, TASK-262
@@ -197,4 +197,8 @@ El flujo de recuperación de contraseña no envía correos directamente. El paso
 
 ## Completion Note
 
-*(Agent fills in when done)*
+**Done.** Merged by the engine; review fix `5367ba6` (role-change events carry only `user_id`).
+
+- Both wiki pages, the three corrected sentences and the changelog note delivered; diff reviewed.
+- Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 215s
+- Feedback `coder-feedback:822e5ac16b658241b3d79802`.

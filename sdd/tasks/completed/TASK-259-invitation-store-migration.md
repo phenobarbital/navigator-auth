@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-125 — Auth Event Bus, Welcome Email and First-Access Invitation
 **Spec**: `sdd/specs/auth-event-bus.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -326,4 +326,11 @@ class TestInvitationStore:
 
 ## Completion Note
 
-*(Agent fills in when done)*
+**Done with issues (verification: partial).** Merged by the engine; lint commit `b320611`.
+
+- Store functions, `invitations` migration set, runtime grant, README row and tests delivered; diff reviewed, no fixes.
+- Merge-tier validation: exit 0, only baseline failures.
+- The 4 tests in `tests/test_invitations.py` SKIPPED (no PostgreSQL in the sandbox). The SQL has never run
+  against a server: AC13 (apply twice, grant), AC14 and AC15 are unverified. Run them with
+  `NAVAUTH_MIGRATIONS_TEST_DSN` set to a disposable admin DSN.
+- Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1

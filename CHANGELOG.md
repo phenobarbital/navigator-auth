@@ -1,5 +1,18 @@
 # Unreleased
 
+- **Python compatibility:** navigator-auth 0.30.0 requires Python 3.11 or newer. The auth lifecycle bus and welcome/invitation mail introduce navigator-eventbus and aiosmtplib.
+
+- **Feature — auth lifecycle events (FEAT-125).** User creation, login and profile or role changes
+  are published on an in-process bus, configured with `AUTH_EVENT_SUBSCRIBERS`. Version 0.30.0.
+
+- **Feature — first-access invitations.** New `GET`/`POST /auth/welcome/{token}` pages,
+  `POST /api/v2/user/invitation/{userid}` to re-send, and welcome mail
+  (`AUTH_MAIL_FROM`, `AUTH_WELCOME_URL_TEMPLATE`, `AUTH_INVITATION_TTL`, `AUTH_WELCOME_MAIL_ENABLED`).
+  Operators must apply the `invitations` migration with `navauth self upgrade`.
+
+- **Change — password reset without a `password` key sends a link.** The current password is
+  invalidated, sessions are revoked and a reset link is mailed. Both password endpoints now
+  require the session's `superuser` value to be exactly `true`.
 - **Fix — an upstream (Azure/ADFS/...) login now sends the session cookie when it returns to an OAuth2 page.**
   `remember()` stores the session and clears its changed flag, so the session middleware never wrote the
   cookie. The device review (`/oauth2/device`) and `/oauth2/authorize` then found no session and sent an

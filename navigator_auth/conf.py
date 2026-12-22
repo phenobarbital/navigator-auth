@@ -4,6 +4,7 @@ Navigator Auth Configuration.
 
 # Import Config Class
 import base64
+from typing import Optional
 import warnings
 import orjson
 import contextlib
@@ -192,6 +193,13 @@ AUTH_TRUSTED_REDIRECT_SCHEMES = [
 AUTH_LOGIN_FAILED_URI = config.get("AUTH_LOGIN_FAILED_URI", fallback="/login")
 AUTH_LOGOUT_REDIRECT_URI = config.get("AUTH_LOGOUT_REDIRECT_URI", fallback="/oauth2/logout/complete")
 AUTH_SUCCESSFUL_CALLBACKS = ()
+AUTH_EVENT_SUBSCRIBERS: Optional[dict] = None
+event_subscribers = config.get("AUTH_EVENT_SUBSCRIBERS")
+if event_subscribers:
+    try:
+        AUTH_EVENT_SUBSCRIBERS = orjson.loads(event_subscribers)
+    except orjson.JSONDecodeError:
+        logging.exception("Auth: Invalid JSON on *AUTH_EVENT_SUBSCRIBERS*")
 
 # Enable authentication backends.
 # Comma-separated list of dotted paths, e.g.:
@@ -716,6 +724,10 @@ AUTH_TOTP_ISSUER = config.get("AUTH_TOTP_ISSUER", fallback="Navigator")
 AUTH_MFA_BACKUP_CODE_COUNT = config.getint("AUTH_MFA_BACKUP_CODE_COUNT", fallback=10)
 AUTH_MFA_BACKUP_CODE_LENGTH = config.getint("AUTH_MFA_BACKUP_CODE_LENGTH", fallback=8)
 AUTH_MFA_NOTIFY_CALLBACK = config.get("AUTH_MFA_NOTIFY_CALLBACK")
+AUTH_WELCOME_MAIL_ENABLED = config.getboolean("AUTH_WELCOME_MAIL_ENABLED", fallback=False)
+AUTH_WELCOME_URL_TEMPLATE = config.get("AUTH_WELCOME_URL_TEMPLATE")
+AUTH_INVITATION_TTL = config.getint("AUTH_INVITATION_TTL", fallback=259200)
+AUTH_MAIL_FROM = config.get("AUTH_MAIL_FROM")
 
 ## Audit Backend
 # this is the backend for saving Authentication information

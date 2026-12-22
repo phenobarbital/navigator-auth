@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-125 — Auth Event Bus, Welcome Email and First-Access Invitation
 **Spec**: `sdd/specs/auth-event-bus.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-258, TASK-259
@@ -304,4 +304,11 @@ async def test_smtp_error_and_header_sanitization():
 
 ## Completion Note
 
-*(Agent fills in when done)*
+**Done with issues (verification: partial).** Merged by the engine.
+
+- Mailer, templates, mail config keys and `TemplateParser` search path delivered; diff reviewed, no fixes.
+- Contract targets without `tests/test_basic_auth.py`: 87 passed, 4 skipped (PostgreSQL).
+- Merge-tier validation RED: database errors plus the leaked-`ClientSession` warning (see TASK-257).
+- SMTP is mocked and invitation issue runs against a fake pool; no real server was exercised.
+- Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 283s
+- Code review fix `b43749e`: mail failures now log type, SMTP code, user and task name. Feedback `coder-feedback:863f4190daf5d25920ee9947`.

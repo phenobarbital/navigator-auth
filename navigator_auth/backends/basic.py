@@ -238,7 +238,7 @@ class BasicAuth(BaseAuthBackend):
             userdata.update(extra)
             userdata[AUTH_SESSION_OBJECT].update(extra)
         ### saving User data into session:
-        session = await self.remember(request, username, userdata, usr)
+        session = await self.remember(request, username, userdata, usr, record=user)
         payload = {
             self.user_property: user[self.userid_attribute],
             self.username_attribute: username,

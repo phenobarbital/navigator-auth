@@ -31,6 +31,9 @@ from ..libs.sanitize import header_safe
 from ..exceptions import UserNotFound, AuthException, InvalidAuth
 from ..identity.flow_store import IdentityFlowStore
 from ..identity.types import TokenResponse
+from ..events import ExternalUserCreated, publish
+from ..events.dispatcher import new_trace
+from ..events.types import user_fields
 from ..conf import (
     AUTH_LOGIN_FAILED_URI,
     AUTH_REDIRECT_URI,
@@ -1519,6 +1522,19 @@ class ExternalAuth(BaseAuthBackend):
                 user = self._user_model(**data)
                 if user:
                     user = await user.insert()
+                    try:
+                        fields = user_fields(user)
+                        if fields:
+                            publish(
+                                self._app,
+                                ExternalUserCreated(
+                                    trace_context=new_trace(),
+                                    provider=self._service_name,
+                                    **fields,
+                                ),
+                            )
+                    except Exception as exc:
+                        self.logger.warning("Unable to publish external user event: %s", type(exc).__name__)
                     return user
                 else:
                     raise UserNotFound(f"Cannot create User {login}")

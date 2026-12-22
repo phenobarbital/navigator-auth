@@ -6,6 +6,8 @@ from aiohttp import web
 
 from ...decorators import policy_allows
 from ...models import User, UserType
+from ...events import UserUpdated, publish
+from ...events.dispatcher import new_trace
 from ..guards import OwnerOrSuperuserGuard
 from ..model import ModelHandler
 
@@ -95,6 +97,18 @@ class UserRoleHandler(OwnerOrSuperuserGuard, ModelHandler):
                 await conn.rollback()
                 raise
         await self.audit_decision(_ACTION, True, target_id, f"actor={actor_id} target={target_id} {changes}")
+        try:
+            publish(
+                self.request.app,
+                UserUpdated(
+                    trace_context=new_trace(),
+                    user_id=target_id,
+                    changed_fields=tuple(payload),
+                    actor_user_id=actor_id,
+                ),
+            )
+        except Exception as exc:
+            self.logger.warning("Unable to publish user role event: %s", type(exc).__name__)
         return self.json_response(dict(updated), status=200)
 
     async def _change_roles(self, conn, select, qualified, payload, actor_id, actor_is_superuser, target_id):

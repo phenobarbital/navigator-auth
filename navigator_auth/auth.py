@@ -52,6 +52,11 @@ from .conf import (
     AUTHZ_BACKEND_KEY,
     BASE_DIR,
     AUTH_USER_VIEW,
+    AUTH_EVENT_SUBSCRIBERS,
+    AUTH_INVITATION_TTL,
+    AUTH_MAIL_FROM,
+    AUTH_WELCOME_MAIL_ENABLED,
+    AUTH_WELCOME_URL_TEMPLATE,
     AUTHENTICATION_BACKENDS,
     AUTHORIZATION_BACKENDS,
     AUTHORIZATION_MIDDLEWARES,
@@ -81,6 +86,8 @@ from .mfa.types import MFA_DEVICE_TOKEN_KEY, TRUSTED_COOKIE, trusted_cookie_kwar
 from .storages.postgres import PostgresStorage
 from .storages.redis import RedisStorage
 from .templates import TemplateParser
+from .events import AuthEvents, UserCreated
+from .invitations.mail import InvitationMailer, valid_url_template
 from .middlewares.security import security_middleware
 from .middlewares.csrf import csrf_middleware
 from .middlewares.version import version_middleware
@@ -144,6 +151,7 @@ class AuthHandler:
             self.auth_scheme = "Bearer"
         ## template parser:
         self._parser = TemplateParser(directory=BASE_DIR.joinpath("templates"))
+        self.events = AuthEvents()
         ## Identity Provider
         self._idp = IdentityProvider()
         # Get User Model:
@@ -236,10 +244,15 @@ class AuthHandler:
             except Exception as exc:
                 self.logger.error(f"{name}: failed to load service tags: {exc}")
 
+    async def drain_events(self, app):
+        """Finish pending event work while the database pool is still open."""
+        await self.events.drain()
+
     async def on_cleanup(self, app):
         """
         Cleanup the processes
         """
+        await self.events.drain()
         for name, backend in self.backends.items():
             try:
                 await backend.on_cleanup(app)
@@ -694,6 +707,8 @@ class AuthHandler:
 
     def setup(self, app: web.Application) -> web.Application:
         self.app = app if isinstance(app, web.Application) else app.get_app()
+        # Registered before any storage appends its own shutdown hook (pool close).
+        self.app.on_shutdown.append(self.drain_events)
         ## load the Session System
         # configuring Session Object
         self._session.setup(self.app)
@@ -726,6 +741,34 @@ class AuthHandler:
         warn_short_hmac_keys()
         # register the Auth extension into the app
         self.app[self.name] = self
+        self.app["auth_events"] = self.events
+        self.events.configure(AUTH_EVENT_SUBSCRIBERS)
+        self.invitations: Optional[InvitationMailer] = None
+        missing_invitation_config = [
+            key
+            for key, value in (
+                ("AUTH_MAIL_FROM", AUTH_MAIL_FROM),
+                ("AUTH_WELCOME_URL_TEMPLATE", AUTH_WELCOME_URL_TEMPLATE),
+            )
+            if not value
+        ]
+        if missing_invitation_config:
+            logging.warning(
+                "Auth: invitation mail disabled; missing configuration: %s",
+                ", ".join(missing_invitation_config),
+            )
+        elif not valid_url_template(AUTH_WELCOME_URL_TEMPLATE):
+            logging.warning(
+                "Auth: invitation mail disabled; AUTH_WELCOME_URL_TEMPLATE must use {token} " "and no other placeholder"
+            )
+        else:
+            self.invitations = InvitationMailer(
+                self.app,
+                url_template=AUTH_WELCOME_URL_TEMPLATE,
+                ttl=AUTH_INVITATION_TTL,
+            )
+            if AUTH_WELCOME_MAIL_ENABLED:
+                self.events.subscribe(UserCreated, self.invitations.on_user_created)
         ## Configure Routes
         router = self.app.router
         # API Login

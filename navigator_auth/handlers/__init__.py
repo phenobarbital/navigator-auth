@@ -1,5 +1,5 @@
 from aiohttp import web
-from ..conf import SECURITY_CONFIG_HANDLER
+from ..conf import AUTH_EXCLUDE_LIST_KEY, SECURITY_CONFIG_HANDLER
 from .. import conf as auth_conf
 from ..abac.required_policies import require_policy
 from .guards import _GRANT_ROLE_POLICY
@@ -89,6 +89,7 @@ def setup_handlers(app: web.Application, router: web.RouteDef) -> None:
     router.add_put("/api/v2/user/in_session", usr.in_session)
     router.add_post("/api/v2/user/set_password", usr.password_change)
     router.add_post("/api/v2/user/password_reset/{userid:.*}", usr.password_reset)
+    router.add_post(r"/api/v2/user/invitation/{userid:\d+}", usr.invitation_resend)
     router.add_get("/api/v2/user/gen_token/{userid:.*}", usr.gen_token, allow_head=True)
 
     ## Password Recovery (FEAT-098): three-step, HMAC-signed flow.
@@ -103,6 +104,15 @@ def setup_handlers(app: web.Application, router: web.RouteDef) -> None:
     # Legacy aliases: /forgot-password -> step 1, /reset-password -> step 3.
     router.add_view(r"/api/v1/forgot-password", PasswordRecoveryHandler, name="api_forgot_password")
     router.add_view(r"/api/v1/reset-password", PasswordRecoveryHandler, name="api_reset_password")
+
+    ## Invitation set-password page (FEAT-125): anonymous, single-use link.
+    # Local import: invitation storage reuses handlers.recovery.store (cycle).
+    from ..invitations.handler import ROUTE_NAME, InvitationHandler, apply_invitation_headers
+
+    router.add_view(r"/auth/welcome/{token}", InvitationHandler, name=ROUTE_NAME)
+    # AuthHandler seeds the list first; setdefault keeps setup_handlers usable on a bare application.
+    app.setdefault(AUTH_EXCLUDE_LIST_KEY, []).append("/auth/welcome/*")
+    app.on_response_prepare.append(apply_invitation_headers)
 
     ## Second factor for BasicAuth (FEAT-106): routes are absent when disabled.
     if auth_conf.AUTH_BASIC_2FA_ENABLED:

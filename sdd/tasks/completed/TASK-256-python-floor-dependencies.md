@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-125 — Auth Event Bus, Welcome Email and First-Access Invitation
 **Spec**: `sdd/specs/auth-event-bus.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: none
@@ -29,7 +29,6 @@ Execute only the declared paths. The other modules own their respective delivery
 | File | Action | Description |
 |---|---|---|
 | `pyproject.toml` | MODIFY | Module deliverable |
-| `uv.lock` | MODIFY | Module deliverable |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -58,10 +57,6 @@ import tomllib  # Python standard library (3.11)
   "targets": [
     {
       "path": "pyproject.toml",
-      "action": "MODIFY"
-    },
-    {
-      "path": "uv.lock",
       "action": "MODIFY"
     }
   ],
@@ -95,16 +90,14 @@ requires-python = ">=3.11"
 ```
 **Why** — Keep the existing behavior and attach the specified edit at the verified site. Follow the corresponding module skeleton and acceptance criteria.
 
-### `uv.lock` (MODIFY)
-```text
-# Regenerate with `uv lock` using the amended manifest. Review resolver diff for the minimum Python and both declared dependencies.
-```
-**Why** — Keep the existing behavior and attach the specified edit at the verified site. Follow the corresponding module skeleton and acceptance criteria.
+> **Contract correction (sdd-worker)**: `uv.lock` was removed from this task's targets. It is
+> gitignored (`.gitignore:145`) and untracked, so it does not exist in a worktree and cannot be
+> committed. Do NOT create or edit it. Refreshing it (`uv lock` in the main checkout) is an
+> operator step; record the "`uv.lock` is refreshed" part of AC1 as not done here.
 
 ### FILL IN checklist
 
 - [ ] `pyproject.toml` — Complete bounded edits and verify against the module skeleton (AC1).
-- [ ] `uv.lock` — Complete bounded edits and verify against the module skeleton (AC1).
 
 ## Acceptance Criteria
 
@@ -129,4 +122,14 @@ requires-python = ">=3.11"
 
 ## Completion Note
 
-*(Agent fills in when done)*
+**Done with issues (verification: partial).** Implementation `652ddf6`, merged by hand as `96501db`.
+
+- `pyproject.toml`: Python floor `>=3.11`, 3.10 classifier removed, `navigator-eventbus>=0.4.1` and
+  `aiosmtplib>=5.0` declared (diff reviewed; parsed with `tomllib` after the merge).
+- Engine task-tier validation was **unavailable** (verdict artifact over the bounded read budget). The user
+  approved merging without it on 2026-12-22.
+- `pytest tests/test_basic_auth.py -q`: 8 setup errors, Postgres connection refused in the sandbox. The same
+  8 errors occur without this change. The task's tests have NOT passed; run them on the host.
+- `uv.lock` NOT refreshed (gitignored and untracked): run `uv lock` in the main checkout. AC1 is partial.
+- Attempts: `gpt-5.6-sol` x2, native `sonnet` x1.
+- Post-review: `65b602f` removed `aiosmtplib` from the FEAT-106 forbidden-dependency test (`tests/test_mfa_e2e.py`).
