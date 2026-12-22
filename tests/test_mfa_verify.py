@@ -306,4 +306,4 @@ def test_routes_absent_when_disabled(monkeypatch):
     app[AUTH_EXCLUDE_LIST_KEY] = []
     setup_handlers(app, app.router)
     assert all(not route.resource.canonical.startswith(MFA_PREFIX) for route in app.router.routes())
-    assert app[AUTH_EXCLUDE_LIST_KEY] == []
+    assert app[AUTH_EXCLUDE_LIST_KEY] == ["/auth/welcome/*"]  # FEAT-125: no MFA paths
