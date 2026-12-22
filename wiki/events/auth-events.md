@@ -20,6 +20,9 @@ tokens.
 `changed_fields` and `actor_user_id`; `ProfileUpdated` is a `UserUpdated` emitted for an owner's
 own profile edit. Subscribing to either parent class also receives its subclass events.
 
+The `UserUpdated` emitted for a **role change** carries only `user_id`, `changed_fields` and
+`actor_user_id`; the other snapshot fields are `None`. Load the user by `user_id` if you need them.
+
 ## Public API
 
 - [`AuthEvents`](ref:navigator_auth.events) — per-application dispatcher for typed subscribers.
