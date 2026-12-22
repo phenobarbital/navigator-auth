@@ -295,9 +295,27 @@ class BaseAuthBackend(ABC):
             self.logger.exception(err)
             raise
 
-    async def remember(self, request: web.Request, identity: str, userdata: dict, user: Identity):
+    @staticmethod
+    def _login_fields(userdata: dict, record: object = None) -> Optional[dict]:
+        """Build the login event snapshot from session data and the user record.
+
+        The session mapping renames or omits some fields (``enabled``, ``name``,
+        ``created_at``), so the record, when given, fills whatever is missing.
+        """
+        data = {**userdata, **userdata.get(AUTH_SESSION_OBJECT, {})}
+        for field, alias in (("is_active", "enabled"), ("display_name", "name")):
+            if field not in data and alias in data:
+                data[field] = data[alias]
+        stored = (user_fields(record) if record is not None else None) or {}
+        return user_fields({**stored, **data})
+
+    async def remember(
+        self, request: web.Request, identity: str, userdata: dict, user: Identity, record: object = None
+    ):
         """
         Saves User Identity into request Object and session.
+
+        ``record`` is the stored user row, used only to complete the login event.
         """
         try:
             request[self.session_key_property] = identity
@@ -313,7 +331,7 @@ class BaseAuthBackend(ABC):
                 except RuntimeError as ex:
                     print("Error Saving User ", ex)
                 try:
-                    fields = user_fields(userdata.get(AUTH_SESSION_OBJECT, userdata))
+                    fields = self._login_fields(userdata, record)
                     if fields:
                         publish(
                             self._app,
