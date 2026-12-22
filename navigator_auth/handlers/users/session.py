@@ -189,6 +189,9 @@ class UserSession(BaseHandler):
             userid = None
         try:
             data = await self.json_data(request)
+            if not isinstance(data, dict):
+                # "password" not in [] would select link mode and invalidate the password.
+                raise TypeError("password_reset body must be a JSON object")
             link_mode = "password" not in data
             new_password = None if link_mode else data["password"]
         except (TypeError, ValueError, AuthException):

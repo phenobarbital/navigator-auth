@@ -225,3 +225,19 @@ async def test_link_mode_non_superuser_is_403():
         pytest.raises(web.HTTPForbidden),
     ):
         await handler.password_reset(_request(VICTIM_ID))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [[], ["password"], "text", 1, None])
+async def test_non_object_body_never_selects_link_mode(body):
+    """A body that is not a JSON object is refused and changes nothing."""
+    handler = UserSession()
+    handler.json_data = AsyncMock(return_value=body)
+    entered, transition = _transition_spy()
+    with (
+        patch(f"{MODULE}.get_session", new=AsyncMock(return_value=_session(superuser=True))),
+        transition,
+    ):
+        with pytest.raises(web.HTTPNotAcceptable):
+            await handler.password_reset(_request(VICTIM_ID))
+    assert not entered
