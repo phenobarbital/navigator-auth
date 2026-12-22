@@ -1,4 +1,5 @@
 """Hash-only, single-use PostgreSQL invitation storage."""
+
 import secrets
 from typing import Any, Optional
 
