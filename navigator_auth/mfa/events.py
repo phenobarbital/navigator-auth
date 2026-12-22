@@ -16,6 +16,7 @@ SECURITY_EVENTS = frozenset(
         "password_change",
         "password_reset",
         "recovery_completion",
+        "invitation_completion",
         "passkey_registered",
         "passkey_removed",
         "global_logout",

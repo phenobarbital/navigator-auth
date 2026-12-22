@@ -116,6 +116,39 @@ async def test_security_transition_post_body_failure_is_not_swallowed(monkeypatc
     assert exits == [RuntimeError]
 
 
+@pytest.mark.asyncio
+async def test_invitation_completion_transition_audits_the_user(monkeypatch):
+    """AC17: invitation_completion is accepted and audited with actor = target."""
+    entries = []
+
+    class _Security:
+        def user_lock(self, user_id):
+            return _FakeLock([])
+
+        async def bump_version(self, conn, user_id):
+            pass
+
+        async def write_audit(self, conn, entry):
+            entries.append(entry)
+
+    class _Devices:
+        async def revoke_all(self, user_id, event, conn=None):
+            pass
+
+    services = type("S", (), {"available": True, "security": _Security(), "trusted_devices": _Devices()})()
+
+    @asynccontextmanager
+    async def lease(app):
+        yield services
+
+    monkeypatch.setattr("navigator_auth.mfa.events.mfa_services_lease", lease)
+    async with security_transition({}, 42, "invitation_completion", actor_user_id=42):
+        pass
+    assert [(e.action, e.actor_user_id, e.target_user_id, e.outcome) for e in entries] == [
+        ("invitation_completion", 42, 42, "success")
+    ]
+
+
 def test_security_events_are_complete():
     """The exported event set includes wired and future global logout transitions."""
     assert SECURITY_EVENTS == frozenset(
@@ -123,6 +156,7 @@ def test_security_events_are_complete():
             "password_change",
             "password_reset",
             "recovery_completion",
+            "invitation_completion",
             "passkey_registered",
             "passkey_removed",
             "global_logout",
