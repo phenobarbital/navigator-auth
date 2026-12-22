@@ -19,7 +19,7 @@ logger = logging.getLogger("navigator.migrations")
 def enabled_migration_sets(backends: Sequence[Any] | None = None) -> list[str]:
     """Return the migration sets this deployment actually uses.
 
-    ``vault`` and ``identity`` are core. ``passkey`` and ``oauth2`` count only when an
+    ``vault``, ``identity`` and ``invitations`` are core. ``passkey`` and ``oauth2`` count only when an
     authentication backend names them, and ``mfa`` only when BasicAuth 2FA is enabled,
     so operators who never use a feature get no permanent startup warning.
 
@@ -32,7 +32,7 @@ def enabled_migration_sets(backends: Sequence[Any] | None = None) -> list[str]:
         item if isinstance(item, str) else f"{getattr(item, '__module__', '')}.{getattr(item, '__name__', item)}"
         for item in configured
     ).lower()
-    sets = ["vault", "identity"]
+    sets = ["vault", "identity", "invitations"]
     if "passkey" in names:
         sets.append("passkey")
     if conf.AUTH_BASIC_2FA_ENABLED:
