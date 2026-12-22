@@ -241,3 +241,19 @@ async def test_non_object_body_never_selects_link_mode(body):
         with pytest.raises(web.HTTPNotAcceptable):
             await handler.password_reset(_request(VICTIM_ID))
     assert not entered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [None, 0, "", "false", "missing"])
+async def test_reset_refuses_anything_but_true_superuser(value):
+    """The superuser guard fails closed on unset or non-boolean session values."""
+    session = _session(superuser=False)
+    info = session[AUTH_SESSION_OBJECT]
+    if value == "missing":
+        del info["superuser"]
+    else:
+        info["superuser"] = value
+    user_get = AsyncMock()
+    error, entered = await _reset(session, VICTIM_ID, user_get)
+    assert error.status == 403
+    user_get.assert_not_awaited()

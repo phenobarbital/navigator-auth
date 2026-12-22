@@ -85,7 +85,7 @@ class UserSession(BaseHandler):
             userid = None
         ### TODO: check if user is superuser:
         userinfo = session[AUTH_SESSION_OBJECT]
-        if userinfo["superuser"] is False:
+        if userinfo.get("superuser") is not True:
             return self.error(reason="Access Denied", status=406)
         try:
             db = request.app["authdb"]
@@ -198,7 +198,7 @@ class UserSession(BaseHandler):
             return self.error(reason="Invalid User", status=406)
         ### TODO: check if user is superuser:
         userinfo = session[AUTH_SESSION_OBJECT]
-        if userinfo["superuser"] is False:
+        if userinfo.get("superuser") is not True:
             return self.error(reason="Forbidden: only a superuser can reset a password.", status=403)
         db = request.app["authdb"]
         try:
