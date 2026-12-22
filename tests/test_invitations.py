@@ -40,6 +40,7 @@ from navigator_auth.invitations.store import (
 from navigator_auth.migrations.catalog import render_sql, set_dir
 from navigator_auth.middlewares.security import security_middleware
 from navigator_auth.migrations.runner import upgrade
+from navigator_auth.security_state import setup_security_state_tables
 from tests.unit.migrations._live import provision_base_tables, runtime_role, throwaway_database
 
 SQL_PATH = set_dir("invitations") / "001_user_invitations.sql"
@@ -433,6 +434,7 @@ class TestInvitationPage:
                 pool = AsyncPool("pg", dsn=dsn, min_size=1, max_clients=2)
                 await pool.connect()
                 try:
+                    assert await setup_security_state_tables(pool)
                     async with invitation_client(_page_app(pool)) as client:
                         url = f"/auth/welcome/{token}"
                         assert (await client.get(url)).status == 200
