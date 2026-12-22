@@ -110,7 +110,7 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -118,8 +118,9 @@
       "parallelism_notes": "Exclusive live PostgreSQL DDL application and concurrent consumption test in disposable database.",
       "assigned_to": null,
       "started_at": "2026-12-21T22:46:15+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-259-invitation-store-migration.md"
+      "completed_at": "2026-12-22T00:27:49+00:00",
+      "file": "sdd/tasks/completed/TASK-259-invitation-store-migration.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-260",
