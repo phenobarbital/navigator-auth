@@ -1,12 +1,14 @@
 """Focused contract tests for the privileged user-role handler."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 from navigator_auth.handlers.users.role import UserRoleHandler
+from navigator_auth.handlers.users import role as role_module
+from navigator_auth.events import UserUpdated
 
 pytestmark = pytest.mark.filterwarnings("ignore::aiohttp.web_exceptions.NotAppKeyWarning")
 
@@ -68,3 +70,61 @@ async def test_rows_are_locked_in_id_order():
     with pytest.raises(web.HTTPException):
         await handler._change_roles(conn, "SELECT", '"s"."t"', {"is_staff": True}, 9, True, 2)
     assert [args[0] for _, args in conn.calls] == [2, 9]
+
+
+class _Transaction:
+    """Minimal role-change transaction context."""
+
+    def __init__(self):
+        self.transaction = AsyncMock()
+        self.commit = AsyncMock()
+        self.rollback = AsyncMock()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+
+@pytest.mark.asyncio
+async def test_committed_role_change_publishes_user_updated():
+    """A committed role change publishes its payload columns."""
+    handler = _handler({"is_staff": True, "user_role": 10})
+    handler.acting_user = AsyncMock(return_value=(1, True))
+    handler._require_grant_action = AsyncMock()
+    handler.match_parameters = MagicMock(return_value={"id": "2"})
+    handler._change_roles = AsyncMock(
+        return_value=({"is_staff": True, "user_role": 10}, {"user_id": 2, "is_staff": True, "user_role": 10})
+    )
+    handler.audit_decision = AsyncMock()
+    response = object()
+    handler.json_response = MagicMock(return_value=response)
+    conn = _Transaction()
+    db = MagicMock()
+    db.acquire = AsyncMock(return_value=conn)
+    handler.request.app["authdb"] = db
+    emitted = []
+
+    with patch.object(role_module, "publish", side_effect=lambda app, event: emitted.append(event)):
+        assert await handler.post() is response
+
+    conn.commit.assert_awaited_once()
+    assert len(emitted) == 1
+    assert isinstance(emitted[0], UserUpdated)
+    assert emitted[0].user_id == 2
+    assert emitted[0].actor_user_id == 1
+    assert emitted[0].changed_fields == ("is_staff", "user_role")
+
+
+@pytest.mark.asyncio
+async def test_refused_role_change_publishes_nothing():
+    """A refused role change publishes no lifecycle event."""
+    handler = _handler({"is_staff": True})
+    handler.acting_user = AsyncMock(return_value=(1, True))
+    handler._require_grant_action = AsyncMock(side_effect=web.HTTPForbidden())
+
+    with patch.object(role_module, "publish") as publish, pytest.raises(web.HTTPForbidden):
+        await handler.post()
+
+    publish.assert_not_called()

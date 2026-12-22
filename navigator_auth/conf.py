@@ -4,6 +4,7 @@ Navigator Auth Configuration.
 
 # Import Config Class
 import base64
+from typing import Optional
 import warnings
 import orjson
 import contextlib
@@ -192,6 +193,13 @@ AUTH_TRUSTED_REDIRECT_SCHEMES = [
 AUTH_LOGIN_FAILED_URI = config.get("AUTH_LOGIN_FAILED_URI", fallback="/login")
 AUTH_LOGOUT_REDIRECT_URI = config.get("AUTH_LOGOUT_REDIRECT_URI", fallback="/oauth2/logout/complete")
 AUTH_SUCCESSFUL_CALLBACKS = ()
+AUTH_EVENT_SUBSCRIBERS: Optional[dict] = None
+event_subscribers = config.get("AUTH_EVENT_SUBSCRIBERS")
+if event_subscribers:
+    try:
+        AUTH_EVENT_SUBSCRIBERS = orjson.loads(event_subscribers)
+    except orjson.JSONDecodeError:
+        logging.exception("Auth: Invalid JSON on *AUTH_EVENT_SUBSCRIBERS*")
 
 # Enable authentication backends.
 # Comma-separated list of dotted paths, e.g.:
