@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-125 — Auth Event Bus, Welcome Email and First-Access Invitation
 **Spec**: `sdd/specs/auth-event-bus.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: none
@@ -122,4 +122,13 @@ requires-python = ">=3.11"
 
 ## Completion Note
 
-*(Agent fills in when done)*
+**Done with issues (verification: partial).** Implementation `652ddf6`, merged by hand as `96501db`.
+
+- `pyproject.toml`: Python floor `>=3.11`, 3.10 classifier removed, `navigator-eventbus>=0.4.1` and
+  `aiosmtplib>=5.0` declared (diff reviewed; parsed with `tomllib` after the merge).
+- Engine task-tier validation was **unavailable** (verdict artifact over the bounded read budget). The user
+  approved merging without it on 2026-12-22.
+- `pytest tests/test_basic_auth.py -q`: 8 setup errors, Postgres connection refused in the sandbox. The same
+  8 errors occur without this change. The task's tests have NOT passed; run them on the host.
+- `uv.lock` NOT refreshed (gitignored and untracked): run `uv lock` in the main checkout. AC1 is partial.
+- Attempts: `gpt-5.6-sol` x2, native `sonnet` x1.
