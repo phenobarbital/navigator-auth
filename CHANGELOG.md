@@ -1,5 +1,10 @@
 # Unreleased
 
+- **Fix — an upstream (Azure/ADFS/...) login now sends the session cookie when it returns to an OAuth2 page.**
+  `remember()` stores the session and clears its changed flag, so the session middleware never wrote the
+  cookie. The device review (`/oauth2/device`) and `/oauth2/authorize` then found no session and sent an
+  already authenticated user to `/oauth2/login`. Both redirects now carry the cookie.
+
 - **Security fix — `GET /oauth2/login` no longer reflects `action_url` from the query (XSS / credential
   phishing).** The login page copied every query parameter into the template, so a crafted link could set
   the `<form action>` and the provider links to another origin or inject markup. `action_url` is now always
