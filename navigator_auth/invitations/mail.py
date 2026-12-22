@@ -1,0 +1,113 @@
+"""Render welcome and invitation messages and deliver through SMTP."""
+
+import logging
+from collections.abc import Mapping
+from email.message import EmailMessage
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Optional
+
+import aiosmtplib
+from jinja2 import select_autoescape
+from navconfig import BASE_DIR, config
+
+from navigator_auth.conf import AUTH_MAIL_FROM
+from navigator_auth.events import ExternalUserCreated, UserCreated
+from navigator_auth.events.types import user_fields
+from navigator_auth.invitations.store import issue_invitation
+from navigator_auth.templates import TemplateParser
+
+TEMPLATES_DIR = Path(__file__).parent.parent / "assets" / "templates"
+logger = logging.getLogger("navigator.invitations")
+
+
+@lru_cache(maxsize=1)
+def template_parser() -> TemplateParser:
+    """Use deployment overrides before package templates; autoescape HTML."""
+    return TemplateParser(
+        BASE_DIR / "templates",
+        search_path=[TEMPLATES_DIR],
+        config={"autoescape": select_autoescape(["html"], default_for_string=False)},
+    )
+
+
+def _safe_header(value: Any) -> str:
+    """Return a string with header-injection delimiters removed."""
+    return str(value or "").replace("\r", "").replace("\n", "")
+
+
+async def send_mail(to: str, subject: str, html: str, text: str) -> None:
+    """Send multipart/alternative over configured SMTP; propagate safe failure."""
+    message = EmailMessage()
+    message["Subject"] = _safe_header(subject)
+    message["To"] = _safe_header(to)
+    message["From"] = _safe_header(AUTH_MAIL_FROM)
+    message.set_content(text)
+    message.add_alternative(html, subtype="html")
+
+    host = config.get("EMAIL_SMTP_HOST", fallback="localhost")
+    port = config.getint("EMAIL_SMTP_PORT", fallback=25)
+    username = config.get("EMAIL_SMTP_USERNAME")
+    password = config.get("EMAIL_SMTP_PASSWORD")
+    try:
+        await aiosmtplib.send(
+            message,
+            hostname=host,
+            port=port,
+            username=username,
+            password=password,
+            use_tls=port == 465,
+            start_tls=None if port != 465 else False,
+        )
+    except Exception:
+        raise RuntimeError("Unable to send invitation mail") from None
+
+
+class InvitationMailer:
+    """Issue and send first-access and password-reset links."""
+
+    def __init__(self, app: Any, *, url_template: str, ttl: int) -> None:
+        """Keep the application, public URL template, and token lifetime."""
+        self._app = app
+        self._url_template = url_template
+        self._ttl = ttl
+
+    async def issue(self, user_id: int, *, created_by: Optional[int]) -> str:
+        """Issue and commit one invitation, then return its raw token."""
+        async with await self._app["authdb"].acquire() as conn:
+            await conn.transaction()
+            try:
+                token = await issue_invitation(conn, user_id, created_by=created_by, ttl=self._ttl)
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+        return token
+
+    async def send(self, user: Mapping[str, Any], *, kind: str, token: Optional[str]) -> None:
+        """Render and send a welcome, reset, or resend message."""
+        try:
+            link = self._url_template.format(token=token) if token is not None else None
+            params = {"user": user, "kind": kind, "link": link}
+            parser = template_parser()
+            subject = await parser.render_async("email/invitation.subject.txt", params)
+            html = await parser.render_async("email/invitation.html", params)
+            text = await parser.render_async("email/invitation.txt", params)
+            await send_mail(user["email"], subject, html, text)
+        except Exception:
+            raise RuntimeError("Unable to render or send invitation mail") from None
+
+    async def on_user_created(self, event: UserCreated) -> None:
+        """Welcome the user, issuing a link only for local accounts."""
+        user = user_fields(event)
+        if user is None:
+            logger.warning("Skipping welcome mail for event without a valid user ID")
+            return
+        if not user.get("email"):
+            logger.info("Skipping welcome mail for user %s without an email address", event.user_id)
+            return
+        if isinstance(event, ExternalUserCreated):
+            token = None
+        else:
+            token = await self.issue(event.user_id, created_by=event.created_by)
+        await self.send(user, kind="welcome", token=token)

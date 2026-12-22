@@ -724,6 +724,10 @@ AUTH_TOTP_ISSUER = config.get("AUTH_TOTP_ISSUER", fallback="Navigator")
 AUTH_MFA_BACKUP_CODE_COUNT = config.getint("AUTH_MFA_BACKUP_CODE_COUNT", fallback=10)
 AUTH_MFA_BACKUP_CODE_LENGTH = config.getint("AUTH_MFA_BACKUP_CODE_LENGTH", fallback=8)
 AUTH_MFA_NOTIFY_CALLBACK = config.get("AUTH_MFA_NOTIFY_CALLBACK")
+AUTH_WELCOME_MAIL_ENABLED = config.getboolean("AUTH_WELCOME_MAIL_ENABLED", fallback=False)
+AUTH_WELCOME_URL_TEMPLATE = config.get("AUTH_WELCOME_URL_TEMPLATE")
+AUTH_INVITATION_TTL = config.getint("AUTH_INVITATION_TTL", fallback=259200)
+AUTH_MAIL_FROM = config.get("AUTH_MAIL_FROM")
 
 ## Audit Backend
 # this is the backend for saving Authentication information

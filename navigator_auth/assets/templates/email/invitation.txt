@@ -1,0 +1,3 @@
+Hello {{ user.first_name or user.username }},
+{% if kind == "welcome" %}Welcome to your account.{% endif %}
+{% if link %}Set your password: {{ link }}{% endif %}
