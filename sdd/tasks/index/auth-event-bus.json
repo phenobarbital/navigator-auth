@@ -51,7 +51,7 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "done",
+      "status": "done-with-issues",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -82,7 +82,7 @@
       "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": "2026-12-22T00:34:00+00:00",
       "file": "sdd/tasks/completed/TASK-257-event-types-dispatcher.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-258",
@@ -103,7 +103,7 @@
       "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": "2026-12-22T00:41:32+00:00",
       "file": "sdd/tasks/completed/TASK-258-event-emission-sites.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-259",
@@ -122,7 +122,7 @@
       "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": "2026-12-22T00:27:49+00:00",
       "file": "sdd/tasks/completed/TASK-259-invitation-store-migration.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-260",
@@ -144,7 +144,7 @@
       "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": "2026-12-22T00:47:01+00:00",
       "file": "sdd/tasks/completed/TASK-260-invitation-mailer-templates.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-261",
@@ -166,7 +166,7 @@
       "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": "2026-12-22T00:52:24+00:00",
       "file": "sdd/tasks/completed/TASK-261-invitation-password-page.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-262",
@@ -190,7 +190,7 @@
       "started_at": "2026-12-21T22:46:15+00:00",
       "completed_at": "2026-12-22T01:00:55+00:00",
       "file": "sdd/tasks/completed/TASK-262-password-reset-link-resend.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-263",
