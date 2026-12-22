@@ -153,7 +153,7 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -164,8 +164,9 @@
       "parallelism_notes": "Consumes invitation_user and consume_invitation and extends tests/test_invitations.py from TASK-259; consumes template_parser from TASK-260.",
       "assigned_to": null,
       "started_at": "2026-12-21T22:46:15+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-261-invitation-password-page.md"
+      "completed_at": "2026-12-22T00:52:24+00:00",
+      "file": "sdd/tasks/completed/TASK-261-invitation-password-page.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-262",
