@@ -97,9 +97,7 @@ class InvitationMailer:
             text = await parser.render_async("email/invitation.txt", params)
             await send_mail(user["email"], subject, html, text)
         except Exception as exc:
-            logger.error(
-                "Invitation mail (%s) failed for user %s: %s", kind, user.get("user_id"), type(exc).__name__
-            )
+            logger.error("Invitation mail (%s) failed for user %s: %s", kind, user.get("user_id"), type(exc).__name__)
             raise RuntimeError("Unable to render or send invitation mail") from None
 
     async def on_user_created(self, event: UserCreated) -> None:

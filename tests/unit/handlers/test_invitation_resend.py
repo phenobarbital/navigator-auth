@@ -180,4 +180,3 @@ async def test_resend_lookup_failure_is_503():
     assert response.status == 503
     assert _payload(response) == {"error": "temporarily_unavailable"}
     assert not request.app["auth"].events.names
-

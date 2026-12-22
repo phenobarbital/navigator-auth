@@ -216,4 +216,3 @@ async def test_delivery_failure_is_diagnosable(monkeypatch, caplog):
     assert "SMTPRejected (code 535)" in caplog.text
     assert "for user 7" in caplog.text
     assert "raw-secret-token" not in caplog.text
-
