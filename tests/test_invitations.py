@@ -416,7 +416,9 @@ class TestInvitationPage:
 
         async def read_user(conn, user_id):
             password = await conn.fetchval(f"SELECT password FROM {USERS} WHERE user_id = $1", int(user_id))
-            return SimpleNamespace(user_id=int(user_id), username="invitee", email="invitee@example.test", password=password)
+            return SimpleNamespace(
+                user_id=int(user_id), username="invitee", email="invitee@example.test", password=password
+            )
 
         @asynccontextmanager
         async def no_mfa(app):
@@ -437,7 +439,9 @@ class TestInvitationPage:
         monkeypatch.setattr(handler_module.PasswordRecoveryHandler, "session_revoker", staticmethod(lambda: revoker))
 
         async with invitation_db() as (dsn, conn, user_id):
-            await conn.execute(f"ALTER TABLE {USERS} ADD COLUMN password VARCHAR(255), ADD COLUMN is_new BOOLEAN DEFAULT true")
+            await conn.execute(
+                f"ALTER TABLE {USERS} ADD COLUMN password VARCHAR(255), ADD COLUMN is_new BOOLEAN DEFAULT true"
+            )
             await conn.execute(f"INSERT INTO {USERS} (user_id, username) VALUES ($1, 'admin')", admin_id)
             old_hash = set_basic_password(OLD_PASSWORD)
             await conn.execute(f"UPDATE {USERS} SET password = $2 WHERE user_id = $1", user_id, old_hash)
@@ -462,7 +466,9 @@ class TestInvitationPage:
                 assert (await handler.password_reset(request)).status == 202
                 assert await conn.fetchval(stored_password, user_id) is None
                 assert await conn.fetchval(generation, user_id) == 1
-                assert await conn.fetchval(f"SELECT created_by FROM {INVITATIONS} WHERE user_id = $1", user_id) == admin_id
+                assert (
+                    await conn.fetchval(f"SELECT created_by FROM {INVITATIONS} WHERE user_id = $1", user_id) == admin_id
+                )
                 mailer.send.assert_called_once()
                 assert events.names == [f"auth.invitations.password_reset.{user_id}"]
                 assert mailer.send.call_args.kwargs["kind"] == "reset"
@@ -485,7 +491,10 @@ class TestInvitationPage:
                 assert check_password(row["password"], NEW_PASSWORD) and row["is_new"] is False
                 assert await conn.fetchval(generation, user_id) == 2
                 assert await invitation_user(conn, token) is None
-                assert actors == [("password_reset", user_id, admin_id)] * 2 + [("invitation_completion", user_id, user_id)] * 2
+                assert (
+                    actors
+                    == [("password_reset", user_id, admin_id)] * 2 + [("invitation_completion", user_id, user_id)] * 2
+                )
                 assert revoker.calls == [(user_id, True)] * 4
                 assert token not in caplog.text
             finally:
