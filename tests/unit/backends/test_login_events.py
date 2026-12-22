@@ -155,9 +155,7 @@ async def test_external_insert_success_failure():
     backend.user_attribute = "username"
     backend._service_name = "example"
     backend.logger = MagicMock()
-    backend._user_model = _UserFactory(
-        result={"user_id": 4, "username": "external", "email": "external@example.test"}
-    )
+    backend._user_model = _UserFactory(result={"user_id": 4, "username": "external", "email": "external@example.test"})
 
     result = await backend.create_external_user(
         {"user_id": 4, "username": "external", "email": "external@example.test"}
