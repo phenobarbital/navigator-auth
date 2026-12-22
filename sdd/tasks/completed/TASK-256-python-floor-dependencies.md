@@ -132,3 +132,4 @@ requires-python = ">=3.11"
   8 errors occur without this change. The task's tests have NOT passed; run them on the host.
 - `uv.lock` NOT refreshed (gitignored and untracked): run `uv lock` in the main checkout. AC1 is partial.
 - Attempts: `gpt-5.6-sol` x2, native `sonnet` x1.
+- Post-review: `65b602f` removed `aiosmtplib` from the FEAT-106 forbidden-dependency test (`tests/test_mfa_e2e.py`).

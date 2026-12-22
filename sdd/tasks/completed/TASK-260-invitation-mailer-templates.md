@@ -311,3 +311,4 @@ async def test_smtp_error_and_header_sanitization():
 - Merge-tier validation RED: database errors plus the leaked-`ClientSession` warning (see TASK-257).
 - SMTP is mocked and invitation issue runs against a fake pool; no real server was exercised.
 - Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 283s
+- Code review fix `b43749e`: mail failures now log type, SMTP code, user and task name. Feedback `coder-feedback:863f4190daf5d25920ee9947`.

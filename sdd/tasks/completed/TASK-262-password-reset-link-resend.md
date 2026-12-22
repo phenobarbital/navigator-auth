@@ -320,3 +320,4 @@ async def test_resend_success():
 - Merge-tier validation green before the fix (only baseline reds); affected files 33 passed after it.
 - Live PostgreSQL tests skipped: link-mode SQL and rollback are unverified.
 - Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 418s
+- Code review fix `ca0f65f`: lookup failure in `invitation_resend` answers 503. Feedback `coder-feedback:648d954fdfd1457fb85d934d`, `coder-feedback:713c3744753620f819c1c660`.
