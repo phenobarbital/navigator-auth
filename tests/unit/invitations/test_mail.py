@@ -195,3 +195,25 @@ async def test_smtp_error_and_header_sanitization(monkeypatch):
     with pytest.raises(RuntimeError, match="Unable to send invitation mail") as exc_info:
         await mail.send_mail("user@example.test", "Welcome", "<p>Hello</p>", "Hello")
     assert "raw-secret-token" not in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_delivery_failure_is_diagnosable(monkeypatch, caplog):
+    """A failed delivery logs the cause type and user, never the link."""
+
+    class SMTPRejected(Exception):
+        code = 535
+
+    monkeypatch.setattr(mail.aiosmtplib, "send", AsyncMock(side_effect=SMTPRejected("see raw-secret-token")))
+    monkeypatch.setattr(mail, "config", _Config())
+    mailer = mail.InvitationMailer({}, url_template="https://app.test/{token}", ttl=60)
+    with pytest.raises(RuntimeError):
+        await mailer.send(
+            {"user_id": 7, "username": "alice", "email": "alice@example.test"},
+            kind="reset",
+            token="raw-secret-token",
+        )
+    assert "SMTPRejected (code 535)" in caplog.text
+    assert "for user 7" in caplog.text
+    assert "raw-secret-token" not in caplog.text
+

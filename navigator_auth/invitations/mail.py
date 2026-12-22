@@ -59,7 +59,9 @@ async def send_mail(to: str, subject: str, html: str, text: str) -> None:
             use_tls=port == 465,
             start_tls=None if port != 465 else False,
         )
-    except Exception:
+    except Exception as exc:
+        # Type and SMTP reply code only: the message text may carry the link.
+        logger.error("SMTP delivery failed: %s (code %s)", type(exc).__name__, getattr(exc, "code", None))
         raise RuntimeError("Unable to send invitation mail") from None
 
 
@@ -94,7 +96,10 @@ class InvitationMailer:
             html = await parser.render_async("email/invitation.html", params)
             text = await parser.render_async("email/invitation.txt", params)
             await send_mail(user["email"], subject, html, text)
-        except Exception:
+        except Exception as exc:
+            logger.error(
+                "Invitation mail (%s) failed for user %s: %s", kind, user.get("user_id"), type(exc).__name__
+            )
             raise RuntimeError("Unable to render or send invitation mail") from None
 
     async def on_user_created(self, event: UserCreated) -> None:

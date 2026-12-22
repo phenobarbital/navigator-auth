@@ -87,7 +87,7 @@ class AuthEvents:
         except asyncio.CancelledError:
             return
         except Exception as exc:
-            logger.error("Auth event background task failed with %s", type(exc).__name__)
+            logger.error("Auth background task %s failed with %s", task.get_name(), type(exc).__name__)
 
     async def drain(self, timeout: float = 5.0) -> None:
         """Wait up to timeout and cancel unfinished jobs."""
