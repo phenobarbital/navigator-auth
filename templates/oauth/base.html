@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: clamp(1rem, 8vh, 6rem) 1rem;
+      background: #edf2f6;
+      color: #172f42;
+      font: 1rem/1.5 system-ui, sans-serif;
+    }
+    main {
+      max-width: 32rem;
+      margin: auto;
+      padding: clamp(1.25rem, 5vw, 2.5rem);
+      background: white;
+      border: 1px solid #d3dfe5;
+      border-top: 4px solid #066657;
+      border-radius: .875rem;
+      box-shadow: 0 .75rem 2rem #172f4210;
+      overflow-wrap: anywhere;
+    }
+    h1 { margin: 0 0 1rem; font-size: 1.8rem; line-height: 1.2; }
+    h2 { margin: 1.5rem 0 .5rem; font-size: 1.1rem; }
+    p { margin: .75rem 0; }
+    form, .providers { display: grid; gap: .75rem; margin-top: 1rem; }
+    label { font-weight: 600; }
+    input:not([type]), input:is([type=text], [type=password]) {
+      width: 100%; padding: .65rem .8rem; border: 1px solid #788c99;
+      border-radius: .4rem; color: inherit; background: white; font: inherit;
+    }
+    .device-code, #code {
+      font-family: ui-monospace, monospace; font-weight: 700; letter-spacing: .1em;
+    }
+    .device-code {
+      display: block; padding: .75rem; text-align: center; font-size: 1.6rem;
+      background: #e7f4f0; color: #10584a; border-radius: .4rem;
+    }
+    ul { padding-left: 1.4rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+    .actions button { flex: 1 1 9rem; }
+    button, input[type=submit], .providers a {
+      padding: .65rem 1rem; border: 1px solid #066657; border-radius: .4rem;
+      background: #066657; color: white; font: inherit; font-weight: 650;
+      text-align: center; cursor: pointer;
+    }
+    button[value=deny], button[type=button], .providers button, .providers a {
+      background: white; color: #14594e;
+    }
+    :is(button, input[type=submit], .providers a):hover { filter: brightness(.92); }
+    :focus-visible { outline: 3px solid #1768b1; outline-offset: 3px; }
+    [role=alert], .notice { padding: .75rem 1rem; border-left: 3px solid; }
+    [role=alert] { color: #892326; background: #fff0ef; }
+    .notice { color: #674510; background: #fff5df; }
+    .providers form { margin: 0; }
+  </style>
+</head>
+<body>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>
