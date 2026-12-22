@@ -52,6 +52,7 @@ from .conf import (
     AUTHZ_BACKEND_KEY,
     BASE_DIR,
     AUTH_USER_VIEW,
+    AUTH_EVENT_SUBSCRIBERS,
     AUTHENTICATION_BACKENDS,
     AUTHORIZATION_BACKENDS,
     AUTHORIZATION_MIDDLEWARES,
@@ -81,6 +82,7 @@ from .mfa.types import MFA_DEVICE_TOKEN_KEY, TRUSTED_COOKIE, trusted_cookie_kwar
 from .storages.postgres import PostgresStorage
 from .storages.redis import RedisStorage
 from .templates import TemplateParser
+from .events import AuthEvents
 from .middlewares.security import security_middleware
 from .middlewares.csrf import csrf_middleware
 from .middlewares.version import version_middleware
@@ -144,6 +146,7 @@ class AuthHandler:
             self.auth_scheme = "Bearer"
         ## template parser:
         self._parser = TemplateParser(directory=BASE_DIR.joinpath("templates"))
+        self.events = AuthEvents()
         ## Identity Provider
         self._idp = IdentityProvider()
         # Get User Model:
@@ -240,6 +243,7 @@ class AuthHandler:
         """
         Cleanup the processes
         """
+        await self.events.drain()
         for name, backend in self.backends.items():
             try:
                 await backend.on_cleanup(app)
@@ -726,6 +730,8 @@ class AuthHandler:
         warn_short_hmac_keys()
         # register the Auth extension into the app
         self.app[self.name] = self
+        self.app["auth_events"] = self.events
+        self.events.configure(AUTH_EVENT_SUBSCRIBERS)
         ## Configure Routes
         router = self.app.router
         # API Login
