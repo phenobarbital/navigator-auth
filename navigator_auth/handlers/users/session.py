@@ -6,13 +6,22 @@ from asyncdb.exceptions import NoDataFound
 from datamodel.exceptions import ValidationError
 from navigator_session import get_session, SESSION_KEY, AUTH_SESSION_OBJECT
 from navigator.views import BaseHandler
+from ...decorators import allowed_groups
+from ...events.types import user_fields
 from ...exceptions import AuthException
 from ...libs.cipher import Cipher
 from ...models import User
-from ...conf import AUTH_DB_SCHEMA, AUTH_USERS_TABLE, PARTNER_KEY, PREFERRED_AUTH_SCHEME, TROCTOKEN_REDIRECT_URI
+from ...conf import (
+    AUTH_DB_SCHEMA,
+    AUTH_INVITATION_TTL,
+    AUTH_USERS_TABLE,
+    PARTNER_KEY,
+    PREFERRED_AUTH_SCHEME,
+    TROCTOKEN_REDIRECT_URI,
+)
 from .passwd import check_password, set_basic_password
 from ...mfa.events import TransitionAborted, security_transition
-from ...mfa.exceptions import MfaStorageError
+from ...mfa.exceptions import MfaStorageError, MfaUnavailable
 from ...security_state.store import SecurityStateError, increment_generation
 from ..recovery.handler import PasswordRecoveryHandler
 from ..recovery.revoke import RevocationError
@@ -171,7 +180,7 @@ class UserSession(BaseHandler):
             return self.critical(reason=f"Error getting User: {err}", exception=err)
 
     async def password_reset(self, request: web.Request):
-        """Reset User Password."""
+        """Reset a user password directly or send a password-reset link."""
         session = await self.session(request)
         params = self.match_parameters(request)
         try:
@@ -180,7 +189,8 @@ class UserSession(BaseHandler):
             userid = None
         try:
             data = await self.json_data(request)
-            new_password = data["password"]
+            link_mode = "password" not in data
+            new_password = None if link_mode else data["password"]
         except (TypeError, ValueError, AuthException):
             return self.error(reason="Invalid User", status=406)
         ### TODO: check if user is superuser:
@@ -199,7 +209,17 @@ class UserSession(BaseHandler):
                 if not user:
                     return self.error(reason="User not found", status=404)
                 captured = user.password
-            new_hash = set_basic_password(new_password)
+            mailer = None
+            mail_user = None
+            if link_mode:
+                if not user.email:
+                    return self.json_response(response={"error": "user_has_no_email"}, status=409)
+                mailer = request.app["auth"].invitations
+                if mailer is None:
+                    return self.json_response(response={"error": "mail_unavailable"}, status=503)
+                mail_user = user_fields(user)
+            else:
+                new_hash = set_basic_password(new_password)
             revoker = PasswordRecoveryHandler.session_revoker()
             async with security_transition(
                 request.app, user.user_id, "password_reset", actor_user_id=userinfo.get("user_id")
@@ -212,13 +232,39 @@ class UserSession(BaseHandler):
                 )
                 if current is None or not secrets.compare_digest(str(current), str(captured or "")):
                     raise TransitionAborted("credentials_changed")
-                await conn.fetchval(
-                    f"UPDATE {_USERS} SET password = $2, is_new = true WHERE user_id = $1 RETURNING user_id",
-                    user.user_id,
-                    new_hash,
-                )
+                if link_mode:
+                    updated = await conn.fetchval(
+                        f"UPDATE {_USERS} SET password = NULL WHERE user_id = $1 RETURNING user_id",
+                        user.user_id,
+                    )
+                    if updated is None:
+                        raise TransitionAborted("credentials_changed")
+                    # Local import avoids invitations.store -> recovery.store package initialization cycles.
+                    from ...invitations.store import issue_invitation
+
+                    token = await issue_invitation(
+                        conn,
+                        user.user_id,
+                        created_by=userinfo.get("user_id"),
+                        ttl=AUTH_INVITATION_TTL,
+                    )
+                else:
+                    await conn.fetchval(
+                        f"UPDATE {_USERS} SET password = $2, is_new = true WHERE user_id = $1 RETURNING user_id",
+                        user.user_id,
+                        new_hash,
+                    )
                 await increment_generation(conn, user.user_id)
                 await revoker.revoke_user(request, user, strict=True)
+            if link_mode:
+                request.app["auth"].events.spawn(
+                    mailer.send(mail_user, kind="reset", token=token),
+                    name=f"auth.invitations.password_reset.{user.user_id}",
+                )
+                return self.json_response(
+                    response={"status": "link_sent", "user": user.user_id},
+                    status=202,
+                )
             headers = {"x-status": "OK", "x-message": "Session OK"}
             response = {
                 "action": "Password was changed successfully",
@@ -234,14 +280,59 @@ class UserSession(BaseHandler):
         except TransitionAborted as aborted:
             return self.json_response(response={"error": aborted.reason}, status=409)
         except MfaStorageError:
-            return self.json_response(response={"error": "mfa_unavailable"}, status=503)
+            error = "temporarily_unavailable" if link_mode else "mfa_unavailable"
+            return self.json_response(response={"error": error}, status=503)
+        except MfaUnavailable as err:
+            if link_mode:
+                self.logger.error(f"password_reset link mode unavailable for user {userid}: {type(err).__name__}")
+                return self.json_response(response={"error": "temporarily_unavailable"}, status=503)
+            return self.critical(reason=f"Error getting User: {err}", exception=err)
         except (RevocationError, SecurityStateError) as err:
             self.logger.error(f"password_reset rolled back for user {user.user_id}: {type(err).__name__}")
             return self.json_response(response={"error": "temporarily_unavailable"}, status=503)
         except ValidationError as ex:
             self.error(reason="User data has errors", exception=ex.payload, status=412)
         except Exception as err:  # pylint: disable=W0703
+            if link_mode:
+                self.logger.error(f"password_reset link mode rolled back for user {userid}: {type(err).__name__}")
+                return self.json_response(response={"error": "temporarily_unavailable"}, status=503)
             return self.critical(reason=f"Error getting User: {err}", exception=err)
+
+    @allowed_groups(groups=["superuser"])
+    async def invitation_resend(self, request: web.Request) -> web.Response:
+        """Send a new first-access link without changing credentials or sessions."""
+        session = await self.session(request)
+        userinfo = session[AUTH_SESSION_OBJECT]
+        userid = self.match_parameters(request).get("userid")
+        db = request.app["authdb"]
+        async with await db.acquire() as conn:
+            User.Meta.connection = conn
+            try:
+                user = await User.get(user_id=userid)
+            except NoDataFound:
+                user = None
+        if not user:
+            return self.error(reason="User not found", status=404)
+        if user.password is not None:
+            return self.json_response(response={"error": "user_has_password"}, status=409)
+        if not user.email:
+            return self.json_response(response={"error": "user_has_no_email"}, status=409)
+        mailer = request.app["auth"].invitations
+        if mailer is None:
+            return self.json_response(response={"error": "mail_unavailable"}, status=503)
+        try:
+            token = await mailer.issue(user.user_id, created_by=userinfo.get("user_id"))
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"invitation resend unavailable for user {userid}: {type(err).__name__}")
+            return self.json_response(response={"error": "temporarily_unavailable"}, status=503)
+        request.app["auth"].events.spawn(
+            mailer.send(user_fields(user), kind="resend", token=token),
+            name=f"auth.invitations.resend.{user.user_id}",
+        )
+        return self.json_response(
+            response={"status": "invitation_sent", "user": user.user_id},
+            status=202,
+        )
 
     async def user_session(self, request: web.Request):
         """Getting User Session information."""
