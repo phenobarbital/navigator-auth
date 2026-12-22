@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-125 — Auth Event Bus, Welcome Email and First-Access Invitation
 **Spec**: `sdd/specs/auth-event-bus.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-257
@@ -366,4 +366,10 @@ async def test_oauth2_login_sites():
 
 ## Completion Note
 
-*(Agent fills in when done)*
+**Done with issues (verification: partial).** Merged by the engine; lint commit `4471df5`.
+
+- Event publishing at every listed site, `AUTH_EVENT_SUBSCRIBERS`, drain on cleanup; source diff reviewed, no fixes.
+- Contract targets without `tests/test_basic_auth.py`: 83 passed, 4 skipped (PostgreSQL).
+- Merge-tier validation RED: database errors in `test_basic_auth` plus the leaked-`ClientSession` warning
+  failing an unrelated test (see TASK-257). Live login flows are unverified; re-run on a host with PostgreSQL.
+- Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 387s

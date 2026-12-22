@@ -91,7 +91,7 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -101,8 +101,9 @@
       "parallelism_notes": "Consumes AuthEvents, user_fields, publish and the event classes from TASK-257.",
       "assigned_to": null,
       "started_at": "2026-12-21T22:46:15+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-258-event-emission-sites.md"
+      "completed_at": "2026-12-22T00:41:32+00:00",
+      "file": "sdd/tasks/completed/TASK-258-event-emission-sites.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-259",
