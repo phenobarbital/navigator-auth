@@ -131,7 +131,7 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -142,8 +142,9 @@
       "parallelism_notes": "Serializes conf.py edits after TASK-258 and consumes issue_invitation from TASK-259. Auth event types arrive transitively via TASK-257.",
       "assigned_to": null,
       "started_at": "2026-12-21T22:46:15+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-260-invitation-mailer-templates.md"
+      "completed_at": "2026-12-22T00:47:01+00:00",
+      "file": "sdd/tasks/completed/TASK-260-invitation-mailer-templates.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-261",
