@@ -175,7 +175,7 @@
       "feature_id": "FEAT-125",
       "feature": "auth-event-bus",
       "spec": "sdd/specs/auth-event-bus.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -188,8 +188,9 @@
       "parallelism_notes": "Consumes AuthHandler.events from TASK-258, issue_invitation from TASK-259, InvitationMailer from TASK-260, and serializes handlers/__init__.py and tests/test_invitations.py after TASK-261.",
       "assigned_to": null,
       "started_at": "2026-12-21T22:46:15+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-262-password-reset-link-resend.md"
+      "completed_at": "2026-12-22T01:00:55+00:00",
+      "file": "sdd/tasks/completed/TASK-262-password-reset-link-resend.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-263",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-125 — Auth Event Bus, Welcome Email and First-Access Invitation
 **Spec**: `sdd/specs/auth-event-bus.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-258, TASK-259, TASK-260, TASK-261
@@ -312,4 +312,11 @@ async def test_resend_success():
 
 ## Completion Note
 
-*(Agent fills in when done)*
+**Done with issues (verification: partial).** Merged by the engine; lint commit `28f71c1`, review fix `2bd4815`.
+
+- Link mode, `invitation_resend` and route, mailer construction and `UserCreated` subscription delivered.
+- Review fix: a non-object JSON body selected link mode and invalidated the password; now 406.
+  Feedback recorded: `absent-key-selects-destructive-mode`.
+- Merge-tier validation green before the fix (only baseline reds); affected files 33 passed after it.
+- Live PostgreSQL tests skipped: link-mode SQL and rollback are unverified.
+- Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 418s
