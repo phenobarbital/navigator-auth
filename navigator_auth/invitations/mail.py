@@ -1,5 +1,6 @@
 """Render welcome and invitation messages and deliver through SMTP."""
 
+import asyncio
 import logging
 from collections.abc import Mapping
 from email.message import EmailMessage
@@ -19,6 +20,17 @@ from navigator_auth.templates import TemplateParser
 
 TEMPLATES_DIR = Path(__file__).parent.parent / "assets" / "templates"
 logger = logging.getLogger("navigator.invitations")
+# Bound on simultaneous database issues and SMTP deliveries (bulk user creation).
+MAX_CONCURRENT_MAIL = 8
+
+
+def valid_url_template(template: str) -> bool:
+    """Return True when ``template`` renders the token and needs nothing else."""
+    probe = "token-probe"
+    try:
+        return probe in template.format(token=probe)
+    except (AttributeError, IndexError, KeyError, ValueError):
+        return False
 
 
 @lru_cache(maxsize=1)
@@ -73,17 +85,20 @@ class InvitationMailer:
         self._app = app
         self._url_template = url_template
         self._ttl = ttl
+        self._issue_slots = asyncio.Semaphore(MAX_CONCURRENT_MAIL)
+        self._send_slots = asyncio.Semaphore(MAX_CONCURRENT_MAIL)
 
     async def issue(self, user_id: int, *, created_by: Optional[int]) -> str:
         """Issue and commit one invitation, then return its raw token."""
-        async with await self._app["authdb"].acquire() as conn:
-            await conn.transaction()
-            try:
-                token = await issue_invitation(conn, user_id, created_by=created_by, ttl=self._ttl)
-                await conn.commit()
-            except BaseException:
-                await conn.rollback()
-                raise
+        async with self._issue_slots:
+            async with await self._app["authdb"].acquire() as conn:
+                await conn.transaction()
+                try:
+                    token = await issue_invitation(conn, user_id, created_by=created_by, ttl=self._ttl)
+                    await conn.commit()
+                except BaseException:
+                    await conn.rollback()
+                    raise
         return token
 
     async def send(self, user: Mapping[str, Any], *, kind: str, token: Optional[str]) -> None:
@@ -95,7 +110,8 @@ class InvitationMailer:
             subject = await parser.render_async("email/invitation.subject.txt", params)
             html = await parser.render_async("email/invitation.html", params)
             text = await parser.render_async("email/invitation.txt", params)
-            await send_mail(user["email"], subject, html, text)
+            async with self._send_slots:
+                await send_mail(user["email"], subject, html, text)
         except Exception as exc:
             logger.error("Invitation mail (%s) failed for user %s: %s", kind, user.get("user_id"), type(exc).__name__)
             raise RuntimeError("Unable to render or send invitation mail") from None

@@ -87,7 +87,7 @@ from .storages.postgres import PostgresStorage
 from .storages.redis import RedisStorage
 from .templates import TemplateParser
 from .events import AuthEvents, UserCreated
-from .invitations.mail import InvitationMailer
+from .invitations.mail import InvitationMailer, valid_url_template
 from .middlewares.security import security_middleware
 from .middlewares.csrf import csrf_middleware
 from .middlewares.version import version_middleware
@@ -243,6 +243,10 @@ class AuthHandler:
                 )
             except Exception as exc:
                 self.logger.error(f"{name}: failed to load service tags: {exc}")
+
+    async def drain_events(self, app):
+        """Finish pending event work while the database pool is still open."""
+        await self.events.drain()
 
     async def on_cleanup(self, app):
         """
@@ -703,6 +707,8 @@ class AuthHandler:
 
     def setup(self, app: web.Application) -> web.Application:
         self.app = app if isinstance(app, web.Application) else app.get_app()
+        # Registered before any storage appends its own shutdown hook (pool close).
+        self.app.on_shutdown.append(self.drain_events)
         ## load the Session System
         # configuring Session Object
         self._session.setup(self.app)
@@ -750,6 +756,11 @@ class AuthHandler:
             logging.warning(
                 "Auth: invitation mail disabled; missing configuration: %s",
                 ", ".join(missing_invitation_config),
+            )
+        elif not valid_url_template(AUTH_WELCOME_URL_TEMPLATE):
+            logging.warning(
+                "Auth: invitation mail disabled; AUTH_WELCOME_URL_TEMPLATE must use {token} "
+                "and no other placeholder"
             )
         else:
             self.invitations = InvitationMailer(
