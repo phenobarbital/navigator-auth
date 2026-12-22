@@ -1,6 +1,6 @@
 """Authentication backend lifecycle event coverage."""
 
-import inspect
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -173,7 +173,7 @@ async def test_external_insert_success_failure():
 
 @pytest.mark.asyncio
 async def test_oauth2_login_sites():
-    """OAuth2 browser login sites emit, while token session claims do not."""
+    """The OAuth2 login publisher emits one event per call."""
     emitted = []
     dispatcher = MagicMock()
     dispatcher.publish.side_effect = emitted.append
@@ -186,9 +186,56 @@ async def test_oauth2_login_sites():
     assert emitted[0].backend == "Oauth2Provider"
     assert emitted[0].auth_method == "oauth2"
 
-    issuer_source = inspect.getsource(Oauth2Provider._second_factor_issuer)
-    login_source = inspect.getsource(Oauth2Provider.auth_login)
-    token_source = inspect.getsource(Oauth2Provider._token_session_claims)
-    assert "self._publish_login(fresh)" in issuer_source
-    assert "self._publish_login(user)" in login_source
-    assert "_publish_login" not in token_source
+
+def _login_provider():
+    """Build a provider whose login collaborators are all doubles."""
+    emitted = []
+    dispatcher = MagicMock()
+    dispatcher.publish.side_effect = emitted.append
+    provider = Oauth2Provider.__new__(Oauth2Provider)
+    provider._app = {"auth_events": dispatcher}
+    provider.logger = MagicMock()
+    provider._idp = MagicMock()
+    provider._idp.authenticate_credentials = AsyncMock(return_value={"user_id": 9, "username": "oauth"})
+    provider.get_login_form = AsyncMock(return_value=("oauth", "secret", {}))
+    provider._authorize_redirect = MagicMock(return_value=MagicMock())
+    provider._create_user_session = AsyncMock(return_value=MagicMock())
+    provider._oauth2_second_factor = AsyncMock(return_value=MagicMock())
+    return provider, emitted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_factor,expected", [(False, 1), (True, 0)])
+async def test_oauth2_password_login_emits_only_with_a_session(second_factor, expected):
+    """A password-only login emits; a pending second factor does not."""
+    provider, emitted = _login_provider()
+    request = MagicMock(method="POST")
+    module = "navigator_auth.backends.oauth2.backend"
+    with (
+        patch(f"{module}.auth_conf.AUTH_BASIC_2FA_ENABLED", second_factor),
+        patch(f"{module}.user_is_active", return_value=True),
+    ):
+        await provider.auth_login(request)
+    assert len(emitted) == expected
+
+
+@pytest.mark.asyncio
+async def test_oauth2_second_factor_issuer_emits():
+    """Completing the second factor creates the session and emits."""
+    provider, emitted = _login_provider()
+    issue = provider._second_factor_issuer(MagicMock(), MagicMock())
+    await issue({"user_id": 9, "username": "oauth"}, {})
+    assert len(emitted) == 1
+
+
+def test_login_snapshot_with_default_mapping():
+    """Renamed or unmapped session keys are recovered for the login event."""
+    created = datetime(2026, 1, 2)
+    userdata = {AUTH_SESSION_OBJECT: {"user_id": 3, "enabled": True}, "name": "Alice A"}
+    record = {"user_id": 3, "created_at": created, "email": "a@example.test"}
+    fields = BaseAuthBackend._login_fields(userdata, record)
+    assert fields["is_active"] is True
+    assert fields["display_name"] == "Alice A"
+    assert fields["created_at"] == created
+    assert fields["email"] == "a@example.test"
+    assert BaseAuthBackend._login_fields({AUTH_SESSION_OBJECT: {}, "user_id": 3})["user_id"] == 3
