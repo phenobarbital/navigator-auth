@@ -53,6 +53,10 @@ from .conf import (
     BASE_DIR,
     AUTH_USER_VIEW,
     AUTH_EVENT_SUBSCRIBERS,
+    AUTH_INVITATION_TTL,
+    AUTH_MAIL_FROM,
+    AUTH_WELCOME_MAIL_ENABLED,
+    AUTH_WELCOME_URL_TEMPLATE,
     AUTHENTICATION_BACKENDS,
     AUTHORIZATION_BACKENDS,
     AUTHORIZATION_MIDDLEWARES,
@@ -82,7 +86,8 @@ from .mfa.types import MFA_DEVICE_TOKEN_KEY, TRUSTED_COOKIE, trusted_cookie_kwar
 from .storages.postgres import PostgresStorage
 from .storages.redis import RedisStorage
 from .templates import TemplateParser
-from .events import AuthEvents
+from .events import AuthEvents, UserCreated
+from .invitations.mail import InvitationMailer
 from .middlewares.security import security_middleware
 from .middlewares.csrf import csrf_middleware
 from .middlewares.version import version_middleware
@@ -732,6 +737,28 @@ class AuthHandler:
         self.app[self.name] = self
         self.app["auth_events"] = self.events
         self.events.configure(AUTH_EVENT_SUBSCRIBERS)
+        self.invitations: Optional[InvitationMailer] = None
+        missing_invitation_config = [
+            key
+            for key, value in (
+                ("AUTH_MAIL_FROM", AUTH_MAIL_FROM),
+                ("AUTH_WELCOME_URL_TEMPLATE", AUTH_WELCOME_URL_TEMPLATE),
+            )
+            if not value
+        ]
+        if missing_invitation_config:
+            logging.warning(
+                "Auth: invitation mail disabled; missing configuration: %s",
+                ", ".join(missing_invitation_config),
+            )
+        else:
+            self.invitations = InvitationMailer(
+                self.app,
+                url_template=AUTH_WELCOME_URL_TEMPLATE,
+                ttl=AUTH_INVITATION_TTL,
+            )
+            if AUTH_WELCOME_MAIL_ENABLED:
+                self.events.subscribe(UserCreated, self.invitations.on_user_created)
         ## Configure Routes
         router = self.app.router
         # API Login

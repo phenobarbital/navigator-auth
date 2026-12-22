@@ -10,12 +10,15 @@ import io
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import asyncpg
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from asyncdb import AsyncPool
+from navigator_session import AUTH_SESSION_OBJECT, SESSION_KEY
 
 from navigator_auth.conf import (
     AUTH_DB_SCHEMA,
@@ -25,6 +28,7 @@ from navigator_auth.conf import (
 )
 from navigator_auth.handlers import setup_handlers
 from navigator_auth.handlers.recovery.revoke import RevocationError
+from navigator_auth.handlers.users.session import UserSession
 from navigator_auth.handlers.users.passwd import check_password, set_basic_password
 from navigator_auth.invitations import handler as handler_module
 from navigator_auth.invitations.store import (
@@ -153,7 +157,8 @@ class _Revoker:
         self.fail = False
 
     async def revoke_user(self, request, user, *, strict: bool = False) -> int:
-        self.calls.append((user["user_id"], strict))
+        user_id = user["user_id"] if isinstance(user, dict) else user.user_id
+        self.calls.append((user_id, strict))
         if self.fail:
             raise RevocationError("revocation incomplete")
         return 1
@@ -205,6 +210,10 @@ class _MemoryDB:
         self.staged["generation"] = self.generation + 1
 
     async def fetchval(self, sql, *args):
+        if "SET password = NULL" in sql:
+            self.events.append("password_null")
+            self.staged["password"] = None
+            return args[0]
         if sql.startswith("SELECT"):
             return self.password
         self.events.append("password")
@@ -445,3 +454,157 @@ class TestInvitationPage:
                 generation = f"SELECT generation FROM {GENERATIONS} WHERE user_id = $1"
                 assert await conn.fetchval(generation, user_id) == 1
                 assert token not in caplog.text
+
+
+class _AdminSession(dict):
+    """Minimal privileged session for admin endpoint tests."""
+
+    def decode(self, key):
+        """Return a stored value like navigator-session."""
+        return self.get(key)
+
+
+class _AdminEvents:
+    """Capture scheduled messages without running SMTP work."""
+
+    def __init__(self) -> None:
+        """Initialize captured task names."""
+        self.names: list[str] = []
+
+    def spawn(self, coro, *, name: str) -> None:
+        """Record and close an unexecuted mail coroutine."""
+        self.names.append(name)
+        coro.close()
+
+
+def _admin_session() -> _AdminSession:
+    """Return a caller that passes both reset and re-send authorization."""
+    info = {"user_id": 13, "username": "admin", "superuser": True, "groups": ["superuser"]}
+    return _AdminSession({AUTH_SESSION_OBJECT: info, SESSION_KEY: "admin-session"})
+
+
+def _admin_request(path: str, db, mailer, events: _AdminEvents) -> web.Request:
+    """Build an authenticated request for one admin endpoint."""
+    user_id = path.rsplit("/", 1)[-1]
+    request = make_mocked_request(
+        "POST",
+        path,
+        match_info={"userid": user_id},
+        app={"authdb": db, "auth": SimpleNamespace(invitations=mailer, events=events)},
+    )
+    request["authenticated"] = True
+    return request
+
+
+async def _run_admin_reset(monkeypatch, db: _MemoryDB, revoker: _Revoker, mailer: AsyncMock):
+    """Run link-mode reset against the staged in-memory transaction."""
+    user = SimpleNamespace(
+        user_id=7,
+        username="invitee",
+        email="invitee@example.test",
+        password=db.password,
+        is_new=False,
+    )
+
+    async def read_user(conn, user_id):
+        user.password = db.password
+        return user
+
+    async def issue(conn, user_id, *, created_by, ttl):
+        db.events.append("invitation")
+        db.staged["invitation"] = (user_id, created_by, ttl, "admin-reset-token")
+        return "admin-reset-token"
+
+    handler = UserSession()
+    handler.json_data = AsyncMock(return_value={})
+    events = _AdminEvents()
+    request = _admin_request("/api/v2/user/password_reset/7", db, mailer, events)
+    session = _admin_session()
+    monkeypatch.setattr("navigator_auth.handlers.users.session.get_session", AsyncMock(return_value=session))
+    monkeypatch.setattr("navigator_auth.handlers.users.session.User", _fake_user_model(read_user))
+    monkeypatch.setattr("navigator_auth.handlers.users.session.security_transition", db.transition)
+    monkeypatch.setattr("navigator_auth.handlers.users.session.increment_generation", db.increment_generation)
+    monkeypatch.setattr("navigator_auth.invitations.store.issue_invitation", issue)
+    monkeypatch.setattr(
+        "navigator_auth.handlers.users.session.PasswordRecoveryHandler",
+        type("_Recovery", (), {"session_revoker": staticmethod(lambda: revoker)}),
+    )
+    response = await handler.password_reset(request)
+    return response, events
+
+
+class TestInvitationAdmin:
+    """Admin reset and re-send behavior at the handler boundary."""
+
+    @pytest.mark.asyncio
+    async def test_reset_link_mode_end_to_end(self, monkeypatch, caplog):
+        """Link mode invalidates the password and commits invitation side effects before mail."""
+        caplog.set_level(logging.DEBUG, logger="navigator")
+        db = _MemoryDB("unused-page-token")
+        revoker = _Revoker()
+        mailer = AsyncMock()
+
+        response, events = await _run_admin_reset(monkeypatch, db, revoker, mailer)
+
+        assert response.status == 202
+        assert db.password is None and db.generation == 1
+        assert db.invitation == (7, 13, 259200, "admin-reset-token")
+        assert revoker.calls == [(7, True)]
+        assert db.events == [
+            ("password_reset", 7, 13),
+            "password_null",
+            "invitation",
+            "generation",
+            "commit",
+        ]
+        mailer.send.assert_called_once()
+        assert events.names == ["auth.invitations.password_reset.7"]
+        assert "admin-reset-token" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_reset_transaction_rollback(self, monkeypatch):
+        """A strict revocation failure rolls back password, invitation and generation changes."""
+        db = _MemoryDB("unused-page-token")
+        old_password = db.password
+        revoker = _Revoker()
+        revoker.fail = True
+
+        response, events = await _run_admin_reset(monkeypatch, db, revoker, AsyncMock())
+
+        assert response.status == 503
+        assert db.password == old_password and db.generation == 0
+        assert not hasattr(db, "invitation")
+        assert "commit" not in db.events and events.names == []
+
+    @pytest.mark.asyncio
+    async def test_resend_preserves_password_and_sessions(self):
+        """Re-send rotates only the invitation and schedules a resend message."""
+        user = SimpleNamespace(
+            user_id=7,
+            username="invitee",
+            email="invitee@example.test",
+            password=None,
+            is_new=True,
+        )
+        session = _admin_session()
+        mailer = AsyncMock()
+        mailer.issue.return_value = "resend-token"
+        events = _AdminEvents()
+        request = _admin_request("/api/v2/user/invitation/7", _MemoryDB("unused"), mailer, events)
+
+        with (
+            patch("navigator_auth.decorators.get_session", new=AsyncMock(return_value=session)),
+            patch("navigator_auth.handlers.users.session.get_session", new=AsyncMock(return_value=session)),
+            patch("navigator_auth.handlers.users.session.User.get", new=AsyncMock(return_value=user)),
+            patch("navigator_auth.handlers.users.session.security_transition") as transition,
+            patch("navigator_auth.handlers.users.session.PasswordRecoveryHandler.session_revoker") as revoker,
+        ):
+            response = await UserSession().invitation_resend(request)
+
+        assert response.status == 202
+        mailer.issue.assert_awaited_once_with(7, created_by=13)
+        mailer.send.assert_called_once()
+        assert events.names == ["auth.invitations.resend.7"]
+        transition.assert_not_called()
+        revoker.assert_not_called()
+        assert user.password is None and user.is_new is True
