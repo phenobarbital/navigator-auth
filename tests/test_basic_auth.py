@@ -103,8 +103,7 @@ async def live_app():
         await db_pool.execute(
             f"DELETE FROM auth.users WHERE username = '{TEST_USERNAME}'"
         )
-        await db_pool.execute(
-            f"""
+        await db_pool.execute(f"""
             INSERT INTO auth.users
                 (username, password, email, first_name, last_name,
                  is_active, is_superuser, is_new, is_staff)
@@ -113,8 +112,7 @@ async def live_app():
                 '{TEST_FIRST_NAME}', '{TEST_LAST_NAME}',
                 true, false, false, true
             )
-            """
-        )
+            """)
 
         # FEAT-096 TASK-046: the InsecureKeyLengthWarning filter added below
         # (module-level pytestmark) unblocks the previously-always-failing
@@ -133,9 +131,7 @@ async def live_app():
 
         # Teardown
         try:
-            await db_pool.execute(
-                f"DELETE FROM auth.users WHERE username = '{TEST_USERNAME}'"
-            )
+            await db_pool.execute(f"DELETE FROM auth.users WHERE username = '{TEST_USERNAME}'")
         except Exception:
             pass
     finally:

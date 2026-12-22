@@ -759,8 +759,7 @@ class AuthHandler:
             )
         elif not valid_url_template(AUTH_WELCOME_URL_TEMPLATE):
             logging.warning(
-                "Auth: invitation mail disabled; AUTH_WELCOME_URL_TEMPLATE must use {token} "
-                "and no other placeholder"
+                "Auth: invitation mail disabled; AUTH_WELCOME_URL_TEMPLATE must use {token} " "and no other placeholder"
             )
         else:
             self.invitations = InvitationMailer(
