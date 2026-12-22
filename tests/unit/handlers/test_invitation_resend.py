@@ -117,7 +117,12 @@ async def test_resend_errors():
         await _call(member, _request(mailer=AsyncMock()), None)
 
     cases = [
-        (SimpleNamespace(user_id=USER_ID, password="hash", email="user@example.test"), AsyncMock(), 409, "user_has_password"),
+        (
+            SimpleNamespace(user_id=USER_ID, password="hash", email="user@example.test"),
+            AsyncMock(),
+            409,
+            "user_has_password",
+        ),
         (SimpleNamespace(user_id=USER_ID, password=None, email=None), AsyncMock(), 409, "user_has_no_email"),
         (SimpleNamespace(user_id=USER_ID, password=None, email="user@example.test"), None, 503, "mail_unavailable"),
     ]
