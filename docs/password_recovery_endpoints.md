@@ -4,8 +4,9 @@ Resumen de los endpoints del flujo de recuperación de contraseña de tres pasos
 firmado con HMAC (FEAT-098). Referencia completa: `docs/password_recovery.rst`
 y `sdd/specs/backend-based-password-recovery.spec.md`.
 
-navigator-auth **no envía correos**: el paso 1 entrega un payload listo para
-enviar a un callback configurado y la respuesta HTTP nunca incluye el token.
+El flujo de recuperación de contraseña no envía correos directamente. El paso 1
+entrega un payload listo para el callback configurado y la respuesta HTTP nunca incluye el token.
+Los correos de bienvenida e invitación sí los puede enviar navigator-auth cuando está configurado.
 
 ## Endpoints
 

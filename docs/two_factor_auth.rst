@@ -121,7 +121,7 @@ everywhere. If the generation cannot be read, the request fails closed.
 E-mail delivery callback
 ------------------------
 
-navigator-auth never sends e-mail. Configure ``AUTH_OTP_EMAIL_CALLBACK`` with a
+navigator-auth does not send one-time codes by e-mail itself. Configure ``AUTH_OTP_EMAIL_CALLBACK`` with a
 dotted path to a sync or async callable accepting ``OtpNotificationPayload``:
 
 .. code-block:: python

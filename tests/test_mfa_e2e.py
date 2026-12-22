@@ -968,7 +968,8 @@ def test_no_forbidden_runtime_dependency():
     """AC4: MFA adds no runtime dependency (TOTP via cryptography, no OTP/QR/SMS/fake libraries)."""
     data = tomllib.loads((ROOT / "pyproject.toml").read_text())
     dependencies = " ".join(data.get("project", {}).get("dependencies", [])).lower()
-    for forbidden in ("pyotp", "qrcode", "aiosmtplib", "twilio", "sendgrid", "fakeredis"):
+    # aiosmtplib is declared since FEAT-125 (welcome/invitation mail); MFA itself still adds nothing.
+    for forbidden in ("pyotp", "qrcode", "twilio", "sendgrid", "fakeredis"):
         assert forbidden not in dependencies
 
 

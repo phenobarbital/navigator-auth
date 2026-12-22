@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict
 from ..conf import AUTH_DB_SCHEMA, AUTH_USERS_TABLE
 
 SQL_ROOT: Path = Path(__file__).parent / "sql"
-MIGRATION_SETS: tuple[str, ...] = ("vault", "identity", "passkey", "mfa", "oauth2")
+MIGRATION_SETS: tuple[str, ...] = ("vault", "identity", "passkey", "mfa", "oauth2", "invitations")
 FILENAME_PATTERN: re.Pattern[str] = re.compile(r"^\d{3}_[a-z0-9_]+\.sql$")
 
 

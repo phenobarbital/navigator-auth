@@ -12,7 +12,7 @@ name = "navigator-auth"
 dynamic = ["version"]
 description = "Navigator Auth is an Authentication/Authorization Toolkit for aiohttp."
 readme = "README.md"
-requires-python = ">=3.10.1"
+requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [
     { name = "Jesus Lara Gimenez", email = "jesuslarag@gmail.com" }
@@ -29,7 +29,6 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: System :: Systems Administration",
     "Topic :: System :: Networking",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -53,6 +52,8 @@ dependencies = [
     "navconfig>=2.2.0",
     "navigator-session>=1.1.1",
     "navigator-api>=0.5.0",
+    "navigator-eventbus>=0.4.1",
+    "aiosmtplib>=5.0",
     "pydantic>=2.12.5",
     "pysaml2>=7.5,<8",
     "lxml>=6.0.2",

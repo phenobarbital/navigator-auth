@@ -35,6 +35,9 @@ from ..conf import (
 from ..libs.json import json_encoder
 from ..libs.sanitize import sanitize_request
 from ..libs.redirect import safe_redirect_url, is_safe_redirect
+from ..events import UserLoggedIn, publish
+from ..events.dispatcher import new_trace
+from ..events.types import user_fields
 
 # Authenticated Identity
 from ..identities import Identity, AuthBackend, AuthUser
@@ -292,9 +295,27 @@ class BaseAuthBackend(ABC):
             self.logger.exception(err)
             raise
 
-    async def remember(self, request: web.Request, identity: str, userdata: dict, user: Identity):
+    @staticmethod
+    def _login_fields(userdata: dict, record: object = None) -> Optional[dict]:
+        """Build the login event snapshot from session data and the user record.
+
+        The session mapping renames or omits some fields (``enabled``, ``name``,
+        ``created_at``), so the record, when given, fills whatever is missing.
+        """
+        data = {**userdata, **userdata.get(AUTH_SESSION_OBJECT, {})}
+        for field, alias in (("is_active", "enabled"), ("display_name", "name")):
+            if field not in data and alias in data:
+                data[field] = data[alias]
+        stored = (user_fields(record) if record is not None else None) or {}
+        return user_fields({**stored, **data})
+
+    async def remember(
+        self, request: web.Request, identity: str, userdata: dict, user: Identity, record: object = None
+    ):
         """
         Saves User Identity into request Object and session.
+
+        ``record`` is the stored user row, used only to complete the login event.
         """
         try:
             request[self.session_key_property] = identity
@@ -309,6 +330,20 @@ class BaseAuthBackend(ABC):
                     await session.save_encoded_data(request, "user", user)
                 except RuntimeError as ex:
                     print("Error Saving User ", ex)
+                try:
+                    fields = self._login_fields(userdata, record)
+                    if fields:
+                        publish(
+                            self._app,
+                            UserLoggedIn(
+                                trace_context=new_trace(),
+                                backend=type(self).__name__,
+                                auth_method=userdata.get("auth_method"),
+                                **fields,
+                            ),
+                        )
+                except Exception as exc:
+                    self.logger.warning("Unable to publish login event: %s", type(exc).__name__)
                 return session
             except Exception as err:
                 raise web.HTTPForbidden(reason=f"Error Creating User Session: {err!s}")

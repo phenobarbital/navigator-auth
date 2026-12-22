@@ -23,7 +23,7 @@ from aiohttp.client import ClientTimeout, ClientSession
 import redis.asyncio as aioredis
 from datamodel.exceptions import ValidationError
 from navconfig.logging import logging
-from navigator_session import AUTH_SESSION_OBJECT
+from navigator_session import AUTH_SESSION_OBJECT, SESSION_OBJECT, SESSION_STORAGE, SessionData
 from ..identities import AuthUser
 from ..libs.json import json_decoder
 from ..libs.redirect import safe_redirect_url
@@ -31,6 +31,9 @@ from ..libs.sanitize import header_safe
 from ..exceptions import UserNotFound, AuthException, InvalidAuth
 from ..identity.flow_store import IdentityFlowStore
 from ..identity.types import TokenResponse
+from ..events import ExternalUserCreated, publish
+from ..events.dispatcher import new_trace
+from ..events.types import user_fields
 from ..conf import (
     AUTH_LOGIN_FAILED_URI,
     AUTH_REDIRECT_URI,
@@ -71,6 +74,21 @@ OAUTH2_RESUME_COOKIE: str = "nav_oauth2_flow"
 #: FEAT-103 Module 2 — set on the request once a login grant has been vaulted,
 #: so the OAuth2-AS resume does not re-save a partial TokenResponse over it.
 CAPTURED_LOGIN_GRANT = "_nav_captured_login_grant"
+
+
+async def write_session_cookie(request: web.Request, response: web.StreamResponse) -> None:
+    """Write the cookie of the session created on this request onto ``response``.
+
+    ``remember()`` ends with ``save_encoded_data()``, which stores the session and
+    clears its changed flag, so the session middleware does not write the cookie.
+    A redirect back into a cookie-authenticated page must therefore carry it itself.
+    """
+    storage = request.get(SESSION_STORAGE)
+    session = request.get(SESSION_OBJECT)
+    if storage is None or not isinstance(session, SessionData):
+        return
+    await storage.save_session(request, response, session)
+
 
 #: IdentityFlowStore key holding the parked authorize request.
 OAUTH2_PENDING_FLOW_KEY: str = "oauth2_pending_{flow_id}"
@@ -457,8 +475,12 @@ class ExternalAuth(BaseAuthBackend):
         if record.get("provider") != self._service_name:
             raise web.HTTPBadRequest(reason="Invalid device login continuation.")
         location = request.app.router["nav_oauth2_device"].url_for()
-        response = web.HTTPSeeOther(location.with_query(user_code=record["user_code"]))
+        # 303 as a plain response: aiohttp deprecates returning an HTTPException.
+        location = location.with_query(user_code=record["user_code"])
+        response = web.Response(status=303, headers={hdrs.LOCATION: str(location)})
         response.del_cookie(OAUTH2_DEVICE_RESUME_COOKIE.format(handle=request["_nav_device_resume_handle"]), path="/")
+        # The device review page authenticates by session cookie.
+        await write_session_cookie(request, response)
         return response
 
     # ------------------------------------------------------------------
@@ -486,10 +508,10 @@ class ExternalAuth(BaseAuthBackend):
     async def _resume_oauth2_authorize(self, request: web.Request, flow_id: str, response):
         """Send a freshly authenticated browser back into ``/oauth2/authorize``.
 
-        The session cookie was already written by ``remember()`` during
-        ``auth_callback``; only the redirect target changes, so the response
-        object is edited in place rather than rebuilt — rebuilding it would
-        drop whatever cookies/headers the backend attached.
+        ``remember()`` created the session during ``auth_callback``; its cookie is
+        written here because ``/oauth2/authorize`` reads it. The response object is
+        edited in place rather than rebuilt — rebuilding it would drop whatever
+        cookies/headers the backend attached.
         """
         # A failed login must keep the backend's own error response.
         status = getattr(response, "status", 500)
@@ -516,6 +538,7 @@ class ExternalAuth(BaseAuthBackend):
             return response
         # The marker is single-use.
         response.del_cookie(OAUTH2_RESUME_COOKIE)
+        await write_session_cookie(request, response)
         self.logger.notice(f"OAuth2 AS: resuming authorize flow {flow_id}")
         return response
 
@@ -1499,6 +1522,19 @@ class ExternalAuth(BaseAuthBackend):
                 user = self._user_model(**data)
                 if user:
                     user = await user.insert()
+                    try:
+                        fields = user_fields(user)
+                        if fields:
+                            publish(
+                                self._app,
+                                ExternalUserCreated(
+                                    trace_context=new_trace(),
+                                    provider=self._service_name,
+                                    **fields,
+                                ),
+                            )
+                    except Exception as exc:
+                        self.logger.warning("Unable to publish external user event: %s", type(exc).__name__)
                     return user
                 else:
                     raise UserNotFound(f"Cannot create User {login}")

@@ -1,0 +1,1 @@
+{% if kind == "welcome" %}Welcome{% else %}Set your password{% endif %}

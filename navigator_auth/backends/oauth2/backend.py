@@ -46,6 +46,9 @@ import jsonpickle
 import redis.asyncio as aioredis
 
 from ...identities import AuthUser
+from ...events import UserLoggedIn, publish
+from ...events.dispatcher import new_trace
+from ...events.types import user_fields
 from ...conf import (
     AUTH_MECHANISM_BEARER,
     AUTH_BEARER_CONTEXT_KEY,
@@ -1961,6 +1964,23 @@ class Oauth2Provider(BaseAuthBackend):
         url = location.with_query(**payload)
         return RedirectResponse(url)
 
+    def _publish_login(self, user: Any) -> None:
+        """Publish the login event for a successfully created browser session."""
+        try:
+            fields = user_fields(user)
+            if fields:
+                publish(
+                    self._app,
+                    UserLoggedIn(
+                        trace_context=new_trace(),
+                        backend="Oauth2Provider",
+                        auth_method="oauth2",
+                        **fields,
+                    ),
+                )
+        except Exception as exc:
+            self.logger.warning("Unable to publish OAuth2 login event: %s", type(exc).__name__)
+
     def _second_factor_issuer(self, request: web.Request, response: web.Response):
         """Return the gate issuer that creates the session on ``response``."""
 
@@ -1976,6 +1996,7 @@ class Oauth2Provider(BaseAuthBackend):
                 raise web.HTTPBadRequest(reason="Auth: unable to create the User session.") from err
             if not session:
                 raise web.HTTPBadRequest(reason="Auth: unable to create the User session.")
+            self._publish_login(fresh)
             return response
 
         return _issue
@@ -2182,6 +2203,7 @@ class Oauth2Provider(BaseAuthBackend):
                 self.logger.error(f"Error creating session: {e}")
                 raise web.HTTPBadRequest(reason=f"Auth: unable to create the User session: {e}") from e
 
+            self._publish_login(user)
             return response
         else:
             raise self.auth_error(reason=f"Invalid HTTP Login Method: {request.method}", status=400)

@@ -11,6 +11,7 @@ import pytest
 
 from navigator_auth.exceptions import ConfigError
 from navigator_auth.migrations import catalog
+from navigator_auth.migrations.access import RUNTIME_TABLES
 from navigator_auth.migrations.startup import tables_present, warn_pending_migrations
 
 
@@ -142,11 +143,17 @@ def test_enabled_migration_sets_follow_backends_and_mfa(monkeypatch) -> None:
 
     monkeypatch.setattr(conf, "AUTHENTICATION_BACKENDS", ())
     monkeypatch.setattr(conf, "AUTH_BASIC_2FA_ENABLED", False)
-    assert enabled_migration_sets() == ["vault", "identity"]
-    assert enabled_migration_sets(("navigator_auth.backends.PasskeyAuth",)) == ["vault", "identity", "passkey"]
+    assert enabled_migration_sets() == ["vault", "identity", "invitations"]
+    assert enabled_migration_sets(("navigator_auth.backends.PasskeyAuth",)) == [
+        "vault",
+        "identity",
+        "invitations",
+        "passkey",
+    ]
     assert enabled_migration_sets(("navigator_auth.backends.oauth2.Oauth2Provider",)) == [
         "vault",
         "identity",
+        "invitations",
         "oauth2",
     ]
 
@@ -156,7 +163,8 @@ def test_enabled_migration_sets_follow_backends_and_mfa(monkeypatch) -> None:
     assert "passkey" in enabled_migration_sets((PasskeyAuth,))
 
     monkeypatch.setattr(conf, "AUTH_BASIC_2FA_ENABLED", True)
-    assert enabled_migration_sets() == ["vault", "identity", "mfa"]
+    assert enabled_migration_sets() == ["vault", "identity", "invitations", "mfa"]
+    assert RUNTIME_TABLES["invitations"] == ((None, "user_invitations"),)
 
 
 @pytest.mark.asyncio

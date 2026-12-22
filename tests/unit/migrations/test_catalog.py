@@ -128,3 +128,15 @@ def test_old_sql_dirs_are_gone() -> None:
     package_root = Path(__file__).parents[3] / "navigator_auth"
     for migration_set in ("identity", "vault", "passkey", "mfa"):
         assert not (package_root / migration_set / "sql").exists()
+
+
+def test_invitations_set_is_registered_and_rendered() -> None:
+    """The invitations set is discovered and its placeholders are substituted."""
+    assert "invitations" in MIGRATION_SETS
+    files = discover(["invitations"])
+    assert [file.filename for file in files] == ["001_user_invitations.sql"]
+    sql = files[0].path.read_text(encoding="utf-8")
+    assert "{schema}" in sql and "{users_table}" in sql
+    rendered = render_sql(sql)
+    assert "{schema}" not in rendered and "{users_table}" not in rendered
+    assert f"REFERENCES {catalog.AUTH_DB_SCHEMA}.{catalog.AUTH_USERS_TABLE}(user_id)" in rendered

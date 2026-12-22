@@ -89,59 +89,56 @@ async def live_app():
 
     server = TestServer(app)
     client = TestClient(server)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        await client.start_server()
-
-    db_pool = app.get("authdb")
-    assert db_pool is not None, "PostgreSQL pool ('authdb') was not created"
-
-    hashed = make_password(TEST_PASSWORD)
-
-    await db_pool.execute(
-        f"DELETE FROM auth.users WHERE username = '{TEST_USERNAME}'"
-    )
-    await db_pool.execute(
-        f"""
-        INSERT INTO auth.users
-            (username, password, email, first_name, last_name,
-             is_active, is_superuser, is_new, is_staff)
-        VALUES (
-            '{TEST_USERNAME}', '{hashed}', '{TEST_EMAIL}',
-            '{TEST_FIRST_NAME}', '{TEST_LAST_NAME}',
-            true, false, false, true
-        )
-        """
-    )
-
-    # FEAT-096 TASK-046: the InsecureKeyLengthWarning filter added below
-    # (module-level pytestmark) unblocks the previously-always-failing
-    # successful-login tests, which now actually reach
-    # AUTH_SUCCESSFUL_CALLBACKS. Those production callbacks (e.g.
-    # resources.auth.saving_troc_user) reach an external service that is
-    # unavailable in this sandbox and hang the fire-and-forget background
-    # task indefinitely, which in turn hangs process/event-loop shutdown
-    # after the tests finish (even though every assertion passes). Disabled
-    # here (must be after on_startup, which populates `_callbacks`), same
-    # fix applied to the synthetic fixtures in test_basic_open_session.py
-    # and test_token_exchange_backend.py.
-    auth.backends["BasicAuth"]._callbacks = None
-
-    yield client
-
-    # Teardown
+    # Close the client even when setup fails: a leaked ClientSession fails unrelated tests.
     try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            await client.start_server()
+
+        db_pool = app.get("authdb")
+        assert db_pool is not None, "PostgreSQL pool ('authdb') was not created"
+
+        hashed = make_password(TEST_PASSWORD)
+
         await db_pool.execute(
             f"DELETE FROM auth.users WHERE username = '{TEST_USERNAME}'"
         )
-    except Exception:
-        pass
+        await db_pool.execute(f"""
+            INSERT INTO auth.users
+                (username, password, email, first_name, last_name,
+                 is_active, is_superuser, is_new, is_staff)
+            VALUES (
+                '{TEST_USERNAME}', '{hashed}', '{TEST_EMAIL}',
+                '{TEST_FIRST_NAME}', '{TEST_LAST_NAME}',
+                true, false, false, true
+            )
+            """)
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        await client.close()
+        # FEAT-096 TASK-046: the InsecureKeyLengthWarning filter added below
+        # (module-level pytestmark) unblocks the previously-always-failing
+        # successful-login tests, which now actually reach
+        # AUTH_SUCCESSFUL_CALLBACKS. Those production callbacks (e.g.
+        # resources.auth.saving_troc_user) reach an external service that is
+        # unavailable in this sandbox and hang the fire-and-forget background
+        # task indefinitely, which in turn hangs process/event-loop shutdown
+        # after the tests finish (even though every assertion passes). Disabled
+        # here (must be after on_startup, which populates `_callbacks`), same
+        # fix applied to the synthetic fixtures in test_basic_open_session.py
+        # and test_token_exchange_backend.py.
+        auth.backends["BasicAuth"]._callbacks = None
 
-    conf.AUTHENTICATION_BACKENDS = original_backends
+        yield client
+
+        # Teardown
+        try:
+            await db_pool.execute(f"DELETE FROM auth.users WHERE username = '{TEST_USERNAME}'")
+        except Exception:
+            pass
+    finally:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            await client.close()
+        conf.AUTHENTICATION_BACKENDS = original_backends
 
 
 # ---------------------------------------------------------------------------

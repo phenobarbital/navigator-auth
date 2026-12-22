@@ -1,0 +1,6 @@
+<!doctype html>
+<html lang="en"><body>
+<p>Hello {{ user.first_name or user.username }},</p>
+{% if kind == "welcome" %}<p>Welcome to your account.</p>{% endif %}
+{% if link %}<p><a href="{{ link }}">Set your password</a></p>{% endif %}
+</body></html>
