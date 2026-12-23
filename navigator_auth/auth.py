@@ -592,9 +592,7 @@ class AuthHandler:
                 storage.save_cookie(response, cookie_data=cookie_data, max_age=max(0, int(deadline - time.time())))
         return response
 
-    async def _legacy_refresh_exchange(
-        self, request: web.Request, refresh_token: str, binding: dict
-    ) -> web.Response:
+    async def _legacy_refresh_exchange(self, request: web.Request, refresh_token: str, binding: dict) -> web.Response:
         """Unbound exchange for tagged non-Basic refresh records (FEAT-126).
 
         Identical to the pre-FEAT-126 behaviour: resolve the user from the
