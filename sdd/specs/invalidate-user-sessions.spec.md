@@ -13,9 +13,9 @@ docs:
 **Feature ID**: FEAT-127
 **Date**: 2026-12-24
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 0.31.0
-**Depends on**: FEAT-126 merged into `dev`
+**Depends on**: FEAT-126 (merged into `dev`, PR #674)
 
 ---
 
@@ -46,7 +46,8 @@ databases 1 and 0, so password reset and recovery would not delete sessions ther
 - Tokens issued before deployment and never indexed stay valid until they expire (accepted). Such a
   token can also recreate a session after it was purged.
 - Partner tokens of `TokenAuth` (identities with no local `user_id`).
-- Apps using `middlewares/strategies.py`, which do not consult revocation.
+- Revocation checks in `middlewares/strategies.py`: a JWT, Django-session or TROC strategy there keeps
+  accepting revoked credentials. Only `public.api_keys`, used by `APIKeyStrategy`, is covered.
 - Scanning legacy `auth:refresh_token:*` records: after FEAT-126 they are rejected with 401.
 - Deferred: `session-index-at-login` — the scan at invalidation time finds sessions; an index is
   justified only if the scan becomes too slow.
@@ -78,7 +79,7 @@ Sessions and refresh bindings are found by scanning the session Redis at invalid
 Order of work:
 
 1. Per user, one `security_transition(..., "global_logout", revoke_devices=False)`: bump the OAuth2
-   generation and mark API keys and devices revoked.
+   generation, mark API keys and devices revoked and expire `public.api_keys` rows.
 2. Per user: revoke indexed `jti`s and the username session index (`SessionRevoker`, strict), then
    OAuth2 consents.
 3. Once for all users: scan and delete their sessions and refresh bindings. This runs after step 2 so
@@ -206,7 +207,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Depends on**: nothing
 - **Interface Skeleton**:
   ```python
-  # modifies navigator_auth/auth.py:1106
+  # modifies navigator_auth/auth.py:1503
   async def _device_token_revoked(self, request: web.Request, payload: dict) -> bool:
       """True when a device token belongs to a revoked device.
 
@@ -219,7 +220,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           web.HTTPServiceUnavailable: the database could not be read.
       """
   ```
-  Called next to both uses of `_token_is_revoked` (`auth.py:1179` and `auth.py:1210`); a revoked
+  Called next to both uses of `_token_is_revoked` (`auth.py:1597` and `auth.py:1629`); a revoked
   device gets 401.
 
 ### Module 4: audit and notice
@@ -233,7 +234,11 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ```python
   # navigator_auth/security_state/invalidation.py  (new)
   async def revoke_api_keys(conn: Any, user_id: int) -> int:
-      """Set revoked on the user's rows in user_devices and api_keys (those that exist).
+      """Disable the user's keys in every key table that exists.
+
+      Sets revoked on {schema}.user_devices and auth.api_keys. public.api_keys has no
+      revoked flag: set expiration = 1 on rows whose expiration is 0 or in the future
+      (APIKeyStrategy then rejects them).
 
       Runs on the caller's transaction. Raises SecurityStateError on any failure.
       """
@@ -297,6 +302,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_purge_reports_scan_failure` | M2 | failure name appended |
 | `test_device_token_revoked` | M3 | revoked 401; active passes; database error 503 |
 | `test_revoke_api_keys_missing_table` | M4 | absent table skipped; query error raises |
+| `test_public_api_key_expired` | M4 | the key is refused by `APIKeyStrategy` afterwards, also one with expiration 0 |
 | `test_record_invalidation_fails_closed` | M4 | no returned id raises |
 | `test_request_validation_and_authz` | M5 | 400, 401, 403 |
 | `test_partial_failure_is_503_and_retry_succeeds` | M5 | other users still processed |
@@ -341,8 +347,8 @@ markers: none
 
 ## 6. Codebase Contract
 
-Verified against `13baf4a` on `dev`. **FEAT-126 (branch at `3dd5318`) rewrites parts of `auth.py`
-and `basic.py`: re-check every anchor in those files after it merges.**
+Anchors verified against `origin/dev` at `d688a24`, which includes FEAT-126 and the disabled-user
+fix (PR #673).
 
 ### Verified Imports
 ```python
@@ -365,13 +371,13 @@ async def list_grants(self, user_id: int) -> list                            # c
 async def user_from_id(self, uid: int, *, conn=None) -> Identity             # backends/idp/__init__.py:125
 def create_token(self, data=None, issuer=None, expiration=None, audience=None) -> tuple  # idp/__init__.py:391, synchronous
 ```
-On the FEAT-126 branch: refresh bindings are `auth:refresh_binding:{sha256}` in the session pool,
+Since FEAT-126: refresh bindings are `auth:refresh_binding:{sha256}` in the session pool,
 JSON with `user_id`, `kind`, and for Basic `sid` and `generation`; non-Basic ones need no session.
 
 ### Integration Points
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
-| `purge_user_sessions` | session storage | `auth._session.storage` pool and decoder | `auth.py:179` |
+| `purge_user_sessions` | session storage | `auth._session.storage` pool and decoder | `auth.py:192` |
 | `SessionInvalidationHandler` | `Oauth2Provider.grant_storage` | `auth.backends` | `backends/oauth2/backend.py:456` |
 | `SessionInvalidationHandler` | `security_transition` | context manager | `mfa/events.py:36` |
 
@@ -391,14 +397,14 @@ OAuth2 device carriers are stamped with the generation and rejected at exchange 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
 | `navigator_auth/backends/idp/__init__.py` | MODIFY | `def create_ephemeral_token(self, data: dict = None, expiration: int = 1800) -> tuple:` | `:328` | 1 |
-| `navigator_auth/auth.py` | MODIFY | `async def _token_is_revoked(self, payload: dict) -> bool:` | `:1106` | 1 |
-| `navigator_auth/auth.py` | MODIFY | `token, _, exp, scheme = self._idp.create_ephemeral_token(data=payload)` | `:494` | 1 |
-| `navigator_auth/auth.py` | MODIFY | `and not await self._token_is_revoked(payload)` | `:1179` | 1 |
-| `navigator_auth/auth.py` | MODIFY | `if payload and await self._token_is_revoked(payload):` | `:1210` | 1 |
-| `navigator_auth/auth.py` | MODIFY | `async def _unbound_refresh_exchange(` (unverified on dev — FEAT-126 only) | — | — |
+| `navigator_auth/auth.py` | MODIFY | `async def _token_is_revoked(self, payload: dict) -> bool:` | `:1503` | 1 |
+| `navigator_auth/auth.py` | MODIFY | `token, _, exp, scheme = self._idp.create_ephemeral_token(data=payload)` | `:763` | 1 |
+| `navigator_auth/auth.py` | MODIFY | `and not await self._token_is_revoked(payload)` | `:1597` | 1 |
+| `navigator_auth/auth.py` | MODIFY | `if payload and await self._token_is_revoked(payload):` | `:1629` | 1 |
+| `navigator_auth/auth.py` | MODIFY | `async def _unbound_refresh_exchange(self, conn: Any, binding_key: str, binding: dict) -> web.Response:` | `:669` | 1 |
 | `navigator_auth/backends/external.py` | MODIFY | `token, refresh_token, exp, scheme = self._idp.create_token(data=payload)` | `:1248` | 1 |
 | `navigator_auth/backends/troc.py` | MODIFY | `token, refresh_token, exp, scheme = self._idp.create_token(data=payload)` | `:146` | 1 |
-| `navigator_auth/backends/basic.py` | MODIFY | `self.logger.warning(f"BasicAuth: unable to record jti for user {uid}: {ex}")` | `:279` | 1 |
+| `navigator_auth/backends/basic.py` | MODIFY | `self.logger.warning(f"BasicAuth: unable to record jti for user {uid}: {ex}")` | `:313` | 1 |
 | `navigator_auth/handlers/recovery/revoke.py` | MODIFY | `async def _revoke_session(self, user, failures: Optional[list[str]] = None) -> int:` | `:85` | 1 |
 | `navigator_auth/handlers/recovery/revoke.py` | MODIFY | `async def _revoke_jtis(self, request, user, failures: Optional[list[str]] = None) -> int:` | `:128` | 1 |
 | `navigator_auth/security_state/invalidation.py` | CREATE | — | — | — |
@@ -431,6 +437,8 @@ OAuth2 device carriers are stamped with the generation and rejected at exchange 
 - **Username index:** `revoke_user` deletes `user:{username}`; SSO identities are covered by the scan.
 - **No `access_token_storage` before this change** in deployments without BasicAuth or OAuth2.
 - **Private access** to the session storage pool follows FEAT-126; a navigator-session change could break it.
+- **`public.api_keys`** has no DDL here: column types and that its `user_id` is the auth user id are
+  assumed from the strategy query. Expiring a key overwrites its original expiration.
 - **Local tests:** a short `AUTH_SECRET_KEY` in `env/.env` causes known failures; run test files one by one.
 
 ### External Dependencies
@@ -458,8 +466,8 @@ OAuth2 device carriers are stamped with the generation and rejected at exchange 
 - [x] May a superuser target themselves or other superusers? — *Resolved at spec time*: yes, without restriction.
 - [x] Audit storage? — *Resolved at spec time*: a new table.
 - [x] Do approved device codes respect the generation? — *Verified*: yes (`backends/oauth2/backend.py:2338`).
-- [ ] `middlewares/strategies.py` validates API keys against a third table, `public.api_keys`, with no `revoked` column in its query. Is it used in any deployment? — *Owner: Jesus Lara*
-- [ ] Route and limit were proposed, not confirmed (`POST /api/v1/users/sessions/revoke`, 100). — *Owner: Jesus Lara*
+- [x] Is `public.api_keys` (used by `APIKeyStrategy`) in use? — *Resolved at spec time*: yes; its keys are revoked too.
+- [x] Route and limit? — *Resolved at spec time*: `POST /api/v1/users/sessions/revoke`, 100 users per call.
 
 ---
 
@@ -476,7 +484,7 @@ Expert consultation produced no contributions: the expert loader failed (`parrot
 
 ## Worktree Strategy
 
-- One feature worktree, created from `origin/dev` **after FEAT-126 is merged**.
+- One feature worktree, created from `origin/dev`.
 - Graph: M2 → M1 (provider storage); M5 → M2, M4; M3 has no edge; M4 has no edge.
 - Shared files: `auth.py` (M1, M3), so those two tasks are serialized.
 - Exclusive resources: none (the migration only adds a file).
@@ -498,3 +506,4 @@ Expert consultation produced no contributions: the expert loader failed (`parrot
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-24 | Jesus Lara | Initial draft |
+| 0.2 | 2026-12-24 | Jesus Lara | Cover `public.api_keys`; route and limit confirmed; anchors refreshed; approved |
