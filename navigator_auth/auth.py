@@ -596,9 +596,7 @@ class AuthHandler:
             raise self.Unauthorized(reason="Invalid or expired session")
         return identity, attribute
 
-    async def _renew_session(
-        self, storage: Any, sid: str, identity: Any, deadline: float, prepare: Callable
-    ) -> bool:
+    async def _renew_session(self, storage: Any, sid: str, identity: Any, deadline: float, prepare: Callable) -> bool:
         """Run ``renew_session``, telling contention apart from an invalid proof.
 
         Returns False when ``prepare`` rejected the session or it is gone.
@@ -946,9 +944,7 @@ class AuthHandler:
         refresh_token = (
             userdata.get("refresh_token") if isinstance(userdata, dict) else getattr(userdata, "refresh_token", None)
         )
-        external = isinstance(userdata, dict) and (
-            userdata.get("auth_origin") or userdata.get("external_expires_at")
-        )
+        external = isinstance(userdata, dict) and (userdata.get("auth_origin") or userdata.get("external_expires_at"))
         # An exchange could not honour an external provider's cap, so those
         # logins get no binding and their refresh token is not exchangeable.
         if refresh_token and not external:
