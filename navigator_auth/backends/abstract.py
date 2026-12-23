@@ -21,7 +21,7 @@ from navigator_session import (
     SESSION_ID,
     SESSION_USER_PROPERTY,
 )
-from ..exceptions import AuthException, InvalidAuth, UserNotFound
+from ..exceptions import AuthException, FailedAuth, InvalidAuth, UserNotFound
 from ..conf import (
     AUTH_MECHANISM_KEY,
     AUTH_DEFAULT_SCHEME,
@@ -309,6 +309,33 @@ class BaseAuthBackend(ABC):
         stored = (user_fields(record) if record is not None else None) or {}
         return user_fields({**stored, **data})
 
+    async def _reject_disabled(self, request: web.Request, userdata: dict, record: object) -> None:
+        """Refuse to open a session for a disabled user.
+
+        Args:
+            request: The login request.
+            userdata: Session data of the login; its ``user_id`` is checked against the store.
+            record: User record or identity, checked for an explicit ``is_active``.
+
+        Raises:
+            FailedAuth: (403) the account is disabled.
+        """
+        # Local import: security_state.active imports user_is_active from this module.
+        from ..security_state.active import forget_user, is_user_enabled
+
+        enabled = user_is_active(record)
+        app = request.app
+        idp = getattr(self, "_idp", None)
+        if enabled and app is not None and app.get("authdb") is not None and idp is not None:
+            data = userdata if isinstance(userdata, Mapping) else {}
+            user_id = data.get("user_id", (data.get(AUTH_SESSION_OBJECT) or {}).get("user_id"))
+            if user_id is not None:
+                forget_user(app, user_id)  # a login always reads the current state
+                enabled = await is_user_enabled(app, idp, user_id)
+        if not enabled:
+            self.logger.warning("Rejected login for a disabled user")
+            raise FailedAuth("User account is disabled", status=403)
+
     async def remember(
         self, request: web.Request, identity: str, userdata: dict, user: Identity, record: object = None
     ):
@@ -317,6 +344,7 @@ class BaseAuthBackend(ABC):
 
         ``record`` is the stored user row, used only to complete the login event.
         """
+        await self._reject_disabled(request, userdata, record if record is not None else user)
         try:
             request[self.session_key_property] = identity
             # saving the user
