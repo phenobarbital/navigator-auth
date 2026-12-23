@@ -9,12 +9,14 @@ Supporting:
  * Session Support (on top of navigator-session)
 """
 
+import asyncio
 import contextlib
 import hashlib
 import json
+import random
 import time
 from datetime import datetime
-from typing import Any, Optional, Union
+from typing import Any, Optional, Tuple, Union
 from collections.abc import Awaitable, Callable, Iterable
 import fnmatch
 from redis.exceptions import WatchError
@@ -499,7 +501,7 @@ class AuthHandler:
             raise self.Unauthorized(reason="Invalid or expired refresh token")
 
         user = await self._refresh_user(bound_user_id)
-        identity = user.username
+        identity, username_attribute = self._session_identity(user)
         now = time.time()
         deadline = now + storage.max_age
         access_ttl = max(1, min(int(self._idp.session_timeout), int(deadline - now)))
@@ -523,7 +525,8 @@ class AuthHandler:
             if not issued:
                 payload = {
                     "user": user.user_id,
-                    "username": identity,
+                    "username": user.username,
+                    username_attribute: identity,
                     "user_id": user.user_id,
                     SESSION_KEY: identity,
                     SESSION_ID: sid,
@@ -545,7 +548,7 @@ class AuthHandler:
             return queue
 
         try:
-            renewed = await storage.renew_session(sid, identity, deadline=deadline, prepare=prepare)
+            renewed = await self._renew_session(storage, sid, identity, deadline, prepare)
         except web.HTTPException:
             raise
         except Exception as err:
@@ -579,6 +582,47 @@ class AuthHandler:
             },
             status=200,
         )
+
+    def _session_identity(self, user: Any) -> Tuple[Any, str]:
+        """Return the identity login stored in the session, and its attribute.
+
+        ``BasicAuth.open_session`` indexes sessions by its configured
+        ``username_attribute``, which need not be ``username``.
+        """
+        backend = next((b for b in self.backends.values() if isinstance(b, BasicAuth)), None)
+        attribute = getattr(backend, "username_attribute", None) or "username"
+        identity = getattr(user, attribute, None)
+        if identity is None:
+            raise self.Unauthorized(reason="Invalid or expired session")
+        return identity, attribute
+
+    async def _renew_session(
+        self, storage: Any, sid: str, identity: Any, deadline: float, prepare: Callable
+    ) -> bool:
+        """Run ``renew_session``, telling contention apart from an invalid proof.
+
+        Returns False when ``prepare`` rejected the session or it is gone.
+
+        Raises:
+            web.HTTPServiceUnavailable: The proof was valid but concurrent
+                writes to the session kept aborting the commit.
+        """
+        valid = False
+
+        async def tracked(pipe: Any, snapshot: dict) -> Optional[Callable]:
+            nonlocal valid
+            queue = await prepare(pipe, snapshot)
+            valid = queue is not None
+            return queue
+
+        for _ in range(4):
+            valid = False
+            if await storage.renew_session(sid, identity, deadline=deadline, prepare=tracked):
+                return True
+            if not valid:
+                return False
+            await asyncio.sleep(random.uniform(0.005, 0.05))
+        raise web.HTTPServiceUnavailable(reason="Session is busy, retry the request")
 
     async def _refresh_user(self, user_id: str) -> Any:
         """Return the active user of a refresh binding.
@@ -630,6 +674,12 @@ class AuthHandler:
         user = await self._refresh_user(binding.get("user_id"))
         payload = {"user_id": user.user_id, "username": user.username, "user": user.user_id}
         token, successor, exp, scheme = self._idp.create_token(data=payload)
+        if any(isinstance(b, BasicAuth) for b in self.backends.values()):
+            try:
+                await self._record_refresh_jti(token, user.user_id, exp)
+            except Exception as err:
+                self.logger.error(f"Refresh exchange revocation failure: {type(err).__name__}")
+                raise web.HTTPServiceUnavailable(reason="Token storage unavailable") from err
         new_digest = hashlib.sha256(successor.encode("utf-8")).hexdigest()
         try:
             async with conn.pipeline() as pipe:
@@ -730,7 +780,7 @@ class AuthHandler:
             raise self.Unauthorized(reason="Invalid or expired session")
 
         account = await self._refresh_user(user_id)
-        identity = account.username
+        identity, username_attribute = self._session_identity(account)
         storage = self._session.storage
         now = time.time()
         deadline = now + storage.max_age
@@ -746,7 +796,8 @@ class AuthHandler:
             if not issued:
                 payload = {
                     "user": account.user_id,
-                    "username": identity,
+                    "username": account.username,
+                    username_attribute: identity,
                     "user_id": account.user_id,
                     SESSION_KEY: identity,
                     SESSION_ID: sid,
@@ -762,7 +813,7 @@ class AuthHandler:
             return lambda _pipe: None
 
         try:
-            renewed = await storage.renew_session(sid, identity, deadline=deadline, prepare=prepare)
+            renewed = await self._renew_session(storage, sid, identity, deadline, prepare)
         except web.HTTPException:
             raise
         except Exception as err:
@@ -874,27 +925,6 @@ class AuthHandler:
                 db_pool = request.app.get("authdb")
                 redis = request.app.get("redis")
 
-                refresh_token = (
-                    userdata.get("refresh_token")
-                    if isinstance(userdata, dict)
-                    else getattr(userdata, "refresh_token", None)
-                )
-                generation = (
-                    userdata.get("login_generation")
-                    if isinstance(userdata, dict)
-                    else getattr(userdata, "login_generation", None)
-                )
-                # FEAT-126 TASK-267: Basic logins (those with a login
-                # generation) are bound through the digest-indexed binding
-                # below; the legacy scalar index is only kept for non-Basic
-                # records, whose exchange does not depend on a session.
-                if refresh_token and redis and not generation:
-                    try:
-                        # 3 months = 90 days = 7776000 seconds
-                        await redis.setex(f"auth:refresh_token:{refresh_token}", 7776000, str(user_id))
-                    except Exception as e:
-                        self.logger.error(f"Failed to save refresh token to redis: {e}")
-
                 if db_pool:
                     vault = await load_vault_for_session(
                         session,
@@ -916,7 +946,12 @@ class AuthHandler:
         refresh_token = (
             userdata.get("refresh_token") if isinstance(userdata, dict) else getattr(userdata, "refresh_token", None)
         )
-        if refresh_token:
+        external = isinstance(userdata, dict) and (
+            userdata.get("auth_origin") or userdata.get("external_expires_at")
+        )
+        # An exchange could not honour an external provider's cap, so those
+        # logins get no binding and their refresh token is not exchangeable.
+        if refresh_token and not external:
             generation = (
                 userdata.get("login_generation")
                 if isinstance(userdata, dict)

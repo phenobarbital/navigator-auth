@@ -121,7 +121,8 @@ next login.
 
 Non-BasicAuth callers of `/api/v1/token/create` still receive a short-lived
 token, with no session extension. Refresh tokens issued to non-BasicAuth
-logins after deployment can be exchanged without a session.
+logins after deployment can be exchanged without a session. Logins bounded by
+an external provider (token exchange) get no exchangeable refresh token.
 
 ### Errors
 
@@ -130,7 +131,7 @@ logins after deployment can be exchanged without a session.
 | `400` | The body is not a JSON object, or `refresh_token` is missing or empty. |
 | `401` | Invalid or spent credential, or no live session. |
 | `403` | Disabled account, or missing or invalid CSRF token. |
-| `503` | Session, binding or user storage is unavailable. |
+| `503` | Session, binding or user storage is unavailable, or the session is busy with other requests. Retry. |
 
 ### Concurrency and lost responses
 

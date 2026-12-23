@@ -410,8 +410,8 @@ async def _shorten_session(live_app: TestClient, sid: str, ttl: int = 2):
     row = json.loads(raw)
     row["created"] = _time.time() - 360000 + ttl
     await conn.set(key, json.dumps(row), ex=ttl)
-    # identity index: user:<identity> (SESSION_KEY = 'user' holds the username)
-    identity = row.get("user")
+    # identity index: user:<identity>, where the identity is row[SESSION_KEY]
+    identity = row.get(SESSION_KEY)
     assert isinstance(identity, str), f"unexpected session identity: {row!r}"
     await conn.expire(f"user:{identity}", ttl)
     return row
@@ -1003,3 +1003,55 @@ async def test_removed_session_cannot_be_revived_by_repeating_renew(live_app: Te
         assert resp.status == 401, f"attempt {attempt}: got {resp.status}: {await resp.text()}"
     row = await conn.get(f"session:{sid}")
     assert not row or "renewal_expires_at" not in json.loads(row)
+
+
+# ---------------------------------------------------------------------------
+# FEAT-126 feature review fixes
+# ---------------------------------------------------------------------------
+def _basic_backend(live_app: TestClient) -> BasicAuth:
+    auth = live_app.server.app["auth"]
+    return next(b for b in auth.backends.values() if isinstance(b, BasicAuth))
+
+
+async def test_renewal_follows_configured_username_attribute(live_app: TestClient, monkeypatch):
+    """Both renewal paths work when sessions are indexed by e-mail."""
+    monkeypatch.setattr(_basic_backend(live_app), "username_attribute", "email")
+    resp = await live_app.post(
+        "/api/v1/login",
+        json={"email": TEST_EMAIL, "password": TEST_PASSWORD},
+        headers={"X-Auth-Method": "BasicAuth"},
+    )
+    assert resp.status == 200, await resp.text()
+    data = await resp.json()
+    live_app.session.cookie_jar.clear()
+
+    resp = await _refresh(live_app, data["refresh_token"])
+    assert resp.status == 200, await resp.text()
+    resp = await _renew_bearer(live_app, (await resp.json())["token"])
+    assert resp.status == 200, await resp.text()
+
+
+async def test_externally_capped_login_cannot_refresh(live_app: TestClient, monkeypatch):
+    """A login bounded by an external provider gets no exchangeable binding."""
+    backend = _basic_backend(live_app)
+    original = backend.open_session
+
+    async def capped(request, user, extra=None, expiration=None):
+        extra = {"auth_method": "basic", "auth_origin": "provider", "external_expires_at": "2030-01-01T00:00:00"}
+        return await original(request, user, extra=extra, expiration=600)
+
+    monkeypatch.setattr(backend, "open_session", capped)
+    data = await _login(live_app)
+    conn = await _session_redis(live_app)
+    digest = hashlib.sha256(data["refresh_token"].encode("utf-8")).hexdigest()
+    assert await conn.get(f"auth:refresh_binding:{digest}") is None
+    assert (await _refresh(live_app, data["refresh_token"])).status == 401
+
+
+async def test_parallel_renewals_never_report_an_invalid_session(live_app: TestClient):
+    """Contention on a healthy session answers 200 or 503, never 401."""
+    data = await _login(live_app)
+    live_app.session.cookie_jar.clear()
+    responses = await asyncio.gather(*(_renew_bearer(live_app, data["token"]) for _ in range(8)))
+    statuses = [resp.status for resp in responses]
+    assert 200 in statuses and set(statuses) <= {200, 503}, statuses
