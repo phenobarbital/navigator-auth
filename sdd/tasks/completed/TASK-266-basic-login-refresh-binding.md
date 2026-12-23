@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-126 - BasicAuth token renewal and sliding sessions
 **Spec**: `sdd/specs/refresh-token-session-extension-basicauth.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -146,4 +146,16 @@ Record the exact command, repository revision and result in completion evidence.
 
 ## Completion Note
 
-Pending implementation.
+
+- Task: TASK-266
+- Feature: refresh-token-session-extension-basicauth
+- Implementation SHA: bc7a9bf58a101b03c641c119d226ac8b46aca297
+- Closed at (UTC): 2026-12-23T18:49:25+00:00
+- Fix commits: 4c7d1dff9652a14a230190b1a0d867e90cc2864e, bc7a9bf58a101b03c641c119d226ac8b46aca297
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 2 |
+| review_notes | Feedback coder-feedback:689f77d06fbbe5293745fe07: external logins no longer get a Basic generation; 503 on Basic binding failure; 28 tests passed. Open for TASK-267: finalize_login still writes the legacy scalar auth:refresh_token:<raw> for Basic logins too, so the old unbound exchange stays available until TASK-267 replaces it. |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 166s · Tokens: 2794203 in / 12149 out |

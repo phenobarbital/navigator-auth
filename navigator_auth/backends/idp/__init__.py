@@ -457,10 +457,9 @@ class IdentityProvider:
 
         Args:
             code: the raw token (optionally prefixed with ``<tenant>:``).
-            issuer: expected ``iss`` claim. When omitted, the issuer is *not*
-                verified (this used to be passed to PyJWT as an unsupported
-                ``iss=`` kwarg, which PyJWT silently ignored — and warns about
-                since 2.10, fatally under ``-W error``).
+            issuer: expected ``iss`` claim. Defaults to ``AUTH_TOKEN_ISSUER``.
+                The issuer is always verified: a token with a different
+                ``iss``, or without one, is rejected as ``InvalidAuth``.
             audience: expected ``aud`` claim. When omitted, the ``aud`` claim
                 is *not* verified.
 
@@ -495,11 +494,10 @@ class IdentityProvider:
                 jwt_token,
                 verify_key,
                 algorithms=verify_algorithms,
-                issuer=issuer,
+                issuer=issuer or AUTH_TOKEN_ISSUER,
                 audience=audience,
                 options={
                     "verify_aud": audience is not None,
-                    "verify_iss": issuer is not None,
                 },
                 leeway=30,
             )

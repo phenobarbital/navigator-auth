@@ -7,7 +7,7 @@ from typing import Any
 import jwt
 from aiohttp import web
 
-from navigator_auth.conf import SECRET_KEY
+from navigator_auth.conf import AUTH_TOKEN_ISSUER, SECRET_KEY
 
 
 class TokenStrategy(ABC):
@@ -206,16 +206,27 @@ class JWTStrategy(TokenStrategy):
 
     query_params: frozenset = frozenset({"auth"})
 
-    def __init__(self, secret_key: str | None = None, algorithm: str = "HS256") -> None:
+    def __init__(
+        self,
+        secret_key: str | None = None,
+        algorithm: str = "HS256",
+        issuer: str | None = None,
+    ) -> None:
         """Initialise the JWT strategy.
 
         Args:
             secret_key: HMAC secret (or RSA public key). Defaults to
                 ``SECRET_KEY`` from ``navigator_auth.conf``.
             algorithm: JWT algorithm identifier, e.g. ``"HS256"``.
+            issuer: expected ``iss`` claim. Defaults to ``AUTH_TOKEN_ISSUER``
+                when verifying with Navigator's ``SECRET_KEY``; with a custom
+                secret the issuer is only verified if given here.
         """
         self._secret = secret_key or SECRET_KEY
         self._algorithm = algorithm
+        if issuer is None and self._secret == SECRET_KEY:
+            issuer = AUTH_TOKEN_ISSUER
+        self._issuer = issuer
 
     def extract(self, request: web.Request) -> tuple[str | None, str | None]:
         """Extract a Bearer token from the ``Authorization`` header or ``auth`` query param."""
@@ -246,7 +257,12 @@ class JWTStrategy(TokenStrategy):
             web.HTTPForbidden: When the decoded payload is falsy.
         """
         try:
-            payload = jwt.decode(token, self._secret, algorithms=[self._algorithm])
+            payload = jwt.decode(
+                token,
+                self._secret,
+                algorithms=[self._algorithm],
+                issuer=self._issuer,
+            )
             if not payload:
                 raise web.HTTPForbidden(reason="Invalid authorization Token")
             return payload

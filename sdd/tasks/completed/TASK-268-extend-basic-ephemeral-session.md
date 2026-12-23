@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-126 - BasicAuth token renewal and sliding sessions
 **Spec**: `sdd/specs/refresh-token-session-extension-basicauth.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-267
@@ -39,6 +39,22 @@ navigator_auth/auth.py:481 (AuthHandler.api_create_token)
     async def api_create_token(self, request: web.Request) -> web.Response:
 ```
 
+
+Verified after TASK-267 (7667d3f) — reuse these, do not duplicate them:
+
+- `await self._session.storage.renew_session(sid, identity, deadline=..., prepare=...)` (navigator-session 1.2.0).
+  REQUIRED for renewal: no own WATCH/MULTI. `prepare(pipe, snapshot)` returns a sync `queue(pipe)` (may queue
+  nothing) or `None` to abort; it re-runs on retry; its exceptions propagate (map to 503). `deadline` is epoch
+  seconds; `identity` is the username. `False` means rejected (401).
+- `AuthHandler._refresh_user(user_id)` — active user, raising 401 / 403 / 503.
+- `AuthHandler._record_refresh_jti(token, user_id, exp)` — fails closed. A renewed token must be recorded
+  before it is returned; a required write that fails answers 503.
+- The verified login generation is `snapshot["login_generation"]`, compared with the authenticated bearer's claim.
+  Claims to carry over are `BasicAuth._JWT_EXTRA_KEYS` taken from the snapshot; never add one.
+
+Tests: the `live_app` app has session cookies OFF (`secure_cookies=False`). Cookie tests must
+`monkeypatch.setattr(storage, "_use_cookies", True)` and pass the cookie (`_session_cookie`), and must assert the
+cookie itself. Also cover: a password reset (`SessionRevoker`) revokes a renewed access token.
 
 ### Does NOT Exist
 
@@ -116,4 +132,16 @@ Record the exact command, repository revision and result in completion evidence.
 
 ## Completion Note
 
-Pending implementation.
+
+- Task: TASK-268
+- Feature: refresh-token-session-extension-basicauth
+- Implementation SHA: 43ef5430b121fe533158446be6c12100b634e3a5
+- Closed at (UTC): 2026-12-23T21:45:29+00:00
+- Fix commits: 43ef5430b121fe533158446be6c12100b634e3a5
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_notes | No source defect found; added a revival regression test. 56 tests passed (merge tier). |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 836s · Tokens: 7306546 in / 227048 out |

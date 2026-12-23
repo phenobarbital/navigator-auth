@@ -4,6 +4,7 @@ Navigator Authentication using JSON Web Tokens.
 """
 
 import time
+import uuid
 from datetime import datetime
 from typing import Optional
 from aiohttp import web
@@ -189,6 +190,27 @@ class BasicAuth(BaseAuthBackend):
         new_ttl = max(current_ttl, ttl) if current_ttl and current_ttl > 0 else ttl
         await redis_conn.expire(key, new_ttl)
 
+    def _is_password_login(self, extra: Optional[dict]) -> bool:
+        """Tell whether ``open_session`` is completing a password or password/MFA login.
+
+        Provenance comes only from the server-side caller: ``extra`` when given,
+        otherwise the backend that owns the password ``authenticate()`` path.
+        Token exchange reports ``auth_method="basic"`` but carries an external
+        origin, so it is not eligible.
+
+        Args:
+            extra: The trusted ``extra`` passed to ``open_session``.
+
+        Returns:
+            True when the login may receive a Basic login generation.
+        """
+        extra = extra or {}
+        if extra.get("auth_origin") or extra.get("external_expires_at"):
+            return False
+        if (method := extra.get("auth_method")) is not None:
+            return method == "basic"
+        return type(self).authenticate is BasicAuth.authenticate
+
     async def open_session(
         self,
         request: web.Request,
@@ -237,8 +259,18 @@ class BasicAuth(BaseAuthBackend):
         if extra:
             userdata.update(extra)
             userdata[AUTH_SESSION_OBJECT].update(extra)
+        # FEAT-126 TASK-266 — a fresh random generation per eligible login is
+        # bound to the session and the bearer proof, so a later refresh can
+        # tell separate logins apart even when storage reuses a SID.
+        generation = None
+        if self._is_password_login(extra):
+            generation = uuid.uuid4().hex
+            userdata["login_generation"] = generation
+            userdata[AUTH_SESSION_OBJECT]["login_generation"] = generation
         ### saving User data into session:
         session = await self.remember(request, username, userdata, usr, record=user)
+        if generation is not None:
+            session["login_generation"] = generation
         payload = {
             self.user_property: user[self.userid_attribute],
             self.username_attribute: username,
@@ -246,6 +278,8 @@ class BasicAuth(BaseAuthBackend):
             self.session_key_property: username,
             self.session_id_property: session.session_id,
         }
+        if generation is not None:
+            payload["login_generation"] = generation
         if extra:
             for key in self._JWT_EXTRA_KEYS:
                 if key in extra:
