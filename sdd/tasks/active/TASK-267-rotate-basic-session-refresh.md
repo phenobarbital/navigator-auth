@@ -46,6 +46,26 @@ navigator_auth/auth.py:545 (AuthHandler.finalize_login)
 ```
 
 
+navigator_session/storages/redis.py (installed navigator-session 1.2.0, `RedisStorage`, reached from auth.py as `self._session.storage`)
+
+```python
+    async def renew_session(self, session_id, identity, *, deadline, prepare) -> bool:
+```
+
+**REQUIRED**: rotate through `renew_session`. Do NOT open your own WATCH/MULTI transaction in auth.py, and do not
+write the `session:` or `user:` keys yourself. Behaviour, verified against b5241c3:
+
+- It watches `session:{sid}` and `user:{identity}`, checks the row is live and the index maps to the SID, then calls
+  `await prepare(pipeline, snapshot)` before MULTI. `snapshot` is a copy of the stored session dict.
+- Inside `prepare`, `await pipeline.watch(binding_key)`, read and verify the binding and generation, and return a
+  synchronous function `queue(pipeline)` that queues the auth writes. Return `None` to abort.
+- `deadline` is absolute epoch seconds, capped at now + storage `max_age`. It sets `renewal_expires_at` and both TTLs.
+- It returns `False` on rejection, lost session or 3 conflicts. It re-runs `prepare` on each retry. Storage errors
+  propagate (map to 503). It never creates a missing session.
+
+The binding written by TASK-266 is at `auth:refresh_binding:<digest>` in the session Redis pool (see
+`AuthHandler.finalize_login`). `finalize_login` still writes the legacy scalar for Basic logins; replace that.
+
 ### Does NOT Exist
 
 The legacy scalar cannot identify an issuing SID or generation.
