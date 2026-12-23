@@ -754,9 +754,7 @@ class AuthHandler:
                 }
                 # Carry the login's authentication provenance; never add to it.
                 payload.update({k: snapshot[k] for k in BasicAuth._JWT_EXTRA_KEYS if k in snapshot})
-                token, _, exp, scheme = self._idp.create_ephemeral_token(
-                    data=payload, expiration=access_ttl
-                )
+                token, _, exp, scheme = self._idp.create_ephemeral_token(data=payload, expiration=access_ttl)
                 # Recorded before the response: a password reset must be able
                 # to revoke this renewed access token.
                 await self._record_refresh_jti(token, account.user_id, exp)
