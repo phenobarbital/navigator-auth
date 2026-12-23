@@ -384,3 +384,292 @@ async def test_only_password_logins_are_eligible_for_a_generation(extra, eligibl
     """Externally authenticated, passkey and OAuth2 logins get no Basic generation."""
     backend = BasicAuth.__new__(BasicAuth)
     assert backend._is_password_login(extra) is eligible
+
+
+# ---------------------------------------------------------------------------
+# FEAT-126 TASK-267 — session-bound refresh rotation coverage
+# ---------------------------------------------------------------------------
+REFRESH_URL = "/api/v1/auth/token"
+SESSION_INFO_URL = "/api/v1/user/session"
+
+
+async def _refresh(live_app: TestClient, refresh_token, **kwargs):
+    """POST the refresh exchange and return the response."""
+    return await live_app.post(REFRESH_URL, json={"refresh_token": refresh_token}, **kwargs)
+
+
+async def _shorten_session(live_app: TestClient, sid: str, ttl: int = 2):
+    """Age the stored session close to expiry and shorten both TTLs."""
+    import time as _time
+
+    conn = await _session_redis(live_app)
+    key = f"session:{sid}"
+    raw = await conn.get(key)
+    assert raw, "session row missing"
+    row = json.loads(raw)
+    row["created"] = _time.time() - 360000 + ttl
+    await conn.set(key, json.dumps(row), ex=ttl)
+    # identity index: user:<identity> (SESSION_KEY = 'user' holds the username)
+    identity = row.get("user")
+    assert isinstance(identity, str), f"unexpected session identity: {row!r}"
+    await conn.expire(f"user:{identity}", ttl)
+    return row
+
+
+async def test_refresh_requires_json_object(live_app: TestClient):
+    """Malformed JSON and non-object payloads answer 400."""
+    resp = await live_app.post(REFRESH_URL, data="{not json", headers={"Content-Type": "application/json"})
+    assert resp.status == 400, f"Expected 400, got {resp.status}: {await resp.text()}"
+    resp = await live_app.post(REFRESH_URL, json=["refresh_token"])
+    assert resp.status == 400, f"Expected 400, got {resp.status}: {await resp.text()}"
+
+
+async def test_refresh_requires_nonempty_string(live_app: TestClient):
+    """Missing, empty or non-string refresh_token answers 400."""
+    for payload in ({}, {"refresh_token": ""}, {"refresh_token": "   "}, {"refresh_token": 42}):
+        resp = await live_app.post(REFRESH_URL, json=payload)
+        assert resp.status == 400, f"Expected 400 for {payload!r}, got {resp.status}: {await resp.text()}"
+
+
+async def test_refresh_unknown_token_is_401(live_app: TestClient):
+    """A credential with no binding at all answers 401."""
+    resp = await _refresh(live_app, "no-such-token")
+    assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
+
+
+async def test_successful_headless_rotation_after_access_expiry(live_app: TestClient):
+    """A live Basic session rotates once after the access token expired and
+    the fresh request still reads the same user and vault."""
+    data = await _login(live_app)
+    sid = data["session_id"]
+    conn = await _session_redis(live_app)
+    await _shorten_session(live_app, sid, ttl=3)
+    before = await conn.ttl(f"session:{sid}")
+
+    resp = await _refresh(live_app, data["refresh_token"])
+    assert resp.status == 200, f"Expected 200, got {resp.status}: {await resp.text()}"
+    body = await resp.json()
+    for key in ("token", "refresh_token", "expires_in", "expires_at", "token_type"):
+        assert key in body, f"Response missing '{key}': {body}"
+    assert body["refresh_token"] != data["refresh_token"]
+    # The session deadline and TTL advanced beyond the shortened window.
+    after = await conn.ttl(f"session:{sid}")
+    assert after > before, f"session TTL did not advance: {before} -> {after}"
+    # The old binding is spent; the successor is bound to the same SID.
+    old_digest = hashlib.sha256(data["refresh_token"].encode("utf-8")).hexdigest()
+    assert await conn.get(f"auth:refresh_binding:{old_digest}") is None
+    new_digest = hashlib.sha256(body["refresh_token"].encode("utf-8")).hexdigest()
+    binding = json.loads(await conn.get(f"auth:refresh_binding:{new_digest}"))
+    assert binding["sid"] == sid and binding["generation"] == data["login_generation"]
+    # A fresh request with the new token reads the same user and session.
+    resp = await live_app.get(SESSION_INFO_URL, headers={"Authorization": f"Bearer {body['token']}"})
+    assert resp.status == 200, f"Expected 200, got {resp.status}: {await resp.text()}"
+    session = await resp.json()
+    assert session.get("user_id") == data["user_id"]
+    assert session.get("login_generation") == data["login_generation"]
+
+
+async def test_replay_of_spent_credential_cannot_extend_ttl(live_app: TestClient):
+    """Replaying a consumed credential answers 401 and advances nothing."""
+    data = await _login(live_app)
+    sid = data["session_id"]
+    conn = await _session_redis(live_app)
+    resp = await _refresh(live_app, data["refresh_token"])
+    assert resp.status == 200, await resp.text()
+    ttl_after_rotation = await conn.ttl(f"session:{sid}")
+    replay = await _refresh(live_app, data["refresh_token"])
+    assert replay.status == 401, f"Expected 401, got {replay.status}: {await replay.text()}"
+    assert "token" not in await replay.text()
+    assert await conn.ttl(f"session:{sid}") <= ttl_after_rotation
+
+
+async def test_exactly_one_contender_receives_the_successor(live_app: TestClient):
+    """Concurrent exchanges of one credential: exactly one wins."""
+    import asyncio
+
+    data = await _login(live_app)
+    sid = data["session_id"]
+    conn = await _session_redis(live_app)
+    ttl_before = await conn.ttl(f"session:{sid}")
+    responses = await asyncio.gather(*[_refresh(live_app, data["refresh_token"]) for _ in range(4)])
+    statuses = sorted(r.status for r in responses)
+    assert statuses.count(200) == 1, f"Expected exactly one winner, got {statuses}"
+    assert statuses.count(401) == 3, f"Expected three losers, got {statuses}"
+    winner = next(r for r in responses if r.status == 200)
+    body = await winner.json()
+    assert body["refresh_token"] != data["refresh_token"]
+    # Losers cannot set a different browser session cookie.
+    for r in responses:
+        if r is not winner:
+            assert "NAVIGATOR_SESSION" not in r.headers.get("Set-Cookie", "")
+    # The successor works; the spent credential stays spent.
+    resp = await _refresh(live_app, body["refresh_token"])
+    assert resp.status == 200, await resp.text()
+    assert await conn.ttl(f"session:{sid}") >= ttl_before - 5
+
+
+async def test_logout_invalidates_refresh(live_app: TestClient):
+    """After logout the bound credential answers 401 and issues nothing."""
+    data = await _login(live_app)
+    resp = await live_app.get("/api/v1/logout", headers={"Authorization": f"Bearer {data['token']}"})
+    assert resp.status in (202, 401), await resp.text()
+    resp = await _refresh(live_app, data["refresh_token"])
+    assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
+
+
+async def test_relogin_with_reused_sid_invalidates_old_credential(live_app: TestClient):
+    """A fresh password login reusing the SID bumps the generation, so the
+    earlier login's credential can never be reactivated."""
+    first = await _login(live_app)
+    second = await _login(live_app)
+    assert first["session_id"] == second["session_id"]
+    assert first["login_generation"] != second["login_generation"]
+    resp = await _refresh(live_app, first["refresh_token"])
+    assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
+    resp = await _refresh(live_app, second["refresh_token"])
+    assert resp.status == 200, await resp.text()
+
+
+async def test_disabled_account_gets_403(live_app: TestClient):
+    """A disabled account answers 403 and rotates nothing."""
+    app = live_app.server.app
+    db_pool = app["authdb"]
+    data = await _login(live_app)
+    await db_pool.execute(f"UPDATE auth.users SET is_active = false WHERE username = '{TEST_USERNAME}'")
+    try:
+        resp = await _refresh(live_app, data["refresh_token"])
+        assert resp.status == 403, f"Expected 403, got {resp.status}: {await resp.text()}"
+        assert "token" not in await resp.text()
+    finally:
+        await db_pool.execute(f"UPDATE auth.users SET is_active = true WHERE username = '{TEST_USERNAME}'")
+    # The credential was not consumed by the failed attempt.
+    digest = hashlib.sha256(data["refresh_token"].encode("utf-8")).hexdigest()
+    conn = await _session_redis(live_app)
+    assert await conn.get(f"auth:refresh_binding:{digest}") is not None
+
+
+async def test_mismatched_cookie_is_never_rebound(live_app: TestClient):
+    """A cookie identifying another session must not be renewed or rebound."""
+    first = await _login(live_app)
+    second = await _login(live_app)
+    conn = await _session_redis(live_app)
+    other_cookie = live_app.session.cookie_jar.filter_cookies("http://localhost")
+    # Forge a request carrying the *other* session's cookie value.
+    from http.cookies import SimpleCookie
+
+    jar = SimpleCookie()
+    for name, morsel in other_cookie.items():
+        jar[name] = morsel.value
+    cookie_header = "; ".join(f"{k}={v.value}" for k, v in jar.items())
+    ttl_before = await conn.ttl(f"session:{second['session_id']}")
+    resp = await live_app.post(
+        REFRESH_URL,
+        json={"refresh_token": first["refresh_token"]},
+        headers={"Cookie": cookie_header},
+    )
+    # The first credential was already spent by the second login (same SID,
+    # new generation); either way the other session must not move.
+    assert resp.status in (200, 401), await resp.text()
+    assert await conn.ttl(f"session:{second['session_id']}") <= ttl_before
+    assert second["refresh_token"] != first["refresh_token"]
+
+
+async def test_scalar_only_credential_requires_fresh_login(live_app: TestClient):
+    """A legacy scalar-only record answers 401, issues nothing and leaves
+    session state unchanged — even with a live Basic cookie supplied."""
+    import redis.asyncio as aioredis
+
+    data = await _login(live_app)
+    sid = data["session_id"]
+    app = live_app.server.app
+    app_redis = app.get("redis")
+    assert app_redis is not None
+    legacy_token = "legacy-scalar-token"
+    await app_redis.setex(f"auth:refresh_token:{legacy_token}", 7776000, str(data["user_id"]))
+    conn = await _session_redis(live_app)
+    raw_before = await conn.get(f"session:{sid}")
+    ttl_before = await conn.ttl(f"session:{sid}")
+
+    resp = await _refresh(live_app, legacy_token)
+    assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
+    body = await resp.text()
+    assert "token" not in body and "refresh_token" not in body
+    # Session state is untouched.
+    assert await conn.get(f"session:{sid}") == raw_before
+    assert await conn.ttl(f"session:{sid}") <= ttl_before
+
+    # Same result when the request also carries the live Basic cookie.
+    jar = live_app.session.cookie_jar.filter_cookies("http://localhost")
+    cookie_header = "; ".join(f"{k}={v.value}" for k, v in jar.items())
+    resp = await live_app.post(
+        REFRESH_URL,
+        json={"refresh_token": legacy_token},
+        headers={"Cookie": cookie_header},
+    )
+    assert resp.status == 401, f"Expected 401 with live cookie, got {resp.status}: {await resp.text()}"
+    assert await conn.get(f"session:{sid}") == raw_before
+    # The scalar was never used as a user ID and no binding was created.
+    digest = hashlib.sha256(legacy_token.encode("utf-8")).hexdigest()
+    assert await conn.get(f"auth:refresh_binding:{digest}") is None
+    assert aioredis is not None  # pool import sanity
+
+
+async def test_scalar_only_rejection_with_separate_redis_pools(live_app: TestClient):
+    """Scalar-only rejection holds when the app Redis pool differs from the
+    session pool: the trusted binding is checked in the session pool first."""
+    import redis.asyncio as aioredis
+
+    from navigator_auth.conf import REDIS_AUTH_URL
+
+    data = await _login(live_app)
+    legacy_token = "legacy-scalar-separate-pool"
+    async with aioredis.from_url(REDIS_AUTH_URL, decode_responses=True) as other_pool:
+        await other_pool.setex(f"auth:refresh_token:{legacy_token}", 7776000, str(data["user_id"]))
+        resp = await _refresh(live_app, legacy_token)
+        assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
+        # The scalar record is left in place (no rotation, no deletion).
+        assert await other_pool.get(f"auth:refresh_token:{legacy_token}") == str(data["user_id"])
+
+
+async def test_non_basic_tagged_binding_keeps_legacy_exchange(live_app: TestClient):
+    """A tagged non-Basic binding preserves the existing unbound exchange."""
+    data = await _login(live_app)
+    app = live_app.server.app
+    app_redis = app.get("redis")
+    conn = await _session_redis(live_app)
+    legacy_token = "non-basic-tagged-token"
+    digest = hashlib.sha256(legacy_token.encode("utf-8")).hexdigest()
+    await conn.setex(
+        f"auth:refresh_binding:{digest}",
+        7776000,
+        json.dumps({"v": 1, "kind": "non-basic", "user_id": str(data["user_id"])}),
+    )
+    # The asyncdb wrapper's setex signature is setex(key, value, timeout).
+    await app_redis.setex(f"auth:refresh_token:{legacy_token}", str(data["user_id"]), 7776000)
+    resp = await _refresh(live_app, legacy_token)
+    assert resp.status == 200, f"Expected 200, got {resp.status}: {await resp.text()}"
+    body = await resp.json()
+    for key in ("token", "refresh_token", "expires_in", "expires_at", "token_type"):
+        assert key in body, f"Response missing '{key}': {body}"
+    # The legacy scalar rotated in the app pool. The asyncdb wrapper's
+    # setex(key, value, timeout) signature means the stored value is the TTL
+    # (pre-existing bug, issue:0928e4c710a8) — assert rotation happened, not
+    # the legacy value layout.
+    assert await app_redis.get(f"auth:refresh_token:{legacy_token}") is None
+    assert await app_redis.get(f"auth:refresh_token:{body['refresh_token']}") is not None
+
+
+async def test_storage_failure_yields_503(live_app: TestClient, monkeypatch):
+    """A required storage failure before commit answers 503 with no token."""
+    data = await _login(live_app)
+    app = live_app.server.app
+    auth = app["auth"]
+    storage = auth.session.storage
+
+    async def _failing_renew(*args, **kwargs):
+        raise RuntimeError("simulated storage failure")
+
+    monkeypatch.setattr(storage, "renew_session", _failing_renew)
+    resp = await _refresh(live_app, data["refresh_token"])
+    assert resp.status == 503, f"Expected 503, got {resp.status}: {await resp.text()}"
+    assert "token" not in await resp.text()

@@ -12,6 +12,8 @@ Supporting:
 import contextlib
 import hashlib
 import json
+import time
+from datetime import datetime
 from typing import Any, Optional, Union
 from collections.abc import Awaitable, Callable, Iterable
 import fnmatch
@@ -39,7 +41,8 @@ from .vault.integration import (
 from .migrations.startup import warn_pending_migrations
 from .security_state import setup_security_state_tables
 from .backends.idp import IdentityProvider
-from .backends.oauth2.models import is_oauth_user_token
+from .backends.abstract import user_is_active
+from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
 from .security_state.store import SecurityStateError, generation_matches, generation_of
 from .libs.expiry import expiry_fields
 from .libs.hmac_keys import warn_short_hmac_keys
@@ -427,16 +430,175 @@ class AuthHandler:
             raise self.auth_error(reason=f"Auth Exception: {err}", exception=err)
 
     async def api_refresh_token(self, request: web.Request) -> web.Response:
-        """Exchange a refresh_token for a new bearer token."""
+        """Exchange a refresh_token for a new bearer token.
+
+        FEAT-126 TASK-267: the exchange is bound to the original live Basic
+        session. The digest-indexed binding written by ``finalize_login`` is
+        watched inside the ``RedisStorage.renew_session`` transaction, which
+        atomically consumes the old credential, binds its successor and
+        advances the session deadline and both Redis TTLs. A scalar-only
+        legacy record (``auth:refresh_token:<raw>``) cannot identify an
+        issuing SID or generation, so it answers 401 and requires a fresh
+        login — even when the request also carries a live Basic cookie — and
+        never changes session state. Tagged non-Basic records keep their
+        existing unbound exchange. Exactly one contender wins a rotation;
+        losers see the spent credential and cannot extend either TTL.
+        """
         try:
             data = await request.json(loads=orjson.loads)
         except Exception:
             raise web.HTTPBadRequest(reason="Invalid JSON Payload")
+        if not isinstance(data, dict):
+            raise web.HTTPBadRequest(reason="Invalid JSON Payload: expected an object")
 
         refresh_token = data.get("refresh_token")
-        if not refresh_token:
+        if not isinstance(refresh_token, str) or not refresh_token.strip():
             raise web.HTTPBadRequest(reason="Missing 'refresh_token' parameter")
 
+        storage = self._session.storage
+        pool = getattr(storage, "_redis", None)
+        if pool is None:
+            raise web.HTTPServiceUnavailable(reason="Session storage unavailable")
+        import redis.asyncio as aioredis
+
+        conn = aioredis.Redis(connection_pool=pool)
+        digest = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+        binding_key = f"auth:refresh_binding:{digest}"
+        try:
+            raw_binding = await conn.get(binding_key)
+        except Exception as err:
+            raise web.HTTPServiceUnavailable(reason="Refresh binding storage unavailable") from err
+
+        binding = None
+        if raw_binding:
+            try:
+                binding = json.loads(raw_binding)
+            except (ValueError, TypeError):
+                binding = None
+            if not isinstance(binding, dict):
+                raise self.Unauthorized(reason="Invalid or expired refresh token")
+
+        if binding is None:
+            # No trusted binding: a legacy scalar-only record can never
+            # identify an issuing SID or generation, so it requires a fresh
+            # login. Never use the scalar as a user ID, issue credentials or
+            # change session state on this path.
+            raise self.Unauthorized(reason="Invalid or expired credential; please log in again")
+
+        if binding.get("kind") != "basic":
+            # Tagged non-Basic record: preserve the existing unbound exchange.
+            return await self._legacy_refresh_exchange(request, refresh_token, binding)
+
+        # --- Bound Basic exchange -------------------------------------------
+        sid = binding.get("sid")
+        generation = binding.get("generation")
+        bound_user_id = binding.get("user_id")
+        if not sid or not generation or not bound_user_id:
+            raise self.Unauthorized(reason="Invalid or expired refresh token")
+
+        try:
+            uid = int(bound_user_id) if str(bound_user_id).isdigit() else bound_user_id
+            user = await self._idp.user_from_id(uid)
+        except Exception as err:
+            raise self.Unauthorized(reason="Invalid user associated with refresh token") from err
+        if not user_is_active(user):
+            raise self.ForbiddenAccess(reason="User account is disabled")
+
+        identity = user.username
+        username = user.username
+        now = time.time()
+        deadline = now + storage.max_age
+        access_ttl = max(1, min(int(self._idp.session_timeout), int(deadline - now)))
+        payload = {
+            "user_id": user.user_id,
+            "username": username,
+            "user": user.user_id,
+            SESSION_KEY: username,
+            SESSION_ID: sid,
+            "login_generation": generation,
+            "auth_method": "basic",
+        }
+        token, new_refresh_token, exp, scheme = self._idp.create_token(data=payload, expiration=access_ttl)
+        _, decoded = self._idp.decode_token(token)
+        jti = decoded.get("jti") if decoded else None
+        new_digest = hashlib.sha256(new_refresh_token.encode("utf-8")).hexdigest()
+        new_binding_key = f"auth:refresh_binding:{new_digest}"
+        new_binding = json.dumps(
+            {"v": 1, "kind": "basic", "user_id": str(bound_user_id), "sid": sid, "generation": generation}
+        )
+
+        async def prepare(pipe, snapshot):
+            """Verify the live SID/user/generation and queue the rotation."""
+            if snapshot.get(SESSION_ID) != sid or snapshot.get(SESSION_KEY) != identity:
+                return None
+            if snapshot.get("login_generation") != generation:
+                return None
+            await pipe.watch(binding_key)
+            current = await pipe.get(binding_key)
+            if current != raw_binding:
+                return None
+
+            def queue(pipe):
+                pipe.delete(binding_key)
+                pipe.setex(new_binding_key, 7776000, new_binding)
+
+            return queue
+
+        try:
+            renewed = await storage.renew_session(sid, identity, deadline=deadline, prepare=prepare)
+        except web.HTTPException:
+            raise
+        except Exception as err:
+            self.logger.error(f"Refresh exchange storage failure: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
+        if not renewed:
+            # Lost race, spent credential, reset/logout or expired session:
+            # the failed attempt extended nothing and sets no cookie.
+            raise self.Unauthorized(reason="Invalid or expired refresh token")
+
+        # Persist the new access token's revocation metadata before exposing
+        # it, so a later password reset can revoke it (FEAT-098 index).
+        backend = self.backends.get("BasicAuth")
+        token_storage = getattr(backend, "access_token_storage", None) if backend else None
+        if token_storage is not None and jti:
+            try:
+                record = OauthAccessTokenRecord(
+                    jti=jti,
+                    user_id=user.user_id,
+                    client_id="basic",
+                    expires_at=datetime.fromtimestamp(exp),
+                )
+                await token_storage.save(record)
+                ttl = max(int(exp - time.time()), 1)
+                await backend._index_user_jti(user.user_id, jti, ttl)
+            except Exception as ex:  # pylint: disable=W0703
+                self.logger.warning(f"Unable to record jti for user {user.user_id}: {ex}")
+
+        response = JSONResponse(
+            {
+                "token": token,
+                "refresh_token": new_refresh_token,
+                **expiry_fields(exp),
+                "token_type": scheme,
+            },
+            status=200,
+        )
+        # A cookie client gets its own session cookie back with the remaining
+        # session lifetime; a headless exchange never sets a browser cookie.
+        if getattr(storage, "_use_cookies", False):
+            cookie = storage.load_cookie(request)
+            if cookie and cookie.get("session_id") == sid:
+                cookie_data = storage._encoder({"session_id": sid})
+                storage.save_cookie(response, cookie_data=cookie_data, max_age=max(0, int(deadline - time.time())))
+        return response
+
+    async def _legacy_refresh_exchange(self, request: web.Request, refresh_token: str, binding: dict) -> web.Response:
+        """Unbound exchange for tagged non-Basic refresh records (FEAT-126).
+
+        Identical to the pre-FEAT-126 behaviour: resolve the user from the
+        application Redis scalar index and rotate it there. Only records
+        carrying a trusted non-Basic binding tag reach this path.
+        """
         redis = request.app.get("redis")
         if not redis:
             raise web.HTTPInternalServerError(reason="Redis configuration missing")
@@ -459,12 +621,13 @@ class AuthHandler:
             raise self.Unauthorized(reason=f"Invalid user associated with refresh token: {e}")
 
         try:
-            payload = {"user_id": user.id, "username": user.username, "user": user.id}
+            uid = user.user_id
+            payload = {"user_id": uid, "username": user.username, "user": uid}
             token, new_refresh_token, exp, scheme = self._idp.create_token(data=payload)
 
             try:
                 await redis.delete(f"auth:refresh_token:{refresh_token}")
-                await redis.setex(f"auth:refresh_token:{new_refresh_token}", 7776000, str(user.id))
+                await redis.setex(f"auth:refresh_token:{new_refresh_token}", 7776000, str(uid))
             except Exception as e:
                 self.logger.error(f"Failed to rotate refresh token in redis: {e}")
 
@@ -593,7 +756,16 @@ class AuthHandler:
                     if isinstance(userdata, dict)
                     else getattr(userdata, "refresh_token", None)
                 )
-                if refresh_token and redis:
+                generation = (
+                    userdata.get("login_generation")
+                    if isinstance(userdata, dict)
+                    else getattr(userdata, "login_generation", None)
+                )
+                # FEAT-126 TASK-267: Basic logins (those with a login
+                # generation) are bound through the digest-indexed binding
+                # below; the legacy scalar index is only kept for non-Basic
+                # records, whose exchange does not depend on a session.
+                if refresh_token and redis and not generation:
                     try:
                         # 3 months = 90 days = 7776000 seconds
                         await redis.setex(f"auth:refresh_token:{refresh_token}", 7776000, str(user_id))
@@ -805,6 +977,11 @@ class AuthHandler:
         # register the Auth extension into the app
         self.app[self.name] = self
         self.app["auth_events"] = self.events
+        # FEAT-126 TASK-267: the refresh exchange authenticates by the opaque
+        # credential in its JSON body, never by bearer token or cookie. Without
+        # this exclusion the authentication middleware would try to recreate a
+        # session from an expired access token on this path.
+        self.app[AUTH_EXCLUDE_LIST_KEY].append("/api/v1/auth/token")
         self.events.configure(AUTH_EVENT_SUBSCRIBERS)
         self.invitations: Optional[InvitationMailer] = None
         missing_invitation_config = [
