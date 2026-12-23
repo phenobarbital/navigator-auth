@@ -71,13 +71,13 @@ No Basic session renewal guide exists at the declared page path.
 
 ### Steps (in order)
 
-1. Create a page with title and summary frontmatter, Purpose, Public API, Configuration & Parameters, Usage Examples, Gotchas and Related. Show both POST endpoints with synthetic credentials and exact response fields. Explain login proof for legacy credentials, interrupted migrations, clock/TTL behavior, expiry vs logout, cookie CSRF, concurrency and lost responses. Include actual release floor, readers-first deployment, non-Basic scalar impact and rollback order.
+1. Create a page with title and summary frontmatter, Purpose, Public API, Configuration & Parameters, Usage Examples, Gotchas and Related. Show both POST endpoints with synthetic credentials and exact response fields. Explain fresh login for scalar-only credentials, clock/TTL behavior, expiry vs logout, cookie CSRF, concurrency and lost responses. Include actual release floor, readers-first deployment, non-Basic scalar impact and rollback order.
 
 ### `wiki/users/basic-session-renewal.md` (CREATE)
 
 Use the title “BasicAuth token and session renewal” and the techwiki template frontmatter.
 
-Create a page with title and summary frontmatter, Purpose, Public API, Configuration & Parameters, Usage Examples, Gotchas and Related. Show both POST endpoints with synthetic credentials and exact response fields. Explain login proof for legacy credentials, interrupted migrations, clock/TTL behavior, expiry vs logout, cookie CSRF, concurrency and lost responses. Include actual release floor, readers-first deployment, non-Basic scalar impact and rollback order.
+Create a page with title and summary frontmatter, Purpose, Public API, Configuration & Parameters, Usage Examples, Gotchas and Related. Show both POST endpoints with synthetic credentials and exact response fields. Explain fresh login for scalar-only credentials, clock/TTL behavior, expiry vs logout, cookie CSRF, concurrency and lost responses. Include actual release floor, readers-first deployment, non-Basic scalar impact and rollback order.
 
 ### FILL IN checklist
 

@@ -1,4 +1,4 @@
-# TASK-267: Rotate bound credentials and migrate legacy refresh records
+# TASK-267: Rotate bound credentials and reject scalar-only refresh records
 
 **Feature**: FEAT-126 - BasicAuth token renewal and sliding sessions
 **Spec**: `sdd/specs/refresh-token-session-extension-basicauth.spec.md`
@@ -23,7 +23,7 @@ Implement the existing refresh exchange against live storage and preserve respon
 | File | Action | Description |
 |---|---|---|
 | `navigator_auth/auth.py` | MODIFY | In api_refresh_token validate JSON object/nonempty string (400) |
-| `tests/test_basic_auth.py` | MODIFY | Use real HTTP middleware and Redis to test JSON errors, successful headless rotation after access expiry, replay/concurrent contenders, logout/reset, relogin with reused SID, disabled account, mismatched cookie, authenticated legacy migration, missing proof and interruption across distinct pools. |
+| `tests/test_basic_auth.py` | MODIFY | Use real HTTP middleware and Redis to test JSON errors, successful headless rotation after access expiry, replay/concurrent contenders, logout/reset, relogin with reused SID, disabled account, mismatched cookie, scalar-only rejection with and without a live Basic cookie, including with separate Redis pools. |
 
 ## Codebase Contract
 
@@ -76,8 +76,8 @@ The legacy scalar cannot identify an issuing SID or generation.
 
 ### Steps (in order)
 
-1. In api_refresh_token validate JSON object/nonempty string (400). Resolve active user and trusted binding, then watch it in prepare, verify live SID/user/generation and rotate only once with session TTLs. Cap token lifetimes, preserve claims and persist JTI revocation metadata before exposing the new token. For scalar records require independent proof of a live matching Basic session with cookie CSRF as applicable. Value-check deletion before binding in separate pools; interrupted migration requires login. Preserve tagged non-Basic exchange, and ensure the authentication middleware cannot recreate the session for this path. Return 401 for invalid proof, 403 for disabled/CSRF, 503 for required storage failure.
-2. Use real HTTP middleware and Redis to test JSON errors, successful headless rotation after access expiry, replay/concurrent contenders, logout/reset, relogin with reused SID, disabled account, mismatched cookie, authenticated legacy migration, missing proof and interruption across distinct pools.
+1. In api_refresh_token validate JSON object/nonempty string (400). Resolve active user and trusted binding, then watch it in prepare, verify live SID/user/generation and rotate only once with session TTLs. Cap token lifetimes, preserve claims and persist JTI revocation metadata before exposing the new token. For a scalar-only credential return 401 and require fresh login, including when a live Basic cookie is supplied. Never use the scalar as a user ID, issue credentials or change session state on this path. Preserve tagged non-Basic exchange, and ensure the authentication middleware cannot recreate the session for this path. Return 401 for invalid proof, 403 for disabled/CSRF, 503 for required storage failure.
+2. Use real HTTP middleware and Redis to test JSON errors, successful headless rotation after access expiry, replay/concurrent contenders, logout/reset, relogin with reused SID, disabled account, mismatched cookie, scalar-only rejection with and without a live Basic cookie, including with separate Redis pools.
 
 ### `navigator_auth/auth.py` (MODIFY)
 
@@ -87,7 +87,7 @@ Verified anchor at navigator_auth/auth.py:427. Occurrences: 1.
 async def api_refresh_token(self, request: web.Request) -> web.Response:
 ```
 
-In api_refresh_token validate JSON object/nonempty string (400). Resolve active user and trusted binding, then watch it in prepare, verify live SID/user/generation and rotate only once with session TTLs. Cap token lifetimes, preserve claims and persist JTI revocation metadata before exposing the new token. For scalar records require independent proof of a live matching Basic session with cookie CSRF as applicable. Value-check deletion before binding in separate pools; interrupted migration requires login. Preserve tagged non-Basic exchange, and ensure the authentication middleware cannot recreate the session for this path. Return 401 for invalid proof, 403 for disabled/CSRF, 503 for required storage failure.
+In api_refresh_token validate JSON object/nonempty string (400). Resolve active user and trusted binding, then watch it in prepare, verify live SID/user/generation and rotate only once with session TTLs. Cap token lifetimes, preserve claims and persist JTI revocation metadata before exposing the new token. For a scalar-only credential return 401 and require fresh login, including when a live Basic cookie is supplied. Never use the scalar as a user ID, issue credentials or change session state on this path. Preserve tagged non-Basic exchange, and ensure the authentication middleware cannot recreate the session for this path. Return 401 for invalid proof, 403 for disabled/CSRF, 503 for required storage failure.
 
 ### `tests/test_basic_auth.py` (MODIFY)
 
@@ -97,7 +97,7 @@ Verified anchor at tests/test_basic_auth.py:71. Occurrences: 1.
 async def live_app():
 ```
 
-Use real HTTP middleware and Redis to test JSON errors, successful headless rotation after access expiry, replay/concurrent contenders, logout/reset, relogin with reused SID, disabled account, mismatched cookie, authenticated legacy migration, missing proof and interruption across distinct pools.
+Use real HTTP middleware and Redis to test JSON errors, successful headless rotation after access expiry, replay/concurrent contenders, logout/reset, relogin with reused SID, disabled account, mismatched cookie, scalar-only rejection with and without a live Basic cookie, including with separate Redis pools.
 
 ### FILL IN checklist
 
