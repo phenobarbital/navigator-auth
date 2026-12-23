@@ -138,10 +138,10 @@ New table `{schema}.session_invalidation_audit`: `id bigserial`, `actor_user_id 
 | M1: token indexing | R7 | `AccessTokenStorage` — verified: `navigator_auth/backends/oauth2/code_backend.py:352`. Does NOT Exist N1 (query: `grep -rn "def index_token" navigator_auth`) | G2 | one method, five call sites | ~60 |
 | M2: revoker coverage | R7 | `SessionRevoker` — verified: `navigator_auth/handlers/recovery/revoke.py:49`. Does NOT Exist N2 (query: `grep -rn "scan_iter" navigator_auth/handlers/recovery`) | G2, G6 | pool fix and one scan method | ~80 |
 | M3: device token check | R7 | `UserDevices` — verified: `navigator_auth/models.py:143`. Does NOT Exist N3 (query: `grep -rn "_device_token_revoked" navigator_auth`) | G2 | one method, two call sites | ~40 |
-| M4: audit and notice | R7 | `send_mail` — verified: `navigator_auth/invitations/mail.py:51`. Does NOT Exist N4 (query: `grep -rn "session_invalidation_audit" navigator_auth`) | G5 | table, two functions, templates | ~80 |
+| M4: audit and notice | R7 | `send_mail` — verified: `navigator_auth/invitations/mail.py:51`. Does NOT Exist N4 (query: `grep -rn "session_invalidation_audit" navigator_auth`) | G5 | audit table, key expiration migration, two functions, templates | ~110 |
 | M5: endpoint | R7 | `security_transition` — verified: `navigator_auth/mfa/events.py:36`. Does NOT Exist N5 (query: `grep -rn "sessions/revoke" navigator_auth`) | G1, G3, G4 | handler, models, route, config | ~150 |
 
-Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 5 · deferred 6 · est. new LOC 410
+Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 5 · deferred 6 · est. new LOC 440
 
 #### Delegation-eligible modules
 
@@ -226,6 +226,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 ### Module 4: audit and notice
 - **Path**: `navigator_auth/security_state/invalidation.py`, `navigator_auth/security_state/sql/002_session_invalidation_audit.sql`,
   `navigator_auth/security_state/migrations.py`, `navigator_auth/invitations/mail.py`,
+  `navigator_auth/migrations/sql/identity/007_public_api_keys_expiration.sql`, `navigator_auth/migrations/checks.py`,
   `navigator_auth/assets/templates/email/sessions_revoked.subject.txt`,
   `navigator_auth/assets/templates/email/sessions_revoked.html`,
   `navigator_auth/assets/templates/email/sessions_revoked.txt`
@@ -236,9 +237,9 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   async def revoke_api_keys(conn: Any, user_id: int) -> int:
       """Disable the user's keys in every key table that exists.
 
-      Sets revoked on {schema}.user_devices and auth.api_keys. public.api_keys has no
-      revoked flag: set expiration = 1 on rows whose expiration is 0 or in the future
-      (APIKeyStrategy then rejects them).
+      Sets revoked where the table has that column. Where it has an expiration column
+      (public.api_keys as APIKeyStrategy reads it), sets expiration = 1 on rows whose
+      expiration is 0 or in the future, so the strategy rejects them.
 
       Runs on the caller's transaction. Raises SecurityStateError on any failure.
       """
@@ -256,6 +257,9 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   Writes are verified with `fetchval ... RETURNING`: asyncdb `execute` does not raise on database
   errors. The new SQL file joins the migration list but not `SECURITY_STATE_TABLES`, so its absence
   does not disable password reset. Without the table, invalidation answers 503.
+
+  The migration `identity/007_public_api_keys_expiration.sql` adds `expiration bigint NOT NULL DEFAULT 0`
+  to `public.api_keys` when the table exists without it, and sets it to 1 on rows already `revoked`.
 
 ### Module 5: endpoint
 - **Path**: `navigator_auth/handlers/session_invalidation.py`, `navigator_auth/handlers/__init__.py`, `navigator_auth/conf.py`,
@@ -303,6 +307,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_device_token_revoked` | M3 | revoked 401; active passes; database error 503 |
 | `test_revoke_api_keys_missing_table` | M4 | absent table skipped; query error raises |
 | `test_public_api_key_expired` | M4 | the key is refused by `APIKeyStrategy` afterwards, also one with expiration 0 |
+| `test_public_api_keys_expiration_migration` | M4 | column added once; revoked keys end up expired; absent table is a no-op |
 | `test_record_invalidation_fails_closed` | M4 | no returned id raises |
 | `test_request_validation_and_authz` | M5 | 400, 401, 403 |
 | `test_partial_failure_is_503_and_retry_succeeds` | M5 | other users still processed |
@@ -324,9 +329,9 @@ tests:
 - tests/test_jti_revocation_failures.py
 - tests/test_basic_open_session.py
 - tests/test_csrf_middleware.py
+- tests/unit/migrations/test_catalog.py
+- tests/unit/migrations/test_checks.py
 markers: none
-
----
 
 ## 5. Acceptance Criteria
 
@@ -338,6 +343,7 @@ markers: none
 - [ ] Non-superusers get 403; more than the configured number of ids gets 400; cookie calls need CSRF.
 - [ ] One audit row per existing target; an email per notified user; no secret in response, log or row.
 - [ ] A failed index write issues no token.
+- [ ] `navauth self upgrade` adds `public.api_keys.expiration`; a key already `revoked` is not accepted afterwards.
 - [ ] Password reset and recovery delete the session when `SESSION_URL` differs from `REDIS_AUTH_URL`.
 - [ ] The Validation Contract passes.
 - [ ] `wiki/users/session-invalidation.md` exists and states the accepted gap.
@@ -410,6 +416,9 @@ OAuth2 device carriers are stamped with the generation and rejected at exchange 
 | `navigator_auth/security_state/invalidation.py` | CREATE | — | — | — |
 | `navigator_auth/security_state/sql/002_session_invalidation_audit.sql` | CREATE | — | — | — |
 | `navigator_auth/security_state/migrations.py` | MODIFY | `_MIGRATION_FILES = ("001_security_state.sql",)` | `:14` | 1 |
+| `navigator_auth/migrations/sql/identity/007_public_api_keys_expiration.sql` | CREATE | — | — | — |
+| `navigator_auth/migrations/checks.py` | MODIFY | `elif key == OAUTH2_FILE:` | `:226` | 1 |
+| `docs/migrations/README.md` | MODIFY | the `006_identity_drop_legacy_uid.sql` index row | `:73` | 1 |
 | `navigator_auth/invitations/mail.py` | MODIFY | `async def send_mail(to: str, subject: str, html: str, text: str) -> None:` | `:51` | 1 |
 | `navigator_auth/assets/templates/email/sessions_revoked.subject.txt` | CREATE | — | — | — |
 | `navigator_auth/assets/templates/email/sessions_revoked.html` | CREATE | — | — | — |
@@ -437,8 +446,10 @@ OAuth2 device carriers are stamped with the generation and rejected at exchange 
 - **Username index:** `revoke_user` deletes `user:{username}`; SSO identities are covered by the scan.
 - **No `access_token_storage` before this change** in deployments without BasicAuth or OAuth2.
 - **Private access** to the session storage pool follows FEAT-126; a navigator-session change could break it.
-- **`public.api_keys`** has no DDL here: column types and that its `user_id` is the auth user id are
-  assumed from the strategy query. Expiring a key overwrites its original expiration.
+- **`public.api_keys`** has no DDL here and exists in two shapes: with `expiration`, or with `revoked`
+  and no `expiration` (development database). Both are handled; the migration adds the missing column.
+  Where it was missing, `APIKeyStrategy` failed on every key: after the migration it accepts every key
+  that is not revoked. Expiring a key overwrites its original expiration.
 - **Local tests:** a short `AUTH_SECRET_KEY` in `env/.env` causes known failures; run test files one by one.
 
 ### External Dependencies
@@ -507,3 +518,4 @@ Expert consultation produced no contributions: the expert loader failed (`parrot
 |---|---|---|---|
 | 0.1 | 2026-12-24 | Jesus Lara | Initial draft |
 | 0.2 | 2026-12-24 | Jesus Lara | Cover `public.api_keys`; route and limit confirmed; anchors refreshed; approved |
+| 0.3 | 2026-12-24 | Jesus Lara | Migration that adds `public.api_keys.expiration`; both table shapes handled; Validation Contract parses |
