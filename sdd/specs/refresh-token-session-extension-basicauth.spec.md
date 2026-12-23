@@ -13,7 +13,7 @@ docs:
 **Feature ID**: FEAT-126
 **Date**: 2026-12-23
 **Author**: Codex
-**Status**: review
+**Status**: approved
 **Target version**: next feature release
 
 ## 1. Motivation & Business Requirements
