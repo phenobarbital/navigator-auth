@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-126 - BasicAuth token renewal and sliding sessions
 **Spec**: `sdd/specs/refresh-token-session-extension-basicauth.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-265, TASK-268
@@ -93,9 +93,17 @@ Record the exact command, repository revision and result in completion evidence.
 
 ## Completion Note
 
-Not complete (2026-12-23). The floor is `navigator-session>=1.2.0` (dd894ad; the seat delivered 1.1.2, corrected in
-review, feedback recorded). The editable override is retained.
 
-Outstanding acceptance criterion: repeat the auth tests against the released 1.2.0 distribution and record the
-installed version and import path. Not run: `pypi.org` is not on the sandbox allowlist. The 56-test merge-tier pass
-was run before dd894ad against the project environment, which uses the editable source checkout at b5241c3.
+- Task: TASK-269
+- Feature: refresh-token-session-extension-basicauth
+- Implementation SHA: 1ee8e6233fc780fa8c687d564dad6b7cea1bf3cb
+- Closed at (UTC): 2026-12-23T23:07:52+00:00
+- Fix commits: dd894addaecadd35d44f80c440162f4710c7cdef
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| floor | navigator-session>=1.2.0 (seat delivered 1.1.2, corrected in dd894ad). Editable override retained. |
+| released_distribution | Run by the user on the host at HEAD 99f6115: navigator-session==1.2.0 installed with --no-deps into /tmp/tmp.GrMj4PUKLT; tests/test_basic_auth.py and tests/test_basic_open_session.py: 56 passed; import path /tmp/tmp.GrMj4PUKLT/navigator_session/__init__.py. Upstream TASK-264/265 evidence: see those task records. |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 70s · Tokens: 461084/1140 |

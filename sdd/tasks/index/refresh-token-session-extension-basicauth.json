@@ -139,7 +139,7 @@
       "feature_id": "FEAT-126",
       "feature": "refresh-token-session-extension-basicauth",
       "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -150,8 +150,9 @@
       "parallelism_notes": "TASK-265 supplies the release API RedisStorage.renew_session; TASK-268 completes the endpoint behaviors exercised by the joint gate. Exclusive dependency manifest and upstream release coordination.",
       "assigned_to": null,
       "started_at": "2026-12-23T21:23:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-269-session-release-floor.md"
+      "completed_at": "2026-12-23T23:07:52+00:00",
+      "file": "sdd/tasks/completed/TASK-269-session-release-floor.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-270",
