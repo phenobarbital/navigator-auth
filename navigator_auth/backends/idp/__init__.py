@@ -37,9 +37,15 @@ from ...exceptions import (
     ConfigError,
     InvalidAuth,
     FailedAuth,
-    AuthExpired,
     AuthException,
     IdentityStoreUnavailable,
+    InvalidAudience,
+    InvalidIssuer,
+    InvalidTokenSignature,
+    MalformedToken,
+    MissingTokenClaim,
+    TokenExpired,
+    TokenNotYetValid,
 )
 from ...libs import DefaultEncoder
 
@@ -459,7 +465,8 @@ class IdentityProvider:
             code: the raw token (optionally prefixed with ``<tenant>:``).
             issuer: expected ``iss`` claim. Defaults to ``AUTH_TOKEN_ISSUER``.
                 The issuer is always verified: a token with a different
-                ``iss``, or without one, is rejected as ``InvalidAuth``.
+                ``iss`` is rejected as ``InvalidIssuer``, one without it as
+                ``MissingTokenClaim`` (both are ``InvalidAuth``).
             audience: expected ``aud`` claim. When omitted, the ``aud`` claim
                 is *not* verified.
 
@@ -473,6 +480,17 @@ class IdentityProvider:
             ``/oauth2/revoke`` and ``/oauth2/introspect``. Audience is a
             token-class marker here, not a resource identifier, so validation
             is opt-in: callers that care pass ``audience`` explicitly.
+
+        Raises:
+            TokenExpired: past ``exp`` (an ``AuthExpired``).
+            InvalidTokenSignature: signature mismatch (an ``InvalidAuth``).
+            MalformedToken: not parseable as a JWT (a ``FailedAuth``).
+            InvalidIssuer, InvalidAudience, MissingTokenClaim,
+            TokenNotYetValid: claim checks (each an ``InvalidAuth``).
+            InvalidAuth: any other token rejection.
+            AuthException: unexpected failure while decoding.
+
+            Every class above carries a stable ``code`` attribute.
         """
         payload = None
         tenant = None
@@ -504,11 +522,19 @@ class IdentityProvider:
             self.logger.debug(f"Decoded Token: {payload!s}")
             return [tenant, payload]
         except jwt.exceptions.ExpiredSignatureError as exc:
-            raise AuthExpired(f"Credentials Expired: {exc!s}") from exc
+            raise TokenExpired(f"Token Expired: {exc!s}") from exc
         except jwt.exceptions.InvalidSignatureError as exc:
-            raise AuthExpired(f"Signature Failed or Expired: {exc!s}") from exc
+            raise InvalidTokenSignature(f"Invalid Token Signature: {exc!s}") from exc
         except jwt.exceptions.DecodeError as exc:
-            raise FailedAuth(f"Token Decoding Error: {exc}") from exc
+            raise MalformedToken(f"Token Decoding Error: {exc}") from exc
+        except jwt.exceptions.InvalidIssuerError as exc:
+            raise InvalidIssuer(f"Invalid Token Issuer: {exc!s}") from exc
+        except jwt.exceptions.InvalidAudienceError as exc:
+            raise InvalidAudience(f"Invalid Token Audience: {exc!s}") from exc
+        except jwt.exceptions.MissingRequiredClaimError as exc:
+            raise MissingTokenClaim(f"Missing Token Claim: {exc!s}") from exc
+        except (jwt.exceptions.ImmatureSignatureError, jwt.exceptions.InvalidIssuedAtError) as exc:
+            raise TokenNotYetValid(f"Token Not Yet Valid: {exc!s}") from exc
         except jwt.exceptions.InvalidTokenError as exc:
             raise InvalidAuth(f"Invalid authorization token {exc!s}") from exc
         except Exception as err:

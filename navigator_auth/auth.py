@@ -69,7 +69,6 @@ from .conf import (
 )
 from .exceptions import (
     AuthException,
-    AuthExpired,
     ConfigError,
     FailedAuth,
     Forbidden,
@@ -872,6 +871,7 @@ class AuthHandler:
         status: int = 400,
         headers: dict = None,
         content_type: str = "application/json",
+        code: Optional[str] = None,
         **kwargs,
     ) -> web.HTTPError:
         if headers:
@@ -882,6 +882,11 @@ class AuthHandler:
         response_obj = {"status": status}
         if exception:
             response_obj["error"] = str(exception)
+        # Machine-readable failure id: explicit, else the exception's own.
+        code = code or getattr(exception, "code", None)
+        if code:
+            response_obj["code"] = code
+            headers.setdefault("X-AUTH-CODE", code)
         args = {"content_type": content_type, "headers": headers, **kwargs}
         # ``text=``, not ``body=``: aiohttp deprecates ``body`` for HTTP exceptions.
         if isinstance(reason, dict):
@@ -1198,17 +1203,14 @@ class AuthHandler:
         except Forbidden as err:
             self.logger.error(f"Auth Middleware: Access Denied: {err}")
             raise self.Unauthorized(reason=err.message) from err
-        except AuthExpired as err:
-            self.logger.error(f"Auth Middleware: Credentials expired: {err}")
-            raise self.Unauthorized(reason=err.message, exception=err) from err
         except AuthException as err:
-            # Malformed / unsigned / undecodable token: this is a rejected
-            # credential (401), not a server error (it used to escape here and
-            # surface as a 500).
-            self.logger.error(f"Auth Middleware: Invalid credentials: {err}")
-            raise self.Unauthorized(reason=err.message, exception=err) from err
+            # Any rejected token is a 401, never a server error. The response
+            # names the cause in ``code`` (token_expired, invalid_issuer, ...).
+            code = err.code or "invalid_token"
+            self.logger.error(f"Auth Middleware: {code}: {err}")
+            raise self.Unauthorized(reason=err.message, exception=err, code=code) from err
         if payload and await self._token_is_revoked(payload):
-            raise self.Unauthorized(reason="Token has been revoked")
+            raise self.Unauthorized(reason="Token has been revoked", code="token_revoked")
         if payload:
             try:
                 generation_ok = await self._oauth_generation_ok(request, payload)
@@ -1216,7 +1218,7 @@ class AuthHandler:
                 self.logger.error(f"Auth Middleware: credential generation check failed: {type(err).__name__}")
                 raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
             if not generation_ok:
-                raise self.Unauthorized(reason="Token has been revoked")
+                raise self.Unauthorized(reason="Token has been revoked", code="token_revoked")
         try:
             if payload:
                 ## check if user has a session:

@@ -1,10 +1,19 @@
 """Navigator Auth Exceptions."""
 
+from typing import Optional
+
 
 class AuthException(Exception):
-    """Base class for other exceptions"""
+    """Base class for other exceptions.
+
+    Attributes:
+        status: HTTP status suggested for the error.
+        code: stable machine-readable identifier of the failure, or ``None``
+            when the exception does not name a specific one.
+    """
 
     status: int = 400
+    code: Optional[str] = None
 
     def __init__(self, message: str, status: int = 400, **kwargs):
         super().__init__(message)
@@ -88,6 +97,52 @@ class AuthExpired(AuthException):
 
     def __init__(self, message: str = None, status=410):
         super().__init__(message or "Gone: Authentication Expired.", status=status)
+
+
+#### Token validation
+# One class per reason a Navigator JWT is rejected. Each keeps the base class
+# ``decode_token`` raised before the split, except a bad signature, which was
+# reported as ``AuthExpired`` and is now an ``InvalidAuth``.
+class TokenExpired(AuthExpired):
+    """The token is past its ``exp`` claim."""
+
+    code = "token_expired"
+
+
+class InvalidTokenSignature(InvalidAuth):
+    """The signature does not match the verification key."""
+
+    code = "invalid_signature"
+
+
+class MalformedToken(FailedAuth):
+    """The token cannot be parsed as a JWT."""
+
+    code = "malformed_token"
+
+
+class InvalidIssuer(InvalidAuth):
+    """The ``iss`` claim is not the expected issuer."""
+
+    code = "invalid_issuer"
+
+
+class InvalidAudience(InvalidAuth):
+    """The ``aud`` claim does not include the expected audience."""
+
+    code = "invalid_audience"
+
+
+class MissingTokenClaim(InvalidAuth):
+    """A required claim (``iss``, ``aud``, ...) is absent."""
+
+    code = "missing_claim"
+
+
+class TokenNotYetValid(InvalidAuth):
+    """The token is used before its ``nbf`` or ``iat`` claim."""
+
+    code = "token_not_yet_valid"
 
 
 #### Second factor (FEAT-106)
