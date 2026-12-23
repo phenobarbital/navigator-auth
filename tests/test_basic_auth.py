@@ -21,6 +21,7 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient
+from navigator_session import SESSION_KEY
 from navigator_auth.backends.basic import BasicAuth
 
 # All tests share one event loop so the server stays alive across tests.
@@ -1016,6 +1017,7 @@ def _basic_backend(live_app: TestClient) -> BasicAuth:
 async def test_renewal_follows_configured_username_attribute(live_app: TestClient, monkeypatch):
     """Both renewal paths work when sessions are indexed by e-mail."""
     monkeypatch.setattr(_basic_backend(live_app), "username_attribute", "email")
+    monkeypatch.setattr(live_app.server.app["auth"]._idp, "username_attribute", "email")
     resp = await live_app.post(
         "/api/v1/login",
         json={"email": TEST_EMAIL, "password": TEST_PASSWORD},
