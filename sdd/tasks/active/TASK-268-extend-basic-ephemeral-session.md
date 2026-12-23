@@ -40,6 +40,22 @@ navigator_auth/auth.py:481 (AuthHandler.api_create_token)
 ```
 
 
+Verified after TASK-267 (7667d3f) — reuse these, do not duplicate them:
+
+- `await self._session.storage.renew_session(sid, identity, deadline=..., prepare=...)` (navigator-session 1.2.0).
+  REQUIRED for renewal: no own WATCH/MULTI. `prepare(pipe, snapshot)` returns a sync `queue(pipe)` (may queue
+  nothing) or `None` to abort; it re-runs on retry; its exceptions propagate (map to 503). `deadline` is epoch
+  seconds; `identity` is the username. `False` means rejected (401).
+- `AuthHandler._refresh_user(user_id)` — active user, raising 401 / 403 / 503.
+- `AuthHandler._record_refresh_jti(token, user_id, exp)` — fails closed. A renewed token must be recorded
+  before it is returned; a required write that fails answers 503.
+- The verified login generation is `snapshot["login_generation"]`, compared with the authenticated bearer's claim.
+  Claims to carry over are `BasicAuth._JWT_EXTRA_KEYS` taken from the snapshot; never add one.
+
+Tests: the `live_app` app has session cookies OFF (`secure_cookies=False`). Cookie tests must
+`monkeypatch.setattr(storage, "_use_cookies", True)` and pass the cookie (`_session_cookie`), and must assert the
+cookie itself. Also cover: a password reset (`SessionRevoker`) revokes a renewed access token.
+
 ### Does NOT Exist
 
 The existing ephemeral issuer does not renew storage or rotate the outstanding credential.
