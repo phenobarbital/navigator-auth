@@ -45,6 +45,8 @@ from .migrations.startup import warn_pending_migrations
 from .security_state import setup_security_state_tables
 from .backends.idp import IdentityProvider
 from .backends.abstract import user_is_active
+from .security_state.active import is_user_enabled
+from .backends.oauth2.models import is_oauth_user_token
 from .backends.basic import BasicAuth
 from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
 from .security_state.store import SecurityStateError, generation_matches, generation_of
@@ -85,6 +87,7 @@ from .exceptions import (
     InvalidAuth,
     UserNotFound,
     MfaSignal,
+    IdentityStoreUnavailable,
 )
 from .handlers import setup_handlers
 
@@ -633,13 +636,13 @@ class AuthHandler:
         try:
             uid = int(user_id) if str(user_id).isdigit() else user_id
             user = await self._idp.user_from_id(uid)
+        if not user_is_active(user):
+            raise self.Unauthorized(reason="User account is disabled")
         except UserNotFound as err:
             raise self.Unauthorized(reason="Invalid user associated with refresh token") from err
         except Exception as err:
             self.logger.error(f"Refresh exchange identity failure: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Identity storage unavailable") from err
-        if not user_is_active(user):
-            raise self.ForbiddenAccess(reason="User account is disabled")
         return user
 
     async def _record_refresh_jti(self, token: str, user_id: Any, exp: int) -> None:
@@ -1530,6 +1533,27 @@ class AuthHandler:
             raise SecurityStateError("authdb is not configured")
         return await generation_matches(pool, int(payload["user_id"]), generation_of(payload))
 
+    async def _user_enabled(self, request: web.Request, payload: Optional[dict] = None, user: Any = None) -> bool:
+        """Return False when the credential belongs to a disabled user.
+
+        The id comes from the token payload, else from the resolved session user.
+
+        Raises:
+            web.HTTPServiceUnavailable: The user store could not be read.
+        """
+        user_id = (payload or {}).get("user_id")
+        if user_id is None and user is not None:
+            user_id = getattr(user, "user_id", None) or getattr(user, "id", None)
+        app = getattr(request, "app", None)
+        if user_id is None or app is None:
+            return True
+        if app.get("authdb") is None:
+            return True  # no user database configured: nothing to judge against
+        try:
+            return await is_user_enabled(app, self._idp, user_id)
+        except IdentityStoreUnavailable as err:
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
+
     @web.middleware
     async def auth_middleware(
         self,
@@ -1572,6 +1596,7 @@ class AuthHandler:
                         payload
                         and not await self._token_is_revoked(payload)
                         and await self._oauth_generation_ok(request, payload)
+                        and await self._user_enabled(request, payload)
                     ):
                         session = await get_session(request, payload, new=False)
                         if session:
@@ -1611,6 +1636,8 @@ class AuthHandler:
                 raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
             if not generation_ok:
                 raise self.Unauthorized(reason="Token has been revoked")
+            if not await self._user_enabled(request, payload):
+                raise self.Unauthorized(reason="User account is disabled")
         try:
             if payload:
                 ## check if user has a session:
@@ -1654,6 +1681,8 @@ class AuthHandler:
                         except Exception as ex:
                             self.logger.error(f"Error saving user in new session: {ex}")
 
+                        if not await self._user_enabled(request, payload, user):
+                            raise self.Unauthorized(reason="User account is disabled")
                         request.user = user
                         request["userdata"] = payload
                         request["authenticated"] = True
@@ -1687,6 +1716,8 @@ class AuthHandler:
                             raise self.Unauthorized(
                                 reason="Unable to resolve user object from session or token payload.",
                             )
+                        if not await self._user_enabled(request, payload, user):
+                            raise self.Unauthorized(reason="User account is disabled")
                         request.user = user
                         request["userdata"] = payload
                         request["authenticated"] = True
@@ -1707,6 +1738,8 @@ class AuthHandler:
                 # verify if a user is in session:
                 try:
                     user = await self.get_session_user(session)
+                    if user and not await self._user_enabled(request, user=user):
+                        raise self.Unauthorized(reason="User account is disabled")
                     if user:
                         request.user = user
                         request["authenticated"] = True

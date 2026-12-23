@@ -824,6 +824,9 @@ OAUTH_DEFAULT_TOKEN_EXPIRATION_DAYS = config.getint("OAUTH_DEFAULT_TOKEN_EXPIRAT
 # Access token TTL in seconds (default: 1 hour).
 OAUTH_ACCESS_TOKEN_TTL = config.getint("OAUTH_ACCESS_TOKEN_TTL", fallback=3600)
 
+# Seconds the middleware caches a user's is_active flag (0 = read it on every request).
+AUTH_ACTIVE_CHECK_TTL = config.getint("AUTH_ACTIVE_CHECK_TTL", fallback=30)
+
 # Authorization code TTL in seconds (default: 10 minutes).
 OAUTH_CODE_TTL = config.getint("OAUTH_CODE_TTL", fallback=600)
 

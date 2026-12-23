@@ -7,6 +7,9 @@ from ...conf import AUTH_USER_MODEL, AUTH_USER_VIEW
 from ...events import ProfileUpdated, UserCreated, UserUpdated, publish
 from ...events.dispatcher import new_trace
 from ...events.types import user_fields
+from ...security_state.active import forget_user
+from ...security_state.store import increment_generation
+from ..recovery.handler import PasswordRecoveryHandler
 from ..guard_hooks import GuardedModelViewHooks
 from ..guards import OwnerOrSuperuserGuard
 from ..handler import ModelHandler
@@ -96,6 +99,8 @@ class UserManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
 
     async def _post_response(self, result, status: int = 200, fields: list = None):
         """Emit creation or update after a successful POST."""
+        if status == 202:
+            await self._revoke_if_disabled(result)
         try:
             if status == 201:
                 await self._publish_created(result)
@@ -108,11 +113,37 @@ class UserManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
     async def _patch_response(self, result, status: int = 202):
         """Emit an update after a successful PATCH."""
         if status == 202:
+            await self._revoke_if_disabled(result)
             try:
                 await self._publish_update(result)
             except Exception as exc:
                 self.logger.warning("Unable to publish user update event: %s", type(exc).__name__)
         return await super()._patch_response(result, status=status)
+
+    async def _revoke_if_disabled(self, result) -> None:
+        """Kill the sessions and tokens of every user this write disabled.
+
+        Best effort: the auth middleware already refuses a disabled user, so a
+        revocation failure is logged and does not fail the write.
+        """
+        if "is_active" not in (self._guard_write_keys or ()):
+            return
+        for row in self._event_rows(result):
+            fields = user_fields(row)
+            if not fields:
+                continue
+            app = self.request.app
+            forget_user(app, fields["user_id"])
+            if fields.get("is_active") is not False:
+                continue
+            try:
+                async with await app["authdb"].acquire() as conn:
+                    await increment_generation(conn, fields["user_id"])
+                await PasswordRecoveryHandler.session_revoker().revoke_user(self.request, fields, strict=True)
+            except Exception as exc:  # pylint: disable=W0703
+                self.logger.error(
+                    "Unable to revoke credentials of disabled user %s: %s", fields["user_id"], type(exc).__name__
+                )
 
     async def _publish_update(self, result) -> None:
         """Publish the owner profile or administrative update event."""
