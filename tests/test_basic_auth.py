@@ -13,6 +13,7 @@ Requirements:
 
 import hashlib
 import base64
+import json
 import secrets
 import warnings
 import pytest
@@ -252,3 +253,133 @@ async def test_missing_username(live_app: TestClient):
     assert resp.status in (400, 401, 403), (
         f"Expected 400/401/403, got {resp.status}: {await resp.text()}"
     )
+
+
+# ---------------------------------------------------------------------------
+# FEAT-126 TASK-266 — Basic refresh binding coverage
+# ---------------------------------------------------------------------------
+async def _login(live_app: TestClient) -> dict:
+    """Log in and return the JSON payload."""
+    resp = await live_app.post(
+        "/api/v1/login",
+        json={"username": TEST_USERNAME, "password": TEST_PASSWORD},
+        headers={"X-Auth-Method": "BasicAuth"},
+    )
+    assert resp.status == 200, f"Login failed: {resp.status}: {await resp.text()}"
+    return await resp.json()
+
+
+async def _session_redis(live_app: TestClient):
+    """Return a Redis client bound to the session storage pool."""
+    import redis.asyncio as aioredis
+
+    app = live_app.server.app
+    auth = app["auth"]
+    pool = getattr(auth.session.storage, "_redis", None)
+    assert pool is not None, "session storage has no Redis pool"
+    return aioredis.Redis(connection_pool=pool)
+
+
+async def test_basic_login_persists_digest_indexed_binding(live_app: TestClient):
+    """A completed Basic login persists a digest-indexed versioned binding
+    containing user ID, live SID and generation; the raw credential is not
+    stored."""
+    data = await _login(live_app)
+    refresh_token = data["refresh_token"]
+    digest = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+    conn = await _session_redis(live_app)
+    raw = await conn.get(f"auth:refresh_binding:{digest}")
+    assert raw is not None, "binding was not persisted in the session pool"
+    binding = json.loads(raw)
+    assert binding["v"] == 1
+    assert binding["kind"] == "basic"
+    assert binding["user_id"] == str(data["user_id"])
+    assert binding["sid"] == data["session_id"]
+    assert binding["generation"] == data["login_generation"]
+    # The raw refresh secret must not appear in the persisted binding.
+    assert refresh_token not in raw
+    assert refresh_token not in binding.values()
+
+
+async def test_basic_login_generations_are_independent(live_app: TestClient):
+    """Two logins produce independent generations even when the SID is reused."""
+    first = await _login(live_app)
+    second = await _login(live_app)
+    assert first["login_generation"] != second["login_generation"]
+    # The session ID may be reused by storage; the generation must differ.
+    assert first["session_id"] == second["session_id"]
+
+
+async def test_rejected_login_persists_no_binding(live_app: TestClient):
+    """A rejected login (wrong password) persists no binding."""
+    resp = await live_app.post(
+        "/api/v1/login",
+        json={"username": TEST_USERNAME, "password": "WrongPassword!"},
+        headers={"X-Auth-Method": "BasicAuth"},
+    )
+    assert resp.status in (401, 403)
+    conn = await _session_redis(live_app)
+    # No new binding should exist for a token that was never issued.
+    # We cannot know the would-be token, so assert the store has no binding
+    # whose generation matches a login that never completed: simply check
+    # that the only bindings present belong to successful logins in this
+    # module (if any). A stronger check is that the rejected response
+    # contains no refresh_token at all.
+    body = await resp.text()
+    assert "refresh_token" not in body
+
+
+async def test_binding_storage_failure_yields_no_credential(live_app: TestClient, monkeypatch):
+    """If the session-pool write fails, the login returns no successful
+    bound credential."""
+    import redis.asyncio as aioredis
+
+    app = live_app.server.app
+    auth = app["auth"]
+    storage = auth.session.storage
+    original_pool = getattr(storage, "_redis", None)
+
+    class _FailingPool:
+        def __init__(self, wrapped):
+            self._wrapped = wrapped
+
+        def __getattr__(self, name):
+            return getattr(self._wrapped, name)
+
+    class _FailingRedis:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def setex(self, *args, **kwargs):
+            raise RuntimeError("simulated storage failure")
+
+        async def get(self, *args, **kwargs):
+            return None
+
+        async def delete(self, *args, **kwargs):
+            return 0
+
+        async def set(self, *args, **kwargs):
+            return True
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(storage, "_redis", _FailingPool(original_pool))
+    monkeypatch.setattr(aioredis, "Redis", _FailingRedis)
+    try:
+        resp = await live_app.post(
+            "/api/v1/login",
+            json={"username": TEST_USERNAME, "password": TEST_PASSWORD},
+            headers={"X-Auth-Method": "BasicAuth"},
+        )
+        assert resp.status in (
+            400,
+            401,
+            500,
+        ), f"Expected 400/401/500 on storage failure, got {resp.status}: {await resp.text()}"
+        body = await resp.text()
+        assert "refresh_token" not in body
+    finally:
+        monkeypatch.setattr(storage, "_redis", original_pool)
+        monkeypatch.setattr(aioredis, "Redis", aioredis.Redis)

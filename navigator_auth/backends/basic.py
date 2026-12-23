@@ -4,6 +4,7 @@ Navigator Authentication using JSON Web Tokens.
 """
 
 import time
+import uuid
 from datetime import datetime
 from typing import Optional
 from aiohttp import web
@@ -237,8 +238,23 @@ class BasicAuth(BaseAuthBackend):
         if extra:
             userdata.update(extra)
             userdata[AUTH_SESSION_OBJECT].update(extra)
+        # FEAT-126 TASK-266 — initialize a fresh random login generation for
+        # eligible Basic logins (password and completed password/MFA). The
+        # generation is bound to the authenticated session metadata and
+        # carried into the bearer proof so a later refresh can distinguish
+        # separate logins even when storage reuses a SID. Provider/exchange
+        # and passkey flows stay distinct: they do not set ``auth_method``
+        # to ``basic`` and therefore never receive a Basic generation.
+        auth_method = (extra or {}).get("auth_method") or userdata.get("auth_method")
+        generation = None
+        if auth_method == "basic" or type(self).authenticate is BasicAuth.authenticate:
+            generation = uuid.uuid4().hex
+            userdata["login_generation"] = generation
+            userdata[AUTH_SESSION_OBJECT]["login_generation"] = generation
         ### saving User data into session:
         session = await self.remember(request, username, userdata, usr, record=user)
+        if generation is not None:
+            session["login_generation"] = generation
         payload = {
             self.user_property: user[self.userid_attribute],
             self.username_attribute: username,
@@ -246,6 +262,8 @@ class BasicAuth(BaseAuthBackend):
             self.session_key_property: username,
             self.session_id_property: session.session_id,
         }
+        if generation is not None:
+            payload["login_generation"] = generation
         if extra:
             for key in self._JWT_EXTRA_KEYS:
                 if key in extra:
