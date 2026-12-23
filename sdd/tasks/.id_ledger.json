@@ -1,6 +1,6 @@
 {
   "next_task_id": 264,
-  "next_feature_id": 126,
-  "updated_at": "2026-12-21T22:01:54+00:00",
-  "updated_by": "auth-event-bus"
+  "next_feature_id": 127,
+  "updated_at": "2026-12-23T18:17:43+00:00",
+  "updated_by": "refresh-token-session-extension-basicauth"
 }
