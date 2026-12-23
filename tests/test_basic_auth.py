@@ -554,8 +554,10 @@ def _session_cookie(live_app: TestClient, sid: str) -> dict:
     return {storage.__name__: storage._encoder({"session_id": sid})}
 
 
-async def test_cookie_of_the_same_session_is_reissued(live_app: TestClient):
+async def test_cookie_of_the_same_session_is_reissued(live_app: TestClient, monkeypatch):
     """A cookie client gets its session cookie back; a headless one gets none."""
+    # The test app runs with session cookies off; browser clients have them on.
+    monkeypatch.setattr(live_app.server.app["auth"].session.storage, "_use_cookies", True)
     data = await _login(live_app)
     name = live_app.server.app["auth"].session.storage.__name__
     live_app.session.cookie_jar.clear()
@@ -569,8 +571,9 @@ async def test_cookie_of_the_same_session_is_reissued(live_app: TestClient):
     assert int(resp.cookies[name]["max-age"]) > 0
 
 
-async def test_mismatched_cookie_is_never_rebound(live_app: TestClient):
+async def test_mismatched_cookie_is_never_rebound(live_app: TestClient, monkeypatch):
     """A cookie identifying another session is neither renewed nor replaced."""
+    monkeypatch.setattr(live_app.server.app["auth"].session.storage, "_use_cookies", True)
     data = await _login(live_app)
     name = live_app.server.app["auth"].session.storage.__name__
     conn = await _session_redis(live_app)
@@ -581,6 +584,7 @@ async def test_mismatched_cookie_is_never_rebound(live_app: TestClient):
     assert await conn.ttl("session:unrelated-sid") <= 50
     assert await conn.get("session:unrelated-sid") == "{}"
     await conn.delete("session:unrelated-sid")
+    live_app.session.cookie_jar.clear()
 
 
 async def test_scalar_only_credential_requires_fresh_login(live_app: TestClient):
