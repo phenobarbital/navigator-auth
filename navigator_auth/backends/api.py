@@ -21,7 +21,7 @@ from ..conf import (
 
 # Authenticated Entity
 from ..identities import AuthUser
-from .abstract import BaseAuthBackend
+from .abstract import BaseAuthBackend, user_is_active
 
 #: FEAT-095 TASK-044 — request key marking a bearer (resource-server) request.
 #: The auth middleware reads it to decide whether a 401 should carry the
@@ -164,6 +164,8 @@ class APIKeyAuth(BaseAuthBackend):
             except Exception as err:  # pylint: disable=W0703
                 self.logger.exception(err)
                 raise AuthException("Error on User Validation", status=401) from err
+            if not user_is_active(user):
+                raise FailedAuth("User account is disabled", status=403)
             userdata = self.get_userdata(user)
             # merging both session objects
             userdata[AUTH_SESSION_OBJECT] = {
@@ -230,6 +232,8 @@ class APIKeyAuth(BaseAuthBackend):
             return False
         except Exception as err:
             raise AuthException(err, status=500) from err
+        if not user_is_active(user):
+            raise FailedAuth("User account is disabled", status=403)
         userdata = self.get_userdata(user)
         try:
             # merging both session objects

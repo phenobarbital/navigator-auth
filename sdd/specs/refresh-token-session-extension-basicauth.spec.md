@@ -44,7 +44,7 @@ At successful password login (including completion of its MFA challenge), bind t
 
 - `POST /api/v1/auth/token` accepts a JSON object with a nonempty string `refresh_token`. New Basic credentials authorize exchange without a cookie. A cookie identifying another session must never be rebound or renewed.
 - `POST /api/v1/token/create` keeps its ephemeral issuer, 30-minute default upper bound and four response fields (`token`, `expires_in`, `expires_at`, `token_type`). For a verified live Basic session it also slides the session deadline. It does not rotate the outstanding refresh credential. Existing supported non-Basic callers retain their ephemeral-token behavior without the Basic session extension.
-- A legacy scalar refresh record needs independently authenticated proof of a live **Basic** session for the same user. The scalar alone, or lookup by username, is insufficient. Verify provenance from trusted session/login metadata, apply cookie CSRF when applicable and consume the legacy record exactly once by value-checked deletion. Missing proof returns 401 and requires login. If stores differ, consume the validated legacy record before committing a new binding. A failure in between requires login and must not yield credentials or extend the session. Tag newly issued non-Basic bindings with a separate format to keep their existing exchange distinguishable. Deploy updated readers across the fleet before enabling new writers or migrating scalar records.
+- A scalar-only refresh credential returns 401 and requires fresh login, even with a live Basic cookie. Legacy writers stored the TTL as the value and used the user ID as the TTL (issue:0928e4c710a8). No trustworthy owner or login generation can be recovered. Leave session state unchanged and issue no credentials. Check the trusted binding first when both formats were written. Preserve tagged non-Basic exchange and deploy updated readers across the fleet before enabling new writers.
 
 ### Integration Points
 
@@ -79,7 +79,7 @@ Watch the session, binding and identity-index keys before validating and updatin
 | Module | Eligible? | Contract |
 |---|---|---|
 | M1 | Yes | Fixed storage format, transaction preconditions, legacy loading and clock tests below. |
-| M2 | Yes, after M1 | Existing routes, response fields, migration order and error mapping fixed in §2. |
+| M2 | Yes, after M1 | Existing routes, response fields, scalar-only rejection and error mapping fixed in §2. |
 
 ### Module 1: Session persistence (navigator-session)
 
@@ -115,7 +115,7 @@ async def open_session(self, request: web.Request, user: dict, extra=None, expir
 async def finalize_login(self, request: web.Request, userdata: Any) -> web.Response:
     """Persist eligible refresh binding before publishing credentials."""
 async def api_refresh_token(self, request: web.Request) -> web.Response:
-    """Require live bound session or verified legacy proof, rotate once, fail closed."""
+    """Require live bound session, rotate once, fail closed."""
 async def api_create_token(self, request: web.Request) -> web.Response:
     """For verified Basic sessions issue an ephemeral JWT only after durable renewal."""
 ```
@@ -130,7 +130,7 @@ Isolation: per-spec in navigator-auth, with a companion feature branch/worktree 
 
 At time t0 persist a Basic session with its serialized creation timestamp. Renew at t0 + window − 5. Advance to t0 + window + 1 and load the persisted bytes through the installed SessionData constructor. Assert the user and unrelated data survive. Repeat without renewal while independently keeping the Redis key alive and prove the loader discards the old payload. Preserve the original sign-in timestamp for audit and freshness checks while advancing the loader’s effective age reference only on authorized renewal. Check a second renewal across a second window.
 
-Upstream gate (run from navigator-session): `pytest tests/test_session_data.py tests/test_redis_load_session_merge.py`. Exercise old rows, immutable created, malformed and exact-boundary deadlines, stale writes, atomic aborts and repeated renewals. For navigator-auth, cover legacy migration with and without proof, wrong user, spent credential, distinct Redis pools and interrupted migration. Verify identical ephemeral response fields and retention of an outstanding refresh token after ephemeral renew.
+Upstream gate (run from navigator-session): `pytest tests/test_session_data.py tests/test_redis_load_session_merge.py`. Exercise old rows, immutable created, malformed and exact-boundary deadlines, stale writes, atomic aborts and repeated renewals. For navigator-auth, cover scalar-only rejection with and without a live cookie, wrong user, spent credential and separate Redis pools. Verify identical ephemeral response fields and retention of an outstanding refresh token after ephemeral renew.
 
 ### Integration Tests
 
@@ -153,7 +153,7 @@ markers: none
 - [ ] Both cookie and headless clients are covered at the public HTTP boundary.
 
 - [ ] The fix ships in navigator-session. A renewed session with an old created timestamp loads through RedisStorage. Expired and malformed records yield no authenticated data even if Redis still retains the key.
-- [ ] Existing scalar credentials migrate once with valid live Basic proof or require fresh login. The deployment documentation covers non-Basic legacy scalar records.
+- [ ] Scalar-only credentials require fresh login, even with a live Basic cookie. The deployment documentation covers non-Basic legacy scalar records.
 - [ ] The published navigator-auth dependency floor includes the upstream fix. Both repositories pass their specified suites together.
 
 ## 6. Codebase Contract
@@ -163,9 +163,9 @@ Verified against `13099817aea2ab963c350f2b50a056930a4e67e2` and navigator-sessio
 | Existing contract | Verified at |
 |---|---|
 | Password login constructs JWT payload with user and SID, registers JTI, returns refresh token and default method | navigator_auth/backends/basic.py:241, :254, :275, :285 |
-| Refresh currently loads a scalar user ID and rotates by separate delete and set operations | navigator_auth/auth.py:443, :464 |
+| Refresh currently treats the scalar as a user ID and rotates by separate delete and set operations | navigator_auth/auth.py:443, :464 |
 | Existing authenticated token creation calls the ephemeral issuer | navigator_auth/auth.py:481, :494 |
-| Login finalization stores the scalar for 90 days in the application Redis connection | navigator_auth/auth.py:545, :587 |
+| Legacy login finalization passes TTL and value in reverse order to the application Redis wrapper | navigator_auth/auth.py:545, :587 |
 | Access token issuer supplies exp, iat and fresh jti | navigator_auth/backends/idp/__init__.py:412 |
 | Cookie CSRF policy and enforcement | navigator_auth/middlewares/csrf.py:66 |
 | Password reset deletes the session via the username index and revokes registered JTIs | navigator_auth/handlers/recovery/revoke.py:73, :94 |
@@ -205,7 +205,7 @@ Deploy the first navigator-session release containing M1 before enabling M2. Rai
 
 - [x] Which failure must the regression cover? A renewed token remains valid but navigator-session discards the Redis-backed session data based on its age.
 - [x] Renew extends the open Basic session through the existing ephemeral-token endpoint and preserves the response shape.
-- [x] Migrate legacy credentials with independent proof of a live Basic session for the same user. Otherwise require login.
+- [x] Require fresh login for every scalar-only credential (issue:0928e4c710a8).
 - [x] The loader and Redis persistence fix belongs in navigator-session and is a required deliverable.
 
 ## 9. Design Research Cross-Check
