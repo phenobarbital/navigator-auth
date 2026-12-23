@@ -75,7 +75,7 @@
       "feature_id": "FEAT-126",
       "feature": "refresh-token-session-extension-basicauth",
       "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -83,8 +83,9 @@
       "parallelism_notes": "Independent login work in BasicAuth.open_session and AuthHandler.finalize_login.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-266-basic-login-refresh-binding.md"
+      "completed_at": "2026-12-23T18:49:25+00:00",
+      "file": "sdd/tasks/completed/TASK-266-basic-login-refresh-binding.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-267",
