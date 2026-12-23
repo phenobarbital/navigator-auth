@@ -23,7 +23,7 @@ import orjson
 from orjson import JSONDecodeError
 from aiohttp import hdrs, web
 from aiohttp.web_urldispatcher import SystemRoute, StaticResource
-from navigator_session import SESSION_KEY, SessionHandler, get_session, SESSION_ID
+from navigator_session import SESSION_KEY, SessionHandler, get_session, SESSION_ID, SESSION_OBJECT
 from .authorizations import (
     SubnetAuthzHandler,
     authz_allow_hosts,
@@ -650,25 +650,142 @@ class AuthHandler:
         return self._refresh_response(token, successor, exp, scheme)
 
     async def api_create_token(self, request: web.Request) -> web.Response:
-        """Create an ephemeral token."""
+        """Create an ephemeral token.
+
+        FEAT-126 TASK-268: a request that independently authenticates a live
+        Basic session (a Basic bearer carrying its login generation, or the
+        Basic session cookie) also slides that same session through
+        ``RedisStorage.renew_session`` before the ephemeral JWT is returned.
+        The outstanding refresh credential is deliberately left untouched.
+        Non-Basic callers keep the existing ephemeral-token behavior.
+
+        A Basic proof whose session was recreated by the authentication
+        middleware, expired, deleted, belongs to another identity, or whose
+        account is disabled cannot renew and is rejected.
+        """
         if not request.get("authenticated", False):
             raise self.Unauthorized(reason="Access Denied")
+
+        user = request.user
+        mechanism = request.get(AUTH_MECHANISM_KEY)
+        claims = request.get("userdata")
+        if not isinstance(claims, dict):
+            claims = {}
+
+        # Only the credential that authenticated the request proves a Basic
+        # session: a bearer must carry the generation in its own claims, a
+        # cookie session carries it server-side. Never let a non-Basic bearer
+        # renew an ambient Basic cookie.
+        generation = None
+        session = None
+        basic_proof = False
+        if mechanism == AUTH_MECHANISM_BEARER:
+            generation = claims.get("login_generation")
+            if generation is not None:
+                basic_proof = True
+                # The middleware may have synthesized a replacement when the
+                # stored session was gone/expired; only the original live
+                # session is renewable.
+                session = request.get(SESSION_OBJECT)
+                if session is None or getattr(session, "new", False):
+                    raise self.Unauthorized(reason="Invalid or expired session")
+        elif mechanism == AUTH_MECHANISM_COOKIE:
+            try:
+                session = await get_session(request, None, new=False, ignore_cookie=False)
+            except Exception as err:
+                self.logger.error(f"Ephemeral renewal session load failed: {type(err).__name__}")
+                raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
+            if session is not None:
+                generation = session.get("login_generation")
+                # Only a session created by a completed Basic login carries a
+                # generation. Other backends keep their ephemeral behavior.
+                basic_proof = generation is not None
+
+        if not basic_proof:
+            # Supported non-Basic caller: preserve the existing ephemeral
+            # issuer, payload and response contract.
+            try:
+                payload = {"user_id": user.user_id, "username": user.username, "user": user.user_id}
+                if request_session := getattr(request, "session", None):
+                    with contextlib.suppress(AttributeError):
+                        payload[SESSION_ID] = request_session.id
+                token, _, exp, scheme = self._idp.create_ephemeral_token(data=payload)
+                return JSONResponse(
+                    {"token": token, **expiry_fields(exp), "token_type": scheme},
+                    status=200,
+                )
+            except Exception as err:
+                raise self.auth_error(reason=f"Error Creating Token: {err}", exception=err) from err
+
+        # --- Basic session renewal ------------------------------------------
+        if mechanism == AUTH_MECHANISM_BEARER:
+            sid = claims.get(SESSION_ID)
+            user_id = claims.get("user_id") or getattr(user, "user_id", None)
+        else:
+            sid = session.session_id
+            user_id = getattr(user, "user_id", None)
+        if not sid or not user_id:
+            # A Basic proof that cannot identify its live session is not
+            # renewable; never recreate it from the token.
+            raise self.Unauthorized(reason="Invalid or expired session")
+
+        account = await self._refresh_user(user_id)
+        identity = account.username
+        storage = self._session.storage
+        now = time.time()
+        deadline = now + storage.max_age
+        access_ttl = max(1, min(1800, int(self._idp.session_timeout), int(deadline - now)))
+        issued: dict = {}
+
+        async def prepare(pipe, snapshot):
+            """Verify the live SID/user/generation, then queue no writes."""
+            if snapshot.get(SESSION_ID) != sid or snapshot.get(SESSION_KEY) != identity:
+                return None
+            if snapshot.get("login_generation") != generation:
+                return None
+            if not issued:
+                payload = {
+                    "user": account.user_id,
+                    "username": identity,
+                    "user_id": account.user_id,
+                    SESSION_KEY: identity,
+                    SESSION_ID: sid,
+                    "login_generation": generation,
+                }
+                # Carry the login's authentication provenance; never add to it.
+                payload.update({k: snapshot[k] for k in BasicAuth._JWT_EXTRA_KEYS if k in snapshot})
+                token, _, exp, scheme = self._idp.create_ephemeral_token(data=payload, expiration=access_ttl)
+                # Recorded before the response: a password reset must be able
+                # to revoke this renewed access token.
+                await self._record_refresh_jti(token, account.user_id, exp)
+                issued.update(token=token, exp=exp, scheme=scheme)
+            return lambda _pipe: None
+
         try:
-            # users will use bearer tokens received by authentication backend
-            # to request to IDP provisioning service an bearer (jwt)
-            # token with expiration of 30 minutes (default)
-            user = request.user
-            payload = {"user_id": user.user_id, "username": user.username, "user": user.user_id}
-            if session := request.session if hasattr(request, "session") else None:
-                with contextlib.suppress(AttributeError):
-                    payload[SESSION_ID] = session.id
-            token, _, exp, scheme = self._idp.create_ephemeral_token(data=payload)
-            return JSONResponse(
-                {"token": token, **expiry_fields(exp), "token_type": scheme},
-                status=200,
-            )
+            renewed = await storage.renew_session(sid, identity, deadline=deadline, prepare=prepare)
+        except web.HTTPException:
+            raise
         except Exception as err:
-            raise self.auth_error(reason=f"Error Creating Token: {err}", exception=err) from err
+            self.logger.error(f"Ephemeral renewal storage failure: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
+        if not renewed or not issued:
+            # Lost race, recreated/expired/deleted session, changed generation
+            # or identity: the failed attempt extended nothing.
+            raise self.Unauthorized(reason="Invalid or expired session")
+
+        response = JSONResponse(
+            {"token": issued["token"], **expiry_fields(issued["exp"]), "token_type": issued["scheme"]},
+            status=200,
+        )
+        # A browser that presented the same-SID cookie receives it back with
+        # the remaining session lifetime. A token-only client gets no cookie.
+        cookie = None
+        with contextlib.suppress(Exception):
+            cookie = storage.load_cookie(request)
+        if isinstance(cookie, dict) and cookie.get("session_id") == sid:
+            cookie_data = storage._encoder({"session_id": sid})
+            storage.save_cookie(response, cookie_data=cookie_data, max_age=max(0, int(deadline - time.time())))
+        return response
 
     async def api_login(self, request: web.Request) -> web.Response:
         """Login.
