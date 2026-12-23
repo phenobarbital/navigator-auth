@@ -529,7 +529,9 @@ async def test_public_api_keys_expiration_migration() -> None:
                 assert not second.applied
                 assert not second.failed
                 assert await admin_conn.fetchval("SELECT expiration FROM public.api_keys WHERE token = 'live-key'") == 0
-                assert await admin_conn.fetchval("SELECT expiration FROM public.api_keys WHERE token = 'revoked-key'") == 1
+                assert (
+                    await admin_conn.fetchval("SELECT expiration FROM public.api_keys WHERE token = 'revoked-key'") == 1
+                )
         finally:
             await admin_conn.close()
 
@@ -545,7 +547,9 @@ async def test_public_api_keys_expiration_migration() -> None:
 
                 report = await upgrade(admin_conn, sets=["identity"], runtime_role=role)
                 assert not report.failed
-                assert await admin_conn.fetchval("SELECT expiration FROM public.api_keys WHERE token = 'kept-key'") == 42
+                assert (
+                    await admin_conn.fetchval("SELECT expiration FROM public.api_keys WHERE token = 'kept-key'") == 42
+                )
         finally:
             await admin_conn.close()
 
