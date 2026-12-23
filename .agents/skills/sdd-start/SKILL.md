@@ -34,6 +34,10 @@ validate it, and close it in the same branch/worktree.
 - Touch only files listed in the task unless the user approves a scope update.
 - Use `parrot.sdd.scripts.finalize_task`; do not hand-copy active tasks to completed.
 - Commit only scoped files at each step.
+- Before any edit or writer handoff, run `$sdd-reuse-first` (inspect-only) after the contract check. Hand a
+  writer only a prechecked blueprint. A redundant CREATE or changed rung blocks the task for its owner;
+  it is never a stale-reference correction or a successful close. Carry the Reuse Assessment / Decision
+  evidence into the summary and end with the Close line (omissions, unchecked work, risk).
 
 ## Workflow
 
@@ -129,6 +133,7 @@ implement the task yourself — the normal route is the default.
    - store test logs under `${SDD_LOGS_ROOT:-/tmp/claude-$(id -u)/sdd-logs}/<FEAT-ID>/` (outside the worktree) when logs are persisted
    - fix failures within scope
    - stop after three failed attempts if the failure is not understood
+   - A check the sandbox deferred is recorded in the Completion Note (test ID or bounded suite, validation command, missing prerequisite name; pending host verification) and the task is closed with `partial`, not `verified`. Other failures stay failures.
 10. Commit code:
     - preserve unrelated staging; stop before committing if it is not task-owned
     - stage only files listed for the task
