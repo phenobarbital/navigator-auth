@@ -96,7 +96,7 @@
       "feature_id": "FEAT-126",
       "feature": "refresh-token-session-extension-basicauth",
       "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -107,8 +107,9 @@
       "parallelism_notes": "TASK-265 provides RedisStorage.renew_session. TASK-266 provides the generation/binding format and shares auth.py and test_basic_auth.py.",
       "assigned_to": null,
       "started_at": "2026-12-23T21:23:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-267-rotate-basic-session-refresh.md"
+      "completed_at": "2026-12-23T21:30:05+00:00",
+      "file": "sdd/tasks/completed/TASK-267-rotate-basic-session-refresh.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-268",

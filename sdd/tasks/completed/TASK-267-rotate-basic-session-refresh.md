@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-126 - BasicAuth token renewal and sliding sessions
 **Spec**: `sdd/specs/refresh-token-session-extension-basicauth.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-265, TASK-266
@@ -143,11 +143,16 @@ Record the exact command, repository revision and result in completion evidence.
 
 ## Completion Note
 
-Pending implementation. Blocked on 2026-12-23 (execution a3bdc289-c305-4beb-9c63-12219585cd41); nothing was dispatched.
 
-- `RedisStorage.renew_session` (navigator-session 1.2.0, b5241c3) is not installed: the project `.venv` imports the
-  editable 1.1.2 checkout (`hasattr(RedisStorage, "renew_session")` is False) and `ai-parrot/.venv` holds 1.1.4.
-- Orphan attempt branches from execution 3d821fca (a1 = a2, a3 = a4) do not call `renew_session`, contrary to
-  spec §2/§3. a3 runs its own WATCH in `auth.py`; a1 has no `watch(` call there. Not merged, not deleted.
-- Their task-tier validation exited 4 (uvloop DeprecationWarning under `ai-parrot/.venv`, Python 3.12). A merge-tier
-  run on the current HEAD passed 28 tests; the task tier was not re-run.
+- Task: TASK-267
+- Feature: refresh-token-session-extension-basicauth
+- Implementation SHA: 7667d3f1874207db6833cf82ada0228921be0e29
+- Closed at (UTC): 2026-12-23T21:30:05+00:00
+- Fix commits: cb35b6a59f45eadbd0bd06c205f06b1e7a09f474, 7667d3f1874207db6833cf82ada0228921be0e29
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 2 |
+| review_notes | Feedback coder-feedback:35c71f473268989e53c6cba6. 46 tests passed (merge tier). The delivery did not have a password-reset test; TASK-268 touches the same test file. |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 230s · Tokens: 3390690 in / 15881 out |
