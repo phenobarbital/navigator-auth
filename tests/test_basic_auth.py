@@ -542,6 +542,7 @@ async def test_disabled_account_gets_403(live_app: TestClient):
         resp = await _refresh(live_app, data["refresh_token"])
         assert resp.status == 403, f"Expected 403, got {resp.status}: {await resp.text()}"
         assert "token" not in await resp.text()
+        assert resp.headers["X-AUTH-CODE"] == "user_disabled"
     finally:
         await db_pool.execute(f"UPDATE auth.users SET is_active = true WHERE username = '{TEST_USERNAME}'")
     # The credential was not consumed by the failed attempt.

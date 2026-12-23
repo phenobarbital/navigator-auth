@@ -103,7 +103,10 @@ async def test_valid_bearer_token_stops_working_when_user_is_disabled(bearer_app
         assert (await client.get("/_test/whoami", headers=headers)).status == 200
         idp.users[4242] = False
         forget_user(app, 4242)
-        assert (await client.get("/_test/whoami", headers=headers)).status == 401
+        resp = await client.get("/_test/whoami", headers=headers)
+        assert resp.status == 401
+        assert (await resp.json())["code"] == "user_disabled"
+        assert resp.headers["X-AUTH-CODE"] == "user_disabled"
     finally:
         app.pop("authdb", None)
 
