@@ -190,6 +190,27 @@ class BasicAuth(BaseAuthBackend):
         new_ttl = max(current_ttl, ttl) if current_ttl and current_ttl > 0 else ttl
         await redis_conn.expire(key, new_ttl)
 
+    def _is_password_login(self, extra: Optional[dict]) -> bool:
+        """Tell whether ``open_session`` is completing a password or password/MFA login.
+
+        Provenance comes only from the server-side caller: ``extra`` when given,
+        otherwise the backend that owns the password ``authenticate()`` path.
+        Token exchange reports ``auth_method="basic"`` but carries an external
+        origin, so it is not eligible.
+
+        Args:
+            extra: The trusted ``extra`` passed to ``open_session``.
+
+        Returns:
+            True when the login may receive a Basic login generation.
+        """
+        extra = extra or {}
+        if extra.get("auth_origin") or extra.get("external_expires_at"):
+            return False
+        if (method := extra.get("auth_method")) is not None:
+            return method == "basic"
+        return type(self).authenticate is BasicAuth.authenticate
+
     async def open_session(
         self,
         request: web.Request,
@@ -238,16 +259,11 @@ class BasicAuth(BaseAuthBackend):
         if extra:
             userdata.update(extra)
             userdata[AUTH_SESSION_OBJECT].update(extra)
-        # FEAT-126 TASK-266 — initialize a fresh random login generation for
-        # eligible Basic logins (password and completed password/MFA). The
-        # generation is bound to the authenticated session metadata and
-        # carried into the bearer proof so a later refresh can distinguish
-        # separate logins even when storage reuses a SID. Provider/exchange
-        # and passkey flows stay distinct: they do not set ``auth_method``
-        # to ``basic`` and therefore never receive a Basic generation.
-        auth_method = (extra or {}).get("auth_method") or userdata.get("auth_method")
+        # FEAT-126 TASK-266 — a fresh random generation per eligible login is
+        # bound to the session and the bearer proof, so a later refresh can
+        # tell separate logins apart even when storage reuses a SID.
         generation = None
-        if auth_method == "basic" or type(self).authenticate is BasicAuth.authenticate:
+        if self._is_password_login(extra):
             generation = uuid.uuid4().hex
             userdata["login_generation"] = generation
             userdata[AUTH_SESSION_OBJECT]["login_generation"] = generation

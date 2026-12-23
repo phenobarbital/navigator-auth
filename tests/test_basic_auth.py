@@ -20,6 +20,7 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient
+from navigator_auth.backends.basic import BasicAuth
 
 # All tests share one event loop so the server stays alive across tests.
 pytestmark = [
@@ -337,49 +338,49 @@ async def test_binding_storage_failure_yields_no_credential(live_app: TestClient
     app = live_app.server.app
     auth = app["auth"]
     storage = auth.session.storage
-    original_pool = getattr(storage, "_redis", None)
+    real_redis = aioredis.Redis
 
-    class _FailingPool:
-        def __init__(self, wrapped):
-            self._wrapped = wrapped
+    class _BindingWriteFails(real_redis):
+        async def setex(self, name, *args, **kwargs):
+            if str(name).startswith("auth:refresh_binding:"):
+                raise RuntimeError("simulated storage failure")
+            return await super().setex(name, *args, **kwargs)
 
-        def __getattr__(self, name):
-            return getattr(self._wrapped, name)
+    assert storage is not None
+    monkeypatch.setattr(aioredis, "Redis", _BindingWriteFails)
+    resp = await live_app.post(
+        "/api/v1/login",
+        json={"username": TEST_USERNAME, "password": TEST_PASSWORD},
+        headers={"X-Auth-Method": "BasicAuth"},
+    )
+    body = await resp.text()
+    assert resp.status == 503, f"Expected 503 on storage failure, got {resp.status}: {body}"
+    assert "refresh_token" not in body
 
-    class _FailingRedis:
-        def __init__(self, *args, **kwargs):
-            pass
 
-        async def setex(self, *args, **kwargs):
-            raise RuntimeError("simulated storage failure")
+async def test_login_generation_is_persisted_in_session(live_app: TestClient):
+    """The stored session record carries the generation of the latest login."""
+    conn = await _session_redis(live_app)
+    for _ in range(2):
+        data = await _login(live_app)
+        record = await conn.get(f"session:{data['session_id']}")
+        if isinstance(record, bytes):
+            record = record.decode("utf-8")
+        assert data["login_generation"] in record
 
-        async def get(self, *args, **kwargs):
-            return None
 
-        async def delete(self, *args, **kwargs):
-            return 0
-
-        async def set(self, *args, **kwargs):
-            return True
-
-        async def close(self):
-            pass
-
-    monkeypatch.setattr(storage, "_redis", _FailingPool(original_pool))
-    monkeypatch.setattr(aioredis, "Redis", _FailingRedis)
-    try:
-        resp = await live_app.post(
-            "/api/v1/login",
-            json={"username": TEST_USERNAME, "password": TEST_PASSWORD},
-            headers={"X-Auth-Method": "BasicAuth"},
-        )
-        assert resp.status in (
-            400,
-            401,
-            500,
-        ), f"Expected 400/401/500 on storage failure, got {resp.status}: {await resp.text()}"
-        body = await resp.text()
-        assert "refresh_token" not in body
-    finally:
-        monkeypatch.setattr(storage, "_redis", original_pool)
-        monkeypatch.setattr(aioredis, "Redis", aioredis.Redis)
+@pytest.mark.parametrize(
+    "extra, eligible",
+    [
+        (None, True),
+        ({"auth_method": "basic", "mfa": True}, True),
+        ({"auth_method": "basic", "auth_origin": "google"}, False),
+        ({"auth_method": "basic", "external_expires_at": "2030-01-01T00:00:00"}, False),
+        ({"auth_method": "passkey"}, False),
+        ({"auth_method": "oauth2"}, False),
+    ],
+)
+def test_only_password_logins_are_eligible_for_a_generation(extra, eligible):
+    """Externally authenticated, passkey and OAuth2 logins get no Basic generation."""
+    backend = BasicAuth.__new__(BasicAuth)
+    assert backend._is_password_login(extra) is eligible

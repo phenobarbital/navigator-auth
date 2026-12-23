@@ -559,7 +559,9 @@ class AuthHandler:
         before returning credentials. The raw refresh secret never enters
         session storage or logs. Non-Basic records are tagged with a
         distinct format so their existing exchange stays distinguishable.
-        A storage failure yields no successful bound credential.
+        A storage failure on a Basic binding answers 503 with no credential;
+        a failed non-Basic tag is only logged, as that exchange does not
+        depend on it.
 
         Args:
             request: The login request.
@@ -614,9 +616,8 @@ class AuthHandler:
         # in the session pool before returning credentials. Only completed
         # eligible Basic logins (those that initialized a login generation
         # in ``BasicAuth.open_session``) receive a usable Basic binding.
-        # Non-Basic records are tagged with a distinct format. A storage
-        # failure aborts the login: no successful bound credential is
-        # returned.
+        # Non-Basic records are tagged with a distinct format. Only a failed
+        # Basic binding aborts the login.
         refresh_token = (
             userdata.get("refresh_token") if isinstance(userdata, dict) else getattr(userdata, "refresh_token", None)
         )
@@ -658,10 +659,10 @@ class AuthHandler:
                 await conn.setex(binding_key, 7776000, json.dumps(binding))
             except Exception as err:
                 self.logger.error(f"Failed to persist refresh binding: {type(err).__name__}")
-                raise self.Unauthorized(
-                    reason="Error Creating User Session: unable to persist refresh binding",
-                    exception=err,
-                ) from err
+                if generation:
+                    raise web.HTTPServiceUnavailable(
+                        reason="Error Creating User Session: unable to persist refresh binding"
+                    ) from err
         return response
 
     ### Auth Methods:
