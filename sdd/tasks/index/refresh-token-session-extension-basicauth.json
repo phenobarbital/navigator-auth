@@ -160,7 +160,7 @@
       "feature_id": "FEAT-126",
       "feature": "refresh-token-session-extension-basicauth",
       "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -169,7 +169,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-269 supplies the actual dependency floor and the joint validation of the documented APIs from TASK-265/267/268.",
       "assigned_to": null,
-      "started_at": "2026-12-23T21:23:16+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-270-document-basic-session-renewal.md"
     }

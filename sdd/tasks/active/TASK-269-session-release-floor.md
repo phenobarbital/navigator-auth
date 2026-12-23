@@ -93,4 +93,9 @@ Record the exact command, repository revision and result in completion evidence.
 
 ## Completion Note
 
-Pending implementation.
+Not complete (2026-12-23). The floor is `navigator-session>=1.2.0` (dd894ad; the seat delivered 1.1.2, corrected in
+review, feedback recorded). The editable override is retained.
+
+Outstanding acceptance criterion: repeat the auth tests against the released 1.2.0 distribution and record the
+installed version and import path. Not run: `pypi.org` is not on the sandbox allowlist. The 56-test merge-tier pass
+was run before dd894ad against the project environment, which uses the editable source checkout at b5241c3.
