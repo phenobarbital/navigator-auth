@@ -618,9 +618,7 @@ class AuthHandler:
         # failure aborts the login: no successful bound credential is
         # returned.
         refresh_token = (
-            userdata.get("refresh_token")
-            if isinstance(userdata, dict)
-            else getattr(userdata, "refresh_token", None)
+            userdata.get("refresh_token") if isinstance(userdata, dict) else getattr(userdata, "refresh_token", None)
         )
         if refresh_token:
             generation = (

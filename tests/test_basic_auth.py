@@ -373,9 +373,11 @@ async def test_binding_storage_failure_yields_no_credential(live_app: TestClient
             json={"username": TEST_USERNAME, "password": TEST_PASSWORD},
             headers={"X-Auth-Method": "BasicAuth"},
         )
-        assert resp.status in (400, 401, 500), (
-            f"Expected 400/401/500 on storage failure, got {resp.status}: {await resp.text()}"
-        )
+        assert resp.status in (
+            400,
+            401,
+            500,
+        ), f"Expected 400/401/500 on storage failure, got {resp.status}: {await resp.text()}"
         body = await resp.text()
         assert "refresh_token" not in body
     finally:
