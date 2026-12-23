@@ -7,130 +7,147 @@ summary: Exchange refresh tokens and extend authenticated BasicAuth sessions.
 
 ## Purpose
 
-navigator-auth supports two distinct operations for BasicAuth clients:
+A BasicAuth client can keep a live server-side session alive in two ways:
 
-1. **Refresh token exchange** (`POST /api/v1/auth/token`): Exchange a refresh token for a new access token and a new refresh token, while extending the original BasicAuth session.
-2. **Ephemeral token renewal** (`POST /api/v1/token/create`): Create a new ephemeral access token while extending an existing authenticated BasicAuth session.
+1. **Refresh token exchange** (`POST /api/v1/auth/token`) returns a new access
+   token and a new refresh token, and moves the session deadline forward. It
+   works after the access token has expired, as long as the session is live.
+2. **Token creation** (`POST /api/v1/token/create`) returns a new short-lived
+   access token for an authenticated request. For a BasicAuth session it also
+   moves the session deadline forward. The refresh token is not rotated.
 
-Both operations require a live BasicAuth session and advance the server-side session deadline in Redis. They preserve the same session ID (SID) and user identity while extending the session lifetime.
+Both keep the same session ID (SID) and user. Neither recreates a session that
+has expired or been deleted: sign in again.
 
 ## Public API
 
-- [`AuthHandler.api_refresh_token`](ref:navigator_auth.auth) — exchange a refresh token for new credentials and extend the session.
-- [`AuthHandler.api_create_token`](ref:navigator_auth.auth) — create an ephemeral token and extend an authenticated session.
+- [`AuthHandler.api_refresh_token`](ref:navigator_auth.auth) — exchange a refresh token and extend its session.
+- [`AuthHandler.api_create_token`](ref:navigator_auth.auth) — create a short-lived token and extend a BasicAuth session.
 
 ## Configuration & Parameters
 
-The session renewal behavior depends on the configured `navigator-session` storage and the following parameters:
+| Setting | Effect |
+|---|---|
+| `SESSION_TIMEOUT` | From `navigator-session` (default 360000 seconds). Sets how far each renewal moves the session deadline and caps access token lifetime. |
+| `ENABLE_CSRF_PROTECTION` | Default `true`. Cookie-authenticated `POST` requests must carry a valid CSRF token. |
+| `CSRF_COOKIE_NAME` / `CSRF_HEADER_NAME` | Defaults `csrf_token` and `X-CSRF-Token`. |
 
-- `storage.max_age`: Maximum session lifetime in seconds (default: 86400, 24 hours).
-- `session_timeout`: Maximum access token lifetime in seconds (default: 1800, 30 minutes).
-- Redis connection pool: Both operations use the session Redis pool for atomic transactions.
+Requirements: `navigator-session>=1.2.0` (it provides
+`RedisStorage.renew_session`) and Redis session storage.
 
-Ensure `navigator-session>=1.2.0` is installed to use the `RedisStorage.renew_session` API.
+Three lifetimes apply:
 
-```ini
-# Example configuration
-SESSION_MAX_AGE=86400
-SESSION_TIMEOUT=1800
-```
+| Lifetime | Value after a successful renewal |
+|---|---|
+| Session deadline and Redis TTL of the session and user index | `SESSION_TIMEOUT` seconds from now |
+| Access token from a refresh exchange | up to `SESSION_TIMEOUT` |
+| Access token from token creation on a BasicAuth session | at most 1800 seconds |
+
+A refresh token is stored for 90 days, but it can only be exchanged while its
+session is live.
 
 ## Usage Examples
 
+The values below are synthetic.
+
 ### Refresh token exchange
 
-Exchange a refresh token for new credentials while extending the session:
+No `Authorization` header or cookie is needed.
 
 ```http
 POST /api/v1/auth/token
 Content-Type: application/json
 
-{
-  "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-}
+{"refresh_token": "<refresh token from login or the last exchange>"}
 ```
-
-Successful response (200 OK):
 
 ```json
 {
-  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-  "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-  "expires_in": 1800,
-  "expires_at": 1735689600,
+  "token": "<new access token>",
+  "refresh_token": "<new refresh token>",
+  "expires_in": 3600,
+  "expires_at": 1798110000,
   "token_type": "Bearer"
 }
 ```
 
-The response includes:
-- `token`: New access token (JWT)
-- `refresh_token`: New refresh token (consumes the old one)
-- `expires_in`: Access token lifetime in seconds
-- `expires_at`: Access token expiry timestamp (UTC epoch seconds)
-- `token_type`: Token type (always "Bearer")
+Store the new `refresh_token`: the one you sent can't be used again.
 
-### Ephemeral token renewal
-
-Create a new ephemeral access token while extending an authenticated session:
+### Token creation with a bearer token
 
 ```http
 POST /api/v1/token/create
-Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+Authorization: Bearer <access token>
 ```
-
-Successful response (200 OK):
 
 ```json
 {
-  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "token": "<new access token>",
   "expires_in": 1800,
-  "expires_at": 1735689600,
+  "expires_at": 1798110000,
   "token_type": "Bearer"
 }
 ```
 
-The response includes:
-- `token`: New ephemeral access token (JWT)
-- `expires_in`: Access token lifetime in seconds
-- `expires_at`: Access token expiry timestamp (UTC epoch seconds)
-- `token_type`: Token type (always "Bearer")
+### Token creation with the session cookie
 
-Note: The refresh token is **not** rotated during ephemeral renewal.
+Send the session cookie together with the CSRF token:
+
+```http
+POST /api/v1/token/create
+Cookie: <session cookie>; csrf_token=<csrf token>
+X-CSRF-Token: <csrf token>
+```
+
+The response body is the same, and the session cookie is sent back with the new
+remaining lifetime.
 
 ## Gotchas
 
-### Session requirements
+### When you must sign in again
 
-- **Live session required**: Both operations require an active BasicAuth session in Redis. An expired, deleted, or mismatched session returns `401 Unauthorized`.
-- **Generation binding**: Refresh tokens are bound to a specific login generation. Password resets, logouts, or competing logins invalidate the generation and prevent renewal.
-- **Single-use refresh tokens**: A refresh token can be exchanged only once. Concurrent exchanges result in exactly one success; others see the spent credential.
+- The session expired or was logged out, or the password was reset.
+- A later login replaced the session.
+- The refresh token was already exchanged.
+- The refresh token was issued before this feature was deployed. This applies
+  to every backend: old records can't be tied to a session or trusted for a
+  user, so they return `401` even when a live BasicAuth cookie is sent.
 
-### Credential types
+A BasicAuth session or bearer token created before the upgrade can still get a
+token from `/api/v1/token/create`, but the session is not extended until the
+next login.
 
-- **Scalar-only credentials**: Legacy refresh tokens stored as raw user IDs (without SID or generation) require fresh login, even with a live Basic cookie. They never extend session state.
-- **Tagged non-Basic records**: Non-BasicAuth refresh tokens (e.g., OAuth) keep their existing unbound exchange behavior.
+### Other callers
 
-### Clock and TTL behavior
+Non-BasicAuth callers of `/api/v1/token/create` still receive a short-lived
+token, with no session extension. Refresh tokens issued to non-BasicAuth
+logins after deployment can be exchanged without a session.
 
-- **Session deadline**: Successful renewal advances the session deadline to `now + max_age`, bounded by any absolute policy deadline.
-- **Access token expiry**: Capped at the session deadline and the configured `session_timeout`.
-- **Redis TTL**: Both the session record and identity index TTLs are refreshed to match the new deadline.
-- **Browser cookies**: Cookie-authenticated requests receive the session cookie back with the remaining session lifetime.
+### Errors
 
-### Error conditions
+| Status | Meaning |
+|---|---|
+| `400` | The body is not a JSON object, or `refresh_token` is missing or empty. |
+| `401` | Invalid or spent credential, or no live session. |
+| `403` | Disabled account, or missing or invalid CSRF token. |
+| `503` | Session, binding or user storage is unavailable. |
 
-- `400 Bad Request`: Malformed input or missing parameters.
-- `401 Unauthorized`: Invalid credentials, expired session, or missing BasicAuth session.
-- `403 Forbidden`: Disabled account or failed CSRF check (cookie clients).
-- `503 Service Unavailable`: Storage failure or missing Redis pool.
+### Concurrency and lost responses
 
-### Concurrency and race conditions
+If two requests exchange the same refresh token, at most one succeeds. If the
+response to a successful exchange is lost, the old token is already spent:
+sign in again.
 
-- **Lost responses**: A committed refresh leaves the old credential spent. A lost HTTP response after commit cannot be retried with the same token.
-- **Competing writes**: Concurrent refreshes of the same credential result in exactly one success. Losers see the spent credential and cannot extend TTLs.
+### Deployment and rollback
+
+1. Deploy `navigator-session>=1.2.0` to every worker first. An older loader can
+   discard a renewed session once its original window has passed.
+2. Then deploy the new `navigator-auth`. BasicAuth refresh tokens issued by
+   upgraded workers are not usable on workers still running the old code.
+3. To roll back, revert `navigator-auth` before `navigator-session`, and expect
+   users whose sessions were renewed past the original window to sign in again.
 
 ## Related
 
-- [Session storage and Redis integration](../storage/session-storage.md) — how sessions are persisted and loaded.
-- [Auth lifecycle events](../events/auth-events.md) — password resets, logouts, and session revocation.
-- [navigator-session documentation](https://github.com/navigator-rs/navigator-session) — upstream session management library.
+- [Auth lifecycle events](../events/auth-events.md) — events raised around users and logins.
+- [navigator-session](https://github.com/phenobarbital/navigator-session) — the session storage library.
