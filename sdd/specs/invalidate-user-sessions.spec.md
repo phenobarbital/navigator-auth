@@ -41,6 +41,8 @@ databases 1 and 0, so password reset and recovery would not delete sessions ther
 - G4. Strict failure: attempt everything, answer 503 if anything could not be revoked; retry is safe.
 - G5. A persistent audit record and an email per affected user.
 - G6. `SessionRevoker` deletes sessions from the database that actually holds them.
+- G7. A user's own logout revokes only the token it was called with, and the refresh token issued with
+  it, until that token expires. The shared session and the user's other tokens stay alive.
 
 ### Non-Goals (explicitly out of scope)
 - Tokens issued before deployment and never indexed stay valid until they expire (accepted). Such a
@@ -51,7 +53,9 @@ databases 1 and 0, so password reset and recovery would not delete sessions ther
 - Scanning legacy `auth:refresh_token:*` records: after FEAT-126 they are rejected with 401.
 - Deferred: `session-index-at-login` — the scan at invalidation time finds sessions; an index is
   justified only if the scan becomes too slow.
-- Deferred: `revoke-single-session` — would need a need to keep a user's other sessions alive.
+- Deferred: `per-login-sessions` — sessions stay shared per user (`user:{identity}`), and a new password
+  login replaces the session's `login_generation`, so an earlier login's refresh token already stops
+  working. G7 revokes one token; giving each login its own session is a separate change.
 - Deferred: `self-service-logout-everywhere` — a request to let users do it themselves.
 - Deferred: `revoke-all-users` — an incident-response requirement such as a signing-key leak.
 - Deferred: `account-disable` — a need to block the next login.
@@ -96,6 +100,10 @@ Response body, identical for 200 and 503:
 `status` is `revoked`, `partial` or `not_found`. 503 when any entry is `partial`. An unknown user or an
 email failure does not cause 503. No response, log or audit row contains a token, `jti` or session id.
 
+**Logout (G7).** `/api/v1/logout` today only deletes the session, which is shared by every token of
+the user, and the bearer keeps working and recreates it. With a bearer it now revokes that token's
+`jti` and its refresh binding instead, and leaves the session alone. See Module 6.
+
 **Guarantee:** credentials issued before the request started are revoked. A login that happens
 while the request runs may survive.
 
@@ -118,6 +126,7 @@ Issuing sites ──> IdentityProvider.index_token ──> AccessTokenStorage <�
 | `security_transition` | uses | event `global_logout` already allowed |
 | `AccessTokenStorage` | uses | also owned by the identity provider |
 | `auth_middleware` | modifies | device-token `revoked` check |
+| `api_logout` | modifies | revokes the caller's token instead of the shared session |
 | CSRF middleware | uses | applies to cookie-only POSTs, no change |
 | `invitations.mail.send_mail` | uses | new templates |
 
@@ -140,8 +149,9 @@ New table `{schema}.session_invalidation_audit`: `id bigserial`, `actor_user_id 
 | M3: device token check | R7 | `UserDevices` — verified: `navigator_auth/models.py:143`. Does NOT Exist N3 (query: `grep -rn "_device_token_revoked" navigator_auth`) | G2 | one method, two call sites | ~40 |
 | M4: audit and notice | R7 | `send_mail` — verified: `navigator_auth/invitations/mail.py:51`. Does NOT Exist N4 (query: `grep -rn "session_invalidation_audit" navigator_auth`) | G5 | audit table, key expiration migration, two functions, templates | ~110 |
 | M5: endpoint | R7 | `security_transition` — verified: `navigator_auth/mfa/events.py:36`. Does NOT Exist N5 (query: `grep -rn "sessions/revoke" navigator_auth`) | G1, G3, G4 | handler, models, route, config | ~150 |
+| M6: logout revokes the current token | R7 | `AccessTokenStorage.revoke` — verified: `navigator_auth/backends/oauth2/code_backend.py:383`; `api_logout` — verified: `navigator_auth/auth.py:364`. Does NOT Exist N6 (query: `grep -rn "refresh_by_jti" navigator_auth`) | G7 | one parameter, one handler rewrite, three index writes | ~90 |
 
-Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 5 · deferred 6 · est. new LOC 440
+Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 6 · deferred 6 · est. new LOC 530
 
 #### Delegation-eligible modules
 
@@ -152,6 +162,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | M3 | yes | condition, SQL predicate and 503 below | — |
 | M4 | yes | DDL in §2, signatures below | — |
 | M5 | yes, after M2 and M4 | order, statuses and body in §2 | — |
+| M6 | yes, after M1 | signatures, key names, lifetime and rules below | — |
 
 ### Module 1: token indexing
 - **Path**: `navigator_auth/backends/idp/__init__.py` plus issuing sites
@@ -291,6 +302,53 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   The route is registered **before** `UserManager.configure(app, "/api/v1/users")`, whose pattern
   would otherwise capture it.
 
+### Module 6: logout revokes the current token
+- **Path**: `navigator_auth/auth.py`, `navigator_auth/backends/oauth2/code_backend.py`
+- **Depends on**: Module 1 (provider storage)
+- **Interface Skeleton**:
+  ```python
+  # modifies navigator_auth/backends/oauth2/code_backend.py:383
+  async def revoke(self, jti: str, ttl: Optional[int] = None) -> bool:
+      """Mark a jti revoked.
+
+      Args:
+          ttl: Marker lifetime in seconds. When given it is used as is (minimum 1) and
+              no stored record is needed. When None, the current behaviour is kept.
+      """
+
+  # modifies navigator_auth/auth.py:364
+  async def api_logout(self, request: web.Request) -> web.Response:
+      """Log out the caller.
+
+      With a valid bearer JWT that carries a jti: revoke that jti until the token
+      expires, delete the refresh binding issued with it, and leave the session and
+      every other token of the user untouched. Otherwise (cookie only, or a token
+      without jti): forget the session, as before.
+
+      Raises:
+          web.HTTPServiceUnavailable: the revocation marker or a binding delete failed.
+      """
+  ```
+  Rules:
+  - `/api/v1/logout` is in `EXCLUDE_DEFAULTS`, so the handler decodes the bearer itself with
+    `self._idp.decode_token`. A missing, expired or invalid bearer takes the cookie path and never
+    causes 401.
+  - Marker lifetime: `exp - now + 60` seconds, taken from the decoded payload (decoding allows 30 s of
+    leeway). The stored record is not consulted, so SSO tokens and tokens issued before deployment are
+    revoked for their whole remaining life.
+  - Reverse index: every site that writes `auth:refresh_binding:{digest}` also writes
+    `auth:refresh_by_jti:{jti}` → `digest` in the same Redis and, where a pipeline exists, the same
+    transaction, with the access token's remaining lifetime. Sites: login (`auth.py:986`), bound
+    exchange (`auth.py:547`), unbound exchange (`auth.py:690`). A failed write follows the rule of the
+    binding it accompanies (503 for a Basic binding, logged otherwise).
+  - Logout reads `auth:refresh_by_jti:{jti}`, deletes the binding it names and the index key.
+  - The route also accepts `POST` with an optional JSON body `{"refresh_token": "..."}`. Its binding is
+    deleted only when the binding's `user_id` equals the bearer's `user_id`; otherwise it is ignored.
+    This covers tokens issued before deployment, which have no reverse index. `GET` keeps working.
+  - Response stays `202` with the current body. No token, jti or digest is logged.
+  - OAuth2 refresh chains are not touched: `/oauth2/revoke` owns them.
+  - `purge_user_sessions` (Module 2) needs no change: the reverse index expires with its token.
+
 ---
 
 ## 4. Test Specification
@@ -311,6 +369,11 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_record_invalidation_fails_closed` | M4 | no returned id raises |
 | `test_request_validation_and_authz` | M5 | 400, 401, 403 |
 | `test_partial_failure_is_503_and_retry_succeeds` | M5 | other users still processed |
+| `test_revoke_with_ttl_needs_no_record` | M6 | marker lives for the given ttl with no stored record |
+| `test_logout_revokes_only_current_token` | M6 | that bearer gets 401 `token_revoked`; a second token of the same user and the session survive |
+| `test_logout_kills_refresh_token` | M6 | by reverse index, and by body; a body token of another user is ignored |
+| `test_logout_cookie_only_forgets_session` | M6 | unchanged behaviour; invalid bearer never 401 |
+| `test_logout_storage_failure_is_503` | M6 | nothing reported as logged out |
 
 ### Integration Tests
 | Test | Description |
@@ -346,6 +409,9 @@ markers: none
 - [ ] A superuser call revokes every credential class of G2 for each listed user.
 - [ ] After it, bearer, cookie, refresh, OAuth2, device-token and API-key requests of that user are refused.
 - [ ] Other users are unaffected.
+- [ ] Logout with a bearer: that token and its refresh token are refused until the token expires, also
+      for an SSO token; the session and the user's other tokens keep working.
+- [ ] Logout with only a cookie deletes the session, as before.
 - [ ] The user logs in again immediately; trusted devices remain.
 - [ ] Any failed step yields 503 naming user and step; repeating the call succeeds.
 - [ ] Non-superusers get 403; more than the configured number of ids gets 400; cookie calls need CSRF.
@@ -362,7 +428,7 @@ markers: none
 ## 6. Codebase Contract
 
 Anchors verified against `origin/dev` at `d688a24`, which includes FEAT-126 and the disabled-user
-fix (PR #673).
+fix (PR #673). Module 6 anchors were verified against local `dev` at `43cdc3a`.
 
 ### Verified Imports
 ```python
@@ -404,6 +470,8 @@ OAuth2 device carriers are stamped with the generation and rejected at exchange 
 - N3. ~~A `revoked` check for JWT device tokens~~ outside the API-key backend's own table.
 - N4. ~~A session invalidation audit table~~.
 - N5. ~~An admin revoke-sessions route~~.
+- N6. ~~A link from an access token to its refresh binding~~ (`auth:refresh_by_jti:*`), and a `ttl`
+  argument on `AccessTokenStorage.revoke`.
 - ~~`CREATE TABLE ... auth.api_keys`~~ — no DDL for it in the repository.
 
 ### Edit Sites (Blueprint Anchors)
@@ -419,6 +487,12 @@ OAuth2 device carriers are stamped with the generation and rejected at exchange 
 | `navigator_auth/backends/external.py` | MODIFY | `token, refresh_token, exp, scheme = self._idp.create_token(data=payload)` | `:1248` | 1 |
 | `navigator_auth/backends/troc.py` | MODIFY | `token, refresh_token, exp, scheme = self._idp.create_token(data=payload)` | `:146` | 1 |
 | `navigator_auth/backends/basic.py` | MODIFY | `self.logger.warning(f"BasicAuth: unable to record jti for user {uid}: {ex}")` | `:313` | 1 |
+| `navigator_auth/auth.py` | MODIFY | `async def api_logout(self, request: web.Request) -> web.Response:` | `:364` | 1 |
+| `navigator_auth/auth.py` | MODIFY | `pipe.setex(f"auth:refresh_binding:{new_digest}", 7776000, new_binding)` | `:547` | 1 |
+| `navigator_auth/auth.py` | MODIFY | `pipe.setex(f"auth:refresh_binding:{new_digest}", 7776000, json.dumps(binding))` | `:690` | 1 |
+| `navigator_auth/auth.py` | MODIFY | `await conn.setex(binding_key, 7776000, json.dumps(binding))` | `:986` | 1 |
+| `navigator_auth/auth.py` | MODIFY | `router.add_route("GET", "/api/v1/logout", self.api_logout, name="api_logout")` | `:1172` | 1 |
+| `navigator_auth/backends/oauth2/code_backend.py` | MODIFY | `async def revoke(self, jti: str) -> bool:` | `:383` | 1 |
 | `navigator_auth/handlers/recovery/revoke.py` | MODIFY | `async def _revoke_session(self, user, failures: Optional[list[str]] = None) -> int:` | `:85` | 1 |
 | `navigator_auth/handlers/recovery/revoke.py` | MODIFY | `async def _revoke_jtis(self, request, user, failures: Optional[list[str]] = None) -> int:` | `:128` | 1 |
 | `navigator_auth/security_state/invalidation.py` | CREATE | — | — | — |
@@ -458,6 +532,10 @@ OAuth2 device carriers are stamped with the generation and rejected at exchange 
   and no `expiration` (development database). Both are handled; the migration adds the missing column.
   Where it was missing, `APIKeyStrategy` failed on every key: after the migration it accepts every key
   that is not revoked. Expiring a key overwrites its original expiration.
+- **Logout without the refresh token:** a token issued before deployment has no reverse index; unless
+  the client sends `refresh_token` in the body, that refresh token stays exchangeable while the session lives.
+- **Logout is unauthenticated by route:** it must not turn an invalid bearer into an error, and must
+  not delete a binding of another user.
 - **Local tests:** a short `AUTH_SECRET_KEY` in `env/.env` causes known failures; run test files one by one.
 
 ### External Dependencies
@@ -486,6 +564,8 @@ OAuth2 device carriers are stamped with the generation and rejected at exchange 
 - [x] Audit storage? — *Resolved at spec time*: a new table.
 - [x] Do approved device codes respect the generation? — *Verified*: yes (`backends/oauth2/backend.py:2338`).
 - [x] Is `public.api_keys` (used by `APIKeyStrategy`) in use? — *Resolved at spec time*: yes; its keys are revoked too.
+- [x] Does the user's own logout end every session? — *Resolved in revision 0.4*: no; it revokes the calling token and its refresh token only (G7).
+- [x] How long does a logout revocation last? — *Resolved in revision 0.4*: until the token's `exp`, read from the token itself.
 - [x] Route and limit? — *Resolved at spec time*: `POST /api/v1/users/sessions/revoke`, 100 users per call.
 
 ---
@@ -504,8 +584,8 @@ Expert consultation produced no contributions: the expert loader failed (`parrot
 ## Worktree Strategy
 
 - One feature worktree, created from `origin/dev`.
-- Graph: M2 → M1 (provider storage); M5 → M2, M4; M3 has no edge; M4 has no edge.
-- Shared files: `auth.py` (M1, M3), so those two tasks are serialized.
+- Graph: M2 → M1 (provider storage); M5 → M2, M4; M6 → M1; M3 has no edge; M4 has no edge.
+- Shared files: `auth.py` (M1, M3, M6), so those three tasks are serialized.
 - Exclusive resources: none (the migration only adds a file).
 - Cross-feature: FEAT-126.
 
@@ -515,7 +595,7 @@ Expert consultation produced no contributions: the expert loader failed (`parrot
 
 - **Policy**: `required`
 - **Pages**:
-  - `wiki/users/session-invalidation.md` — create: endpoint, coverage, accepted gaps, guarantee.
+  - `wiki/users/session-invalidation.md` — create: endpoint, coverage, accepted gaps, guarantee, and what the user's own logout revokes.
 - **API modules**: `navigator_auth.handlers.session_invalidation`, `navigator_auth.security_state.invalidation`
 
 ---
@@ -527,3 +607,4 @@ Expert consultation produced no contributions: the expert loader failed (`parrot
 | 0.1 | 2026-12-24 | Jesus Lara | Initial draft |
 | 0.2 | 2026-12-24 | Jesus Lara | Cover `public.api_keys`; route and limit confirmed; anchors refreshed; approved |
 | 0.3 | 2026-12-24 | Jesus Lara | Migration that adds `public.api_keys.expiration`; both table shapes handled; Validation Contract parses |
+| 0.4 | 2026-12-24 | Jesus Lara | G7 and Module 6: logout revokes the calling token and its refresh token, not the shared session; `revoke(ttl)`; reverse index |
