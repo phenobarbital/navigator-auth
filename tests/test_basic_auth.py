@@ -982,3 +982,24 @@ async def test_password_reset_revokes_renewed_access_token(live_app: TestClient)
 
     resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(renewed))
     assert resp.status == 401, f"Expected 401 after reset, got {resp.status}: {await resp.text()}"
+
+
+@pytest.mark.parametrize("removal", ["logout", "delete"])
+async def test_removed_session_cannot_be_revived_by_repeating_renew(live_app: TestClient, removal):
+    """A replacement row synthesized from the bearer never becomes renewable."""
+    data = await _login(live_app)
+    sid = data["session_id"]
+    conn = await _session_redis(live_app)
+    if removal == "logout":
+        resp = await live_app.get("/api/v1/logout", headers=_bearer(data["token"]))
+        assert resp.status == 202, await resp.text()
+        live_app.session.cookie_jar.clear()
+    await conn.delete(f"session:{sid}")
+
+    for attempt in range(3):
+        # Any protected request lets the middleware recreate the row.
+        await live_app.get(SESSION_INFO_URL, headers=_bearer(data["token"]))
+        resp = await _renew_bearer(live_app, data["token"])
+        assert resp.status == 401, f"attempt {attempt}: got {resp.status}: {await resp.text()}"
+    row = await conn.get(f"session:{sid}")
+    assert not row or "renewal_expires_at" not in json.loads(row)
