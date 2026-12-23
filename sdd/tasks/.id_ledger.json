@@ -1,6 +1,6 @@
 {
   "next_task_id": 271,
-  "next_feature_id": 127,
-  "updated_at": "2026-12-23T18:31:26+00:00",
-  "updated_by": "refresh-token-session-extension-basicauth"
+  "next_feature_id": 128,
+  "updated_at": "2026-12-23T23:19:38+00:00",
+  "updated_by": "invalidate-user-sessions"
 }
