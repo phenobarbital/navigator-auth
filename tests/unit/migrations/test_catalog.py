@@ -32,6 +32,10 @@ RELEASED = {
         "identity",
         "006_identity_drop_legacy_uid.sql",
     ): "77d5293158802e84de00a854cc744eca30b503747dfd14b9cf9e46af0eb22a1f",
+    (
+        "identity",
+        "007_public_api_keys_expiration.sql",
+    ): "cf3ba4181b51b9f16629b622189b66521864a64dfee727b33431f35a6feeea89",
     ("passkey", "001_passkey_credentials.sql"): "56ec735aed75c85101da1ef9e60ca3f227ce8a1a135f0c9a0a4e0ae8eef3c710",
 }
 

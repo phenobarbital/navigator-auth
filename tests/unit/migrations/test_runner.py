@@ -487,3 +487,75 @@ async def test_guarded_skip_retry_live() -> None:
                 )
         finally:
             await admin_conn.close()
+
+
+@pytest.mark.asyncio
+async def test_public_api_keys_expiration_migration() -> None:
+    """FEAT-127: identity 007 adds the expiration column APIKeyStrategy reads.
+
+    On a table with the legacy ``revoked`` shape a live key stays accepted and
+    a revoked one is refused by the strategy's condition; a second run changes
+    nothing. An existing ``expiration`` column and its values are kept, and
+    without the table the file is applied as a no-op.
+    """
+    strategy_condition = "(expiration >= extract(epoch from now()) or expiration = 0)"
+    async with throwaway_database() as dsn:
+        admin_conn = await asyncpg.connect(dsn)
+        try:
+            await provision_base_tables(admin_conn, with_oauth_base=False)
+            async with runtime_role(admin_conn) as (role, _password):
+                await admin_conn.execute(
+                    "CREATE TABLE public.api_keys (token VARCHAR(255) PRIMARY KEY, revoked BOOLEAN DEFAULT FALSE)"
+                )
+                await admin_conn.execute(
+                    "INSERT INTO public.api_keys (token, revoked) VALUES ('live-key', FALSE), ('revoked-key', TRUE)"
+                )
+
+                first = await upgrade(admin_conn, sets=["identity"], runtime_role=role)
+                assert not first.failed
+                assert "007_public_api_keys_expiration.sql" in [result.file.filename for result in first.applied]
+                assert await admin_conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'api_keys' AND column_name = 'expiration')"
+                )
+                assert await admin_conn.fetchval(
+                    f"SELECT EXISTS (SELECT 1 FROM public.api_keys WHERE token = 'live-key' AND {strategy_condition})"
+                )
+                assert not await admin_conn.fetchval(
+                    f"SELECT EXISTS (SELECT 1 FROM public.api_keys WHERE token = 'revoked-key' AND {strategy_condition})"
+                )
+
+                second = await upgrade(admin_conn, sets=["identity"], runtime_role=role)
+                assert not second.applied
+                assert not second.failed
+                assert await admin_conn.fetchval("SELECT expiration FROM public.api_keys WHERE token = 'live-key'") == 0
+                assert await admin_conn.fetchval("SELECT expiration FROM public.api_keys WHERE token = 'revoked-key'") == 1
+        finally:
+            await admin_conn.close()
+
+    async with throwaway_database() as dsn:
+        admin_conn = await asyncpg.connect(dsn)
+        try:
+            await provision_base_tables(admin_conn, with_oauth_base=False)
+            async with runtime_role(admin_conn) as (role, _password):
+                await admin_conn.execute(
+                    "CREATE TABLE public.api_keys (token VARCHAR(255) PRIMARY KEY, expiration bigint NOT NULL DEFAULT 0)"
+                )
+                await admin_conn.execute("INSERT INTO public.api_keys (token, expiration) VALUES ('kept-key', 42)")
+
+                report = await upgrade(admin_conn, sets=["identity"], runtime_role=role)
+                assert not report.failed
+                assert await admin_conn.fetchval("SELECT expiration FROM public.api_keys WHERE token = 'kept-key'") == 42
+        finally:
+            await admin_conn.close()
+
+    async with throwaway_database() as dsn:
+        admin_conn = await asyncpg.connect(dsn)
+        try:
+            await provision_base_tables(admin_conn, with_oauth_base=False)
+            async with runtime_role(admin_conn) as (role, _password):
+                report = await upgrade(admin_conn, sets=["identity"], runtime_role=role)
+                assert not report.failed
+                assert "007_public_api_keys_expiration.sql" in [result.file.filename for result in report.applied]
+        finally:
+            await admin_conn.close()

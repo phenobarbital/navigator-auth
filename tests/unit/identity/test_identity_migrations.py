@@ -153,6 +153,28 @@ class TestSQLFile:
         # Replaces the user_id lookup the legacy (user_id, uid) PK served.
         assert "idx_user_identities_user" in code
 
+    def test_public_api_keys_expiration_sql_is_guarded(self):
+        """FEAT-127: 007 adds the expiration column APIKeyStrategy reads.
+
+        The table belongs to the platform and may be absent, so the file is a
+        guarded no-op there and on every run after the first. Keys already
+        revoked get an expiration in the past: the strategy reads only
+        ``expiration``, so the default 0 would accept them again.
+        """
+        path = SQL_DIR / "007_public_api_keys_expiration.sql"
+        assert path.is_file()
+        sql = path.read_text()
+        code = "\n".join(ln for ln in sql.splitlines() if not ln.lstrip().startswith("--"))
+        assert "ALTER TABLE public.api_keys ADD COLUMN expiration bigint NOT NULL DEFAULT 0" in code
+        assert "UPDATE public.api_keys SET expiration = 1 WHERE revoked IS TRUE" in code
+        # Guards: table absent -> skip; column already present -> skip.
+        assert "to_regclass('public.api_keys') IS NULL" in code
+        assert "attname = 'expiration'" in code
+        assert "attname = 'revoked'" in code
+        # Never drops anything, never rewrites an existing column.
+        assert "DROP COLUMN" not in code.upper()
+        assert "DROP TABLE" not in code.upper()
+
 
 class TestEnsureIdentityColumns:
     @pytest.mark.asyncio
@@ -160,16 +182,18 @@ class TestEnsureIdentityColumns:
         pool, conn = _make_pool_async_cm()
         await ensure_identity_columns(pool)
         # FEAT-096 TASK-047: 001 then 002; FEAT-099: 003 (INTEGER key_version).
-        assert conn.execute.await_count == 6
+        assert conn.execute.await_count == 7
         # FEAT-103 TASK-102: 004 (base columns), 005 (legacy uid default).
         # FEAT-104: 006 (drop the legacy uid column).
-        first, second, third, fourth, fifth, sixth = (c.args[0] for c in conn.execute.await_args_list)
+        # FEAT-127: 007 (public.api_keys expiration column).
+        first, second, third, fourth, fifth, sixth, seventh = (c.args[0] for c in conn.execute.await_args_list)
         assert "auth.user_identities" in first
         assert "id_token" in second
         assert "key_version TYPE INTEGER" in third
         assert "identity_id" in fourth
         assert "ALTER COLUMN uid SET DEFAULT" in fifth
         assert "DROP COLUMN uid" in sixth
+        assert "ALTER TABLE public.api_keys ADD COLUMN expiration" in seventh
 
     @pytest.mark.asyncio
     async def test_awaitable_acquire_releases(self):
@@ -182,8 +206,8 @@ class TestEnsureIdentityColumns:
         pool.acquire = MagicMock(side_effect=lambda: _acquire())
         pool.release = AsyncMock()
         await ensure_identity_columns(pool)
-        assert conn.execute.await_count == 6
-        assert pool.release.await_count == 6
+        assert conn.execute.await_count == 7
+        assert pool.release.await_count == 7
         pool.release.assert_awaited_with(conn)
 
     @pytest.mark.asyncio
@@ -198,8 +222,8 @@ class TestEnsureIdentityColumns:
         with pytest.raises(RuntimeError) as excinfo:
             await ensure_identity_columns(pool)
 
-        # All six were attempted, in order, despite 003 blowing up.
-        assert conn.execute.await_count == 6
+        # All seven were attempted, in order, despite 003 blowing up.
+        assert conn.execute.await_count == 7
         executed = [c.args[0] for c in conn.execute.await_args_list]
         assert "identity_id" in executed[3]
         assert "ALTER COLUMN uid SET DEFAULT" in executed[4]
@@ -207,7 +231,7 @@ class TestEnsureIdentityColumns:
         # The error names the file that failed, and only that one.
         message = str(excinfo.value)
         assert "003_identity_key_version_integer.sql" in message
-        assert "1 of 6" in message
+        assert "1 of 7" in message
         assert isinstance(excinfo.value.__cause__, RuntimeError)
 
     @pytest.mark.asyncio
@@ -216,7 +240,7 @@ class TestEnsureIdentityColumns:
         with pytest.raises(RuntimeError) as excinfo:
             await ensure_identity_columns(pool)
         message = str(excinfo.value)
-        assert "6 of 6" in message
+        assert "6 of 7" in message
         for filename in (
             "001_identity_credentials.sql",
             "006_identity_drop_legacy_uid.sql",
@@ -236,7 +260,7 @@ class TestSetupIdentityColumns:
     async def test_calls_through(self):
         pool, conn = _make_pool_async_cm()
         await setup_identity_columns(pool)
-        assert conn.execute.await_count == 6
+        assert conn.execute.await_count == 7
 
     @pytest.mark.asyncio
     async def test_applies_the_rest_when_one_migration_fails(self):
@@ -244,7 +268,7 @@ class TestSetupIdentityColumns:
         pool, conn = _make_failing_pool("key_version TYPE INTEGER", RuntimeError("lock timeout"))
         # must not raise, and must still have run 004/005/006
         await setup_identity_columns(pool)
-        assert conn.execute.await_count == 6
+        assert conn.execute.await_count == 7
 
 
 class TestEnsureIdentityColumnsAsyncdbErrorPair:
@@ -253,6 +277,6 @@ class TestEnsureIdentityColumnsAsyncdbErrorPair:
         """conn.execute returning [None, error] is a failure, not a silent success."""
         pool, conn = _make_pool_async_cm()
         conn.execute = AsyncMock(return_value=[None, RuntimeError("x")])
-        with pytest.raises(RuntimeError, match="6 of 6"):
+        with pytest.raises(RuntimeError, match="7 of 7"):
             await ensure_identity_columns(pool)
-        assert conn.execute.await_count == 6
+        assert conn.execute.await_count == 7

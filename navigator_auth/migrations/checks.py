@@ -223,6 +223,13 @@ async def check_postconditions(conn: Any, file: MigrationFile) -> None:
         unmet = await _tables_unmet(conn, AUTH_DB_SCHEMA, ("user_passkey_handles", "user_credentials"))
     elif key == ("identity", "006_identity_drop_legacy_uid.sql"):
         unmet = await _identity_006_unmet(conn)
+    elif key == ("identity", "007_public_api_keys_expiration.sql"):
+        # An absent table is fine: it belongs to the platform and is optional.
+        if (
+            await relation_exists(conn, "public", "api_keys")
+            and await column_not_null(conn, "public", "api_keys", "expiration") is None
+        ):
+            unmet = ["public.api_keys.expiration is missing"]
     elif key == OAUTH2_FILE:
         unmet = await _oauth2_unmet(conn)
     elif key == ("mfa", "001_mfa_tables.sql"):

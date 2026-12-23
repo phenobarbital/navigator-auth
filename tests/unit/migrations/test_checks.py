@@ -127,6 +127,27 @@ async def test_mfa_prerequisite_and_postconditions(fake_conn):
 
 
 @pytest.mark.asyncio
+async def test_identity_007_postcondition(fake_conn):
+    """Identity 007 fails only when the table exists without the expiration column."""
+    file = _file("identity", "007_public_api_keys_expiration.sql")
+
+    # Table present, column absent: the file stays pending with a clear error.
+    fake_conn.relations = {"public.api_keys"}
+    with pytest.raises(MigrationError, match="public.api_keys.expiration is missing"):
+        await check_postconditions(fake_conn, file)
+
+    # Table absent: a completed no-op, the table belongs to the platform.
+    fake_conn = type(fake_conn)()
+    await check_postconditions(fake_conn, file)
+
+    # Table present with the column: passes.
+    fake_conn = type(fake_conn)()
+    fake_conn.relations = {"public.api_keys"}
+    fake_conn.respond("pg_attribute", {"attnotnull": True})
+    await check_postconditions(fake_conn, file)
+
+
+@pytest.mark.asyncio
 async def test_file_without_rule_passes_and_checks_never_execute(fake_conn):
     """Files with no completion rule issue no writes and pass."""
     await check_postconditions(fake_conn, _file("identity", "001_identity_credentials.sql"))
