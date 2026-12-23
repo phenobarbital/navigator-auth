@@ -11,6 +11,7 @@ Requirements:
   - Environment configured (env/.env or equivalent).
 """
 
+import asyncio
 import hashlib
 import base64
 import json
@@ -717,3 +718,267 @@ async def test_storage_failure_yields_503(live_app: TestClient, monkeypatch):
     resp = await _refresh(live_app, data["refresh_token"])
     assert resp.status == 503, f"Expected 503, got {resp.status}: {await resp.text()}"
     assert "token" not in await resp.text()
+
+
+# ---------------------------------------------------------------------------
+# FEAT-126 TASK-268 — ephemeral token renews a live Basic session
+# ---------------------------------------------------------------------------
+CREATE_TOKEN_URL = "/api/v1/token/create"
+VAULT_URL = "/api/v1/user/vault"
+
+
+def _cookie_header(live_app: TestClient, sid: str, csrf_token: str = None) -> str:
+    """Build a Cookie header carrying the session and (optionally) CSRF cookies."""
+    from http.cookies import SimpleCookie
+
+    from navigator_auth.conf import CSRF_COOKIE_NAME
+
+    storage = live_app.server.app["auth"].session.storage
+    cookie = SimpleCookie()
+    cookie[storage.cookie_name] = storage._encoder({"session_id": sid})
+    if csrf_token is not None:
+        cookie[CSRF_COOKIE_NAME] = csrf_token
+    return cookie.output(header="", sep="").strip()
+
+
+def _enable_cookie_auth(live_app: TestClient, monkeypatch):
+    """Turn on cookie sessions for a request (the test app has them off)."""
+    auth = live_app.server.app["auth"]
+    monkeypatch.setattr(auth, "secure_cookies", True)
+    monkeypatch.setattr(auth.session.storage, "_use_cookies", True)
+    return auth
+
+
+def _bearer(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _renew_bearer(live_app: TestClient, token: str, **kwargs):
+    return await live_app.post(CREATE_TOKEN_URL, headers=_bearer(token), **kwargs)
+
+
+async def test_bearer_renew_slides_session_and_keeps_refresh(live_app: TestClient):
+    """A Basic bearer renews the same SID/user/vault and the outstanding
+    refresh credential stays usable."""
+    from navigator_auth.vault.integration import VAULT_SESSION_KEY
+
+    data = await _login(live_app)
+    sid = data["session_id"]
+    conn = await _session_redis(live_app)
+    await _shorten_session(live_app, sid, ttl=2)
+    before = json.loads(await conn.get(f"session:{sid}"))
+    vault_before = await live_app.get(VAULT_URL, headers=_bearer(data["token"]))
+
+    resp = await _renew_bearer(live_app, data["token"])
+    assert resp.status == 200, f"Expected 200, got {resp.status}: {await resp.text()}"
+    body = await resp.json()
+    assert set(body) == {"token", "expires_in", "expires_at", "token_type"}, body
+    assert 0 < body["expires_in"] <= 1800
+    name = live_app.server.app["auth"].session.storage.__name__
+    assert name not in resp.cookies
+    idp = live_app.server.app["auth"]._idp
+    _, claims = idp.decode_token(body["token"])
+    assert claims["session_id"] == sid
+    assert claims["login_generation"] == data["login_generation"]
+    assert claims["user_id"] == data["user_id"]
+
+    # The outstanding refresh credential is not rotated by ephemeral renew.
+    digest = hashlib.sha256(data["refresh_token"].encode("utf-8")).hexdigest()
+    assert await conn.get(f"auth:refresh_binding:{digest}") is not None
+
+    # The session deadline and both Redis TTLs advanced beyond the old window.
+    await asyncio.sleep(3)
+    ttl_session = await conn.ttl(f"session:{sid}")
+    ttl_index = await conn.ttl(f"user:{TEST_USERNAME}")
+    assert 0 < ttl_session <= live_app.server.app["auth"].session.storage.max_age
+    assert abs(ttl_session - ttl_index) <= 2, (ttl_session, ttl_index)
+    after = json.loads(await conn.get(f"session:{sid}"))
+    assert after["session_id"] == before["session_id"]
+    assert after["user_id"] == before["user_id"]
+    assert after["login_generation"] == before["login_generation"]
+    assert after["created"] == before["created"]
+    assert after["renewal_expires_at"] > before["created"]
+    assert after.get(VAULT_SESSION_KEY) == before.get(VAULT_SESSION_KEY)
+
+    # An independent request past the original deadline still works with the
+    # renewed access token and sees the same user and vault.
+    session_resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(body["token"]))
+    assert session_resp.status == 200, await session_resp.text()
+    session = await session_resp.json()
+    assert session["session_id"] == sid
+    assert session["user_id"] == data["user_id"]
+    vault_after = await live_app.get(VAULT_URL, headers=_bearer(body["token"]))
+    assert vault_after.status == vault_before.status
+    assert await vault_after.json() == await vault_before.json()
+
+    # The refresh credential itself still exchanges.
+    assert (await _refresh(live_app, data["refresh_token"])).status == 200
+
+
+async def test_cookie_renew_requires_csrf_and_reissues_same_sid(live_app: TestClient, monkeypatch):
+    """A cookie client with a valid CSRF proof slides its session and gets
+    the same-SID cookie back with a matching Max-Age."""
+    from navigator_auth.conf import CSRF_HEADER_NAME, SECRET_KEY
+    from navigator_auth.libs.csrf import generate_csrf_token
+
+    auth = _enable_cookie_auth(live_app, monkeypatch)
+    storage = auth.session.storage
+    data = await _login(live_app)
+    sid = data["session_id"]
+    await _shorten_session(live_app, sid, ttl=2)
+    csrf = generate_csrf_token(SECRET_KEY, sid)
+    headers = {
+        CSRF_HEADER_NAME: csrf,
+        "Cookie": _cookie_header(live_app, sid, csrf),
+    }
+
+    resp = await live_app.post(CREATE_TOKEN_URL, headers=headers)
+    assert resp.status == 200, f"Expected 200, got {resp.status}: {await resp.text()}"
+    body = await resp.json()
+    assert set(body) == {"token", "expires_in", "expires_at", "token_type"}
+    name = storage.__name__
+    assert name in resp.cookies
+    assert int(resp.cookies[name]["max-age"]) > 0
+    assert resp.cookies[name]["httponly"]
+    conn = await _session_redis(live_app)
+    ttl_session = await conn.ttl(f"session:{sid}")
+    cookie_max_age = int(resp.cookies[name]["max-age"])
+    assert abs(cookie_max_age - ttl_session) <= 2, (cookie_max_age, ttl_session)
+    # The returned cookie still identifies the same SID.
+    decoded = storage._decoder(resp.cookies[name].value)
+    assert decoded["session_id"] == sid
+    live_app.session.cookie_jar.clear()
+
+
+async def test_cookie_renew_without_csrf_is_403_and_changes_nothing(live_app: TestClient, monkeypatch):
+    """A cookie-only renew without the double-submit proof is rejected."""
+    _enable_cookie_auth(live_app, monkeypatch)
+    data = await _login(live_app)
+    sid = data["session_id"]
+    conn = await _session_redis(live_app)
+    await _shorten_session(live_app, sid, ttl=2)
+    raw_before = await conn.get(f"session:{sid}")
+
+    resp = await live_app.post(CREATE_TOKEN_URL, headers={"Cookie": _cookie_header(live_app, sid)})
+    assert resp.status == 403, f"Expected 403, got {resp.status}: {await resp.text()}"
+    assert '"token"' not in await resp.text()
+    after = json.loads(await conn.get(f"session:{sid}"))
+    assert "renewal_expires_at" not in after
+    assert after["created"] == json.loads(raw_before)["created"]
+    assert after["login_generation"] == data["login_generation"]
+    # Any middleware-reissued cookie keeps the same SID and the unchanged
+    # storage max_age: CSRF rejection never extends the browser session.
+    name = live_app.server.app["auth"].session.storage.__name__
+    if name in resp.cookies:
+        assert live_app.server.app["auth"].session.storage._decoder(resp.cookies[name].value)["session_id"] == sid
+        assert int(resp.cookies[name]["max-age"]) == live_app.server.app["auth"].session.storage.max_age
+    live_app.session.cookie_jar.clear()
+
+
+async def test_non_basic_caller_keeps_ephemeral_behavior(live_app: TestClient):
+    """A bearer without a Basic login generation keeps the historical
+    ephemeral response and does not slide the session."""
+    data = await _login(live_app)
+    sid = data["session_id"]
+    conn = await _session_redis(live_app)
+    await _shorten_session(live_app, sid, ttl=2)
+    raw_before = await conn.get(f"session:{sid}")
+    idp = live_app.server.app["auth"]._idp
+    token, _, _, _ = idp.create_token(
+        data={"user_id": data["user_id"], "username": TEST_USERNAME, "user": data["user_id"], "session_id": sid}
+    )
+
+    resp = await _renew_bearer(live_app, token)
+    assert resp.status == 200, f"Expected 200, got {resp.status}: {await resp.text()}"
+    body = await resp.json()
+    assert set(body) == {"token", "expires_in", "expires_at", "token_type"}
+    assert 0 < body["expires_in"] <= 1800
+    after = json.loads(await conn.get(f"session:{sid}"))
+    assert "renewal_expires_at" not in after
+    assert after["created"] == json.loads(raw_before)["created"]
+
+
+async def test_renew_rejects_expired_or_deleted_session(live_app: TestClient):
+    """An expired or deleted Basic session is never recreated by renew."""
+    # Deleted session: the auth middleware synthesizes a replacement from the
+    # bearer, but renew must reject it.
+    data = await _login(live_app)
+    sid = data["session_id"]
+    conn = await _session_redis(live_app)
+    await conn.delete(f"session:{sid}")
+    resp = await _renew_bearer(live_app, data["token"])
+    assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
+    assert "token" not in await resp.text()
+    row = await conn.get(f"session:{sid}")
+    if row:
+        assert "renewal_expires_at" not in json.loads(row)
+
+    # Expired session: the loader discards it and renewal cannot revive it.
+    data = await _login(live_app)
+    sid = data["session_id"]
+    await _shorten_session(live_app, sid, ttl=1)
+    await asyncio.sleep(2)
+    resp = await _renew_bearer(live_app, data["token"])
+    assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
+    assert "token" not in await resp.text()
+
+
+async def test_renew_disabled_account_gets_403(live_app: TestClient):
+    """A disabled account cannot renew; the session deadline is untouched."""
+    app = live_app.server.app
+    db_pool = app["authdb"]
+    data = await _login(live_app)
+    sid = data["session_id"]
+    conn = await _session_redis(live_app)
+    raw_before = await conn.get(f"session:{sid}")
+    await db_pool.execute(f"UPDATE auth.users SET is_active = false WHERE username = '{TEST_USERNAME}'")
+    try:
+        resp = await _renew_bearer(live_app, data["token"])
+        assert resp.status == 403, f"Expected 403, got {resp.status}: {await resp.text()}"
+        assert '"token"' not in await resp.text()
+    finally:
+        await db_pool.execute(f"UPDATE auth.users SET is_active = true WHERE username = '{TEST_USERNAME}'")
+    after = json.loads(await conn.get(f"session:{sid}"))
+    assert "renewal_expires_at" not in after
+    assert after["created"] == json.loads(raw_before)["created"]
+    assert after["login_generation"] == data["login_generation"]
+
+
+async def test_renew_storage_failure_yields_503(live_app: TestClient, monkeypatch):
+    """A required storage failure answers 503 and returns no token."""
+    data = await _login(live_app)
+    storage = live_app.server.app["auth"].session.storage
+    digest = hashlib.sha256(data["refresh_token"].encode("utf-8")).hexdigest()
+    conn = await _session_redis(live_app)
+
+    async def _failing_renew(*args, **kwargs):
+        raise RuntimeError("simulated storage failure")
+
+    monkeypatch.setattr(storage, "renew_session", _failing_renew)
+    resp = await _renew_bearer(live_app, data["token"])
+    assert resp.status == 503, f"Expected 503, got {resp.status}: {await resp.text()}"
+    assert "token" not in await resp.text()
+    assert await conn.get(f"auth:refresh_binding:{digest}") is not None
+    monkeypatch.undo()
+    assert (await _renew_bearer(live_app, data["token"])).status == 200
+
+
+async def test_password_reset_revokes_renewed_access_token(live_app: TestClient):
+    """The JTI of the ephemeral renewed token is indexed, so a password reset
+    revokes it just like a login token."""
+    from types import SimpleNamespace
+
+    from navigator_auth.handlers.recovery.revoke import SessionRevoker
+
+    data = await _login(live_app)
+    resp = await _renew_bearer(live_app, data["token"])
+    assert resp.status == 200, await resp.text()
+    renewed = (await resp.json())["token"]
+    app = live_app.server.app
+    storage = app["auth"].session.storage
+    revoker = SessionRevoker(storage._redis)
+    user = SimpleNamespace(user_id=data["user_id"], username=TEST_USERNAME)
+    await revoker.revoke_user(SimpleNamespace(app=app), user)
+
+    resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(renewed))
+    assert resp.status == 401, f"Expected 401 after reset, got {resp.status}: {await resp.text()}"
