@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-126 - BasicAuth token renewal and sliding sessions
 **Spec**: `sdd/specs/refresh-token-session-extension-basicauth.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-267
@@ -132,4 +132,16 @@ Record the exact command, repository revision and result in completion evidence.
 
 ## Completion Note
 
-Pending implementation.
+
+- Task: TASK-268
+- Feature: refresh-token-session-extension-basicauth
+- Implementation SHA: 43ef5430b121fe533158446be6c12100b634e3a5
+- Closed at (UTC): 2026-12-23T21:45:29+00:00
+- Fix commits: 43ef5430b121fe533158446be6c12100b634e3a5
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_notes | No source defect found; added a revival regression test. 56 tests passed (merge tier). |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 836s · Tokens: 7306546 in / 227048 out |
