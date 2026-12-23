@@ -108,7 +108,7 @@
       "feature_id": "FEAT-127",
       "feature": "invalidate-user-sessions",
       "spec": "sdd/specs/invalidate-user-sessions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -116,8 +116,9 @@
       "parallelism_notes": "No dependency: new module navigator_auth/security_state/invalidation.py, its SQL file and mail templates.",
       "assigned_to": null,
       "started_at": "2026-12-24T00:53:10+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-274-invalidation-audit-and-notice.md"
+      "completed_at": "2026-12-23T23:59:00+00:00",
+      "file": "sdd/tasks/completed/TASK-274-invalidation-audit-and-notice.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-275",
