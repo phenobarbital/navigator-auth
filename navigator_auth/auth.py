@@ -10,6 +10,8 @@ Supporting:
 """
 
 import contextlib
+import hashlib
+import json
 from typing import Any, Optional, Union
 from collections.abc import Awaitable, Callable, Iterable
 import fnmatch
@@ -551,6 +553,14 @@ class AuthHandler:
         trusted-device token (contract D14) BEFORE anything serializes or
         persists ``userdata``, and sets it as a Secure/HttpOnly cookie.
 
+        FEAT-126 TASK-266: for eligible Basic logins (password and completed
+        password/MFA) persist a digest-indexed, versioned binding
+        ``(user_id, live SID, login generation)`` in the session Redis pool
+        before returning credentials. The raw refresh secret never enters
+        session storage or logs. Non-Basic records are tagged with a
+        distinct format so their existing exchange stays distinguishable.
+        A storage failure yields no successful bound credential.
+
         Args:
             request: The login request.
             userdata: The dict returned by a backend's ``authenticate()`` /
@@ -600,6 +610,60 @@ class AuthHandler:
                         session[VAULT_SESSION_KEY] = vault
         except Exception:
             pass  # Vault failure must not block login
+        # FEAT-126 TASK-266 — persist the digest-indexed versioned binding
+        # in the session pool before returning credentials. Only completed
+        # eligible Basic logins (those that initialized a login generation
+        # in ``BasicAuth.open_session``) receive a usable Basic binding.
+        # Non-Basic records are tagged with a distinct format. A storage
+        # failure aborts the login: no successful bound credential is
+        # returned.
+        refresh_token = (
+            userdata.get("refresh_token")
+            if isinstance(userdata, dict)
+            else getattr(userdata, "refresh_token", None)
+        )
+        if refresh_token:
+            generation = (
+                userdata.get("login_generation")
+                if isinstance(userdata, dict)
+                else getattr(userdata, "login_generation", None)
+            )
+            user_id = userdata.get("user_id") if isinstance(userdata, dict) else getattr(userdata, "user_id", None)
+            session_id = request.get(SESSION_ID) or (
+                userdata.get(SESSION_ID) if isinstance(userdata, dict) else getattr(userdata, SESSION_ID, None)
+            )
+            digest = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+            binding_key = f"auth:refresh_binding:{digest}"
+            if generation:
+                binding = {
+                    "v": 1,
+                    "kind": "basic",
+                    "user_id": str(user_id),
+                    "sid": session_id,
+                    "generation": generation,
+                }
+            else:
+                binding = {
+                    "v": 1,
+                    "kind": "non-basic",
+                    "user_id": str(user_id),
+                }
+            try:
+                storage = self._session.storage
+                pool = getattr(storage, "_redis", None)
+                if pool is None:
+                    raise RuntimeError("session storage has no Redis connection pool")
+                import redis.asyncio as aioredis
+
+                conn = aioredis.Redis(connection_pool=pool)
+                # 3 months = 90 days = 7776000 seconds
+                await conn.setex(binding_key, 7776000, json.dumps(binding))
+            except Exception as err:
+                self.logger.error(f"Failed to persist refresh binding: {type(err).__name__}")
+                raise self.Unauthorized(
+                    reason="Error Creating User Session: unable to persist refresh binding",
+                    exception=err,
+                ) from err
         return response
 
     ### Auth Methods:
