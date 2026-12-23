@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-126 - BasicAuth token renewal and sliding sessions
 **Spec**: `sdd/specs/refresh-token-session-extension-basicauth.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-269
@@ -103,4 +103,17 @@ Record the exact command, repository revision and result in completion evidence.
 
 ## Completion Note
 
-Pending implementation.
+
+- Task: TASK-270
+- Feature: refresh-token-session-extension-basicauth
+- Implementation SHA: 3f5693a4920ca459941306c2fbc7acdd7b0526b6
+- Closed at (UTC): 2026-12-23T23:10:53+00:00
+- Fix commits: 235852ea6f512437304509912f3fb0b48105707e
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| checks | parrot sdd techwiki check: ok. tests/test_basic_auth.py + tests/test_basic_open_session.py: 56 passed. Wire example field names checked against _refresh_response and expiry_fields. |
+| review | Page rewritten after checking claims against the code; feedback coder-feedback:46157a8d2d83fe2ab6b02039. |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 97s · Tokens: 593913/2742 |
