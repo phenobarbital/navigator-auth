@@ -1,0 +1,205 @@
+{
+  "feature": "invalidate-user-sessions",
+  "feature_id": "FEAT-127",
+  "spec": "sdd/specs/invalidate-user-sessions.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-23T23:48:04Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_session_invalidation.py",
+          "tests/test_password_recovery.py",
+          "tests/test_jti_revocation_failures.py",
+          "tests/test_basic_open_session.py",
+          "tests/test_csrf_middleware.py",
+          "tests/unit/migrations/test_catalog.py",
+          "tests/unit/migrations/test_checks.py",
+          "tests/unit/migrations/test_runner.py",
+          "tests/unit/migrations/test_docs_index.py",
+          "tests/unit/identity/test_identity_migrations.py",
+          "tests/unit/identity/test_external_token_capture.py",
+          "tests/unit/invitations/test_mail.py",
+          "tests/test_basic_auth.py",
+          "tests/test_disabled_user.py",
+          "tests/test_mfa_review_fixes_revocation.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:e673be18d12e9847f3afe26095935856efdbf61d081a924a177f7dd5188cbdfe"
+  },
+  "tasks": [
+    {
+      "id": "TASK-271",
+      "slug": "index-user-tokens",
+      "title": "Index every user JWT at issuance and fail closed",
+      "feature_id": "FEAT-127",
+      "feature": "invalidate-user-sessions",
+      "spec": "sdd/specs/invalidate-user-sessions.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: creates IdentityProvider.index_token and IdentityProvider.access_token_storage in navigator_auth/backends/idp/__init__.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-271-index-user-tokens.md"
+    },
+    {
+      "id": "TASK-272",
+      "slug": "purge-user-sessions",
+      "title": "Delete sessions in the right Redis database and purge by user",
+      "feature_id": "FEAT-127",
+      "feature": "invalidate-user-sessions",
+      "spec": "sdd/specs/invalidate-user-sessions.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-271"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-271: _revoke_jtis reads IdentityProvider.access_token_storage (navigator_auth/backends/idp/__init__.py), which that task creates.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-272-purge-user-sessions.md"
+    },
+    {
+      "id": "TASK-273",
+      "slug": "device-token-revocation",
+      "title": "Reject JWTs of revoked devices",
+      "feature_id": "FEAT-127",
+      "feature": "invalidate-user-sessions",
+      "spec": "sdd/specs/invalidate-user-sessions.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-271"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-271: both tasks modify navigator_auth/auth.py and tests/test_jti_revocation_failures.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-273-device-token-revocation.md"
+    },
+    {
+      "id": "TASK-274",
+      "slug": "invalidation-audit-and-notice",
+      "title": "Key revocation, audit table and notification mail",
+      "feature_id": "FEAT-127",
+      "feature": "invalidate-user-sessions",
+      "spec": "sdd/specs/invalidate-user-sessions.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: new module navigator_auth/security_state/invalidation.py, its SQL file and mail templates.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-274-invalidation-audit-and-notice.md"
+    },
+    {
+      "id": "TASK-275",
+      "slug": "session-invalidation-endpoint",
+      "title": "POST /api/v1/users/sessions/revoke",
+      "feature_id": "FEAT-127",
+      "feature": "invalidate-user-sessions",
+      "spec": "sdd/specs/invalidate-user-sessions.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-272",
+        "TASK-274"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-272: calls SessionRevoker.purge_user_sessions (navigator_auth/handlers/recovery/revoke.py). TASK-274: imports revoke_api_keys and record_invalidation (navigator_auth/security_state/invalidation.py) and send_sessions_revoked (navigator_auth/invitations/mail.py), and extends tests/test_session_invalidation.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-275-session-invalidation-endpoint.md"
+    },
+    {
+      "id": "TASK-276",
+      "slug": "session-invalidation-integration-tests",
+      "title": "End-to-end tests of session invalidation",
+      "feature_id": "FEAT-127",
+      "feature": "invalidate-user-sessions",
+      "spec": "sdd/specs/invalidate-user-sessions.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-273",
+        "TASK-275"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-275: exercises SessionInvalidationHandler (navigator_auth/handlers/session_invalidation.py) and extends tests/test_session_invalidation.py. TASK-273: the device-token refusal comes from AuthHandler._device_token_revoked (navigator_auth/auth.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-276-session-invalidation-integration-tests.md"
+    },
+    {
+      "id": "TASK-277",
+      "slug": "document-session-invalidation",
+      "title": "Documentation — wiki/users/session-invalidation.md",
+      "feature_id": "FEAT-127",
+      "feature": "invalidate-user-sessions",
+      "spec": "sdd/specs/invalidate-user-sessions.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-273",
+        "TASK-275",
+        "TASK-278"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-275: documents navigator_auth.handlers.session_invalidation and AUTH_SESSION_REVOKE_MAX_USERS. TASK-273: documents the device-token check in navigator_auth/auth.py. TASK-278: documents the migration navigator_auth/migrations/sql/identity/007_public_api_keys_expiration.sql.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-277-document-session-invalidation.md"
+    },
+    {
+      "id": "TASK-278",
+      "slug": "public-api-keys-expiration-migration",
+      "title": "Migration: expiration column for public.api_keys",
+      "feature_id": "FEAT-127",
+      "feature": "invalidate-user-sessions",
+      "spec": "sdd/specs/invalidate-user-sessions.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: only adds navigator_auth/migrations/sql/identity/007_public_api_keys_expiration.sql and its postcondition; nothing is run against a shared database.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-278-public-api-keys-expiration-migration.md"
+    }
+  ]
+}

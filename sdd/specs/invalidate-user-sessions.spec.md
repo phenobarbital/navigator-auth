@@ -331,6 +331,14 @@ tests:
 - tests/test_csrf_middleware.py
 - tests/unit/migrations/test_catalog.py
 - tests/unit/migrations/test_checks.py
+- tests/unit/migrations/test_runner.py
+- tests/unit/migrations/test_docs_index.py
+- tests/unit/identity/test_identity_migrations.py
+- tests/unit/identity/test_external_token_capture.py
+- tests/unit/invitations/test_mail.py
+- tests/test_basic_auth.py
+- tests/test_disabled_user.py
+- tests/test_mfa_review_fixes_revocation.py
 markers: none
 
 ## 5. Acceptance Criteria
