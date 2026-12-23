@@ -96,7 +96,7 @@
       "feature_id": "FEAT-126",
       "feature": "refresh-token-session-extension-basicauth",
       "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -106,7 +106,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-265 provides RedisStorage.renew_session. TASK-266 provides the generation/binding format and shares auth.py and test_basic_auth.py.",
       "assigned_to": null,
-      "started_at": "2026-12-23T21:19:53+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-267-rotate-basic-session-refresh.md"
     },
@@ -117,7 +117,7 @@
       "feature_id": "FEAT-126",
       "feature": "refresh-token-session-extension-basicauth",
       "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -126,7 +126,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-267 supplies verified generation checks and modifies both auth.py and test_basic_auth.py used here.",
       "assigned_to": null,
-      "started_at": "2026-12-23T21:19:53+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-268-extend-basic-ephemeral-session.md"
     },
@@ -137,7 +137,7 @@
       "feature_id": "FEAT-126",
       "feature": "refresh-token-session-extension-basicauth",
       "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -147,18 +147,18 @@
       "parallel": false,
       "parallelism_notes": "TASK-265 supplies the release API RedisStorage.renew_session; TASK-268 completes the endpoint behaviors exercised by the joint gate. Exclusive dependency manifest and upstream release coordination.",
       "assigned_to": null,
-      "started_at": "2026-12-23T21:19:53+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-269-session-release-floor.md"
     },
     {
       "id": "TASK-270",
       "slug": "document-basic-session-renewal",
-      "title": "Documentation — wiki/users/basic-session-renewal.md",
+      "title": "Documentation \u2014 wiki/users/basic-session-renewal.md",
       "feature_id": "FEAT-126",
       "feature": "refresh-token-session-extension-basicauth",
       "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -167,7 +167,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-269 supplies the actual dependency floor and the joint validation of the documented APIs from TASK-265/267/268.",
       "assigned_to": null,
-      "started_at": "2026-12-23T21:19:53+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-270-document-basic-session-renewal.md"
     }

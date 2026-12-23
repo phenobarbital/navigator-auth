@@ -123,4 +123,11 @@ Record the exact command, repository revision and result in completion evidence.
 
 ## Completion Note
 
-Pending implementation.
+Pending implementation. Blocked on 2026-12-23 (execution a3bdc289-c305-4beb-9c63-12219585cd41); nothing was dispatched.
+
+- `RedisStorage.renew_session` (navigator-session 1.2.0, b5241c3) is not installed: the project `.venv` imports the
+  editable 1.1.2 checkout (`hasattr(RedisStorage, "renew_session")` is False) and `ai-parrot/.venv` holds 1.1.4.
+- Orphan attempt branches from execution 3d821fca (a1 = a2, a3 = a4) do not call `renew_session`, contrary to
+  spec §2/§3. a3 runs its own WATCH in `auth.py`; a1 has no `watch(` call there. Not merged, not deleted.
+- Their task-tier validation exited 4 (uvloop DeprecationWarning under `ai-parrot/.venv`, Python 3.12). A merge-tier
+  run on the current HEAD passed 28 tests; the task tier was not re-run.
