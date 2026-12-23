@@ -1,0 +1,4 @@
+Hello {{ user.first_name or user.username }},
+An administrator closed all your sessions and revoked your access tokens and API keys.
+Sign in again to continue. API keys must be created again.
+If you did not expect this, contact your administrator.
