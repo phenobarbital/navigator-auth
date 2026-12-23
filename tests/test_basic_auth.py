@@ -380,7 +380,7 @@ async def test_login_generation_is_persisted_in_session(live_app: TestClient):
         ({"auth_method": "oauth2"}, False),
     ],
 )
-def test_only_password_logins_are_eligible_for_a_generation(extra, eligible):
+async def test_only_password_logins_are_eligible_for_a_generation(extra, eligible):
     """Externally authenticated, passkey and OAuth2 logins get no Basic generation."""
     backend = BasicAuth.__new__(BasicAuth)
     assert backend._is_password_login(extra) is eligible
