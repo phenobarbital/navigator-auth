@@ -1128,3 +1128,59 @@ async def test_parallel_renewals_never_report_an_invalid_session(live_app: TestC
     responses = await asyncio.gather(*(_renew_bearer(live_app, data["token"]) for _ in range(8)))
     statuses = [resp.status for resp in responses]
     assert 200 in statuses and set(statuses) <= {200, 503}, statuses
+
+
+async def test_token_is_revoked_asks_each_store_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Each distinct revocation store is consulted at most once per token."""
+    import logging
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from navigator_auth.auth import AuthHandler
+
+    def storage(db: int = 0, *, error: Exception | None = None) -> tuple[SimpleNamespace, AsyncMock]:
+        """Build a revocation storage double and its lookup mock."""
+        lookup = AsyncMock(side_effect=error, return_value=False)
+        connection_pool = SimpleNamespace(connection_kwargs={"host": "redis", "port": 6379, "db": db})
+        return (
+            SimpleNamespace(
+                redis=SimpleNamespace(connection_pool=connection_pool),
+                revoked_prefix="oauth2:jti:revoked:",
+                is_revoked=lookup,
+            ),
+            lookup,
+        )
+
+    def auth_for(*storages: SimpleNamespace) -> SimpleNamespace:
+        """Build the minimal handler state for a storage sequence."""
+        return SimpleNamespace(
+            backends={str(index): SimpleNamespace(access_token_storage=item) for index, item in enumerate(storages)},
+            _idp=None,
+            logger=logging.getLogger(__name__),
+        )
+
+    first, first_lookup = storage()
+    duplicate, duplicate_lookup = storage()
+    assert await AuthHandler._token_is_revoked(auth_for(first, duplicate), {"jti": "jti"}) is False
+    first_lookup.assert_awaited_once_with("jti")
+    duplicate_lookup.assert_not_awaited()
+
+    other, other_lookup = storage(db=1)
+    assert await AuthHandler._token_is_revoked(auth_for(first, other), {"jti": "jti"}) is False
+    assert first_lookup.await_count == 2
+    other_lookup.assert_awaited_once_with("jti")
+
+    fallback_one = SimpleNamespace(is_revoked=AsyncMock(return_value=False))
+    fallback_two = SimpleNamespace(is_revoked=AsyncMock(return_value=False))
+    assert await AuthHandler._token_is_revoked(auth_for(fallback_one, fallback_two), {"jti": "jti"}) is False
+    fallback_one.is_revoked.assert_awaited_once_with("jti")
+    fallback_two.is_revoked.assert_awaited_once_with("jti")
+
+    failing, failing_lookup = storage(error=RuntimeError("private-store-detail"))
+    with caplog.at_level(logging.ERROR), pytest.raises(web.HTTPServiceUnavailable):
+        await AuthHandler._token_is_revoked(auth_for(failing), {"jti": "jti"})
+    failing_lookup.assert_awaited_once_with("jti")
+    assert "RuntimeError" in caplog.text
+    assert "private-store-detail" not in caplog.text
