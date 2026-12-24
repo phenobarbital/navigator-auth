@@ -34,6 +34,11 @@ pytestmark = [
 ]
 
 
+async def test_refresh_epoch_ttl_covers_refresh_binding_lifetime():
+    """The revocation marker outlives every refresh binding it must reject."""
+    assert REFRESH_EPOCH_TTL >= auth_module.REFRESH_BINDING_TTL
+
+
 async def _seed(conn, user_id, token: str, **extra) -> str:
     """Store a non-Basic binding for ``token`` and return its Redis key."""
     key = f"auth:refresh_binding:{hashlib.sha256(token.encode('utf-8')).hexdigest()}"
