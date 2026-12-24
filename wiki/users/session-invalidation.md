@@ -1,0 +1,267 @@
+---
+title: Invalidate user sessions
+summary: Revoke every session, token and API key of a list of users.
+---
+
+# Invalidate user sessions
+
+## Purpose
+
+The superuser endpoint `POST /api/v1/users/sessions/revoke` revokes every credential of the listed users in one call:
+
+- Sessions (bearer and cookie), access JWTs from BasicAuth, SSO, `troc` and `/api/v1/token/create`
+- Refresh bindings, OAuth2 tokens, codes and consents
+- Device JWTs and API keys
+
+The user can sign in again immediately; MFA and trusted devices are unchanged.
+
+Password reset (by the user or by an administrator), recovery completion,
+first-access invitation, disabling a user, and this administrator invalidation
+also record a refresh epoch at `auth:refresh_epoch:{user_id}`. A non-Basic
+refresh binding issued at or before that epoch stops working with `401`,
+including one being rotated at the same time. The epoch remains for 90 days; a
+binding from a later sign-in is not affected.
+
+A second call is safe if any step failed: the endpoint attempts everything, and returns `503` when any user is only partially revoked. The caller repeats the request until it answers `200`.
+
+## Public API
+
+- [`SessionInvalidationHandler`](ref:navigator_auth.handlers.session_invalidation) — `POST /api/v1/users/sessions/revoke`.
+- [`revoke_api_keys`](ref:navigator_auth.security_state.invalidation) — disables a user's keys.
+- [`record_invalidation`](ref:navigator_auth.security_state.invalidation) — writes the audit row.
+
+## Configuration & Parameters
+
+| Setting | Effect |
+|---|---|
+| `AUTH_SESSION_REVOKE_MAX_USERS` | Maximum users per call; default `100`. The endpoint returns `400` if the list exceeds this. |
+| `AUTH_DB_SCHEMA` | Schema where the `session_invalidation_audit` table lives; created at startup. |
+| `AUTH_MAIL_FROM`, `EMAIL_SMTP_*` | Mail settings shared with invitations; used to notify fully revoked users. |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `user_ids` | `list[int]` | yes | Non-empty list of user IDs. Duplicates are removed, order is preserved. |
+| `reason` | `str` | no | Up to 500 characters; stored in the audit table. |
+
+### Response body
+
+The response is identical for `200` and `503`:
+
+```json
+{
+  "results": [
+    {
+      "user_id": 1,
+      "status": "revoked",
+      "counts": {"jti": 2, "session": 1, "api_key": 1, "oauth2_grant": 0},
+      "failed": [],
+      "notified": true
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `status` | `"revoked"`, `"partial"`, `"not_found"` | `revoked` when all steps succeeded; `partial` when at least one failed; `not_found` when the user does not exist. |
+| `counts` | `dict[str, int]` | Items revoked per category. `jti` is not a pure token count: it also counts the deleted `user:{username}` index entry and its session. |
+| `failed` | `list[str]` | Step names that failed (e.g. `"tokens"`, `"audit"`, `"session_scan"`). |
+| `notified` | `bool` | `true` when the user received an email. |
+
+### Status codes
+
+| Code | Meaning |
+|---|---|
+| `200` | All users were fully revoked. |
+| `400` | Invalid JSON, missing or empty `user_ids`, non-integer IDs, `reason` over 500 characters, or more than `AUTH_SESSION_REVOKE_MAX_USERS` distinct IDs. |
+| `401` | No authentication, or the session carries no `user_id`. Cookie-only calls also need the CSRF token. |
+| `403` | The authenticated user is not a superuser. |
+| `503` | At least one user is `partial`; retry the call. |
+
+## Usage Examples
+
+The values below are synthetic.
+
+### Revoke sessions for two users
+
+```http
+POST /api/v1/users/sessions/revoke
+Authorization: Bearer <superuser bearer token>
+Content-Type: application/json
+
+{
+  "user_ids": [42, 107],
+  "reason": "Token leak suspected"
+}
+```
+
+```json
+{
+  "results": [
+    {
+      "user_id": 42,
+      "status": "revoked",
+      "counts": {"jti": 2, "session": 1, "api_key": 1, "oauth2_grant": 0},
+      "failed": [],
+      "notified": true
+    },
+    {
+      "user_id": 107,
+      "status": "revoked",
+      "counts": {"jti": 1, "session": 1, "api_key": 3, "oauth2_grant": 2},
+      "failed": [],
+      "notified": true
+    }
+  ]
+}
+```
+
+### Partial failure
+
+If the audit table is unavailable, the response is `503`:
+
+```json
+{
+  "results": [
+    {
+      "user_id": 42,
+      "status": "partial",
+      "counts": {"jti": 2, "session": 1, "api_key": 1},
+      "failed": ["audit"],
+      "notified": false
+    }
+  ]
+}
+```
+
+Retry the same request; the endpoint is idempotent and will complete the audit row on the second attempt.
+
+### Error responses
+
+**400 — too many users**
+
+```http
+POST /api/v1/users/sessions/revoke
+Authorization: Bearer <superuser bearer token>
+Content-Type: application/json
+
+{"user_ids": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]}
+```
+
+```json
+{"error": "Invalid request: at most 100 users per call"}
+```
+
+**401 — unauthenticated**
+
+```http
+POST /api/v1/users/sessions/revoke
+Content-Type: application/json
+
+{"user_ids": [42]}
+```
+
+```json
+{"error": "Authentication required."}
+```
+
+**403 — not superuser**
+
+```http
+POST /api/v1/users/sessions/revoke
+Authorization: Bearer <regular user bearer token>
+Content-Type: application/json
+
+{"user_ids": [42]}
+```
+
+```json
+{"error": "Session invalidation requires superuser privileges."}
+```
+
+**503 — session scan unavailable**
+
+```json
+{
+  "results": [
+    {
+      "user_id": 42,
+      "status": "partial",
+      "counts": {"jti": 2, "api_key": 1},
+      "failed": ["session_scan"],
+      "notified": false
+    }
+  ]
+}
+```
+
+## Gotchas
+
+### Tokens issued before deployment
+
+Tokens issued before this feature was deployed and never indexed (no `jti` recorded) stay valid until they expire and can rebuild a session after it was purged. This applies to all backends: old records cannot be tied to a session or trusted for a user, so they are not revoked.
+
+### Strategies that do not check revocation
+
+JWT, Django-session and TROC strategies in `middlewares/strategies.py` do not consult the revocation index. Only the API-key strategy (`APIKeyStrategy`) is covered.
+
+### Partner tokens
+
+Partner tokens (`TokenAuth`) have no local `user_id` and are not covered.
+
+### Concurrent login
+
+A login that happens while the call runs may survive: the guarantee is that credentials issued *before* the request started are revoked.
+
+### TROC sessions
+
+A session rebuilt from a TROC token stores the email as `user_id`, so the scan does not find it; its bearer token is revoked, but a browser holding that session's cookie can keep it until it expires.
+
+### API key expiration
+
+`public.api_keys`: migration `identity/007_public_api_keys_expiration.sql` adds `expiration` where it is missing. Until it runs, `APIKeyStrategy` fails on every key there; afterwards it accepts every key that is not revoked. The strategy reads only `expiration`: setting `revoked` by hand does not stop a key.
+
+### API key restoration
+
+API keys are not restored: the user must create new ones, and a `public.api_keys` row with an expiration loses the original value.
+
+### Session scan cost
+
+The call scans the session Redis, so its cost grows with the number of keys there.
+
+### Login failure when index cannot be written
+
+Logging in now answers `503` when the token index cannot be written.
+
+## Logout
+
+The user's own logout (`/api/v1/logout`, `GET` or `POST`) is narrower than the invalidation call:
+
+- With a bearer token it revokes only that token, until it expires, and the refresh token issued with it. The session and the user's other tokens stay alive, so other devices keep working; the caller's own session cookie, if it sent one, is expired.
+- With only a session cookie, it deletes the session and, when a `POST` body
+  supplies `refresh_token`, deletes that refresh binding if it belongs to the
+  session's user. A token belonging to another user is ignored.
+- A missing, expired or invalid bearer is treated as "no bearer": the answer is `202`, never `401`.
+- It answers `503` when the revocation cannot be stored; repeat the call.
+
+A token issued before the upgrade has no link to its refresh token, so the client must send `refresh_token` in a `POST` body to end it.
+
+The body `refresh_token` is deleted only when the request also identifies its owner, with a valid bearer token or a session cookie. A headless client whose bearer has expired, and that sends no cookie, gets `202` but its refresh token stays usable.
+
+```bash
+curl -X POST https://example.com/api/v1/logout \
+  -H "Authorization: Bearer eyJhbGciOi...access" \
+  -H "Content-Type: application/json" \
+  -d '{"refresh_token": "3f9c1e...refresh"}'
+# 202 {"message": "Logout successful", "state": 202}
+```
+
+OAuth2 refresh tokens are not touched here; `/oauth2/revoke` owns them. External logins (SSO with a provider-capped session) get no exchangeable refresh token, so there is nothing more to delete for them.
+
+## Related
+
+- [BasicAuth token and session renewal](basic-session-renewal.md) — how BasicAuth sessions and tokens are renewed.
+- [First-access invitation](first-access-invitation.md) — welcome mail and password-reset links.
+- [Auth lifecycle events](../events/auth-events.md) — events raised around users and logins.

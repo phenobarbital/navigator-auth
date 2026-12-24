@@ -9,16 +9,23 @@ Supporting:
  * Session Support (on top of navigator-session)
 """
 
+import asyncio
 import contextlib
-from typing import Any, Optional, Union
+import hashlib
+import json
+import random
+import time
+from datetime import datetime
+from typing import Any, Optional, Tuple, Union
 from collections.abc import Awaitable, Callable, Iterable
 import fnmatch
+from redis.exceptions import WatchError
 import importlib
 import orjson
 from orjson import JSONDecodeError
 from aiohttp import hdrs, web
 from aiohttp.web_urldispatcher import SystemRoute, StaticResource
-from navigator_session import SESSION_KEY, SessionHandler, get_session, SESSION_ID
+from navigator_session import SESSION_KEY, SessionHandler, get_session, SESSION_ID, SESSION_OBJECT
 from .authorizations import (
     SubnetAuthzHandler,
     authz_allow_hosts,
@@ -37,7 +44,10 @@ from .vault.integration import (
 from .migrations.startup import warn_pending_migrations
 from .security_state import setup_security_state_tables
 from .backends.idp import IdentityProvider
-from .backends.oauth2.models import is_oauth_user_token
+from .backends.abstract import user_is_active
+from .security_state.active import is_user_enabled
+from .backends.basic import BasicAuth
+from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
 from .security_state.store import SecurityStateError, generation_matches, generation_of
 from .libs.expiry import expiry_fields
 from .libs.hmac_keys import warn_short_hmac_keys
@@ -51,6 +61,7 @@ from .conf import (
     AUTHORIZED_KEY,
     AUTHZ_BACKEND_KEY,
     BASE_DIR,
+    AUTH_DB_SCHEMA,
     AUTH_USER_VIEW,
     AUTH_EVENT_SUBSCRIBERS,
     AUTH_INVITATION_TTL,
@@ -69,15 +80,16 @@ from .conf import (
 )
 from .exceptions import (
     AuthException,
-    AuthExpired,
     ConfigError,
     FailedAuth,
     Forbidden,
     InvalidAuth,
     UserNotFound,
     MfaSignal,
+    IdentityStoreUnavailable,
 )
 from .handlers import setup_handlers
+from .handlers.recovery.revoke import REFRESH_EPOCH_PREFIX
 
 ## Responses
 from .libs.json import JSONContent
@@ -97,6 +109,9 @@ from .abac.context import bearer_context_from_claims
 
 url = logging.getLogger("urllib3.connectionpool")
 url.setLevel(logging.WARNING)
+
+# Lifetime of a refresh binding: 90 days.
+REFRESH_BINDING_TTL = 7776000
 
 
 class AuthHandler:
@@ -352,16 +367,160 @@ class AuthHandler:
         return b
 
     async def api_logout(self, request: web.Request) -> web.Response:
-        """Logout.
-        API-based Logout.
+        """Log out the caller.
+
+        With a valid bearer JWT that carries a jti: revoke that jti until the token
+        expires, delete the refresh binding issued with it, and leave the session and
+        every other token of the user untouched. Otherwise (cookie only, or a token
+        without jti): delete the body refresh token of the session's user, then
+        forget the session.
+
+        Raises:
+            web.HTTPServiceUnavailable: the revocation marker or a binding delete failed.
         """
+        response = web.json_response({"message": "Logout successful", "state": 202}, status=202)
+        claims = None
         try:
-            response = web.json_response({"message": "Logout successful", "state": 202}, status=202)
-            await self._session.storage.forgot(request, response)
+            token = await self._idp.get_payload(request)
+            if token:
+                _, claims = self._idp.decode_token(code=token)
+        except Exception:  # pylint: disable=W0703
+            claims = None  # not a usable bearer: this route never answers 401 for it
+        jti = claims.get("jti") if claims else None
+        if not jti:
+            owner = None
+            session = None
+            try:
+                session = await get_session(request, None, new=False, ignore_cookie=False)
+            except Exception as err:  # pylint: disable=W0703
+                self.logger.warning(f"Logout: session could not be read: {type(err).__name__}")
+            if session:
+                # Try to get user_id from decoded user first; fall back to stored session data
+                try:
+                    user = await self.get_session_user(session)
+                    owner = user.get("user_id") if isinstance(user, dict) else getattr(user, "user_id", None)
+                except Exception as err:  # pylint: disable=W0703
+                    self.logger.warning(f"Logout: session user could not be read: {type(err).__name__}")
+                if owner is None:
+                    # Recover ownership from the stored session row when user decoding fails
+                    try:
+                        session_data = session.session_data()
+                        if isinstance(session_data, dict):
+                            owner = session_data.get("user_id")
+                    except Exception:  # pylint: disable=W0703
+                        pass
+            # Drop before forgetting: the session is what proves ownership on a retry.
+            if owner is not None:
+                try:
+                    await self._drop_refresh_bindings(request, {"user_id": owner})
+                except Exception as err:
+                    self.logger.error(f"Logout: refresh binding could not be deleted: {type(err).__name__}")
+                    raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
+            try:
+                await self._session.storage.forgot(request, response)
+            except Exception as err:
+                self.logger.error(f"Logout: session could not be forgotten: {type(err).__name__}")
+                raise web.HTTPUnauthorized(reason="Logout Error") from err
             return response
+        try:
+            ttl = int(claims.get("exp", 0) - time.time()) + 60
+            await self._idp.access_token_storage.revoke(jti, ttl=ttl)
+            await self._drop_refresh_bindings(request, claims)
+            # A browser may hold the session cookie next to the bearer: expire the
+            # caller's cookie, but keep the shared session other devices still use.
+            forgot_cookie = getattr(self._session.storage, "forgot_cookie", None)
+            if callable(forgot_cookie):
+                forgot_cookie(response)
         except Exception as err:
-            print(err)
-            raise web.HTTPUnauthorized(reason=f"Logout Error {err.message}")
+            self.logger.error(f"Logout: token could not be revoked: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
+        return response
+
+    def _session_redis_client(self) -> Any:
+        """Return a Redis client backed by the session storage pool.
+
+        The import stays local so importing :mod:`navigator_auth.auth` does
+        not require the Redis client package. The caller owns the returned
+        client's lifecycle, exactly as before this helper was extracted.
+
+        Raises:
+            RuntimeError: the session storage has no Redis pool.
+        """
+        pool = getattr(self._session.storage, "_redis", None)
+        if pool is None:
+            raise RuntimeError("session storage has no Redis connection pool")
+        import redis.asyncio as aioredis
+
+        return aioredis.Redis(connection_pool=pool)
+
+    async def _drop_refresh_bindings(self, request: web.Request, claims: dict) -> None:
+        """Delete the refresh binding issued with a token, and one sent in the body.
+
+        Args:
+            request: The logout request; a POST may carry {"refresh_token": "..."}.
+            claims: Needs user_id. jti is optional; without it only the body
+                refresh token is considered.
+
+        Raises:
+            RuntimeError: the session storage has no Redis pool.
+        """
+        conn = self._session_redis_client()
+        keys = []
+        if jti := claims.get("jti"):
+            index_key = f"auth:refresh_by_jti:{jti}"
+            keys.append(index_key)
+            digest = await conn.get(index_key)
+            if isinstance(digest, bytes):
+                digest = digest.decode("utf-8")
+            if digest:
+                keys.append(f"auth:refresh_binding:{digest}")
+        refresh_token = None
+        if request.method == "POST" and request.can_read_body:
+            try:
+                body = await request.json()
+            except Exception:  # pylint: disable=W0703
+                body = None  # an unreadable body never fails the logout
+            if isinstance(body, dict):
+                refresh_token = body.get("refresh_token")
+        if isinstance(refresh_token, str) and refresh_token:
+            body_key = "auth:refresh_binding:" + hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+            raw = await conn.get(body_key)
+            try:
+                binding = json.loads(raw) if raw else None
+            except (TypeError, ValueError):
+                binding = None
+            # The route is public: only the owner's refresh token may be deleted.
+            owner = claims.get("user_id")
+            if isinstance(binding, dict) and owner is not None and str(binding.get("user_id")) == str(owner):
+                if body_key not in keys:
+                    keys.append(body_key)
+        if keys:
+            await conn.delete(*keys)
+
+    def _refresh_index(self, token: Optional[str]) -> Optional[tuple[str, int]]:
+        """Return the reverse-index key and lifetime for an access token.
+
+        The key is auth:refresh_by_jti:{jti}; its value is the digest of the refresh
+        binding issued with the token. It outlives the token by 60 s, so a logout
+        inside the decoding leeway still finds it. Returns None for a token without jti.
+
+        Args:
+            token: The access JWT issued together with a refresh token.
+
+        Returns:
+            The index key and its lifetime in seconds, or None.
+        """
+        if not token:
+            return None
+        try:
+            _, claims = self._idp.decode_token(code=token)
+        except Exception:  # pylint: disable=W0703
+            return None
+        jti = claims.get("jti") if claims else None
+        if not jti:
+            return None
+        # 60 s past exp, like the revocation marker: decoding accepts a token 30 s late.
+        return f"auth:refresh_by_jti:{jti}", max(int(claims.get("exp", 0) - time.time()) + 60, 1)
 
     def get_auth_backend(self, request: web.Request):
         if method := request.headers.get("X-Auth-Method", None):
@@ -400,6 +559,8 @@ class AuthHandler:
                 raise
             except UserNotFound as err:
                 raise self.Unauthorized(reason="Invalid credentials", exception=err)
+            except web.HTTPServiceUnavailable:
+                raise
             except Exception as err:
                 raise self.auth_error(reason=f"Auth Exception: {err}", exception=err)
 
@@ -415,6 +576,8 @@ class AuthHandler:
             raise
         except UserNotFound as err:
             raise self.Unauthorized(reason="Invalid Credentials", exception=err)
+        except web.HTTPServiceUnavailable:
+            raise
         except (InvalidAuth, Forbidden, FailedAuth) as err:
             self.logger.error(str(err))
             raise self.ForbiddenAccess(reason=f"{err.message}", status=err.status)
@@ -425,79 +588,481 @@ class AuthHandler:
             raise self.auth_error(reason=f"Auth Exception: {err}", exception=err)
 
     async def api_refresh_token(self, request: web.Request) -> web.Response:
-        """Exchange a refresh_token for a new bearer token."""
+        """Exchange a refresh_token for a new bearer token.
+
+        FEAT-126 TASK-267: the exchange is bound to the original live Basic
+        session. The digest-indexed binding written by ``finalize_login`` is
+        watched inside the ``RedisStorage.renew_session`` transaction, which
+        atomically consumes the old credential, binds its successor and
+        advances the session deadline and both Redis TTLs. A scalar-only
+        legacy record (``auth:refresh_token:<raw>``) cannot identify an
+        issuing SID or generation, so it answers 401 and requires a fresh
+        login — even when the request also carries a live Basic cookie — and
+        never changes session state. Tagged non-Basic records keep their
+        existing unbound exchange. Exactly one contender wins a rotation;
+        losers see the spent credential and cannot extend either TTL.
+        """
         try:
             data = await request.json(loads=orjson.loads)
         except Exception:
             raise web.HTTPBadRequest(reason="Invalid JSON Payload")
+        if not isinstance(data, dict):
+            raise web.HTTPBadRequest(reason="Invalid JSON Payload: expected an object")
 
         refresh_token = data.get("refresh_token")
-        if not refresh_token:
+        if not isinstance(refresh_token, str) or not refresh_token.strip():
             raise web.HTTPBadRequest(reason="Missing 'refresh_token' parameter")
 
-        redis = request.app.get("redis")
-        if not redis:
-            raise web.HTTPInternalServerError(reason="Redis configuration missing")
-
+        storage = self._session.storage
         try:
-            user_id = await redis.get(f"auth:refresh_token:{refresh_token}")
-        except Exception as e:
-            raise web.HTTPInternalServerError(reason=f"Redis error: {e}")
+            conn = self._session_redis_client()
+        except RuntimeError as err:
+            raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
+        digest = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+        binding_key = f"auth:refresh_binding:{digest}"
+        try:
+            raw_binding = await conn.get(binding_key)
+        except Exception as err:
+            raise web.HTTPServiceUnavailable(reason="Refresh binding storage unavailable") from err
 
-        if not user_id:
+        binding = None
+        if raw_binding:
+            try:
+                binding = json.loads(raw_binding)
+            except (ValueError, TypeError):
+                binding = None
+            if not isinstance(binding, dict):
+                raise self.Unauthorized(reason="Invalid or expired refresh token")
+
+        if binding is None:
+            # No trusted binding: a legacy scalar-only record can never
+            # identify an issuing SID or generation, so it requires a fresh
+            # login. Never use the scalar as a user ID, issue credentials or
+            # change session state on this path.
+            raise self.Unauthorized(reason="Invalid or expired credential; please log in again")
+
+        if binding.get("kind") != "basic":
+            # Tagged non-Basic record: preserve the existing unbound exchange.
+            return await self._unbound_refresh_exchange(conn, binding_key, binding)
+
+        # --- Bound Basic exchange -------------------------------------------
+        sid = binding.get("sid")
+        generation = binding.get("generation")
+        bound_user_id = binding.get("user_id")
+        if not sid or not generation or not bound_user_id:
             raise self.Unauthorized(reason="Invalid or expired refresh token")
 
-        if isinstance(user_id, bytes):
-            user_id = user_id.decode("utf-8")
+        user = await self._refresh_user(bound_user_id)
+        identity, username_attribute = self._session_identity(user)
+        now = time.time()
+        deadline = now + storage.max_age
+        access_ttl = max(1, min(int(self._idp.session_timeout), int(deadline - now)))
+        new_binding = json.dumps(
+            {"v": 1, "kind": "basic", "user_id": str(bound_user_id), "sid": sid, "generation": generation}
+        )
+        # Minted once, inside the transaction, so it can carry the session's claims.
+        issued: dict = {}
 
+        async def prepare(pipe, snapshot):
+            """Verify the live SID/user/generation and queue the rotation."""
+            if snapshot.get(SESSION_ID) != sid or snapshot.get(SESSION_KEY) != identity:
+                return None
+            if snapshot.get("login_generation") != generation:
+                return None
+            await pipe.watch(binding_key)
+            current = await pipe.get(binding_key)
+            if current != raw_binding:
+                return None
+
+            if not issued:
+                payload = self._basic_session_claims(user, identity, username_attribute, sid, generation, snapshot)
+                token, successor, exp, scheme = self._idp.create_token(data=payload, expiration=access_ttl)
+                # Recorded before the commit: a failure aborts the exchange, and
+                # a password reset racing the commit already sees this jti.
+                await self._record_refresh_jti(token, user.user_id, exp)
+                issued.update(token=token, refresh_token=successor, exp=exp, scheme=scheme)
+
+            def queue(pipe):
+                pipe.delete(binding_key)
+                new_digest = hashlib.sha256(issued["refresh_token"].encode("utf-8")).hexdigest()
+                pipe.setex(f"auth:refresh_binding:{new_digest}", REFRESH_BINDING_TTL, new_binding)
+                index = self._refresh_index(issued["token"])
+                if index:
+                    pipe.setex(index[0], index[1], new_digest)
+
+            return queue
+
+        try:
+            renewed = await self._renew_session(storage, sid, identity, deadline, prepare)
+        except web.HTTPException:
+            raise
+        except Exception as err:
+            self.logger.error(f"Refresh exchange storage failure: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
+        if not renewed:
+            # Lost race, spent credential, reset/logout or expired session:
+            # the failed attempt extended nothing and sets no cookie.
+            raise self.Unauthorized(reason="Invalid or expired refresh token")
+
+        response = self._refresh_response(issued["token"], issued["refresh_token"], issued["exp"], issued["scheme"])
+        # A cookie client gets its own session cookie back with the remaining
+        # session lifetime; a headless exchange never sets a browser cookie.
+        # The rotation is committed: an unreadable cookie must not lose the response.
+        self._reissue_session_cookie(request, response, storage, sid, deadline)
+        return response
+
+    def _basic_session_claims(
+        self, account: Any, identity: Any, username_attribute: str, sid: str, generation: Any, snapshot: dict
+    ) -> dict:
+        """Build the JWT payload of a renewed Basic session.
+
+        Args:
+            account: The active user.
+            identity: The login stored in the session.
+            username_attribute: The claim name BasicAuth indexes sessions by.
+            sid: The live session id.
+            generation: The login generation of that session.
+            snapshot: The stored session; its authentication provenance is copied, never extended.
+
+        Returns:
+            The claims both renewals put in the access token.
+        """
+        payload = {
+            "user": account.user_id,
+            "username": account.username,
+            username_attribute: identity,
+            "user_id": account.user_id,
+            SESSION_KEY: identity,
+            SESSION_ID: sid,
+            "login_generation": generation,
+        }
+        payload.update({k: snapshot[k] for k in BasicAuth._JWT_EXTRA_KEYS if k in snapshot})
+        return payload
+
+    def _reissue_session_cookie(
+        self, request: web.Request, response: web.Response, storage: Any, sid: str, deadline: float
+    ) -> None:
+        """Send the session cookie back with the remaining lifetime.
+
+        Only a request that carried the cookie of this session gets one; an
+        unreadable cookie is ignored, because the renewal is already committed.
+        """
+        cookie = None
+        with contextlib.suppress(Exception):
+            cookie = storage.load_cookie(request)
+        if isinstance(cookie, dict) and cookie.get("session_id") == sid:
+            cookie_data = storage._encoder({"session_id": sid})
+            storage.save_cookie(response, cookie_data=cookie_data, max_age=max(0, int(deadline - time.time())))
+
+    def _refresh_response(self, token: str, refresh_token: str, exp: int, scheme: str) -> web.Response:
+        """Build the refresh exchange response body."""
+        return JSONResponse(
+            {
+                "token": token,
+                "refresh_token": refresh_token,
+                **expiry_fields(exp),
+                "token_type": scheme,
+            },
+            status=200,
+        )
+
+    def _session_identity(self, user: Any) -> Tuple[Any, str]:
+        """Return the identity login stored in the session, and its attribute.
+
+        ``BasicAuth.open_session`` indexes sessions by its configured
+        ``username_attribute``, which need not be ``username``.
+        """
+        backend = next((b for b in self.backends.values() if isinstance(b, BasicAuth)), None)
+        attribute = getattr(backend, "username_attribute", None) or "username"
+        identity = getattr(user, attribute, None)
+        if identity is None:
+            raise self.Unauthorized(reason="Invalid or expired session")
+        return identity, attribute
+
+    async def _renew_session(self, storage: Any, sid: str, identity: Any, deadline: float, prepare: Callable) -> bool:
+        """Run ``renew_session``, telling contention apart from an invalid proof.
+
+        Returns False when ``prepare`` rejected the session or it is gone.
+
+        Raises:
+            web.HTTPServiceUnavailable: The proof was valid but concurrent
+                writes to the session kept aborting the commit.
+        """
+        valid = False
+
+        async def tracked(pipe: Any, snapshot: dict) -> Optional[Callable]:
+            nonlocal valid
+            queue = await prepare(pipe, snapshot)
+            valid = queue is not None
+            return queue
+
+        for _ in range(4):
+            valid = False
+            if await storage.renew_session(sid, identity, deadline=deadline, prepare=tracked):
+                return True
+            if not valid:
+                return False
+            await asyncio.sleep(random.uniform(0.005, 0.05))
+        raise web.HTTPServiceUnavailable(reason="Session is busy, retry the request")
+
+    async def _refresh_user(self, user_id: str) -> Any:
+        """Return the active user of a refresh binding.
+
+        Raises:
+            web.HTTPUnauthorized: The user no longer exists.
+            web.HTTPForbidden: The account is disabled.
+            web.HTTPServiceUnavailable: The identity store could not be read.
+        """
         try:
             uid = int(user_id) if str(user_id).isdigit() else user_id
             user = await self._idp.user_from_id(uid)
-        except Exception as e:
-            raise self.Unauthorized(reason=f"Invalid user associated with refresh token: {e}")
-
-        try:
-            payload = {"user_id": user.id, "username": user.username, "user": user.id}
-            token, new_refresh_token, exp, scheme = self._idp.create_token(data=payload)
-
-            try:
-                await redis.delete(f"auth:refresh_token:{refresh_token}")
-                await redis.setex(f"auth:refresh_token:{new_refresh_token}", 7776000, str(user.id))
-            except Exception as e:
-                self.logger.error(f"Failed to rotate refresh token in redis: {e}")
-
-            return JSONResponse(
-                {
-                    "token": token,
-                    "refresh_token": new_refresh_token,
-                    **expiry_fields(exp),
-                    "token_type": scheme,
-                },
-                status=200,
-            )
+        except UserNotFound as err:
+            raise self.Unauthorized(reason="Invalid user associated with refresh token") from err
         except Exception as err:
-            raise self.auth_error(reason=f"Error Generating Refresh Token: {err}", exception=err) from err
+            self.logger.error(f"Refresh exchange identity failure: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Identity storage unavailable") from err
+        if not user_is_active(user):
+            raise self.ForbiddenAccess(reason="User account is disabled", code="user_disabled")
+        return user
+
+    async def _record_refresh_jti(self, token: str, user_id: Any, exp: int) -> None:
+        """Record a renewed access token for revocation, failing closed.
+
+        Raises:
+            RuntimeError: No BasicAuth token storage, or the token has no ``jti``.
+        """
+        backend = next((b for b in self.backends.values() if isinstance(b, BasicAuth)), None)
+        token_storage = getattr(backend, "access_token_storage", None)
+        _, decoded = self._idp.decode_token(token)
+        jti = decoded.get("jti") if decoded else None
+        if token_storage is None or not jti:
+            raise RuntimeError("access token revocation metadata cannot be recorded")
+        record = OauthAccessTokenRecord(
+            jti=jti,
+            user_id=user_id,
+            client_id="basic",
+            expires_at=datetime.fromtimestamp(exp),
+        )
+        await token_storage.save(record)
+        await backend._index_user_jti(user_id, jti, max(int(exp - time.time()), 1))
+
+    async def _refresh_revoked(self, conn: Any, binding: dict) -> bool:
+        """Tell whether the user's refresh epoch revokes this binding.
+
+        Args:
+            conn: Session Redis client, or a watching pipeline.
+            binding: Trusted refresh binding; a missing ``iat`` counts as 0.
+
+        Returns:
+            False without an epoch key. True when the binding is not newer than
+            the epoch, or either value cannot be parsed (fail closed).
+
+        Raises:
+            redis.exceptions.RedisError: The epoch could not be read.
+        """
+        epoch = await conn.get(f"{REFRESH_EPOCH_PREFIX}{binding.get('user_id')}")
+        if epoch is None:
+            return False
+        try:
+            if isinstance(epoch, bytes):
+                epoch = epoch.decode("utf-8")
+            # Negated ">" so that a NaN on either side also revokes.
+            return not float(binding.get("iat") or 0) > float(epoch)
+        except (TypeError, ValueError):
+            return True
+
+    async def _unbound_refresh_exchange(self, conn: Any, binding_key: str, binding: dict) -> web.Response:
+        """Rotate a tagged non-Basic refresh record (FEAT-126).
+
+        The user comes from the trusted binding, and the successor keeps the
+        same tag so it can be exchanged again. No session is involved. A
+        binding revoked by the user's refresh epoch is deleted and refused.
+        """
+        try:
+            revoked = await self._refresh_revoked(conn, binding)
+        except Exception as err:
+            self.logger.error(f"Refresh exchange storage failure: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Refresh binding storage unavailable") from err
+        if revoked:
+            with contextlib.suppress(Exception):
+                await conn.delete(binding_key)
+            raise self.Unauthorized(reason="Invalid or expired refresh token")
+        user = await self._refresh_user(binding.get("user_id"))
+        payload = {"user_id": user.user_id, "username": user.username, "user": user.user_id}
+        token, successor, exp, scheme = self._idp.create_token(data=payload)
+        if any(isinstance(b, BasicAuth) for b in self.backends.values()):
+            try:
+                await self._record_refresh_jti(token, user.user_id, exp)
+            except Exception as err:
+                self.logger.error(f"Refresh exchange revocation failure: {type(err).__name__}")
+                raise web.HTTPServiceUnavailable(reason="Token storage unavailable") from err
+        else:
+            await self._idp.index_token(token, user.user_id)
+        new_digest = hashlib.sha256(successor.encode("utf-8")).hexdigest()
+        try:
+            async with conn.pipeline() as pipe:
+                # A revocation landing during the rotation aborts the commit.
+                await pipe.watch(binding_key, f"{REFRESH_EPOCH_PREFIX}{binding.get('user_id')}")
+                if await pipe.get(binding_key) is None:
+                    raise self.Unauthorized(reason="Invalid or expired refresh token")
+                if await self._refresh_revoked(pipe, binding):
+                    raise self.Unauthorized(reason="Invalid or expired refresh token")
+                pipe.multi()
+                pipe.delete(binding_key)
+                pipe.setex(f"auth:refresh_binding:{new_digest}", REFRESH_BINDING_TTL, json.dumps(binding))
+                index = self._refresh_index(token)
+                if index:
+                    pipe.setex(index[0], index[1], new_digest)
+                await pipe.execute()
+        except WatchError as err:
+            raise self.Unauthorized(reason="Invalid or expired refresh token") from err
+        except web.HTTPException:
+            raise
+        except Exception as err:
+            self.logger.error(f"Refresh exchange storage failure: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Refresh binding storage unavailable") from err
+        return self._refresh_response(token, successor, exp, scheme)
+
+    async def _require_session_store(self) -> None:
+        """Check that the session Redis answers.
+
+        Raises:
+            web.HTTPServiceUnavailable: The storage has no pool or the ping failed.
+        """
+        try:
+            await self._session_redis_client().ping()
+        except Exception as err:
+            self.logger.error(f"Session storage probe failed: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
 
     async def api_create_token(self, request: web.Request) -> web.Response:
-        """Create an ephemeral token."""
+        """Create an ephemeral token.
+
+        FEAT-126 TASK-268: a request that independently authenticates a live
+        Basic session (a Basic bearer carrying its login generation, or the
+        Basic session cookie) also slides that same session through
+        ``RedisStorage.renew_session`` before the ephemeral JWT is returned.
+        The outstanding refresh credential is deliberately left untouched.
+        Non-Basic callers keep the existing ephemeral-token behavior.
+
+        A Basic proof whose session was recreated by the authentication
+        middleware, expired, deleted, belongs to another identity, or whose
+        account is disabled cannot renew and is rejected.
+        A storage outage is reported as unavailable before that rejection.
+        """
         if not request.get("authenticated", False):
             raise self.Unauthorized(reason="Access Denied")
+
+        user = request.user
+        mechanism = request.get(AUTH_MECHANISM_KEY)
+        claims = request.get("userdata")
+        if not isinstance(claims, dict):
+            claims = {}
+
+        # Only the credential that authenticated the request proves a Basic
+        # session: a bearer must carry the generation in its own claims, a
+        # cookie session carries it server-side. Never let a non-Basic bearer
+        # renew an ambient Basic cookie.
+        generation = None
+        session = None
+        basic_proof = False
+        if mechanism == AUTH_MECHANISM_BEARER:
+            generation = claims.get("login_generation")
+            if generation is not None:
+                basic_proof = True
+                # The middleware may have synthesized a replacement when the
+                # stored session was gone/expired; only the original live
+                # session is renewable.
+                session = request.get(SESSION_OBJECT)
+                if session is None or getattr(session, "new", False):
+                    await self._require_session_store()
+                    raise self.Unauthorized(reason="Invalid or expired session")
+        elif mechanism == AUTH_MECHANISM_COOKIE:
+            try:
+                session = await get_session(request, None, new=False, ignore_cookie=False)
+            except Exception as err:
+                self.logger.error(f"Ephemeral renewal session load failed: {type(err).__name__}")
+                raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
+            if session is not None:
+                generation = session.get("login_generation")
+                # Only a session created by a completed Basic login carries a
+                # generation. Other backends keep their ephemeral behavior.
+                basic_proof = generation is not None
+
+        if not basic_proof:
+            # Supported non-Basic caller: preserve the existing ephemeral
+            # issuer, payload and response contract.
+            try:
+                payload = {"user_id": user.user_id, "username": user.username, "user": user.user_id}
+                if request_session := getattr(request, "session", None):
+                    with contextlib.suppress(AttributeError):
+                        payload[SESSION_ID] = request_session.id
+                token, _, exp, scheme = self._idp.create_ephemeral_token(data=payload)
+                await self._idp.index_token(token, user.user_id)
+                return JSONResponse(
+                    {"token": token, **expiry_fields(exp), "token_type": scheme},
+                    status=200,
+                )
+            except web.HTTPServiceUnavailable:
+                raise
+            except Exception as err:
+                raise self.auth_error(reason=f"Error Creating Token: {err}", exception=err) from err
+
+        # --- Basic session renewal ------------------------------------------
+        if mechanism == AUTH_MECHANISM_BEARER:
+            sid = claims.get(SESSION_ID)
+            user_id = claims.get("user_id") or getattr(user, "user_id", None)
+        else:
+            sid = session.session_id
+            user_id = getattr(user, "user_id", None)
+        if not sid or not user_id:
+            # A Basic proof that cannot identify its live session is not
+            # renewable; never recreate it from the token.
+            raise self.Unauthorized(reason="Invalid or expired session")
+
+        account = await self._refresh_user(user_id)
+        identity, username_attribute = self._session_identity(account)
+        storage = self._session.storage
+        now = time.time()
+        deadline = now + storage.max_age
+        access_ttl = max(1, min(1800, int(self._idp.session_timeout), int(deadline - now)))
+        issued: dict = {}
+
+        async def prepare(pipe, snapshot):
+            """Verify the live SID/user/generation, then queue no writes."""
+            if snapshot.get(SESSION_ID) != sid or snapshot.get(SESSION_KEY) != identity:
+                return None
+            if snapshot.get("login_generation") != generation:
+                return None
+            if not issued:
+                payload = self._basic_session_claims(account, identity, username_attribute, sid, generation, snapshot)
+                token, _, exp, scheme = self._idp.create_ephemeral_token(data=payload, expiration=access_ttl)
+                # Recorded before the response: a password reset must be able
+                # to revoke this renewed access token.
+                await self._record_refresh_jti(token, account.user_id, exp)
+                issued.update(token=token, exp=exp, scheme=scheme)
+            return lambda _pipe: None
+
         try:
-            # users will use bearer tokens received by authentication backend
-            # to request to IDP provisioning service an bearer (jwt)
-            # token with expiration of 30 minutes (default)
-            user = request.user
-            payload = {"user_id": user.user_id, "username": user.username, "user": user.user_id}
-            if session := request.session if hasattr(request, "session") else None:
-                with contextlib.suppress(AttributeError):
-                    payload[SESSION_ID] = session.id
-            token, _, exp, scheme = self._idp.create_ephemeral_token(data=payload)
-            return JSONResponse(
-                {"token": token, **expiry_fields(exp), "token_type": scheme},
-                status=200,
-            )
+            renewed = await self._renew_session(storage, sid, identity, deadline, prepare)
+        except web.HTTPException:
+            raise
         except Exception as err:
-            raise self.auth_error(reason=f"Error Creating Token: {err}", exception=err) from err
+            self.logger.error(f"Ephemeral renewal storage failure: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
+        if not renewed or not issued:
+            # Lost race, recreated/expired/deleted session, changed generation
+            # or identity: the failed attempt extended nothing.
+            raise self.Unauthorized(reason="Invalid or expired session")
+
+        response = JSONResponse(
+            {"token": issued["token"], **expiry_fields(issued["exp"]), "token_type": issued["scheme"]},
+            status=200,
+        )
+        # A browser that presented the same-SID cookie receives it back with
+        # the remaining session lifetime. A token-only client gets no cookie.
+        self._reissue_session_cookie(request, response, storage, sid, deadline)
+        return response
 
     async def api_login(self, request: web.Request) -> web.Response:
         """Login.
@@ -525,6 +1090,8 @@ class AuthHandler:
                         # `continue` and let the NEXT backend mint a session
                         # with no second factor.
                         raise
+                    except web.HTTPServiceUnavailable:
+                        raise
                     except (AuthException, UserNotFound, InvalidAuth, FailedAuth):
                         continue
                     except Exception as err:
@@ -551,6 +1118,16 @@ class AuthHandler:
         trusted-device token (contract D14) BEFORE anything serializes or
         persists ``userdata``, and sets it as a Secure/HttpOnly cookie.
 
+        FEAT-126 TASK-266: for eligible Basic logins (password and completed
+        password/MFA) persist a digest-indexed, versioned binding
+        ``(user_id, live SID, login generation)`` in the session Redis pool
+        before returning credentials. The raw refresh secret never enters
+        session storage or logs. Non-Basic records are tagged with a
+        distinct format so their existing exchange stays distinguishable.
+        A storage failure on a Basic binding answers 503 with no credential;
+        a failed non-Basic tag is only logged, as that exchange does not
+        depend on it.
+
         Args:
             request: The login request.
             userdata: The dict returned by a backend's ``authenticate()`` /
@@ -576,18 +1153,6 @@ class AuthHandler:
                 db_pool = request.app.get("authdb")
                 redis = request.app.get("redis")
 
-                refresh_token = (
-                    userdata.get("refresh_token")
-                    if isinstance(userdata, dict)
-                    else getattr(userdata, "refresh_token", None)
-                )
-                if refresh_token and redis:
-                    try:
-                        # 3 months = 90 days = 7776000 seconds
-                        await redis.setex(f"auth:refresh_token:{refresh_token}", 7776000, str(user_id))
-                    except Exception as e:
-                        self.logger.error(f"Failed to save refresh token to redis: {e}")
-
                 if db_pool:
                     vault = await load_vault_for_session(
                         session,
@@ -600,6 +1165,64 @@ class AuthHandler:
                         session[VAULT_SESSION_KEY] = vault
         except Exception:
             pass  # Vault failure must not block login
+        # FEAT-126 TASK-266 — persist the digest-indexed versioned binding
+        # in the session pool before returning credentials. Only completed
+        # eligible Basic logins (those that initialized a login generation
+        # in ``BasicAuth.open_session``) receive a usable Basic binding.
+        # Non-Basic records are tagged with a distinct format. Only a failed
+        # Basic binding aborts the login.
+        refresh_token = (
+            userdata.get("refresh_token") if isinstance(userdata, dict) else getattr(userdata, "refresh_token", None)
+        )
+        external = isinstance(userdata, dict) and (userdata.get("auth_origin") or userdata.get("external_expires_at"))
+        # An exchange could not honour an external provider's cap, so those
+        # logins get no binding and their refresh token is not exchangeable.
+        if refresh_token and not external:
+            generation = (
+                userdata.get("login_generation")
+                if isinstance(userdata, dict)
+                else getattr(userdata, "login_generation", None)
+            )
+            user_id = userdata.get("user_id") if isinstance(userdata, dict) else getattr(userdata, "user_id", None)
+            session_id = request.get(SESSION_ID) or (
+                userdata.get(SESSION_ID) if isinstance(userdata, dict) else getattr(userdata, SESSION_ID, None)
+            )
+            digest = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+            binding_key = f"auth:refresh_binding:{digest}"
+            if generation:
+                binding = {
+                    "v": 1,
+                    "kind": "basic",
+                    "user_id": str(user_id),
+                    "sid": session_id,
+                    "generation": generation,
+                    "iat": time.time(),
+                }
+            else:
+                binding = {
+                    "v": 1,
+                    "kind": "non-basic",
+                    "user_id": str(user_id),
+                    "iat": time.time(),
+                }
+            try:
+                conn = self._session_redis_client()
+                index = self._refresh_index(
+                    userdata.get("token") if isinstance(userdata, dict) else getattr(userdata, "token", None)
+                )
+                # Index first: if it cannot be written no binding is stored, so a
+                # binding never stays exchangeable after its owner logged out. An
+                # index without a binding is harmless and expires with the token.
+                if index:
+                    await conn.setex(index[0], index[1], digest)
+                # 3 months = 90 days = REFRESH_BINDING_TTL seconds
+                await conn.setex(binding_key, REFRESH_BINDING_TTL, json.dumps(binding))
+            except Exception as err:
+                self.logger.error(f"Failed to persist refresh binding: {type(err).__name__}")
+                if generation:
+                    raise web.HTTPServiceUnavailable(
+                        reason="Error Creating User Session: unable to persist refresh binding"
+                    ) from err
         return response
 
     ### Auth Methods:
@@ -742,6 +1365,11 @@ class AuthHandler:
         # register the Auth extension into the app
         self.app[self.name] = self
         self.app["auth_events"] = self.events
+        # FEAT-126 TASK-267: the refresh exchange authenticates by the opaque
+        # credential in its JSON body, never by bearer token or cookie. Without
+        # this exclusion the authentication middleware would try to recreate a
+        # session from an expired access token on this path.
+        self.app[AUTH_EXCLUDE_LIST_KEY].append("/api/v1/auth/token")
         self.events.configure(AUTH_EVENT_SUBSCRIBERS)
         self.invitations: Optional[InvitationMailer] = None
         missing_invitation_config = [
@@ -775,6 +1403,7 @@ class AuthHandler:
         router.add_route("GET", "/api/v1/login", self.api_login, name="api_login")
         router.add_route("POST", "/api/v1/login", self.api_login, name="api_login_post")
         router.add_route("GET", "/api/v1/logout", self.api_logout, name="api_logout")
+        router.add_route("POST", "/api/v1/logout", self.api_logout, name="api_logout_post")
         # API Create Token
         router.add_route("POST", "/api/v1/token/create", self.api_create_token, name="api_create_token")
         # API Refresh Token Exchange
@@ -872,6 +1501,7 @@ class AuthHandler:
         status: int = 400,
         headers: dict = None,
         content_type: str = "application/json",
+        code: Optional[str] = None,
         **kwargs,
     ) -> web.HTTPError:
         if headers:
@@ -882,6 +1512,11 @@ class AuthHandler:
         response_obj = {"status": status}
         if exception:
             response_obj["error"] = str(exception)
+        # Machine-readable failure id: explicit, else the exception's own.
+        code = code or getattr(exception, "code", None)
+        if code:
+            response_obj["code"] = code
+            headers.setdefault("X-AUTH-CODE", code)
         args = {"content_type": content_type, "headers": headers, **kwargs}
         # ``text=``, not ``body=``: aiohttp deprecates ``body`` for HTTP exceptions.
         if isinstance(reason, dict):
@@ -1110,21 +1745,78 @@ class AuthHandler:
         marks its ``jti`` in the provider's access-token storage. Without this
         check a revoked token would keep passing ``auth_middleware`` until it
         expires. Only tokens that carry a ``jti`` cost a storage lookup.
+        Storages on the same store are asked once.
         Storage errors abort authentication with 503, including for Basic JWTs.
         """
         jti = payload.get("jti") if payload else None
         if not jti:
             return False
-        for backend in self.backends.values():
-            storage = getattr(backend, "access_token_storage", None)
+        seen: set = set()
+        for owner in (*self.backends.values(), getattr(self, "_idp", None)):
+            storage = getattr(owner, "access_token_storage", None)
             if storage is None:
                 continue
+            try:
+                kwargs = storage.redis.connection_pool.connection_kwargs
+                host = kwargs.get("host")
+                path = kwargs.get("path")
+                # Use object identity when neither host nor socket path identifies a pool.
+                # This keeps distinct endpoint-less storages separate while preserving
+                # deduplication for known equivalent stores.
+                if host is None and path is None:
+                    identity = id(storage)
+                else:
+                    identity = (
+                        storage.revoked_prefix,
+                        host,
+                        kwargs.get("port"),
+                        kwargs.get("db"),
+                        path,
+                    )
+            except AttributeError:
+                identity = id(storage)
+            if identity in seen:
+                continue
+            seen.add(identity)
             try:
                 if await storage.is_revoked(jti):
                     return True
             except Exception as exc:  # pylint: disable=W0703
                 self.logger.error(f"Auth Middleware: revocation check failed: {type(exc).__name__}")
                 raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from exc
+        return False
+
+    async def _device_token_revoked(self, request: web.Request, payload: dict) -> bool:
+        """True when a device token belongs to a revoked device.
+
+        Applies only to a payload with device_id and no jti (UserDevices tokens), so
+        other requests cost no query. Looks in {schema}.user_devices and auth.api_keys,
+        whichever exist, for a row of (user_id, device_id) with revoked true. A token
+        with no row is not rejected.
+
+        Raises:
+            web.HTTPServiceUnavailable: the database could not be read.
+        """
+        device_id = payload.get("device_id")
+        user_id = payload.get("user_id")
+        if not device_id or payload.get("jti") or not str(user_id).isdecimal():
+            return False
+        pool = request.app.get("authdb")
+        if pool is None:
+            return False  # no user database configured: there are no device rows
+        try:
+            async with await pool.acquire() as conn:
+                for table in dict.fromkeys((f"{AUTH_DB_SCHEMA}.user_devices", "auth.api_keys")):
+                    if await conn.fetchval("SELECT to_regclass($1)::text", table) is None:
+                        continue
+                    sql = (
+                        f"SELECT 1 FROM {table} WHERE user_id = $1 AND device_id::text = $2 AND revoked = TRUE LIMIT 1"
+                    )
+                    if await conn.fetchval(sql, int(user_id), str(device_id)) is not None:
+                        return True
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"Auth Middleware: device check failed: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
         return False
 
     async def _oauth_generation_ok(self, request: web.Request, payload: Optional[dict]) -> bool:
@@ -1135,6 +1827,27 @@ class AuthHandler:
         if pool is None:
             raise SecurityStateError("authdb is not configured")
         return await generation_matches(pool, int(payload["user_id"]), generation_of(payload))
+
+    async def _user_enabled(self, request: web.Request, payload: Optional[dict] = None, user: Any = None) -> bool:
+        """Return False when the credential belongs to a disabled user.
+
+        The id comes from the token payload, else from the resolved session user.
+
+        Raises:
+            web.HTTPServiceUnavailable: The user store could not be read.
+        """
+        user_id = (payload or {}).get("user_id")
+        if user_id is None and user is not None:
+            user_id = getattr(user, "user_id", None) or getattr(user, "id", None)
+        app = getattr(request, "app", None)
+        if user_id is None or app is None:
+            return True
+        if app.get("authdb") is None:
+            return True  # no user database configured: nothing to judge against
+        try:
+            return await is_user_enabled(app, self._idp, user_id)
+        except IdentityStoreUnavailable as err:
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
 
     @web.middleware
     async def auth_middleware(
@@ -1177,7 +1890,9 @@ class AuthHandler:
                     if (
                         payload
                         and not await self._token_is_revoked(payload)
+                        and not await self._device_token_revoked(request, payload)
                         and await self._oauth_generation_ok(request, payload)
+                        and await self._user_enabled(request, payload)
                     ):
                         session = await get_session(request, payload, new=False)
                         if session:
@@ -1198,17 +1913,16 @@ class AuthHandler:
         except Forbidden as err:
             self.logger.error(f"Auth Middleware: Access Denied: {err}")
             raise self.Unauthorized(reason=err.message) from err
-        except AuthExpired as err:
-            self.logger.error(f"Auth Middleware: Credentials expired: {err}")
-            raise self.Unauthorized(reason=err.message, exception=err) from err
         except AuthException as err:
-            # Malformed / unsigned / undecodable token: this is a rejected
-            # credential (401), not a server error (it used to escape here and
-            # surface as a 500).
-            self.logger.error(f"Auth Middleware: Invalid credentials: {err}")
-            raise self.Unauthorized(reason=err.message, exception=err) from err
+            # Any rejected token is a 401, never a server error. The response
+            # names the cause in ``code`` (token_expired, invalid_issuer, ...).
+            code = err.code or "invalid_token"
+            self.logger.error(f"Auth Middleware: {code}: {err}")
+            raise self.Unauthorized(reason=err.message, exception=err, code=code) from err
+        if payload and await self._device_token_revoked(request, payload):
+            raise self.Unauthorized(reason="Token has been revoked", code="token_revoked")
         if payload and await self._token_is_revoked(payload):
-            raise self.Unauthorized(reason="Token has been revoked")
+            raise self.Unauthorized(reason="Token has been revoked", code="token_revoked")
         if payload:
             try:
                 generation_ok = await self._oauth_generation_ok(request, payload)
@@ -1216,7 +1930,9 @@ class AuthHandler:
                 self.logger.error(f"Auth Middleware: credential generation check failed: {type(err).__name__}")
                 raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
             if not generation_ok:
-                raise self.Unauthorized(reason="Token has been revoked")
+                raise self.Unauthorized(reason="Token has been revoked", code="token_revoked")
+            if not await self._user_enabled(request, payload):
+                raise self.Unauthorized(reason="User account is disabled", code="user_disabled")
         try:
             if payload:
                 ## check if user has a session:
@@ -1260,6 +1976,8 @@ class AuthHandler:
                         except Exception as ex:
                             self.logger.error(f"Error saving user in new session: {ex}")
 
+                        if not await self._user_enabled(request, payload, user):
+                            raise self.Unauthorized(reason="User account is disabled", code="user_disabled")
                         request.user = user
                         request["userdata"] = payload
                         request["authenticated"] = True
@@ -1293,6 +2011,8 @@ class AuthHandler:
                             raise self.Unauthorized(
                                 reason="Unable to resolve user object from session or token payload.",
                             )
+                        if not await self._user_enabled(request, payload, user):
+                            raise self.Unauthorized(reason="User account is disabled", code="user_disabled")
                         request.user = user
                         request["userdata"] = payload
                         request["authenticated"] = True
@@ -1313,6 +2033,8 @@ class AuthHandler:
                 # verify if a user is in session:
                 try:
                     user = await self.get_session_user(session)
+                    if user and not await self._user_enabled(request, user=user):
+                        raise self.Unauthorized(reason="User account is disabled", code="user_disabled")
                     if user:
                         request.user = user
                         request["authenticated"] = True

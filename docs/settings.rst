@@ -121,6 +121,27 @@ Generate a key with::
 
    python -c "import secrets; print(secrets.token_urlsafe(48))"
 
+``TROCTOKEN_MAX_AGE``
+   Maximum age, in seconds, of a TrocToken (``?auth=``), counted from the
+   ``iat`` claim (UNIX epoch, seconds) in its payload. Default ``2592000``
+   (30 days). A token without ``iat`` is rejected as expired; an ``iat``
+   more than 60 seconds in the future is rejected as invalid.
+
+``TROCTOKEN_REQUIRE_JTI``
+   Reject at login a TrocToken without a ``jti`` claim. Default ``false``.
+   A ``jti`` (random string, at most 256 characters, e.g.
+   ``secrets.token_urlsafe(16)``) is always single-use at login when present;
+   its use is recorded in Redis until the token expires, and the login answers
+   ``503`` when Redis is unavailable. The middlewares accept the same token on
+   every request and do not spend it.
+
+``TROCTOKEN_ALLOWED_CLAIMS``
+   Comma-separated claims of a TrocToken payload that are copied to the user
+   session. Default ``firstName,lastName,timestamp``. Other claims are dropped,
+   and an allowed claim never replaces a value of the user record. Do not add
+   authorization data (``superuser``, ``is_superuser``, ``groups``,
+   ``programs``...) unless every holder of ``PARTNER_KEY`` may grant it.
+
 Backend-Based Password Recovery (FEAT-098)
 --------------------------------------------
 

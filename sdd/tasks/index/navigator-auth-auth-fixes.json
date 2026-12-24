@@ -1,0 +1,182 @@
+{
+  "feature": "navigator-auth-auth-fixes",
+  "feature_id": "FEAT-128",
+  "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-24T02:37:40.022Z",
+  "completed_at": "2026-12-24T03:04:32+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_basic_auth.py",
+          "tests/test_password_recovery.py",
+          "tests/test_session_invalidation.py",
+          "tests/test_jti_revocation_failures.py",
+          "tests/test_refresh_epoch.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:be3332e765d0f839ee7856e6b7b6107e2905649a404545e91cb5a2335696cc52"
+  },
+  "tasks": [
+    {
+      "id": "TASK-280",
+      "slug": "refresh-epoch",
+      "title": "Refresh epoch: revoke non-Basic refresh bindings on revoke_user",
+      "feature_id": "FEAT-128",
+      "feature": "navigator-auth-auth-fixes",
+      "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies; first task to modify navigator_auth/auth.py",
+      "assigned_to": null,
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T02:46:26+00:00",
+      "file": "sdd/tasks/completed/TASK-280-refresh-epoch.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-281",
+      "slug": "logout-without-bearer-drops-refresh",
+      "title": "Logout without a usable bearer deletes the body refresh binding",
+      "feature_id": "FEAT-128",
+      "feature": "navigator-auth-auth-fixes",
+      "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-280"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies navigator_auth/auth.py after TASK-280 (same file, serialized)",
+      "assigned_to": null,
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T02:50:02+00:00",
+      "file": "sdd/tasks/completed/TASK-281-logout-without-bearer-drops-refresh.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-282",
+      "slug": "refresh-record-tests",
+      "title": "Tests describe the refresh binding actually written",
+      "feature_id": "FEAT-128",
+      "feature": "navigator-auth-auth-fixes",
+      "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies; touches only tests/test_mfa_e2e.py",
+      "assigned_to": null,
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T02:46:16+00:00",
+      "file": "sdd/tasks/completed/TASK-282-refresh-record-tests.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-283",
+      "slug": "revocation-lookup-dedupe",
+      "title": "One revocation lookup per distinct store",
+      "feature_id": "FEAT-128",
+      "feature": "navigator-auth-auth-fixes",
+      "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-281"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies navigator_auth/auth.py and tests/test_basic_auth.py after TASK-281 (same files, serialized)",
+      "assigned_to": null,
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T02:54:33+00:00",
+      "file": "sdd/tasks/completed/TASK-283-revocation-lookup-dedupe.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-284",
+      "slug": "token-create-503-on-session-store-outage",
+      "title": "token/create answers 503 when the session store is down",
+      "feature_id": "FEAT-128",
+      "feature": "navigator-auth-auth-fixes",
+      "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-283"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies navigator_auth/auth.py and tests/test_basic_auth.py after TASK-283 (same files, serialized)",
+      "assigned_to": null,
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T02:59:55+00:00",
+      "file": "sdd/tasks/completed/TASK-284-token-create-503-on-session-store-outage.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-285",
+      "slug": "renewal-helpers-and-ttl-constant",
+      "title": "Renewal helpers, binding TTL constant, version 0.30.3",
+      "feature_id": "FEAT-128",
+      "feature": "navigator-auth-auth-fixes",
+      "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
+      "status": "done",
+      "priority": "low",
+      "effort": "M",
+      "depends_on": [
+        "TASK-284"
+      ],
+      "parallel": true,
+      "parallelism_notes": "refactors the final text of navigator_auth/auth.py left by TASK-284 (and through it TASK-280, TASK-281); also tests/test_basic_auth.py",
+      "assigned_to": null,
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T03:04:29+00:00",
+      "file": "sdd/tasks/completed/TASK-285-renewal-helpers-and-ttl-constant.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-286",
+      "slug": "docs-session-invalidation-and-renewal",
+      "title": "Documentation — session-invalidation and basic-session-renewal pages",
+      "feature_id": "FEAT-128",
+      "feature": "navigator-auth-auth-fixes",
+      "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-280",
+        "TASK-281",
+        "TASK-284"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents the refresh epoch from TASK-280 (revoke.py), the cookie logout from TASK-281 and the 503 from TASK-284 (auth.py)",
+      "assigned_to": null,
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T03:04:32+00:00",
+      "file": "sdd/tasks/completed/TASK-286-docs-session-invalidation-and-renewal.md",
+      "verification": "verified"
+    }
+  ]
+}

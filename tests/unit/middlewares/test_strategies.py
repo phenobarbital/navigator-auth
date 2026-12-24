@@ -1,4 +1,7 @@
 """Unit tests for the concrete token strategies in navigator_auth.middlewares.strategies."""
+import json
+import time
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from aiohttp import web
@@ -140,10 +143,56 @@ class TestTrocTokenStrategy:
 
     @pytest.mark.asyncio
     async def test_validate_decodes_cipher(self):
-        self.mock_cipher.decode.return_value = '{"user": "test"}'
+        raw = json.dumps({"user": "test", "iat": int(time.time())})
+        self.mock_cipher.decode.return_value = raw
         result = await self.strategy.validate("ENC", None, None)
         self.mock_cipher.decode.assert_called_once_with(passphrase="ENC")
-        assert result == '{"user": "test"}'
+        assert result == raw
+
+    @pytest.mark.asyncio
+    async def test_validate_without_iat_is_expired(self):
+        self.mock_cipher.decode.return_value = '{"user": "test"}'
+        with pytest.raises(web.HTTPUnauthorized) as exc:
+            await self.strategy.validate("ENC", None, None)
+        assert exc.value.reason == "Token expired"
+
+    @pytest.mark.asyncio
+    async def test_validate_older_than_max_age_is_expired(self):
+        old = int(time.time()) - 31 * 86400
+        self.mock_cipher.decode.return_value = json.dumps({"user": "t", "iat": old})
+        with pytest.raises(web.HTTPUnauthorized) as exc:
+            await self.strategy.validate("ENC", None, None)
+        assert exc.value.reason == "Token expired"
+
+    @pytest.mark.asyncio
+    async def test_validate_within_default_30_days(self):
+        recent = int(time.time()) - 29 * 86400
+        self.mock_cipher.decode.return_value = json.dumps({"user": "t", "iat": recent})
+        assert await self.strategy.validate("ENC", None, None)
+
+    @pytest.mark.asyncio
+    async def test_validate_custom_max_age(self):
+        strategy = TrocTokenStrategy(cipher=self.mock_cipher, max_age=60)
+        self.mock_cipher.decode.return_value = json.dumps(
+            {"user": "t", "iat": int(time.time()) - 120}
+        )
+        with pytest.raises(web.HTTPUnauthorized):
+            await strategy.validate("ENC", None, None)
+
+    @pytest.mark.asyncio
+    async def test_validate_future_iat_rejected(self):
+        self.mock_cipher.decode.return_value = json.dumps(
+            {"user": "t", "iat": int(time.time()) + 3600}
+        )
+        with pytest.raises(web.HTTPUnauthorized) as exc:
+            await self.strategy.validate("ENC", None, None)
+        assert exc.value.reason == "Invalid authorization Token"
+
+    @pytest.mark.asyncio
+    async def test_validate_non_json_payload_rejected(self):
+        self.mock_cipher.decode.return_value = "not json"
+        with pytest.raises(web.HTTPUnauthorized):
+            await self.strategy.validate("ENC", None, None)
 
     @pytest.mark.asyncio
     async def test_validate_invalid_raises(self):

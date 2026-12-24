@@ -1,0 +1,179 @@
+{
+  "feature": "refresh-token-session-extension-basicauth",
+  "feature_id": "FEAT-126",
+  "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-23T18:33:11.500560+00:00",
+  "completed_at": "2026-12-23T23:10:53+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_basic_auth.py",
+          "tests/test_basic_open_session.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:14ba5d6c60cd64c10347b63b180ecf9c7398511415a3b89ac75bad9530d4a705"
+  },
+  "tasks": [
+    {
+      "id": "TASK-264",
+      "slug": "session-loader-deadline",
+      "title": "Honor the persisted renewal deadline in SessionData",
+      "feature_id": "FEAT-126",
+      "feature": "refresh-token-session-extension-basicauth",
+      "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent loader and clock tests in navigator-session.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-23T18:58:00.926872+00:00",
+      "file": "sdd/tasks/completed/TASK-264-session-loader-deadline.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-265",
+      "slug": "redis-session-renewal",
+      "title": "Commit renewal and guard ordinary Redis session saves",
+      "feature_id": "FEAT-126",
+      "feature": "refresh-token-session-extension-basicauth",
+      "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-264"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-264 supplies the SessionData deadline semantics consumed on every load and before commit.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-23T18:58:00.928183+00:00",
+      "file": "sdd/tasks/completed/TASK-265-redis-session-renewal.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-266",
+      "slug": "basic-login-refresh-binding",
+      "title": "Bind new Basic refresh credentials to a login generation",
+      "feature_id": "FEAT-126",
+      "feature": "refresh-token-session-extension-basicauth",
+      "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent login work in BasicAuth.open_session and AuthHandler.finalize_login.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-23T18:49:25+00:00",
+      "file": "sdd/tasks/completed/TASK-266-basic-login-refresh-binding.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-267",
+      "slug": "rotate-basic-session-refresh",
+      "title": "Rotate bound credentials and reject scalar-only refresh records",
+      "feature_id": "FEAT-126",
+      "feature": "refresh-token-session-extension-basicauth",
+      "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-265",
+        "TASK-266"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-265 provides RedisStorage.renew_session. TASK-266 provides the generation/binding format and shares auth.py and test_basic_auth.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-23T21:23:16+00:00",
+      "completed_at": "2026-12-23T21:30:05+00:00",
+      "file": "sdd/tasks/completed/TASK-267-rotate-basic-session-refresh.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-268",
+      "slug": "extend-basic-ephemeral-session",
+      "title": "Extend a live Basic session on ephemeral token creation",
+      "feature_id": "FEAT-126",
+      "feature": "refresh-token-session-extension-basicauth",
+      "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-267"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-267 supplies verified generation checks and modifies both auth.py and test_basic_auth.py used here.",
+      "assigned_to": null,
+      "started_at": "2026-12-23T21:23:16+00:00",
+      "completed_at": "2026-12-23T21:45:29+00:00",
+      "file": "sdd/tasks/completed/TASK-268-extend-basic-ephemeral-session.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-269",
+      "slug": "session-release-floor",
+      "title": "Require and verify the published navigator-session fix",
+      "feature_id": "FEAT-126",
+      "feature": "refresh-token-session-extension-basicauth",
+      "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-265",
+        "TASK-268"
+      ],
+      "parallel": false,
+      "parallelism_notes": "TASK-265 supplies the release API RedisStorage.renew_session; TASK-268 completes the endpoint behaviors exercised by the joint gate. Exclusive dependency manifest and upstream release coordination.",
+      "assigned_to": null,
+      "started_at": "2026-12-23T21:23:16+00:00",
+      "completed_at": "2026-12-23T23:07:52+00:00",
+      "file": "sdd/tasks/completed/TASK-269-session-release-floor.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-270",
+      "slug": "document-basic-session-renewal",
+      "title": "Documentation — wiki/users/basic-session-renewal.md",
+      "feature_id": "FEAT-126",
+      "feature": "refresh-token-session-extension-basicauth",
+      "spec": "sdd/specs/refresh-token-session-extension-basicauth.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-269"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-269 supplies the actual dependency floor and the joint validation of the documented APIs from TASK-265/267/268.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-23T23:10:53+00:00",
+      "file": "sdd/tasks/completed/TASK-270-document-basic-session-renewal.md",
+      "verification": "verified"
+    }
+  ]
+}

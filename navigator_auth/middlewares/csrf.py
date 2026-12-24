@@ -36,6 +36,38 @@ from ..conf import (
 from ..libs.csrf import generate_csrf_token, verify_csrf_token
 
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+CSRF_FORM_FIELD = "csrf_token"
+CSRF_REQUEST_KEY = "csrf_form_token"
+_FORM_CONTENT_TYPES = frozenset({"application/x-www-form-urlencoded", "multipart/form-data"})
+
+
+def csrf_form_token(request: web.Request) -> Optional[str]:
+    """Return the CSRF token a server-rendered form must embed for this request.
+
+    Returns the request's CSRF cookie when it verifies for the session id; otherwise a new
+    token, stored under ``request[CSRF_REQUEST_KEY]`` so csrf_middleware sets exactly that
+    value as the cookie. None when protection is disabled or there is no session id.
+    """
+    session_id = request.get(SESSION_ID)
+    if not ENABLE_CSRF_PROTECTION or not session_id:
+        return None
+    current = request.cookies.get(CSRF_COOKIE_NAME)
+    if current and verify_csrf_token(SECRET_KEY, session_id, current):
+        return current
+    token = request.get(CSRF_REQUEST_KEY) or generate_csrf_token(SECRET_KEY, session_id)
+    request[CSRF_REQUEST_KEY] = token
+    return token
+
+
+async def _form_csrf_token(request: web.Request) -> Optional[str]:
+    """Return the CSRF_FORM_FIELD value of a urlencoded or multipart body, else None."""
+    if request.content_type not in _FORM_CONTENT_TYPES:
+        return None
+    try:
+        value = (await request.post()).get(CSRF_FORM_FIELD)
+    except Exception:  # noqa: BLE001 - an unreadable body is an invalid token, not a 500
+        return None
+    return value if isinstance(value, str) and value else None
 
 
 def _is_cookie_only_session(request: web.Request) -> bool:
@@ -52,10 +84,17 @@ def _is_cookie_only_session(request: web.Request) -> bool:
     return hdrs.AUTHORIZATION not in request.headers
 
 
-def _valid_csrf_request(request: web.Request, session_id: Optional[str]) -> bool:
+def _valid_csrf_request(
+    request: web.Request,
+    session_id: Optional[str],
+    submitted: Optional[str] = None,
+) -> bool:
     cookie_token = request.cookies.get(CSRF_COOKIE_NAME)
-    header_token = request.headers.get(CSRF_HEADER_NAME)
+    header_token = request.headers.get(CSRF_HEADER_NAME) or submitted
     if not session_id or not cookie_token or not header_token:
+        return False
+    # compare_digest raises TypeError on non-ASCII str; a real token is ASCII.
+    if not cookie_token.isascii() or not header_token.isascii():
         return False
     if not hmac.compare_digest(cookie_token, header_token):
         return False
@@ -70,13 +109,12 @@ async def csrf_middleware(
     """Reject unsafe cookie-session requests missing a valid CSRF token,
     and (re)issue the CSRF cookie whenever it's missing or stale.
     """
-    if (
-        ENABLE_CSRF_PROTECTION
-        and request.method in UNSAFE_METHODS
-        and _is_cookie_only_session(request)
-        and not _valid_csrf_request(request, request.get(SESSION_ID))
-    ):
-        raise web.HTTPForbidden(reason="Missing or invalid CSRF token")
+    if ENABLE_CSRF_PROTECTION and request.method in UNSAFE_METHODS and _is_cookie_only_session(request):
+        submitted = None
+        if not request.headers.get(CSRF_HEADER_NAME):
+            submitted = await _form_csrf_token(request)
+        if not _valid_csrf_request(request, request.get(SESSION_ID), submitted):
+            raise web.HTTPForbidden(reason="Missing or invalid CSRF token")
 
     response = await handler(request)
 
@@ -85,7 +123,7 @@ async def csrf_middleware(
         if session_id:
             current = request.cookies.get(CSRF_COOKIE_NAME)
             if not current or not verify_csrf_token(SECRET_KEY, session_id, current):
-                token = generate_csrf_token(SECRET_KEY, session_id)
+                token = request.get(CSRF_REQUEST_KEY) or generate_csrf_token(SECRET_KEY, session_id)
                 response.set_cookie(
                     CSRF_COOKIE_NAME,
                     token,

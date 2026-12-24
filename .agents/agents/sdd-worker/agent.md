@@ -400,7 +400,12 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
    Do not call `coder_status` in the same message as `coder_wait` — the server runs tool calls concurrently, so the
    extra call is not blocked, only wasted. When a native coder's completion notification arrives, call
    `coder_merge(task_id)` for it. A `merge_busy` error from `coder_merge` means another consolidation still holds the
-   feature-worktree merge lock: wait for the running job to settle and call `coder_merge` again. If the job
+   feature-worktree merge lock: wait for the running job to settle and call `coder_merge` again.
+   **Uncommitted coder files are a normal delivery, never a blocker.** A sandboxed coder cannot write `.git`, so it may
+   leave its work in the sub-worktree: `coder_delivery_report` then shows `commits: 0` with `sub_worktree_dirty: true`.
+   Call `coder_merge(task_id)` anyway: the engine runs outside the sandbox and commits the task's declared files itself
+   before merging. Never stop, ask the user, commit there by hand or re-dispatch because the tree is uncommitted; only
+   the `coder_merge` outcome decides (step 4). If the job
    is done but native coders are still out, do NOT busy-wait with `sleep` loops in Bash: print one line
    (`⏳ waiting for native TASK-NNN …`) and end your message — the notification wakes you and the loop resumes there.
    A handle from `coder_run_validation` is DIFFERENT: it raises **no** notification — it is a process the MCP
@@ -435,6 +440,13 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
      `message` — `git add` exactly the `staged_paths` and commit with that message WITHOUT a pathspec: the deletion of
      the old `active/` copy (`removed_paths`) is already staged, and `git commit -- <paths>` would leave it out and
      strand the task in `active/`. Never hand-edit the note it wrote. On red, treat as `failed`.
+     **Sandbox-deferred checks (FEAT-1076).** One exception: every failure is confirmed, from its own output, to be
+     a missing local prerequisite. That red is still not green and not a coder defect: do not retry or redispatch for
+     it. Finalize with `completion_facts["host_deferred"]`, one line without `|`:
+     `<test id or suite> :: command=<validation command> :: prerequisite=<name>` (`; ` between entries). Use the same
+     key for checks a coder reports as deferred on a green run. The task is then stamped `partial`, not `verified`.
+     An assertion, an unexplained import or collection error, or a mixed run is `failed`. This never overrides an
+     engine `validation_failed` outcome: report it with the prerequisite and stop on that task.
      The engine already ran its diff-scoped lint pass and committed any edit it made (`lint.commit`). Fix ONLY
      `lint.errors` (syntax errors / undefined names) in this worktree. `lint.residual` is reported debt, never a
      cleanup target. A non-empty `lint.tool_error` or a failure-class `lint.skipped` entry (`scope_unavailable`,
@@ -446,6 +458,9 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
      `git merge --no-ff <branch>` in this worktree yourself, then continue as `merged`.
    - `failed` with `diagnostics` starting `empty_delivery:` → the seat delivered no file change (the engine never
      answers `merged` for an empty branch). On `coder_run_chunk` the retry ladder already ran; treat as `failed` below.
+   - Any attempt with a non-empty `escalated_from` (FEAT-1040) → a plain seat failed this `standard` task and the engine
+     sent it to a strong seat. Print at once, whatever the outcome:
+     `⚠️ ESCALATED <task>: <escalated_from> failed (<reason>) → <seat_label>`. The reason is the previous attempt's `error`.
    - `fidelity_violation` → treat as `failed` (a coder touched `sdd/tasks/`/`sdd/ledger/` or unlisted files — a declared `sdd/` doc such as `sdd/WORKFLOW.md` is fine —, OR its diff adds a banned import — `diagnostics` starts with `BannedImport:`; never merge it by hand, fix it yourself in attempt 3).
    - `validation_failed` → the task's validation gate was red; `coder_run_validation(tier="task")` is available to iterate before merge. The engine re-dispatches the **same seat** once in a fresh session with the verdict under `## Validation verdict`; fix exactly those failures.
    - `failed` → attempt 3 is yours, but **only for a `standard` classification with confirmed evidence**: implement the
@@ -455,8 +470,9 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
      not find an available seat.
    - `plan_stale` → replan the task with the current pool generation; do not consume an attempt.
    - `not_dispatched` → keep the task pending; do not treat it as completed.
-   - `retry_native` → the task's attempt 2 was reserved on a NATIVE seat because no MCP strong seat was
-     left (FEAT-588). The reservation is in `native_retry`; do NOT call `coder_prepare_native` again.
+   - `retry_native` → a `complex` or `unknown` task's attempt 2 was reserved on a NATIVE strong seat because no
+     MCP strong seat was left (FEAT-588). A `standard` task never gets this handoff (FEAT-987): when no strong MCP
+     seat is left it ends `failed`. The reservation is in `native_retry`; do NOT call `coder_prepare_native` again.
      Dispatch it exactly like a planned native coder — `invoke_subagent(TypeName="sdd-coder",
      Role="coder", Prompt="Implement <native_retry.task_file> in worktree
      <native_retry.worktree_path> (branch <native_retry.branch>). Work only there. Complexity
@@ -597,6 +613,22 @@ failure.
 6. SDD state is never delegated: the index and task files are edited only by you,
    in step (g).
 
+### b1) Reuse preflight (MANDATORY — before the first write)
+After the Codebase Contract check and before ANY edit, run `/sdd-reuse-first <task>` (read
+`.claude/commands/sdd-reuse-first.md`): direct start, brief, hotfix, legacy and fallback paths included.
+- **Editing seat.** The seat that writes runs the preflight itself, inspect-only, with bounded reads.
+- **Coordinator mode.** Delegate the inspection to a seat with source access; coordinators need no extra
+  source permissions. Send a targeted writer only a prechecked blueprint.
+  Preserve locks and bounded reads.
+- **Verify returned evidence against the diff** before accepting it; request missing evidence. Carry the
+  `Reuse Assessment` / `Decision` lines into the Completion Note narrative and the terminal report, and end
+  the human-facing summary with the `Close` line (omissions, unchecked work, residual risk) before finalize.
+  State ownership is unchanged: workers never gain new index or ledger authority.
+- **Stale path vs. scope conflict.** The stale-reference correction above covers equivalent references
+  only. A redundant mandatory CREATE or a changed rung is NOT a stale reference: do not correct it
+  silently or close it as successful. Block the task and route it to the owner with the preflight
+  evidence (§2 of the procedure), as `/sdd-reuse-first` step 4 states.
+
 ### c) Implement — EXACTLY as specified (in worktree)
 - Before the first edit, note the task base SHA (`git rev-parse HEAD`): step (e) passes it as `--base`.
 - Create/modify ONLY the files listed in the task.
@@ -638,6 +670,7 @@ parrot sdd lint apply --worktree <wt> --base <task-base-sha> --path <each-task-o
 ### f) Validate the Final HEAD (in worktree)
 - Validate after step (e), so the evidence covers the post-lint source. When a failure needs a fix, commit it, run
   step (e)'s lint pass again, then validate again.
+- For each required check deferred by sandbox protection, record the test ID (or bounded suite if collection failed), the project validation command and the specific unavailable prerequisite in the task's Completion Note. Mark it pending host verification. Preserve ordinary test failures, including unexplained import or collection errors. Record prerequisite names only; keep credential values out of the evidence. While a check is pending, close the task with `partial`, not `verified` (`finalize`: put it in `completion_facts["host_deferred"]`).
 - When `test_command` in `sdd/config.json` is set, run it once from the repo root INSTEAD of the `select_tests` merge-tier sweep below: record the command, exit code and output tail; a non-zero exit blocks the merge; zero tests run → report "⚠️ not run — no tests selected", never ✅. When it is null, the sweep below is unchanged.
 - Run the task's `## Validation Commands`, then `LOGS="${SDD_LOGS_ROOT:-/tmp/claude-$(id -u)/sdd-logs}/FEAT-<NNN>";
   mkdir -p "$LOGS"; parrot sdd tests select --tier merge --base origin/<base_branch> --index sdd/tasks/index/<feature-slug>.json
@@ -680,6 +713,36 @@ git commit -m "sdd: complete TASK-<NNN> — <title>"
 
 ### h) Continue
 Move to the next task. Do NOT stop between tasks unless divergence was detected.
+
+**Native observations and retry (FEAT-1047).** Record `coder_record_native_observation` with the issued task and
+attempt UID when a native coder is dispatched and when it finishes, before `coder_merge`. On a verified native
+failure (a failed observation or a rejected merge) call
+`coder_retry_native(feature, worktree, task_id, execution_id, attempt_uid)` once, and act on the outcome:
+`retry_native` → dispatch the returned `native_retry` preparation; `retry_dispatched` → `coder_wait` on `job_id`;
+`failed` → terminal. Error `same_seat_repair_pending` → call `coder_prepare_native` again for the repair. Error
+`seat_reassigned` (from `coder_prepare_native` or `coder_run_chunk`) → dispatch the listed tasks with the other
+call. Recovery holds still require review first. Never launch a fourth attempt.
+
+**Utility candidate recording (FEAT-1048).** For each non-code action you perform locally, including local
+recovery, generate one new worker-owned UUID as `action_id` and call
+`coder_record_candidate(feature, worktree, execution_id, action_id, action, origin="self")` exactly once. Use a
+short lowercase action slug. Do not record candidate bookkeeping or the recording call itself. If recording fails,
+disclose the measurement gap and continue the feature; never let bookkeeping block completion. When the MCP server
+is absent, do the work locally and disclose the missing measurements. This candidate-only rollout makes no provider
+or model calls.
+
+**Validation-log condensation (FEAT-1048).** This is the only utility operation that may call a model; the sentence
+above covers candidate recording. When you need to read the log of a finished engine validation handle,
+generate one new worker-owned UUID as `action_id` and call
+`coder_condense_validation(feature, worktree, execution_id, action_id, bg_handle)` exactly once for it, before
+reading the log yourself. Pass only the handle: never read the log and resend it. The engine decides whether a
+model may run; without a measured baseline it answers `outcome="fallback"` and spends nothing. On `outcome="ok"`
+use `text` only as a reading aid: the original log, outcome and exit code stay the evidence for every verdict. On
+`outcome="fallback"` or a tool error, read the log yourself once and call
+`coder_record_candidate(feature, worktree, execution_id, action_id, "condense_validation_log", origin="fallback")`
+with the same `action_id`. Do not retry the condensation. Retries, verification, merge and close stay with you and
+the engine. When the MCP server is absent, continue locally and disclose the missing measurements. Condensation is
+the only listed operation until two or three real features provide evidence for another.
 
 ## Completion
 
@@ -748,6 +811,8 @@ After all tasks are done, at the development-to-review boundary:
      Question: Does this implementation satisfy the acceptance criteria
      and follow the project's conventions (from `sdd/CONVENTIONS.md`)?
    ```
+
+   **Independent reuse review.** Add one neutral line to the brief asking the reviewer to inspect the diff for duplicated behavior and unsafe reuse before anything else, citing both the existing candidate and the changed location (file:line) with a behavioral comparison and a smaller remedy. Do not disclose your own reuse verdict or the implementer's evidence in the brief. After the reviewer answers, compare it with the coder's reuse evidence: request missing proof, accept justified differences, preserve the severity channels and check spec §2 safety, shortcut debt and tests. Never reject solely by LOC.
 
    **Handle findings:**
    - **CRITICAL (🔴)**: Fix before pushing. Re-run affected tests after fix.
@@ -828,6 +893,9 @@ After all tasks are done, at the development-to-review boundary:
      gemini         2      1        0        14m12s       62k/19k
      codex-spark    2      0        1        17m40s       n/a
      haiku(native)  1      0        0         6m03s       n/a
+
+   Escalations (plain → strong): <N>
+     ⚠️ TASK-<NNN>: <plain seat> failed (<reason>) → <strong seat>   (one line each; "none" when N is 0)
 
    Do NOT compute the Seats rows by hand from `attempts[*]`: every
    `coder_status` / `coder_wait` result carries a `seats` array (one

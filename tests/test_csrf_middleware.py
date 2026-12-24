@@ -8,10 +8,12 @@ Covers:
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from unittest.mock import AsyncMock
 
 from types import SimpleNamespace
 
 from navigator_auth.backends.abstract import BaseAuthBackend
+from navigator_auth.backends.oauth2.backend import Oauth2Provider
 from navigator_auth.conf import (
     AUTH_MECHANISM_KEY,
     AUTH_MECHANISM_COOKIE,
@@ -24,6 +26,7 @@ from navigator_auth.conf import (
 from navigator_auth.libs.csrf import generate_csrf_token, verify_csrf_token
 from navigator_auth.middlewares import csrf as csrf_module
 from navigator_auth.middlewares.csrf import (
+    csrf_form_token,
     csrf_middleware,
     _is_cookie_only_session,
     _valid_csrf_request,
@@ -336,3 +339,122 @@ def test_set_user_request_without_mechanism_records_nothing():
     BaseAuthBackend._set_user_request(_Backend(), request, SimpleNamespace())
     assert request["authenticated"] is True
     assert AUTH_MECHANISM_KEY not in request
+
+
+def _form_request(
+    token_field=None,
+    cookie=None,
+    content_type="application/x-www-form-urlencoded",
+):
+    """Cookie-mechanism POST whose request.post() returns the given form."""
+    headers = {"Content-Type": content_type}
+    if cookie is not None:
+        headers["Cookie"] = f"{csrf_module.CSRF_COOKIE_NAME}={cookie}"
+    request = _authenticated(
+        "POST",
+        "/oauth2/consent",
+        AUTH_MECHANISM_COOKIE,
+        headers=headers,
+    )
+    form = {} if token_field is None else {csrf_module.CSRF_FORM_FIELD: token_field}
+    request.post = AsyncMock(return_value=form)
+    return request
+
+
+@pytest.mark.asyncio
+async def test_middleware_accepts_form_field_token():
+    token = generate_csrf_token(SECRET, SESSION_ID)
+    request = _form_request(token_field=token, cookie=token)
+
+    response = await csrf_middleware(request, _ok_handler)
+
+    assert response.status == 200
+    request.post.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "submitted",
+    [
+        lambda: generate_csrf_token(SECRET, SESSION_ID),
+        lambda: generate_csrf_token(SECRET, "other-session"),
+    ],
+    ids=["differs-from-cookie", "signed-for-another-session"],
+)
+async def test_middleware_rejects_form_field_mismatch(submitted):
+    cookie = generate_csrf_token(SECRET, SESSION_ID)
+    request = _form_request(token_field=submitted(), cookie=cookie)
+
+    with pytest.raises(web.HTTPForbidden):
+        await csrf_middleware(request, _ok_handler)
+
+
+@pytest.mark.asyncio
+async def test_middleware_ignores_form_field_for_json():
+    token = generate_csrf_token(SECRET, SESSION_ID)
+    request = _form_request(
+        token_field=token,
+        cookie=token,
+        content_type="application/json",
+    )
+
+    with pytest.raises(web.HTTPForbidden):
+        await csrf_middleware(request, _ok_handler)
+
+    request.post.assert_not_awaited()
+
+
+def test_csrf_form_token_reuses_valid_cookie():
+    token = generate_csrf_token(SECRET, SESSION_ID)
+    request = _authenticated(
+        "GET",
+        "/oauth2/consent",
+        AUTH_MECHANISM_COOKIE,
+        headers={"Cookie": f"{csrf_module.CSRF_COOKIE_NAME}={token}"},
+    )
+
+    assert csrf_form_token(request) == token
+    assert csrf_module.CSRF_REQUEST_KEY not in request
+
+
+@pytest.mark.asyncio
+async def test_csrf_form_token_minted_value_becomes_cookie():
+    request = _authenticated("GET", "/oauth2/consent", AUTH_MECHANISM_COOKIE)
+
+    token = csrf_form_token(request)
+    response = await csrf_middleware(request, _ok_handler)
+
+    assert token
+    assert request[csrf_module.CSRF_REQUEST_KEY] == token
+    assert response.cookies[csrf_module.CSRF_COOKIE_NAME].value == token
+
+
+def test_csrf_form_token_none_without_session(monkeypatch):
+    request = make_mocked_request("GET", "/oauth2/consent")
+    assert csrf_form_token(request) is None
+
+    request[csrf_module.SESSION_ID] = SESSION_ID
+    monkeypatch.setattr(csrf_module, "ENABLE_CSRF_PROTECTION", False)
+    assert csrf_form_token(request) is None
+
+
+@pytest.mark.asyncio
+async def test_consent_get_renders_csrf_token():
+    request = make_mocked_request(
+        "GET",
+        "/oauth2/consent?client_id=client-1&csrf_token=attacker-value",
+    )
+    request[csrf_module.SESSION_ID] = SESSION_ID
+    provider = object.__new__(Oauth2Provider)
+    provider._parser = SimpleNamespace(view=AsyncMock(return_value=web.Response(text="consent")))
+    client = SimpleNamespace(client_name="Client One", redirect_uris=[], default_scopes=["default"])
+    provider.client_storage = SimpleNamespace(get_client=AsyncMock(return_value=client))
+
+    response = await provider.consent(request)
+
+    assert response.headers["Cache-Control"] == "no-store"
+    params = provider._parser.view.await_args.kwargs["params"]
+    assert params["client_id"] == "client-1"
+    assert params["csrf_token"] != "attacker-value"
+    assert verify_csrf_token(SECRET, SESSION_ID, params["csrf_token"])
+    assert params["csrf_token"] == request[csrf_module.CSRF_REQUEST_KEY]

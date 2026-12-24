@@ -101,6 +101,17 @@ classic OAuth apps) — re-link instead. The credential endpoint refreshes
 automatically when the token expires within `IDENTITY_REFRESH_LEEWAY`
 seconds.
 
+Access rules of the credential endpoint:
+
+- It serves only the session user's own credential. A bearer token whose
+  `user_id` is not the session user's gets `401`.
+- An access token issued to an **OAuth2 client** needs the
+  `identity:credential` scope, otherwise `403`. Add it to the client's
+  allowed scopes, and to `OAUTH_SCOPES` if you override that variable. Login
+  tokens, session cookies and API keys need no scope.
+- The provider's `refresh_token` is never in the response. Call the endpoint
+  again to get a renewed access token.
+
 In-process consumers (services embedding the IdP) can call:
 
 ```python
@@ -211,7 +222,8 @@ Enable the Odoo backend by adding
 3. Inspect `auth.user_identities`: the row holds BYTEA ciphertext, never
    plaintext tokens.
 4. `GET /api/v1/user/identities/{provider}/credential` returns the
-   decrypted bearer/refresh tokens (session-vault cached on repeat).
+   decrypted access token, without the refresh token (session-vault cached
+   on repeat).
 5. `PUT /api/v1/user/identities/{identity_id}` renews via the refresh
    token; `DELETE` removes the identity and its cache entry.
 

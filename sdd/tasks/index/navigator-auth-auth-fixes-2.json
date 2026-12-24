@@ -1,0 +1,159 @@
+{
+  "feature": "navigator-auth-auth-fixes-2",
+  "feature_id": "FEAT-131",
+  "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-24T03:34:23.513377+00:00",
+  "completed_at": "2026-12-24T04:04:55+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_basic_auth.py",
+          "tests/test_jti_revocation_failures.py",
+          "tests/test_password_recovery.py",
+          "tests/test_refresh_epoch.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:adabe9490553638291ae28e04b1461e4295d34da2928b3ea6225769c81e60737"
+  },
+  "tasks": [
+    {
+      "id": "TASK-294",
+      "slug": "purge-text-decoder",
+      "title": "Pass text to the configured session decoder",
+      "feature_id": "FEAT-131",
+      "feature": "navigator-auth-auth-fixes-2",
+      "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent changes to navigator_auth/handlers/recovery/revoke.py and tests/test_password_recovery.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-24T03:35:51+00:00",
+      "completed_at": "2026-12-24T03:51:09+00:00",
+      "file": "sdd/tasks/completed/TASK-294-purge-text-decoder.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-295",
+      "slug": "distinct-revocation-stores",
+      "title": "Keep unidentified revocation stores distinct",
+      "feature_id": "FEAT-131",
+      "feature": "navigator-auth-auth-fixes-2",
+      "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent changes to navigator_auth/auth.py and tests/test_jti_revocation_failures.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-24T03:35:51+00:00",
+      "completed_at": "2026-12-24T03:51:18+00:00",
+      "file": "sdd/tasks/completed/TASK-295-distinct-revocation-stores.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-296",
+      "slug": "cookie-logout-owner",
+      "title": "Recover cookie logout ownership from the stored session",
+      "feature_id": "FEAT-131",
+      "feature": "navigator-auth-auth-fixes-2",
+      "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-295"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-295 also edits navigator_auth/auth.py",
+      "assigned_to": null,
+      "started_at": "2026-12-24T03:35:51+00:00",
+      "completed_at": "2026-12-24T03:56:51+00:00",
+      "file": "sdd/tasks/completed/TASK-296-cookie-logout-owner.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-297",
+      "slug": "refresh-epoch-prefix",
+      "title": "Use the same epoch namespace for reads, watches and writes",
+      "feature_id": "FEAT-131",
+      "feature": "navigator-auth-auth-fixes-2",
+      "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-296"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-296 also edits navigator_auth/auth.py",
+      "assigned_to": null,
+      "started_at": "2026-12-24T03:35:51+00:00",
+      "completed_at": "2026-12-24T04:00:32+00:00",
+      "file": "sdd/tasks/completed/TASK-297-refresh-epoch-prefix.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-298",
+      "slug": "refresh-lifetime",
+      "title": "Enforce the revocation marker lifetime invariant",
+      "feature_id": "FEAT-131",
+      "feature": "navigator-auth-auth-fixes-2",
+      "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-294",
+        "TASK-297"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-294 also edits navigator_auth/handlers/recovery/revoke.py; TASK-297 also edits tests/test_refresh_epoch.py",
+      "assigned_to": null,
+      "started_at": "2026-12-24T03:35:51+00:00",
+      "completed_at": "2026-12-24T04:04:55+00:00",
+      "file": "sdd/tasks/completed/TASK-298-refresh-lifetime.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-299",
+      "slug": "session-redis-client",
+      "title": "Share creation of the session Redis client",
+      "feature_id": "FEAT-131",
+      "feature": "navigator-auth-auth-fixes-2",
+      "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-297"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-297 also edits navigator_auth/auth.py",
+      "assigned_to": null,
+      "started_at": "2026-12-24T03:35:51+00:00",
+      "completed_at": "2026-12-24T04:04:55+00:00",
+      "file": "sdd/tasks/completed/TASK-299-session-redis-client.md",
+      "verification": "verified"
+    }
+  ]
+}

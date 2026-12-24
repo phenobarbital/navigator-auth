@@ -215,6 +215,7 @@ class TestBuildUserInfoCapture:
         exp = time.time() + 3600
         backend._idp = MagicMock()
         backend._idp.get_user = AsyncMock(return_value=MagicMock())
+        backend._idp.index_token = AsyncMock()
         backend._idp.create_token = MagicMock(
             return_value=("JWT", "NAV_RT", exp, "Bearer")
         )
@@ -252,6 +253,7 @@ class TestBuildUserInfoCapture:
         )
         backend._idp = MagicMock()
         backend._idp.get_user = AsyncMock(return_value=MagicMock())
+        backend._idp.index_token = AsyncMock()
         backend._idp.create_token = MagicMock(
             return_value=("JWT", "NAV_RT", time.time() + 3600, "Bearer")
         )
@@ -754,6 +756,7 @@ class TestSessionWriteInvariant:
         )
         backend._idp = MagicMock()
         backend._idp.get_user = AsyncMock(return_value=MagicMock())
+        backend._idp.index_token = AsyncMock()
         backend._idp.create_token = MagicMock(
             return_value=("JWT", "NAV_RT", time.time() + 60, "Bearer")
         )

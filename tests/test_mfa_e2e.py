@@ -19,6 +19,8 @@ security check:
 
 import asyncio
 import base64
+import hashlib
+import json
 import logging
 import re
 import secrets
@@ -92,8 +94,10 @@ VAULT = f"{AUTH_DB_SCHEMA}.user_mfa_secrets"  # FEAT-106 review fix #2: seeds mo
 CHALLENGE_KEYS = {"mfa_required", "challenge", "providers", "preferred", "expires_in"}
 FRESH_FACTORS = {"otp", "totp", "backup"}
 # The BasicAuth login body with 2FA off (unchanged by FEAT-106; no ``mfa``/``amr``).
+# ``login_generation`` comes from the FEAT-126 refresh binding, not from MFA.
 BASELINE_LOGIN_KEYS = {
-    "auth_method", "created", "email", "expires_at", "expires_in", "id", "last_visit", "name",
+    "auth_method", "created", "email", "expires_at", "expires_in", "id", "last_visit",
+    "login_generation", "name",
     "refresh_token", "session", "session_id", "token", "token_type", "upn", "user_id", "username",
 }  # fmt: skip
 
@@ -822,28 +826,40 @@ async def test_mfa_verify_finalizes_session(live):
     assert response.status == 200
     assert session["user_id"] == user["user_id"]
     assert session["mfa"] is True and session["amr"] == ["pwd", "otp"]
-    async with aioredis.from_url(REDIS_AUTH_URL, decode_responses=True) as redis:
-        assert await redis.exists(f"auth:refresh_token:{verified['refresh_token']}") == 1
+    # Read from the session Redis pool where the binding is actually stored
+    storage = live.auth._session.storage
+    pool = getattr(storage, "_redis", None)
+    if pool is None:
+        raise RuntimeError("session storage has no Redis connection pool")
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        digest = hashlib.sha256(verified["refresh_token"].encode("utf-8")).hexdigest()
+        binding_key = f"auth:refresh_binding:{digest}"
+        raw = await redis.get(binding_key)
+        assert raw is not None, f"Binding key {binding_key} not found"
+        binding = json.loads(raw)
+        assert binding["user_id"] == str(user["user_id"])
+        assert await redis.ttl(binding_key) > 86400 * 30
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Pre-existing on dev, not FEAT-106: auth.py calls asyncdb setex(key, 7776000, user_id) but the "
-        "asyncdb signature is setex(key, value, timeout), so the stored value is '7776000' and the TTL is "
-        "the user id in seconds. Remove this xfail when finalize_login / api_refresh_token are fixed."
-    ),
-)
 @pytest.mark.asyncio
 async def test_refresh_token_key_maps_to_user(live):
     """The refresh-token record written by finalize_login must resolve to the logged-in user."""
     user = await live.user()
     response, body = await live.login(user)
     assert response.status == 200, body
-    async with aioredis.from_url(REDIS_AUTH_URL, decode_responses=True) as redis:
-        key = f"auth:refresh_token:{body['refresh_token']}"
-        assert await redis.get(key) == str(user["user_id"])
-        assert await redis.ttl(key) > 86400 * 30
+    # Read from the session Redis pool where the binding is actually stored
+    storage = live.auth._session.storage
+    pool = getattr(storage, "_redis", None)
+    if pool is None:
+        raise RuntimeError("session storage has no Redis connection pool")
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        digest = hashlib.sha256(body["refresh_token"].encode("utf-8")).hexdigest()
+        binding_key = f"auth:refresh_binding:{digest}"
+        raw = await redis.get(binding_key)
+        assert raw is not None, f"Binding key {binding_key} not found"
+        binding = json.loads(raw)
+        assert binding["user_id"] == str(user["user_id"])
+        assert await redis.ttl(binding_key) > 86400 * 30
 
 
 @pytest.mark.asyncio

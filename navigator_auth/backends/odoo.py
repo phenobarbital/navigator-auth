@@ -122,6 +122,8 @@ class OdooAuth(OauthAuth):
             return self.home_redirect(
                 request, token=data["token"], token_type="Bearer"
             )
+        except web.HTTPServiceUnavailable:
+            raise
         except Exception as err:
             logging.exception(f"Odoo Auth Error: {err}")
             return self.redirect(uri=self.login_failed_uri)

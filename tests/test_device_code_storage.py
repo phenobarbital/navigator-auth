@@ -280,29 +280,46 @@ async def test_device_snapshot_conflict(kind):
     if kind == "memory":
         store = MemoryDeviceCodeStorage()
     else:
-        fakeredis = pytest.importorskip("fakeredis.aioredis")
         store = RedisDeviceCodeStorage.__new__(RedisDeviceCodeStorage)
-        store.redis = fakeredis.FakeRedis(decode_responses=True)
-        store.prefix = "oauth2:test:device:"
-        store.user_index_prefix = "oauth2:test:device:user:"
+        try:
+            import fakeredis.aioredis as fake_aioredis
+
+            store.redis = fake_aioredis.FakeRedis(decode_responses=True)
+        except ImportError:
+            import redis.asyncio as aioredis
+            from navigator_auth.conf import REDIS_AUTH_URL
+
+            store.redis = aioredis.from_url(REDIS_AUTH_URL, decode_responses=True)
+            try:
+                await store.redis.ping()
+            except Exception as err:  # noqa: BLE001
+                pytest.skip(f"Redis unavailable: {type(err).__name__}")
+        run = secrets.token_hex(4)
+        store.prefix = f"oauth2:test:{run}:device:"
+        store.user_index_prefix = f"oauth2:test:{run}:device:user:"
 
     original = _make_dc(user_code="BCDF-BCDF")
-    await store.save(original)
-    expected = await store.get_by_device_code(original.device_code)
-    approve = expected.model_copy(update={"status": DeviceCodeStatus.APPROVED, "user_id": 7})
-    deny = expected.model_copy(update={"status": DeviceCodeStatus.DENIED})
+    try:
+        await store.save(original)
+        expected = await store.get_by_device_code(original.device_code)
+        approve = expected.model_copy(update={"status": DeviceCodeStatus.APPROVED, "user_id": 7})
+        deny = expected.model_copy(update={"status": DeviceCodeStatus.DENIED})
 
-    results = await asyncio.gather(
-        store.compare_and_set_device(expected, approve),
-        store.compare_and_set_device(expected, deny),
-    )
-    assert sum(results) == 1
-    stored = await store.get_by_device_code(original.device_code)
-    assert stored.status in {DeviceCodeStatus.APPROVED, DeviceCodeStatus.DENIED}
-    assert await store.get_by_user_code("bcdf bcdf") is not None
-
-    if kind == "redis":
-        await store.redis.aclose()
+        results = await asyncio.gather(
+            store.compare_and_set_device(expected, approve),
+            store.compare_and_set_device(expected, deny),
+        )
+        assert sum(results) == 1
+        stored = await store.get_by_device_code(original.device_code)
+        assert stored.status in {DeviceCodeStatus.APPROVED, DeviceCodeStatus.DENIED}
+        assert await store.get_by_user_code("bcdf bcdf") is not None
+    finally:
+        if kind == "redis":
+            # Clean up test keys
+            device_key = f"{store.prefix}{original.device_code}"
+            user_key = f"{store.user_index_prefix}{original.user_code.upper().replace('-', '').replace(' ', '')}"
+            await store.redis.delete(device_key, user_key)
+            await store.redis.aclose()
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,47 @@
 # Unreleased
 
+- **Security fix — an ADFS login can only be finished by the browser that started it.** The callback completed
+  the login even when the `state` was unknown, already used or unreadable, and nothing tied it to a browser, so
+  an attacker could sign a victim into the attacker's own account (login CSRF). Starting a login now sets a
+  short-lived `nav_login_*` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` when `PREFERRED_AUTH_SCHEME` is
+  `https`) and the callback answers `403` without it, or `503` when Redis cannot be read. The start of the
+  login and the callback must share a host. The authorization code and the access token are no longer written
+  to the debug log. Version 0.30.7.
+
+- **Security fix — the session token is no longer logged after an external login.** `home_redirect`, shared by
+  every external backend, wrote it at `NOTICE` level. Version 0.30.7.
+
+- **Security fix — a TrocToken no longer sets the user's privileges.** The whole payload was merged over
+  the user's session data, so whoever held `PARTNER_KEY` could send `"superuser": true` or `groups` for any
+  user. Only the claims in `TROCTOKEN_ALLOWED_CLAIMS` (default `firstName,lastName,timestamp`) now reach the
+  session, and they never replace a value of the user record. **Breaking:** an application that reads another
+  claim (e.g. `programs`) from the session must add it to the setting. Version 0.30.4.
+
+- **Security fix — a TrocToken can be single-use at login.** A partner token whose payload carries a
+  `jti` claim (a random string of at most 256 characters) opens one session; a second login with it is
+  rejected. The use is recorded in Redis (`REDIS_AUTH_URL`) and the login answers `503` when it cannot be.
+  `TROCTOKEN_REQUIRE_JTI` (default `false`) also rejects tokens without `jti`; turn it on once every issuer
+  sends the claim. The middlewares accept the same token on every request, so they do not spend it.
+  Version 0.30.3.
+
+- **Fix — `GET /api/v2/user/gen_token/{userid}` issues tokens that work again.** Its payload had no `iat`,
+  so the `TrocToken` backend rejected it as expired. It now carries `iat` and `jti`: the login link it
+  returns works once. Version 0.30.3.
+
+- **Security fix — `GET /api/v1/user/identities/{provider}/credential` checks the bearer token.** Any OAuth2
+  client holding a user's access token, whatever its scope, could read that user's linked provider credential.
+  An OAuth2 client's token now needs the new `identity:credential` scope (`403` otherwise), and a token whose
+  user is not the session user gets `401`. **Breaking:** the response no longer includes `refresh_token`; the
+  endpoint renews the credential itself. Deployments that set `OAUTH_SCOPES` must add the scope to grant it.
+  Login tokens, session cookies and API keys need no scope. Version 0.30.2.
+  
+- **Security fix — a TrocToken now expires.** The partner token (`?auth=`) was accepted for as long
+  as `PARTNER_KEY` stayed the same. Its payload must now carry an `iat` claim (UNIX epoch, seconds)
+  no older than `TROCTOKEN_MAX_AGE` (default 2592000, 30 days). **Breaking:** a token issued without
+  `iat` is rejected as expired, so issuers must add the claim. An `iat` more than 60 seconds in the
+  future is rejected as invalid. Applies to the `TrocToken` backend and to `troctoken_middleware` /
+  `TrocTokenStrategy` (new `max_age` argument). Version 0.30.2.
+
 - **Python compatibility:** navigator-auth 0.30.0 requires Python 3.11 or newer. The auth lifecycle bus and welcome/invitation mail introduce navigator-eventbus and aiosmtplib.
 
 - **Feature — auth lifecycle events (FEAT-125).** User creation, login and profile or role changes

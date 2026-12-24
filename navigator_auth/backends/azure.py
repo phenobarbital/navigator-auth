@@ -221,6 +221,8 @@ class AzureAuth(ExternalAuth):
                         message = f"Azure {error}: {desc}, correlation id: {correlation}"
                         logging.exception(message)
                         raise web.HTTPForbidden(reason=message)
+            except web.HTTPServiceUnavailable:
+                raise
             except Exception as err:
                 raise web.HTTPForbidden(reason=f"Azure: Invalid Response from Server {err}.")
         else:
@@ -340,6 +342,8 @@ class AzureAuth(ExternalAuth):
                     # Vault the full grant AFTER the session exists — the
                     # ciphered write keys on the local user_id.
                     await self.capture_login_credential(request, grant)
+                except web.HTTPServiceUnavailable:
+                    raise
                 except Exception as err:
                     logging.exception(f"Azure: Error getting User information: {err}")
                     return self.failed_redirect(
@@ -356,6 +360,8 @@ class AzureAuth(ExternalAuth):
                 if device_resume is not None:
                     return device_resume
                 return self.home_redirect(request, token=token, token_type=token_type, uri=internal_redirect)
+            except web.HTTPServiceUnavailable:
+                raise
             except Exception as err:
                 logging.exception(f"Azure: invalid user information: {err}")
                 return self.failed_redirect(
@@ -364,6 +370,8 @@ class AzureAuth(ExternalAuth):
                     message="Invalid user information.",
                 )
         except web.HTTPException:
+            raise
+        except web.HTTPServiceUnavailable:
             raise
         except Exception as err:
             logging.exception(f"Azure: authentication callback failed: {err}")

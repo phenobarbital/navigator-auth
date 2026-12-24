@@ -428,13 +428,13 @@ class TestIdentityProviderSigning:
 
     def test_unknown_kid_falls_back_to_secret_key(self, idp, rsa_keypair):
         """An unknown kid must not crash the decode path."""
-        from navigator_auth.conf import SECRET_KEY, AUTH_JWT_ALGORITHM
+        from navigator_auth.conf import SECRET_KEY, AUTH_JWT_ALGORITHM, AUTH_TOKEN_ISSUER
 
         registry, _, _ = rsa_keypair
         type(idp)._key_registry = registry
 
         token = jwt.encode(
-            {"user_id": 8}, SECRET_KEY, algorithm=AUTH_JWT_ALGORITHM,
+            {"user_id": 8, "iss": AUTH_TOKEN_ISSUER}, SECRET_KEY, algorithm=AUTH_JWT_ALGORITHM,
             headers={"kid": "not-in-registry"},
         )
         _, payload = idp.decode_token(token)

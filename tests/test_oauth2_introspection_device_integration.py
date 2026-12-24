@@ -239,11 +239,11 @@ def _make_provider(
     provider._idp.create_token = MagicMock(return_value=("generated_access_token", 0, time.time() + 3600, "Bearer"))
     provider._parser = MagicMock()
 
-    async def _view(filename, params=None):
+    async def _view(filename, params=None, status=200):
         from aiohttp import web
 
         provider.rendered_params.append((filename, params or {}))
-        return web.Response(status=200, text=f"TEMPLATE:{filename}")
+        return web.Response(status=status, text=f"TEMPLATE:{filename}")
 
     provider._parser.view = _view
 
@@ -256,6 +256,13 @@ def _make_provider(
     return provider
 
 
+@pytest.fixture(autouse=True)
+def _device_public_origin(monkeypatch):
+    """Keep the device browser origin independent of local environment config."""
+    monkeypatch.setattr("navigator_auth.backends.oauth2.backend.OAUTH_DEVICE_VERIFICATION_URI", "")
+    monkeypatch.setattr("navigator_auth.backends.oauth2.backend.PREFERRED_AUTH_SCHEME", "https")
+
+
 def _make_post_request(form_data: dict) -> MagicMock:
     req = MagicMock()
     req.method = "POST"
@@ -265,6 +272,7 @@ def _make_post_request(form_data: dict) -> MagicMock:
     req.remote = "127.0.0.1"
     req.host = "testserver"
     req.scheme = "https"
+    req.url = "https://testserver/oauth2/device"
     req.query = {}
     return req
 
@@ -290,8 +298,10 @@ def _register_device_routes(provider, provider_name):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider_name", ["azure", "adfs"], ids=["azure", "adfs"])
-async def test_full_device_flow(provider_name):
+async def test_full_device_flow(provider_name, monkeypatch):
     """End-to-end device approval through the registered browser route."""
+    # The test server is plain HTTP, so its public scheme is HTTP too.
+    monkeypatch.setattr("navigator_auth.backends.oauth2.backend.PREFERRED_AUTH_SCHEME", "http")
     client = _public_device_client()
     user = OauthUser(user_id=55, username="eve", given_name="Eve", family_name="Doe")
 

@@ -77,6 +77,25 @@ async def send_mail(to: str, subject: str, html: str, text: str) -> None:
         raise RuntimeError("Unable to send invitation mail") from None
 
 
+async def send_sessions_revoked(user: Mapping[str, Any]) -> None:
+    """Render email/sessions_revoked.* and send it; raises RuntimeError on failure."""
+    try:
+        parser = template_parser()
+        params = {"user": user}
+        subject = await parser.render_async("email/sessions_revoked.subject.txt", params)
+        html = await parser.render_async("email/sessions_revoked.html", params)
+        text = await parser.render_async("email/sessions_revoked.txt", params)
+        await send_mail(user["email"], subject, html, text)
+    except Exception as exc:
+        logger.error(
+            "Session notice failed for user %s: %s (code %s)",
+            user.get("user_id"),
+            type(exc).__name__,
+            getattr(exc, "code", None),
+        )
+        raise RuntimeError("Unable to render or send session notice") from None
+
+
 class InvitationMailer:
     """Issue and send first-access and password-reset links."""
 

@@ -435,7 +435,6 @@
                         // the endpoint returns the real token; don't paint it
                         // across the screen in a demo.
                         res.data.access_token = res.data.access_token.slice(0, 12) + '… (truncated by this page)';
-                        if (res.data.refresh_token) res.data.refresh_token = '(present, hidden)';
                     }
                     show(res.data);
                 };

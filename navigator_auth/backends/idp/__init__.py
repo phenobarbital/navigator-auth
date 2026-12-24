@@ -37,9 +37,15 @@ from ...exceptions import (
     ConfigError,
     InvalidAuth,
     FailedAuth,
-    AuthExpired,
     AuthException,
     IdentityStoreUnavailable,
+    InvalidAudience,
+    InvalidIssuer,
+    InvalidTokenSignature,
+    MalformedToken,
+    MissingTokenClaim,
+    TokenExpired,
+    TokenNotYetValid,
 )
 from ...libs import DefaultEncoder
 
@@ -64,6 +70,10 @@ class IdentityProvider:
         self.app: web.Application = None
         # logger
         self.logger = logging.getLogger("Auth.IdP")
+        # Local import: backends.oauth2 imports the backends that import this module.
+        from ..oauth2.code_backend import AccessTokenStorage
+
+        self.access_token_storage = AccessTokenStorage()
         # get search model:
         try:
             self.user_search = self.get_usermodel(AUTH_USER_VIEW)
@@ -76,6 +86,7 @@ class IdentityProvider:
     def setup(self, app: web.Application):
         self.app = app
         self.logger.notice(":: Initializing Identity Provider ::")
+        app.on_cleanup.append(self._close_token_storage)
         # Code Management
 
     def get_usermodel(self, model: str):
@@ -325,6 +336,50 @@ class IdentityProvider:
                 raise AuthException("Invalid Authentication Scheme", status=400)
         return token
 
+    async def _close_token_storage(self, app: web.Application) -> None:
+        """Close the Redis client of the token storage."""
+        try:
+            await self.access_token_storage.redis.aclose()
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.warning(f"IdP: error closing token storage: {type(err).__name__}")
+
+    async def index_token(self, token: str, user_id: Any, client_id: str = "user") -> None:
+        """Record the token's jti and add it to ``auth:user:jti:{user_id}``.
+
+        The index TTL is never shortened. A ``user_id`` that is not an integer
+        (partner or anonymous identity) is ignored.
+
+        Args:
+            token: The JWT just minted by :meth:`create_token`.
+            user_id: Local user id that owns the token.
+            client_id: Client label stored in the jti record.
+
+        Raises:
+            web.HTTPServiceUnavailable: the record or the index could not be written.
+        """
+        if not str(user_id).isdecimal():
+            return
+        from ..oauth2.models import OauthAccessTokenRecord
+
+        try:
+            _, claims = self.decode_token(token)
+            uid, jti, exp = int(user_id), claims["jti"], claims["exp"]
+            # AccessTokenStorage computes TTLs with a naive now(): keep expires_at naive.
+            await self.access_token_storage.save(
+                OauthAccessTokenRecord(
+                    jti=jti, user_id=uid, client_id=client_id, expires_at=datetime.fromtimestamp(exp)
+                )
+            )
+            # Same key as BasicAuth._index_user_jti and SessionRevoker.
+            key = f"auth:user:jti:{uid}"
+            redis = self.access_token_storage.redis
+            await redis.sadd(key, jti)
+            ttl = max(int(exp - time.time()), 1)
+            await redis.expire(key, max(await redis.ttl(key), ttl))
+        except Exception as err:
+            self.logger.error(f"IdP: token could not be indexed: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Token storage unavailable") from err
+
     def create_ephemeral_token(self, data: dict = None, expiration: int = 1800) -> tuple:
         """Create an Ephemeral Token (short-lived) for accessing resources.
         default expiration: 30 minutes.
@@ -457,10 +512,10 @@ class IdentityProvider:
 
         Args:
             code: the raw token (optionally prefixed with ``<tenant>:``).
-            issuer: expected ``iss`` claim. When omitted, the issuer is *not*
-                verified (this used to be passed to PyJWT as an unsupported
-                ``iss=`` kwarg, which PyJWT silently ignored — and warns about
-                since 2.10, fatally under ``-W error``).
+            issuer: expected ``iss`` claim. Defaults to ``AUTH_TOKEN_ISSUER``.
+                The issuer is always verified: a token with a different
+                ``iss`` is rejected as ``InvalidIssuer``, one without it as
+                ``MissingTokenClaim`` (both are ``InvalidAuth``).
             audience: expected ``aud`` claim. When omitted, the ``aud`` claim
                 is *not* verified.
 
@@ -474,6 +529,17 @@ class IdentityProvider:
             ``/oauth2/revoke`` and ``/oauth2/introspect``. Audience is a
             token-class marker here, not a resource identifier, so validation
             is opt-in: callers that care pass ``audience`` explicitly.
+
+        Raises:
+            TokenExpired: past ``exp`` (an ``AuthExpired``).
+            InvalidTokenSignature: signature mismatch (an ``InvalidAuth``).
+            MalformedToken: not parseable as a JWT (a ``FailedAuth``).
+            InvalidIssuer, InvalidAudience, MissingTokenClaim,
+            TokenNotYetValid: claim checks (each an ``InvalidAuth``).
+            InvalidAuth: any other token rejection.
+            AuthException: unexpected failure while decoding.
+
+            Every class above carries a stable ``code`` attribute.
         """
         payload = None
         tenant = None
@@ -495,22 +561,29 @@ class IdentityProvider:
                 jwt_token,
                 verify_key,
                 algorithms=verify_algorithms,
-                issuer=issuer,
+                issuer=issuer or AUTH_TOKEN_ISSUER,
                 audience=audience,
                 options={
                     "verify_aud": audience is not None,
-                    "verify_iss": issuer is not None,
                 },
                 leeway=30,
             )
             self.logger.debug(f"Decoded Token: {payload!s}")
             return [tenant, payload]
         except jwt.exceptions.ExpiredSignatureError as exc:
-            raise AuthExpired(f"Credentials Expired: {exc!s}") from exc
+            raise TokenExpired(f"Token Expired: {exc!s}") from exc
         except jwt.exceptions.InvalidSignatureError as exc:
-            raise AuthExpired(f"Signature Failed or Expired: {exc!s}") from exc
+            raise InvalidTokenSignature(f"Invalid Token Signature: {exc!s}") from exc
         except jwt.exceptions.DecodeError as exc:
-            raise FailedAuth(f"Token Decoding Error: {exc}") from exc
+            raise MalformedToken(f"Token Decoding Error: {exc}") from exc
+        except jwt.exceptions.InvalidIssuerError as exc:
+            raise InvalidIssuer(f"Invalid Token Issuer: {exc!s}") from exc
+        except jwt.exceptions.InvalidAudienceError as exc:
+            raise InvalidAudience(f"Invalid Token Audience: {exc!s}") from exc
+        except jwt.exceptions.MissingRequiredClaimError as exc:
+            raise MissingTokenClaim(f"Missing Token Claim: {exc!s}") from exc
+        except (jwt.exceptions.ImmatureSignatureError, jwt.exceptions.InvalidIssuedAtError) as exc:
+            raise TokenNotYetValid(f"Token Not Yet Valid: {exc!s}") from exc
         except jwt.exceptions.InvalidTokenError as exc:
             raise InvalidAuth(f"Invalid authorization token {exc!s}") from exc
         except Exception as err:

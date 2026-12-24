@@ -3,8 +3,7 @@
 Navigator Authentication using JSON Web Tokens.
 """
 
-import time
-from datetime import datetime
+import uuid
 from typing import Optional
 from aiohttp import web
 from navigator_session import AUTH_SESSION_OBJECT
@@ -16,7 +15,6 @@ from .. import conf as auth_conf
 from ..conf import AUTH_EXCLUDE_LIST_KEY, BASIC_USER_MAPPING
 from .abstract import BaseAuthBackend, user_is_active
 from .oauth2.code_backend import AccessTokenStorage
-from .oauth2.models import OauthAccessTokenRecord
 from ..exceptions import (
     AuthException,
     FailedAuth,
@@ -179,8 +177,8 @@ class BasicAuth(BaseAuthBackend):
         set's TTL to the longest member lifetime (never shrink it), so
         ``SessionRevoker`` can find every live jti for a user.
 
-        Best-effort: a failure here must not fail the login that triggered
-        it (the caller already wraps this in a try/except).
+        Errors propagate: the caller fails closed, as a token missing from
+        this index cannot be revoked.
         """
         key = f"{JTI_INDEX_PREFIX}{user_id}"
         redis_conn = self.access_token_storage.redis
@@ -188,6 +186,27 @@ class BasicAuth(BaseAuthBackend):
         current_ttl = await redis_conn.ttl(key)
         new_ttl = max(current_ttl, ttl) if current_ttl and current_ttl > 0 else ttl
         await redis_conn.expire(key, new_ttl)
+
+    def _is_password_login(self, extra: Optional[dict]) -> bool:
+        """Tell whether ``open_session`` is completing a password or password/MFA login.
+
+        Provenance comes only from the server-side caller: ``extra`` when given,
+        otherwise the backend that owns the password ``authenticate()`` path.
+        Token exchange reports ``auth_method="basic"`` but carries an external
+        origin, so it is not eligible.
+
+        Args:
+            extra: The trusted ``extra`` passed to ``open_session``.
+
+        Returns:
+            True when the login may receive a Basic login generation.
+        """
+        extra = extra or {}
+        if extra.get("auth_origin") or extra.get("external_expires_at"):
+            return False
+        if (method := extra.get("auth_method")) is not None:
+            return method == "basic"
+        return type(self).authenticate is BasicAuth.authenticate
 
     async def open_session(
         self,
@@ -237,8 +256,18 @@ class BasicAuth(BaseAuthBackend):
         if extra:
             userdata.update(extra)
             userdata[AUTH_SESSION_OBJECT].update(extra)
+        # FEAT-126 TASK-266 — a fresh random generation per eligible login is
+        # bound to the session and the bearer proof, so a later refresh can
+        # tell separate logins apart even when storage reuses a SID.
+        generation = None
+        if self._is_password_login(extra):
+            generation = uuid.uuid4().hex
+            userdata["login_generation"] = generation
+            userdata[AUTH_SESSION_OBJECT]["login_generation"] = generation
         ### saving User data into session:
         session = await self.remember(request, username, userdata, usr, record=user)
+        if generation is not None:
+            session["login_generation"] = generation
         payload = {
             self.user_property: user[self.userid_attribute],
             self.username_attribute: username,
@@ -246,37 +275,17 @@ class BasicAuth(BaseAuthBackend):
             self.session_key_property: username,
             self.session_id_property: session.session_id,
         }
+        if generation is not None:
+            payload["login_generation"] = generation
         if extra:
             for key in self._JWT_EXTRA_KEYS:
                 if key in extra:
                     payload[key] = extra[key]
         # Create the User session and returned.
         token, refresh_token, exp, scheme = self._idp.create_token(data=payload, expiration=expiration)
-        # FEAT-098 — record the minted jti so a password reset (or any
-        # future admin action) can revoke live tokens. Written here rather
-        # than in authenticate() so token-exchange sessions (FEAT-096's
-        # TokenExchangeAuth, a BasicAuth subclass that also calls
-        # open_session) inherit revocability for free. Best-effort: a
-        # Redis hiccup here must not fail the login.
-        if getattr(self, "access_token_storage", None) is not None:
-            try:
-                _, decoded = self._idp.decode_token(token)
-                jti = decoded.get("jti") if decoded else None
-                if jti:
-                    # AccessTokenStorage.revoke()/save() compute remaining
-                    # TTL as `record.expires_at - datetime.now()` (naive) —
-                    # keep expires_at naive too, or that subtraction raises.
-                    record = OauthAccessTokenRecord(
-                        jti=jti,
-                        user_id=uid,
-                        client_id="basic",
-                        expires_at=datetime.fromtimestamp(exp),
-                    )
-                    await self.access_token_storage.save(record)
-                    ttl = max(int(exp - time.time()), 1)
-                    await self._index_user_jti(uid, jti, ttl)
-            except Exception as ex:  # pylint: disable=W0703
-                self.logger.warning(f"BasicAuth: unable to record jti for user {uid}: {ex}")
+        # A token that cannot be revoked later is not handed out: a failed index write answers 503.
+        # Token-exchange and passkey sessions also come through here.
+        await self._idp.index_token(token, uid, client_id="basic")
         _expiry = expiry_fields(exp)
         usr.access_token = token
         usr.token_type = scheme
@@ -339,7 +348,7 @@ class BasicAuth(BaseAuthBackend):
                     return session
             try:
                 return await self.open_session(request, user)
-            except (FailedAuth, InvalidAuth):
+            except (FailedAuth, InvalidAuth, web.HTTPServiceUnavailable):
                 raise
             except Exception as err:  # pylint: disable=W0703
                 self.logger.exception(f"BasicAuth: Authentication Error: {err}")

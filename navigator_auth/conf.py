@@ -387,12 +387,27 @@ DJANGO_USER_MAPPING = {
 PARTNER_KEY = config.get("PARTNER_KEY")
 CYPHER_TYPE = config.get("CYPHER_TYPE", fallback="RNC")
 TROCTOKEN_REDIRECT_URI = config.get("TROCTOKEN_REDIRECT_URI", fallback=AUTH_REDIRECT_URI)
+# Maximum age, in seconds, of a TrocToken counted from its ``iat`` claim
+# (30 days). A token without ``iat`` is rejected as expired.
+TROCTOKEN_MAX_AGE = config.getint("TROCTOKEN_MAX_AGE", fallback=2592000)
+# Reject at login a TrocToken without a ``jti`` claim. A ``jti``, when present,
+# is always single-use at login.
+TROCTOKEN_REQUIRE_JTI = config.getboolean("TROCTOKEN_REQUIRE_JTI", fallback=False)
+# Payload claims a TrocToken may add to the user session (comma-separated).
+# Any other claim is dropped; a value of the user record is never replaced.
+TROCTOKEN_ALLOWED_CLAIMS = frozenset(
+    e.strip()
+    for e in config.get("TROCTOKEN_ALLOWED_CLAIMS", fallback="firstName,lastName,timestamp").split(",")
+    if e.strip()
+)
 ## Oauth2 authentication:
 AUTH_TOKEN_ISSUER = config.get("AUTH_TOKEN_ISSUER", fallback="urn:Navigator")
 AUTH_TOKEN_SECRET = config.get("AUTH_TOKEN_SECRET", fallback=PARTNER_KEY)
 AUTH_CODE_EXPIRATION = config.getint("AUTH_CODE_EXPIRATION", fallback=600)
 AUTH_DEFAULT_SCHEME = config.get("AUTH_DEFAULT_SCHEME", fallback="Bearer")
 AUTH_DEFAULT_ISSUER = AUTH_TOKEN_ISSUER
+# Maximum users per call of POST /api/v1/users/sessions/revoke.
+AUTH_SESSION_REVOKE_MAX_USERS = config.getint("AUTH_SESSION_REVOKE_MAX_USERS", fallback=100)
 
 ### Azure Authentication
 # Microsoft Azure
@@ -604,6 +619,9 @@ ODOO_SCOPES = [s.strip() for s in config.get("ODOO_SCOPES", fallback="profile,em
 ## Identity Vault (linked external credentials)
 IDENTITY_LINK_TTL = config.getint("IDENTITY_LINK_TTL", fallback=600)
 IDENTITY_CACHE_TTL = config.getint("IDENTITY_CACHE_TTL", fallback=3600)
+# OAuth2 scope a client's access token needs to read a linked credential
+# (GET /api/v1/user/identities/{provider}/credential).
+IDENTITY_CREDENTIAL_SCOPE = "identity:credential"
 IDENTITY_REFRESH_LEEWAY = config.getint("IDENTITY_REFRESH_LEEWAY", fallback=120)
 # Seconds a credential refresh waits while another worker refreshes the same
 # credential (Postgres advisory lock, IdentityStore.refresh_lock).
@@ -824,6 +842,9 @@ OAUTH_DEFAULT_TOKEN_EXPIRATION_DAYS = config.getint("OAUTH_DEFAULT_TOKEN_EXPIRAT
 # Access token TTL in seconds (default: 1 hour).
 OAUTH_ACCESS_TOKEN_TTL = config.getint("OAUTH_ACCESS_TOKEN_TTL", fallback=3600)
 
+# Seconds the middleware caches a user's is_active flag (0 = read it on every request).
+AUTH_ACTIVE_CHECK_TTL = config.getint("AUTH_ACTIVE_CHECK_TTL", fallback=30)
+
 # Authorization code TTL in seconds (default: 10 minutes).
 OAUTH_CODE_TTL = config.getint("OAUTH_CODE_TTL", fallback=600)
 
@@ -855,7 +876,7 @@ OAUTH_REVOCATION_CACHE_TTL = config.getint("OAUTH_REVOCATION_CACHE_TTL", fallbac
 # Override via environment: OAUTH_SCOPES="default,profile,email,offline_access,read,write"
 _oauth_scopes_raw = config.get(
     "OAUTH_SCOPES",
-    fallback="default,profile,email,offline_access,read,write,admin",
+    fallback=f"default,profile,email,offline_access,read,write,admin,{IDENTITY_CREDENTIAL_SCOPE}",
 )
 OAUTH_SCOPES: list[str] = [s.strip() for s in _oauth_scopes_raw.split(",") if s.strip()]
 
