@@ -931,9 +931,7 @@ class ExternalAuth(BaseAuthBackend):
             "response_type": "code",
             **self.identity_authorize_params(),
         }
-        return await self._start_identity_link(
-            request, state, payload, self.prepare_url(self.authorize_uri, params)
-        )
+        return await self._start_identity_link(request, state, payload, self.prepare_url(self.authorize_uri, params))
 
     async def exchange_code_for_tokens(self, request: web.Request, flow: dict) -> "TokenResponse":
         """Generic authorization_code exchange for the identity flow."""
