@@ -61,6 +61,7 @@ from .conf import (
     AUTHORIZED_KEY,
     AUTHZ_BACKEND_KEY,
     BASE_DIR,
+    AUTH_DB_SCHEMA,
     AUTH_USER_VIEW,
     AUTH_EVENT_SUBSCRIBERS,
     AUTH_INVITATION_TTL,
@@ -1539,6 +1540,39 @@ class AuthHandler:
                 raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from exc
         return False
 
+    async def _device_token_revoked(self, request: web.Request, payload: dict) -> bool:
+        """True when a device token belongs to a revoked device.
+
+        Applies only to a payload with device_id and no jti (UserDevices tokens), so
+        other requests cost no query. Looks in {schema}.user_devices and auth.api_keys,
+        whichever exist, for a row of (user_id, device_id) with revoked true. A token
+        with no row is not rejected.
+
+        Raises:
+            web.HTTPServiceUnavailable: the database could not be read.
+        """
+        device_id = payload.get("device_id")
+        user_id = payload.get("user_id")
+        if not device_id or payload.get("jti") or not str(user_id).isdecimal():
+            return False
+        pool = request.app.get("authdb")
+        if pool is None:
+            return False  # no user database configured: there are no device rows
+        try:
+            async with await pool.acquire() as conn:
+                for table in dict.fromkeys((f"{AUTH_DB_SCHEMA}.user_devices", "auth.api_keys")):
+                    if await conn.fetchval("SELECT to_regclass($1)::text", table) is None:
+                        continue
+                    sql = (
+                        f"SELECT 1 FROM {table} WHERE user_id = $1 AND device_id::text = $2 AND revoked = TRUE LIMIT 1"
+                    )
+                    if await conn.fetchval(sql, int(user_id), str(device_id)) is not None:
+                        return True
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"Auth Middleware: device check failed: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
+        return False
+
     async def _oauth_generation_ok(self, request: web.Request, payload: Optional[dict]) -> bool:
         """Return whether an OAuth user token carries the current credential generation."""
         if not payload or not is_oauth_user_token(payload):
@@ -1610,6 +1644,7 @@ class AuthHandler:
                     if (
                         payload
                         and not await self._token_is_revoked(payload)
+                        and not await self._device_token_revoked(request, payload)
                         and await self._oauth_generation_ok(request, payload)
                         and await self._user_enabled(request, payload)
                     ):
@@ -1638,6 +1673,8 @@ class AuthHandler:
             code = err.code or "invalid_token"
             self.logger.error(f"Auth Middleware: {code}: {err}")
             raise self.Unauthorized(reason=err.message, exception=err, code=code) from err
+        if payload and await self._device_token_revoked(request, payload):
+            raise self.Unauthorized(reason="Token has been revoked", code="token_revoked")
         if payload and await self._token_is_revoked(payload):
             raise self.Unauthorized(reason="Token has been revoked", code="token_revoked")
         if payload:
