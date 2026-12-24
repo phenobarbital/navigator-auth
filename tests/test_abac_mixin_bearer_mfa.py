@@ -1,12 +1,11 @@
 """A policy requiring mfa follows the bearer token, not the session (FEAT-119 AC5)."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
-from navigator_auth import decorators
 from navigator_auth.abac import ABACMixin
 from navigator_auth.abac import pdp as pdp_module
 from navigator_auth.abac.context import EvalContext, bearer_context_from_claims
@@ -16,7 +15,15 @@ from navigator_auth.abac.policies.resource_policy import ResourcePolicy
 from navigator_auth.conf import AUTH_BEARER_CONTEXT_KEY, AUTH_MECHANISM_BEARER, AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
 from tests.conftest import build_evaluator_from_dicts
 
-SESSION_USER = {"user_id": "alice", "username": "alice", "groups": ["members"], "mfa": True}
+# A non-global tenant, so that SQL filtering selects a tenant evaluator.
+SESSION_USER = {
+    "user_id": "alice",
+    "username": "alice",
+    "groups": ["members"],
+    "mfa": True,
+    "org_id": 9,
+    "client_id": 3,
+}
 
 
 class SecureView(ABACMixin, web.View):
@@ -31,19 +38,24 @@ class SecureView(ABACMixin, web.View):
         return web.Response(text="ok")
 
 
+def _mfa_policy() -> ResourcePolicy:
+    """Build the ALLOW policy that requires mfa."""
+    return ResourcePolicy(
+        name="needs_mfa",
+        effect=PolicyEffect.ALLOW,
+        resources=["uri:/secure**"],
+        actions=["item:read"],
+        subjects={"groups": ["members"]},
+        conditions={"mfa": True},
+    )
+
+
 def _pdp() -> PDP:
     """Build a real PDP holding one policy that requires mfa."""
     pdp = PDP(storage=MagicMock(), evaluator=build_evaluator_from_dicts([]))
-    pdp.add_policy(
-        ResourcePolicy(
-            name="needs_mfa",
-            effect=PolicyEffect.ALLOW,
-            resources=["uri:/secure**"],
-            actions=["item:read"],
-            subjects={"groups": ["members"]},
-            conditions={"mfa": True},
-        )
-    )
+    pdp.add_policy(_mfa_policy())
+    # Tenant evaluators are filtered from the published index, not loaded from storage.
+    pdp._published = True
     return pdp
 
 
@@ -122,3 +134,16 @@ async def test_mfa_policy_follows_token(tenant_filtering, call_order):
     finally:
         # Restore original setting
         pdp_module.ABAC_TENANT_SQL_FILTERING = original_filtering
+
+
+@pytest.mark.asyncio
+async def test_named_policy_uses_tenant_evaluator(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The abac_policy restriction is read from the evaluator that took the decision (AC3)."""
+    monkeypatch.setattr(pdp_module, "ABAC_TENANT_SQL_FILTERING", True)
+    pdp = PDP(storage=MagicMock(), evaluator=build_evaluator_from_dicts([]))
+    tenant_evaluator = build_evaluator_from_dicts([])
+    tenant_evaluator.load_policies([_mfa_policy()])
+    pdp._build_tenant_evaluator = AsyncMock(return_value=tenant_evaluator)
+
+    assert await _status(pdp, {"user_id": "alice", "mfa": True}) == 200
+    assert pdp._build_tenant_evaluator.await_count == 1
