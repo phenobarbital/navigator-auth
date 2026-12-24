@@ -106,6 +106,7 @@ from navigator_session.conf import (
     SESSION_STORAGE,
     SESSION_TIMEOUT,
 )
+from ...middlewares.csrf import csrf_form_token
 from ...exceptions import (
     FailedAuth,
     UserNotFound,
@@ -1820,7 +1821,11 @@ class Oauth2Provider(BaseAuthBackend):
     async def consent(self, request: web.Request):
         data = await self.get_payload(request)
         if request.method == "GET":
-            return await self._parser.view(filename="oauth/consent.html", params=data)
+            params = dict(data)
+            params["csrf_token"] = csrf_form_token(request) or ""
+            page = await self._parser.view(filename="oauth/consent.html", params=params)
+            page.headers["Cache-Control"] = "no-store"
+            return page
 
         elif request.method == "POST":
             action = data.get("action")

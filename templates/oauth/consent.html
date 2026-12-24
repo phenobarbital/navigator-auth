@@ -28,6 +28,7 @@
     <!-- RFC 8707: the resource indicator must survive consent too,
          otherwise the issued token's `aud` loses the target. -->
     <input type="hidden" name="resource" value="{{ resource }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
     <div class="actions">
         <button type="submit" name="action" value="deny" class="btn-deny">Deny</button>
