@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-128 — navigator_auth/auth.py fixes (ledger group a646aac908f8)
 **Spec**: `sdd/specs/navigator-auth-auth-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -316,10 +316,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-280
+- Feature: navigator-auth-auth-fixes
+- Implementation SHA: a776b17642e48b4d809b0bd6e9e028ce4b63b9e8
+- Closed at (UTC): 2026-12-24T02:46:25+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| reuse | Decision R7: reuses SessionRevoker._pool_for, _user_id_of and the existing WATCH pipeline; reuse-first command file absent, bounded fallback used |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 232s · Tokens: n/a |

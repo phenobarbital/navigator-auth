@@ -40,7 +40,7 @@
       "feature_id": "FEAT-128",
       "feature": "navigator-auth-auth-fixes",
       "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -48,8 +48,9 @@
       "parallelism_notes": "no dependencies; first task to modify navigator_auth/auth.py",
       "assigned_to": null,
       "started_at": "2026-12-24T03:40:00+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-280-refresh-epoch.md"
+      "completed_at": "2026-12-24T02:46:26+00:00",
+      "file": "sdd/tasks/completed/TASK-280-refresh-epoch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-281",
