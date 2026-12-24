@@ -447,8 +447,6 @@ class AzureAuth(ExternalAuth):
         )
 
     async def authorize_identity(self, request: web.Request, user_id, finish_redirect: str):
-        from ..conf import IDENTITY_LINK_TTL
-
         redirect_uri = self.get_redirect_uri(request)
         app = self.get_msal_app()
         flow = app.initiate_auth_code_flow(
@@ -464,8 +462,7 @@ class AzureAuth(ExternalAuth):
             "redirect_uri": redirect_uri,
             "extra": {"msal_flow": flow},
         }
-        await self._flow_store.start_link(flow["state"], payload, ttl=IDENTITY_LINK_TTL)
-        return self.redirect(flow["auth_uri"])
+        return await self._start_identity_link(request, flow["state"], payload, flow["auth_uri"])
 
     async def exchange_code_for_tokens(self, request: web.Request, flow: dict) -> TokenResponse:
         auth_response = dict(request.rel_url.query.items())

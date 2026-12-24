@@ -18,10 +18,13 @@ the identity-link flow saves the provider tokens for later use.
    (`idlink:{state}`, TTL `IDENTITY_LINK_TTL`) binding the random OAuth2
    `state` to the session user, and redirects to the provider's authorize
    endpoint with the provider's *identity scopes* (including offline /
-   refresh-token access).
+   refresh-token access). The response also sets a short-lived
+   `nav_login_*` cookie that ties the flow to this browser, so the browser
+   itself must navigate to this URL, on the same host as the callback.
 3. The provider redirects back to the **same** callback URL used for
    login (`/auth/{provider}/callback/`). The callback dispatcher
-   recognizes the link state (single-use `GETDEL`), exchanges the code,
+   recognizes the link state (single-use `GETDEL`), answers `403` unless
+   the browser holds the cookie from step 2, exchanges the code,
    fetches the provider userinfo, and upserts the credential — ciphered —
    into `auth.user_identities`.
 4. The decrypted credential is cached in the user's **Session Vault**
