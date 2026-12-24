@@ -40,6 +40,7 @@ headers in five places and builds the decision-nonce key inline twice.
 |---|---|---|
 | `navigator_auth/backends/oauth2/backend.py` | MODIFY | Helpers, `device_error`, branch rewiring |
 | `tests/test_device_verification.py` | MODIFY | New tests; updated text assertions |
+| `tests/test_oauth2_introspection_device_integration.py` | MODIFY | Template double accepts `status`. Added at review: omitted from this table, in scope through AC13 |
 
 ---
 
@@ -89,6 +90,10 @@ async def _approve_device_code(self, dc, user_obj, scopes, client, request):  # 
     },
     {
       "path": "tests/test_device_verification.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/test_oauth2_introspection_device_integration.py",
       "action": "MODIFY"
     }
   ],
