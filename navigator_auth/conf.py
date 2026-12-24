@@ -160,6 +160,9 @@ AUTH_USER_GROUP_MODEL = config.get("AUTH_USER_GROUP_MODEL", fallback="navigator_
 
 AUTH_PERMISSION_MODEL = config.get("AUTH_PERMISSION_MODEL", fallback=None)
 
+# Tenant (client) Record served by handlers.clients.ClientManager.
+AUTH_TENANT_CLIENT_MODEL = config.get("AUTH_TENANT_CLIENT_MODEL", fallback="navigator_auth.models.TenantClient")
+
 AUTH_USER_IDENTITY_MODEL = config.get("AUTH_USER_IDENTITY_MODEL", fallback=None)
 
 ALLOWED_HOSTS = [e.strip() for e in list(config.get("ALLOWED_HOSTS", fallback="localhost*").split(","))]
