@@ -3,9 +3,7 @@
 Navigator Authentication using JSON Web Tokens.
 """
 
-import time
 import uuid
-from datetime import datetime
 from typing import Optional
 from aiohttp import web
 from navigator_session import AUTH_SESSION_OBJECT
@@ -17,7 +15,6 @@ from .. import conf as auth_conf
 from ..conf import AUTH_EXCLUDE_LIST_KEY, BASIC_USER_MAPPING
 from .abstract import BaseAuthBackend, user_is_active
 from .oauth2.code_backend import AccessTokenStorage
-from .oauth2.models import OauthAccessTokenRecord
 from ..exceptions import (
     AuthException,
     FailedAuth,
@@ -180,8 +177,8 @@ class BasicAuth(BaseAuthBackend):
         set's TTL to the longest member lifetime (never shrink it), so
         ``SessionRevoker`` can find every live jti for a user.
 
-        Best-effort: a failure here must not fail the login that triggered
-        it (the caller already wraps this in a try/except).
+        Errors propagate: the caller fails closed, as a token missing from
+        this index cannot be revoked.
         """
         key = f"{JTI_INDEX_PREFIX}{user_id}"
         redis_conn = self.access_token_storage.redis
@@ -286,31 +283,9 @@ class BasicAuth(BaseAuthBackend):
                     payload[key] = extra[key]
         # Create the User session and returned.
         token, refresh_token, exp, scheme = self._idp.create_token(data=payload, expiration=expiration)
-        # FEAT-098 — record the minted jti so a password reset (or any
-        # future admin action) can revoke live tokens. Written here rather
-        # than in authenticate() so token-exchange sessions (FEAT-096's
-        # TokenExchangeAuth, a BasicAuth subclass that also calls
-        # open_session) inherit revocability for free. Best-effort: a
-        # Redis hiccup here must not fail the login.
-        if getattr(self, "access_token_storage", None) is not None:
-            try:
-                _, decoded = self._idp.decode_token(token)
-                jti = decoded.get("jti") if decoded else None
-                if jti:
-                    # AccessTokenStorage.revoke()/save() compute remaining
-                    # TTL as `record.expires_at - datetime.now()` (naive) —
-                    # keep expires_at naive too, or that subtraction raises.
-                    record = OauthAccessTokenRecord(
-                        jti=jti,
-                        user_id=uid,
-                        client_id="basic",
-                        expires_at=datetime.fromtimestamp(exp),
-                    )
-                    await self.access_token_storage.save(record)
-                    ttl = max(int(exp - time.time()), 1)
-                    await self._index_user_jti(uid, jti, ttl)
-            except Exception as ex:  # pylint: disable=W0703
-                self.logger.warning(f"BasicAuth: unable to record jti for user {uid}: {ex}")
+        # A token that cannot be revoked later is not handed out: a failed index write answers 503.
+        # Token-exchange and passkey sessions also come through here.
+        await self._idp.index_token(token, uid, client_id="basic")
         _expiry = expiry_fields(exp)
         usr.access_token = token
         usr.token_type = scheme
@@ -373,7 +348,7 @@ class BasicAuth(BaseAuthBackend):
                     return session
             try:
                 return await self.open_session(request, user)
-            except (FailedAuth, InvalidAuth):
+            except (FailedAuth, InvalidAuth, web.HTTPServiceUnavailable):
                 raise
             except Exception as err:  # pylint: disable=W0703
                 self.logger.exception(f"BasicAuth: Authentication Error: {err}")

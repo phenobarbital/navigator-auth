@@ -144,6 +144,7 @@ class TrocToken(BaseAuthBackend):
                     self.session_id_property: session.session_id,
                 }
                 token, refresh_token, exp, scheme = self._idp.create_token(data=payload)
+                await self._idp.index_token(token, user[self.userid_attribute])
                 _expiry = expiry_fields(exp)
                 usr.access_token = token
                 usr.token_type = scheme
@@ -170,6 +171,8 @@ class TrocToken(BaseAuthBackend):
                     redirect = qs.pop("redirect_uri", TROCTOKEN_REDIRECT_URI)
                     return self.uri_redirect(request, token=token, uri=redirect)
                 return {"token": token, **userdata}
+            except web.HTTPServiceUnavailable:
+                raise
             except Exception as err:  # pylint: disable=W0703
                 self.logger.exception(f"TROC Auth: Authentication Error: {err}")
                 return False
