@@ -68,9 +68,7 @@ async def test_returns_deciding_evaluator(monkeypatch: pytest.MonkeyPatch, filte
     pdp._build_tenant_evaluator = AsyncMock(return_value=tenant_evaluator)
     monkeypatch.setattr(pdp_module, "ABAC_TENANT_SQL_FILTERING", filtering)
 
-    response, evaluator = await pdp.evaluate_resource(
-        request, ctx, ResourceType.URI, "/items/4", "item:read"
-    )
+    response, evaluator = await pdp.evaluate_resource(request, ctx, ResourceType.URI, "/items/4", "item:read")
 
     assert response.effect is PolicyEffect.ALLOW
     assert evaluator is (tenant_evaluator if filtering else pdp._evaluator)
@@ -88,9 +86,7 @@ async def test_tenant_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     pdp._build_tenant_evaluator = AsyncMock(side_effect=RuntimeError("tenant store unavailable"))
     monkeypatch.setattr(pdp_module, "ABAC_TENANT_SQL_FILTERING", True)
 
-    response, evaluator = await pdp.evaluate_resource(
-        request, tenant_ctx, ResourceType.URI, "/items/4", "item:read"
-    )
+    response, evaluator = await pdp.evaluate_resource(request, tenant_ctx, ResourceType.URI, "/items/4", "item:read")
     assert response.effect is PolicyEffect.ALLOW
     assert evaluator is pdp._evaluator
 
