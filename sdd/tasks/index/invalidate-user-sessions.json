@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-23T23:48:04Z",
-  "completed_at": "2026-12-24T00:33:50+00:00",
+  "completed_at": "2026-12-24T02:07:05+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -121,7 +121,7 @@
       "started_at": "2026-12-24T00:53:10+00:00",
       "completed_at": "2026-12-23T23:59:00+00:00",
       "file": "sdd/tasks/completed/TASK-274-invalidation-audit-and-notice.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-275",
@@ -207,7 +207,7 @@
       "started_at": "2026-12-24T00:53:10+00:00",
       "completed_at": "2026-12-23T23:59:11+00:00",
       "file": "sdd/tasks/completed/TASK-278-public-api-keys-expiration-migration.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-279",
