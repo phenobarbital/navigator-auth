@@ -8,6 +8,9 @@
   login and the callback must share a host. The authorization code and the access token are no longer written
   to the debug log. Version 0.30.7.
 
+- **Security fix — the session token is no longer logged after an external login.** `home_redirect`, shared by
+  every external backend, wrote it at `NOTICE` level. Version 0.30.7.
+
 - **Security fix — a TrocToken no longer sets the user's privileges.** The whole payload was merged over
   the user's session data, so whoever held `PARTNER_KEY` could send `"superuser": true` or `groups` for any
   user. Only the claims in `TROCTOKEN_ALLOWED_CLAIMS` (default `firstName,lastName,timestamp`) now reach the

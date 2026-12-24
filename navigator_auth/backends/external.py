@@ -368,7 +368,8 @@ class ExternalAuth(BaseAuthBackend):
             redirect_url = AUTH_OAUTH2_REDIRECT_URL
         else:
             redirect_url = self.finish_redirect_url
-        self.logger.notice(f"Redirect URL: {redirect_url}, Params: {params}, Headers: {headers}")
+        # Never log the values: ``params`` carries the session token.
+        self.logger.notice(f"Redirect URL: {redirect_url}, Params: {sorted(params)}")
         url = self.prepare_url(redirect_url, params)
         return RedirectResponse(url, headers=headers)
 

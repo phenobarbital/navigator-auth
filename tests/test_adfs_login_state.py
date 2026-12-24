@@ -158,10 +158,13 @@ async def test_saml_relay_also_clears_the_cookie(backend, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_code_and_access_token_are_not_logged(backend):
+async def test_code_and_tokens_are_not_logged(backend):
+    backend.validate_user_info.return_value = {"token": "SECRET_SESSION"}
     backend.logger = Mock(spec=logging.Logger, notice=Mock())
     state, cookies, _ = await _start(backend)
-    await _finish(backend, state, cookies)
+    response = await _finish(backend, state, cookies)
+    assert "SECRET_SESSION" in response.headers["Location"]
     logged = repr(backend.logger.mock_calls)
+    assert "SECRET_SESSION" not in logged
     assert "SECRET_CODE" not in logged
     assert backend.post.return_value["access_token"] not in logged
