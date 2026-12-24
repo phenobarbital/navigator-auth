@@ -113,7 +113,9 @@ from ...exceptions import (
     UserNotFound,
     InvalidAuth,
     IdentityStoreUnavailable,
+    TooManyAttempts,
 )
+from ...libs.login_attempts import LoginAttemptGuard
 from ...responses import JSONResponse, RedirectResponse
 from ..abstract import BaseAuthBackend, user_is_active
 from ... import conf as auth_conf
@@ -462,6 +464,8 @@ class Oauth2Provider(BaseAuthBackend):
         # FEAT-095 TASK-042: per-client access gate storage.
         self.client_access_storage = get_client_access_storage(storage_type, REDIS_URL)
         app["oauth2_client_access_storage"] = self.client_access_storage
+        # Failed-login counter and lock for the login form; same Redis keys as BasicAuth.
+        self._login_guard = LoginAttemptGuard()
 
     async def on_cleanup(self, app: web.Application):
         """Close every Redis-backed storage opened in ``on_startup``.
@@ -491,6 +495,12 @@ class Oauth2Provider(BaseAuthBackend):
                 await redis_conn.aclose()
             except Exception as ex:  # pylint: disable=W0703
                 self.logger.warning(f"Oauth2Provider: error closing {attr} Redis connection: {ex}")
+        guard = getattr(self, "_login_guard", None)
+        if guard is not None:
+            try:
+                await guard.close()
+            except Exception as ex:  # pylint: disable=W0703
+                self.logger.warning(f"Oauth2Provider: error closing the login guard: {type(ex).__name__}")
 
     def get_successful_callbacks(self) -> list[Awaitable]:
         fns = []
@@ -2212,15 +2222,30 @@ class Oauth2Provider(BaseAuthBackend):
             device_user_code = data.get("device_user_code")
             if device_user_code and not _DEVICE_USER_CODE_RE.fullmatch(str(device_user_code)):
                 raise web.HTTPBadRequest(reason="Invalid device code.")
+            guard = getattr(self, "_login_guard", None)
+            if guard is not None:
+                try:
+                    await guard.check(request, username)
+                except TooManyAttempts as exc:
+                    page = await self._render_login_error(request, data, exc.message, status=429)
+                    page.headers["Retry-After"] = str(exc.retry_after)
+                    return page
             try:
                 user = await self._idp.authenticate_credentials(login=username, password=password)
+            except IdentityStoreUnavailable as exc:
+                # An outage, not a wrong password: never counted as a failed login.
+                raise web.HTTPServiceUnavailable(reason="Auth: authentication temporarily unavailable.") from exc
             except (FailedAuth, UserNotFound) as exc:
+                if guard is not None:
+                    await guard.failure(request, username)
                 raise web.HTTPBadRequest(reason=f"Auth: User not Found {exc}")
             except (ValidationError, InvalidAuth) as exc:
                 raise web.HTTPBadRequest(reason=f"Auth: User Invalid {exc}")
             except Exception as exc:
                 raise web.HTTPBadRequest(reason=f"Auth: Exception {exc}")
 
+            if guard is not None:
+                await guard.success(request, username)
             if not user_is_active(user):
                 self.logger.warning("Oauth2: rejected login for a disabled user")
                 raise web.HTTPForbidden(reason="Auth: User account is disabled.")

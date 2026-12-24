@@ -271,6 +271,19 @@ AUTH_PROBE_MAX_HOSTS = config.getint("AUTH_PROBE_MAX_HOSTS", fallback=10000)
 # time. Matched against the resolved client IP, not the direct peer.
 AUTH_PROBE_IGNORE_IPS = [e.strip() for e in config.get("AUTH_PROBE_IGNORE_IPS", fallback="").split(",") if e.strip()]
 
+### Failed password logins (BasicAuth on /api/v1/login and the OAuth2 login form):
+# After AUTH_LOGIN_MAX_ATTEMPTS failed logins for the same user within
+# AUTH_LOGIN_ATTEMPTS_WINDOW seconds, one warning is logged on the
+# "navigator_auth.security" logger. When the failures come from the same client
+# IP, that client is refused for that user for AUTH_LOGIN_LOCKOUT_TTL seconds
+# (HTTP 429 with Retry-After), unless AUTH_LOGIN_LOCKOUT is off. Counters live
+# in Redis (REDIS_AUTH_URL), shared by all workers; a Redis error lets the
+# login through. The client IP honours ALLOWED_IP_TRUSTED_PROXIES. 0 disables it.
+AUTH_LOGIN_MAX_ATTEMPTS = config.getint("AUTH_LOGIN_MAX_ATTEMPTS", fallback=20)
+AUTH_LOGIN_ATTEMPTS_WINDOW = config.getint("AUTH_LOGIN_ATTEMPTS_WINDOW", fallback=900)
+AUTH_LOGIN_LOCKOUT = config.getboolean("AUTH_LOGIN_LOCKOUT", fallback=True)
+AUTH_LOGIN_LOCKOUT_TTL = config.getint("AUTH_LOGIN_LOCKOUT_TTL", fallback=300)
+
 ### Protected system paths (protected_paths_middleware):
 # Hidden files (/.env, /.git/...), the env/, etc/ and logs/ top-level
 # directories and config/key/log/backup/source files are always answered with
