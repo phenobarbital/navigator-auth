@@ -1140,14 +1140,10 @@ async def test_token_is_revoked_asks_each_store_once(
 
     from navigator_auth.auth import AuthHandler
 
-    def storage(
-        db: int = 0, *, error: Exception | None = None
-    ) -> tuple[SimpleNamespace, AsyncMock]:
+    def storage(db: int = 0, *, error: Exception | None = None) -> tuple[SimpleNamespace, AsyncMock]:
         """Build a revocation storage double and its lookup mock."""
         lookup = AsyncMock(side_effect=error, return_value=False)
-        connection_pool = SimpleNamespace(
-            connection_kwargs={"host": "redis", "port": 6379, "db": db}
-        )
+        connection_pool = SimpleNamespace(connection_kwargs={"host": "redis", "port": 6379, "db": db})
         return (
             SimpleNamespace(
                 redis=SimpleNamespace(connection_pool=connection_pool),
@@ -1160,43 +1156,25 @@ async def test_token_is_revoked_asks_each_store_once(
     def auth_for(*storages: SimpleNamespace) -> SimpleNamespace:
         """Build the minimal handler state for a storage sequence."""
         return SimpleNamespace(
-            backends={
-                str(index): SimpleNamespace(access_token_storage=item)
-                for index, item in enumerate(storages)
-            },
+            backends={str(index): SimpleNamespace(access_token_storage=item) for index, item in enumerate(storages)},
             _idp=None,
             logger=logging.getLogger(__name__),
         )
 
     first, first_lookup = storage()
     duplicate, duplicate_lookup = storage()
-    assert (
-        await AuthHandler._token_is_revoked(
-            auth_for(first, duplicate), {"jti": "jti"}
-        )
-        is False
-    )
+    assert await AuthHandler._token_is_revoked(auth_for(first, duplicate), {"jti": "jti"}) is False
     first_lookup.assert_awaited_once_with("jti")
     duplicate_lookup.assert_not_awaited()
 
     other, other_lookup = storage(db=1)
-    assert (
-        await AuthHandler._token_is_revoked(
-            auth_for(first, other), {"jti": "jti"}
-        )
-        is False
-    )
+    assert await AuthHandler._token_is_revoked(auth_for(first, other), {"jti": "jti"}) is False
     assert first_lookup.await_count == 2
     other_lookup.assert_awaited_once_with("jti")
 
     fallback_one = SimpleNamespace(is_revoked=AsyncMock(return_value=False))
     fallback_two = SimpleNamespace(is_revoked=AsyncMock(return_value=False))
-    assert (
-        await AuthHandler._token_is_revoked(
-            auth_for(fallback_one, fallback_two), {"jti": "jti"}
-        )
-        is False
-    )
+    assert await AuthHandler._token_is_revoked(auth_for(fallback_one, fallback_two), {"jti": "jti"}) is False
     fallback_one.is_revoked.assert_awaited_once_with("jti")
     fallback_two.is_revoked.assert_awaited_once_with("jti")
 
