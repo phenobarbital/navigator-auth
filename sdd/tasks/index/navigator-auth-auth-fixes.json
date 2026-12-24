@@ -59,7 +59,7 @@
       "feature_id": "FEAT-128",
       "feature": "navigator-auth-auth-fixes",
       "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -69,8 +69,9 @@
       "parallelism_notes": "modifies navigator_auth/auth.py after TASK-280 (same file, serialized)",
       "assigned_to": null,
       "started_at": "2026-12-24T03:40:00+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-281-logout-without-bearer-drops-refresh.md"
+      "completed_at": "2026-12-24T02:50:02+00:00",
+      "file": "sdd/tasks/completed/TASK-281-logout-without-bearer-drops-refresh.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-282",
