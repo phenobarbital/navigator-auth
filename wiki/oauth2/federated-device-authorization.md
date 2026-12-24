@@ -19,6 +19,14 @@ A public client ID does not authenticate a local file.
 Enable the registered providers, shared Redis, HTTPS callbacks, deployed templates and public S256 enforcement.
 Use a read-only scope allow-list without offline_access.
 
+### Device verification origin
+
+Behind a TLS-terminating proxy, set `OAUTH_DEVICE_VERIFICATION_URI` to the public URL of the device page.
+The Allow/Deny request must come from that URL's origin. When the setting is empty, the expected origin is
+`PREFERRED_AUTH_SCHEME` plus the request host.
+Set `PREFERRED_AUTH_SCHEME` to the scheme the browser uses (`http` only for plain-HTTP deployments).
+If the proxy rewrites `Host`, `OAUTH_DEVICE_VERIFICATION_URI` is required.
+
 ## Usage Examples
 
 ### Issuance
@@ -46,9 +54,22 @@ The deadline is the initial request start plus `expires_in`. Show the user code 
 
 Set `OAUTH_DEVICE_VERIFICATION_URI` to a fixed HTTPS route without query or fragment. The entry page only forwards a normalized `user_code` to Navigator `/oauth2/device`; it needs no token interception.
 
+### Verification errors
+
+Failed verification re-renders the code form with a generic error and the original HTTP status (400, 429, 403, 503).
+
 ## Gotchas
 
 Never trust Origin null. Require explicit comparison and consent for each pairing.
+
+### Device pairing loss on transient failure
+
+A device code is marked CONSUMED before the token exchange completes, so a transient 503 at that point loses the pairing and the device must start again.
+
+### Consent CSRF
+
+The server-rendered consent form carries a hidden `csrf_token` field that the CSRF middleware accepts for form posts.
+
 ### Browser matrix and rollout gates
 
 | Context | Issuance | Polling | Preflight | API | Status |

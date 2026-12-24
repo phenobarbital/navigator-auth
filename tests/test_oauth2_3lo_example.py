@@ -2,15 +2,19 @@
 
 import importlib.util
 import logging
+import re
 import secrets
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from jinja2 import FileSystemLoader
 from navigator_session import SESSION_KEY
 
 import navigator_auth.conf as nav_conf
@@ -19,6 +23,7 @@ from navigator_auth.backends.oauth2.pkce import generate_challenge
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "oauth2_3lo_server.py"
 SETTINGS = Path(__file__).resolve().parent.parent / "settings" / "settings.py"
+TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 _TEST_SECRET = "feat108-" + "k" * 40
 
 
@@ -67,16 +72,31 @@ def test_example_quiet_on_long_secret(monkeypatch, caplog):
 
 
 @pytest_asyncio.fixture
-async def example_client(monkeypatch):
+async def example_client(monkeypatch, memory_oauth_storages):
     """Start the 3LO example and provide a cookie-carrying test client."""
     monkeypatch.setattr(idp_module, "SECRET_KEY", _TEST_SECRET)
     example = _load_example()
     app = example.make_app()
     auth = app["auth"]
     storage = auth.session.storage
+    # navconfig's BASE_DIR is the primary checkout even when the suite runs from a git
+    # worktree; render the templates that ship with the code under test instead.
+    monkeypatch.setattr(auth._parser.env, "loader", FileSystemLoader(str(TEMPLATES)))
+    provider = auth.backends["Oauth2Provider"]
+
+    # The example runs without PostgreSQL, where credential generations live.
+    @asynccontextmanager
+    async def _no_generation(request, user_id):
+        yield None, 0
+
+    monkeypatch.setattr(provider, "_user_generation", _no_generation)
+    monkeypatch.setattr(provider, "_generation_ok", AsyncMock(return_value=True))
+    monkeypatch.setattr(auth, "_oauth_generation_ok", AsyncMock(return_value=True))
     # The test client speaks plain http, so a Secure session cookie would never be
     # sent back (navigator_session defaults SESSION_COOKIE_SECURE to True).
     monkeypatch.setattr(storage, "_secure", False, raising=False)
+    # Same reason for the CSRF cookie, which is Secure unless the public scheme is http.
+    monkeypatch.setattr("navigator_auth.middlewares.csrf.PREFERRED_AUTH_SCHEME", "http")
 
     async def create_foreign_session(request):
         """Create a session whose owner does not exist in the demo IdP."""
@@ -95,6 +115,11 @@ async def example_client(monkeypatch):
         await client.close()
         pytest.skip(f"Redis session storage unavailable: {exc}")
 
+    # A grant left in Redis by an earlier run would skip the consent page; startup
+    # assigns the storage, so replace it only now.
+    await provider.grant_storage.redis.aclose()
+    provider.grant_storage = memory_oauth_storages["grant_storage"]
+
     yield client, example
 
     await client.close()
@@ -103,6 +128,16 @@ async def example_client(monkeypatch):
 def _query(location: str) -> dict[str, str]:
     """Return a redirect location's single-valued query parameters."""
     return {key: values[0] for key, values in parse_qs(urlparse(location).query).items()}
+
+
+def _consent_csrf_token(page: str) -> str:
+    """Extract the non-empty CSRF hidden-field value from a consent page."""
+    match = re.search(
+        r'<input type="hidden" name="csrf_token" value="([^"]+)">',
+        page,
+    )
+    assert match is not None
+    return match.group(1)
 
 
 async def _login_and_get_tokens(client: TestClient, example: ModuleType) -> dict:
@@ -127,7 +162,16 @@ async def _login_and_get_tokens(client: TestClient, example: ModuleType) -> dict
     consent = _query(authorize_response.headers["Location"])
     assert urlparse(authorize_response.headers["Location"]).path == "/oauth2/consent"
 
-    approved = await client.post("/oauth2/consent", data={"action": "approve", **consent}, allow_redirects=False)
+    consent_page = await client.get(authorize_response.headers["Location"])
+    assert consent_page.status == 200
+    csrf_token = _consent_csrf_token(await consent_page.text())
+    assert csrf_token
+
+    approved = await client.post(
+        "/oauth2/consent",
+        data={"action": "approve", "csrf_token": csrf_token, **consent},
+        allow_redirects=False,
+    )
     assert approved.status == 302
     redirect = _query(approved.headers["Location"])
     assert urlparse(approved.headers["Location"]).geturl().startswith(example.REDIRECT_URI)

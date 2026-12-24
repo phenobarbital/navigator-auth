@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-130 — OAuth2 backend fixes (consent CSRF, device verification)
 **Spec**: `sdd/specs/oauth2-backend-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-289
@@ -37,6 +37,7 @@ must come from configuration, the same way `device_authorization` builds `verifi
 |---|---|---|
 | `navigator_auth/backends/oauth2/backend.py` | MODIFY | New helper and its call site |
 | `tests/test_device_verification.py` | MODIFY | Fixture `url`; three tests |
+| `tests/test_oauth2_introspection_device_integration.py` | MODIFY | Fixture `url` only. Added at review: the file was omitted from this table, its mocked request needs the same `url` (spec §7, AC13) |
 
 ---
 
@@ -87,6 +88,10 @@ Line numbers shift after TASK-289 (it adds ~4 lines near line 1823 and one impor
     },
     {
       "path": "tests/test_device_verification.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/test_oauth2_introspection_device_integration.py",
       "action": "MODIFY"
     }
   ],
@@ -198,10 +203,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-290
+- Feature: oauth2-backend-fixes
+- Implementation SHA: 8f9ef6de3196928b97666736b61b2caebdc2fdea
+- Closed at (UTC): 2026-12-24T02:56:32+00:00
+- Fix commits: 6ffbe45d8cb08b391afbb6397db66c1c1921711f, 4fa029f512f07a4bc9a968357c03922eaf14bfa9, 5f8eefd3cf2b5d4cdee3ddccb55ed983aada8d84
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 3 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 178.1s · Tokens: n/a |

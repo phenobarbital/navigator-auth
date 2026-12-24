@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-130 — OAuth2 backend fixes (consent CSRF, device verification)
 **Spec**: `sdd/specs/oauth2-backend-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -304,10 +304,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-289
+- Feature: oauth2-backend-fixes
+- Implementation SHA: d5af2ff67cdb2bc214adf6b609689c989136fd32
+- Closed at (UTC): 2026-12-24T02:51:31+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_oauth2_3lo_example.py :: command=pytest tests/test_oauth2_3lo_example.py -q :: prerequisite=Redis server and settings/settings.py |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 316.9s · Tokens: n/a |

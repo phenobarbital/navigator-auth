@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-130 — OAuth2 backend fixes (consent CSRF, device verification)
 **Spec**: `sdd/specs/oauth2-backend-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-289, TASK-290, TASK-291
@@ -149,10 +149,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-293
+- Feature: oauth2-backend-fixes
+- Implementation SHA: 9321eeb29a5ad4952279e5b4a1c21c25293494ac
+- Closed at (UTC): 2026-12-24T03:02:50+00:00
+- Fix commits: 1fe252a2faf79fd441e8bb8faeb17d58f521ecbd
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| model_feedback | coder-feedback:a2bb8f9f0a9ebcaa1df62698 (dropped scope clause; added in 1fe252a) |
+| seat_summary | Seat: qwen · Backend: nova · Model: qwen.qwen3-coder-next · Attempts: 1 (salvaged) · Duration: 116.4s · Tokens: 2318187/4470 |

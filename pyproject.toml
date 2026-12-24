@@ -132,6 +132,9 @@ filterwarnings = [
     # tests must use string keys to match what production looks up. Advisory
     # only -- revisit if the app/request keys are ever migrated to AppKey.
     'ignore::aiohttp.web_exceptions.NotAppKeyWarning',
+    # google.api_core announces Python end-of-life dates when asyncdb imports it. As an
+    # error it breaks that import, which tests then misreport as "Redis unavailable".
+    'ignore:You are using a Python version:FutureWarning:google\.api_core',
 ]
 
 [tool.black]

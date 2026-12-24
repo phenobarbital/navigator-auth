@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-130 — OAuth2 backend fixes (consent CSRF, device verification)
 **Spec**: `sdd/specs/oauth2-backend-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-290
@@ -40,6 +40,7 @@ headers in five places and builds the decision-nonce key inline twice.
 |---|---|---|
 | `navigator_auth/backends/oauth2/backend.py` | MODIFY | Helpers, `device_error`, branch rewiring |
 | `tests/test_device_verification.py` | MODIFY | New tests; updated text assertions |
+| `tests/test_oauth2_introspection_device_integration.py` | MODIFY | Template double accepts `status`. Added at review: omitted from this table, in scope through AC13 |
 
 ---
 
@@ -89,6 +90,10 @@ async def _approve_device_code(self, dc, user_obj, scopes, client, request):  # 
     },
     {
       "path": "tests/test_device_verification.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/test_oauth2_introspection_device_integration.py",
       "action": "MODIFY"
     }
   ],
@@ -238,10 +243,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-291
+- Feature: oauth2-backend-fixes
+- Implementation SHA: 92037c72a851d22b4c8227e77102b0b2c4a01307
+- Closed at (UTC): 2026-12-24T03:00:20+00:00
+- Fix commits: a3919e6c8ac38a509f0a7d05bae0d560d16c0dd9
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| model_feedback | coder-feedback:ba5468e856c4a4091a563217 (TypeError shim for a test double; removed in a3919e6) |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 158.1s · Tokens: 1814796/10159 |
