@@ -51,6 +51,7 @@ from .security_state.store import SecurityStateError, generation_matches, genera
 from .exclusions import exclude_methods, is_excluded
 from .libs.expiry import expiry_fields
 from .libs.hmac_keys import warn_short_hmac_keys
+from .libs.sanitize import header_safe
 from .identities import AuthUser
 from .conf import (
     AUTH_MECHANISM_KEY,
@@ -88,6 +89,7 @@ from .exceptions import (
     UserNotFound,
     MfaSignal,
     IdentityStoreUnavailable,
+    TooManyAttempts,
 )
 from .handlers import setup_handlers
 from .handlers.recovery.revoke import REFRESH_EPOCH_PREFIX
@@ -532,7 +534,8 @@ class AuthHandler:
         return False
 
     def get_token_backend(self):
-        return self.backends["TrocToken"]
+        # None when the backend is not enabled: ``?auth=`` must not answer 500.
+        return self.backends.get("TrocToken")
 
     def get_external_backend(self, service: str):
         """Resolve an enabled external (OAuth2/OpenID) backend by its
@@ -574,6 +577,9 @@ class AuthHandler:
         except MfaSignal:
             # FEAT-106 R2: MUST precede `except AuthException` below, which would
             # turn the challenge into a 403 with no envelope (AC32).
+            raise
+        except TooManyAttempts:
+            # Like MfaSignal: api_login alone answers it (429 with Retry-After).
             raise
         except UserNotFound as err:
             raise self.Unauthorized(reason="Invalid Credentials", exception=err)
@@ -1091,6 +1097,9 @@ class AuthHandler:
                         # `continue` and let the NEXT backend mint a session
                         # with no second factor.
                         raise
+                    except TooManyAttempts:
+                        # A locked client must not get a second try on the next backend.
+                        raise
                     except web.HTTPServiceUnavailable:
                         raise
                     except (AuthException, UserNotFound, InvalidAuth, FailedAuth):
@@ -1102,6 +1111,13 @@ class AuthHandler:
             # any userdata serialization, load_session() or vault loading.
             # no-store: the body carries a bearer challenge token.
             return JSONResponse(err.payload(), status=err.status, headers={"Cache-Control": "no-store"})
+        except TooManyAttempts as err:
+            raise self.auth_error(
+                reason={"reason": err.message, "retry_after": err.retry_after},
+                status=429,
+                code=err.code,
+                headers={"Retry-After": str(err.retry_after), "Cache-Control": "no-store"},
+            ) from err
         # if not userdata, then raise an not Authorized
         if not userdata:
             raise self.ForbiddenAccess(reason="Access Denied")
@@ -1142,8 +1158,12 @@ class AuthHandler:
         try:
             response = JSONResponse(userdata, status=200)
             await self._session.storage.load_session(request, userdata, response=response)
-        except Exception as err:
+        except AuthException as err:
             raise self.Unauthorized(reason=f"Error Creating User Session: {err.message}", exception=err) from err
+        except Exception as err:
+            # Not an AuthException (no ``.message``): the session store failed.
+            self.logger.error(f"Login: session could not be created: {type(err).__name__}: {err}")
+            raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
         if device:
             response.set_cookie(TRUSTED_COOKIE, device["token"], **trusted_cookie_kwargs(device["max_age"]))
         # Load vault for the authenticated session (non-blocking)
@@ -1488,11 +1508,13 @@ class AuthHandler:
             logging.warning(f"NAV: Unable to decode User session: {ex}")
 
     def default_headers(self, message: str, exception: BaseException = None) -> dict:
+        # Error texts can span several lines (database errors): a raw CR/LF in a
+        # header value makes aiohttp drop the connection with no response.
         headers = {
-            "X-AUTH": message,
+            "X-AUTH": header_safe(message),
         }
         if exception:
-            headers["X-ERROR"] = str(exception)
+            headers["X-ERROR"] = header_safe(exception)
         return headers
 
     def auth_error(
@@ -1542,6 +1564,10 @@ class AuthHandler:
             obj = web.HTTPPreconditionFailed(**args)
         elif status == 428:
             obj = web.HTTPPreconditionRequired(**args)
+        elif status == 429:
+            obj = web.HTTPTooManyRequests(**args)
+        elif status == 503:
+            obj = web.HTTPServiceUnavailable(**args)
         else:
             obj = web.HTTPBadRequest(**args)
         return obj

@@ -16,6 +16,7 @@ from ..exceptions import (
     AuthExpired,
     FailedAuth,
     Forbidden,
+    IdentityStoreUnavailable,
     InvalidAuth,
     UserNotFound,
 )
@@ -198,6 +199,8 @@ class TrocToken(BaseAuthBackend):
                 user = await self.validate_user(login=username)
             except UserNotFound:
                 raise
+            except IdentityStoreUnavailable as err:
+                raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
             except Exception as err:
                 raise AuthException(err, status=500) from err
             await self._consume_token(data)
@@ -263,6 +266,8 @@ class TrocToken(BaseAuthBackend):
             user = await self.validate_user(login=username)
         except UserNotFound:
             return False
+        except IdentityStoreUnavailable as err:
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
         except Exception as err:
             raise AuthException(err, status=500) from err
         userdata = self.get_userdata(user)

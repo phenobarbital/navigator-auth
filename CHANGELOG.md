@@ -1,5 +1,20 @@
 # Unreleased
 
+- **Security — failed password logins are counted and locked.** After `AUTH_LOGIN_MAX_ATTEMPTS` (20) failed
+  logins for one user within `AUTH_LOGIN_ATTEMPTS_WINDOW` (900 s), one warning is logged on
+  `navigator_auth.security`; when they come from the same client IP, that client gets `429` with `Retry-After`
+  for `AUTH_LOGIN_LOCKOUT_TTL` (300 s). Covers `/api/v1/login` (BasicAuth) and the OAuth2 login form, which
+  share the counters (Redis, `REDIS_AUTH_URL`). `AUTH_LOGIN_LOCKOUT=false` keeps only the warning;
+  `AUTH_LOGIN_MAX_ATTEMPTS=0` turns it off. Behind a proxy, set `ALLOWED_IP_TRUSTED_PROXIES`. See
+  `docs/login_lockout.md`. Version 0.30.9.
+
+- **Fix — login no longer answers 500 (or nothing) on infrastructure errors.** A session store failure answers
+  `503`; `/api/v1/login?auth=` without the `TrocToken` backend answers `403`; an error text with line breaks no
+  longer drops the connection (`X-AUTH` / `X-ERROR` are sanitized). `IdentityProvider.get_user` raises
+  `IdentityStoreUnavailable` on a storage failure instead of `UserNotFound`, so a database outage answers
+  `503` instead of `401 Invalid Credentials` with the driver error in the body. `auth_error` now maps `429`
+  and `503` (they were sent as `400`). Version 0.30.9.
+  
 - **New — ``ClientManager`` serves ``/api/v1/clients``.** Opt-in registration via
   ``ClientManager.configure(app)``, public collection read (anonymous ``GET``
   with public-columns projection), superuser writes protected by the

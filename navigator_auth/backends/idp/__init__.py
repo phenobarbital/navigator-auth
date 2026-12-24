@@ -197,16 +197,19 @@ class IdentityProvider:
             self.logger.error(f"Invalid User Information {search!s}: {ex}")
             self.logger.warning(f"{ex.payload!r}")
             raise
+        except AuthException:
+            raise
         except Exception as e:
-            self.logger.error(f"Error getting User {search!s}: {e!s}")
-            raise UserNotFound(f"Invalid User credentials for: {search!s}: {e!s}") from e
+            # An outage is not a missing user: callers must not answer "invalid credentials".
+            self.logger.error(f"Error getting User {login!r}: {e!s}")
+            raise IdentityStoreUnavailable() from e
 
     async def authenticate_credentials(self, login: str = None, password: str = None):
         try:
             user = await self.get_user(login)
         except ValidationError as ex:
             raise InvalidAuth(f"User: Invalid {ex.payload}") from ex
-        except UserNotFound:
+        except (UserNotFound, IdentityStoreUnavailable):
             raise
         except Exception as err:
             raise InvalidAuth(f"User: Auth Exception: {err}") from err

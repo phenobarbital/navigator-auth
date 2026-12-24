@@ -20,11 +20,13 @@ from ..exceptions import (
     FailedAuth,
     UserNotFound,
     InvalidAuth,
+    IdentityStoreUnavailable,
     MFARequired,
     MFARefused,
 )
 from ..responses import JSONResponse
 from ..libs.expiry import expiry_fields
+from ..libs.login_attempts import LoginAttemptGuard
 from ..identities import AuthUser
 from ..mfa.login import SecondFactorGate
 from ..mfa.services import MFA_APP_KEY, MfaServicesSlot, build_mfa_services, mfa_services_lease
@@ -74,6 +76,9 @@ class BasicAuth(BaseAuthBackend):
         # load-bearing: AuthHandler._token_is_revoked (auth.py) looks up
         # every backend for exactly `access_token_storage`.
         self.access_token_storage = AccessTokenStorage()
+        # Failed-login counter and lock, only for the backend that checks passwords.
+        if type(self).authenticate is BasicAuth.authenticate:
+            self._login_guard = LoginAttemptGuard()
         ## Using Startup for detecting and loading functions.
         if self._success_callbacks:
             # self._user_model = self.get_authmodel(AUTH_USER_MODEL)
@@ -92,6 +97,12 @@ class BasicAuth(BaseAuthBackend):
                 await storage.redis.aclose()
             except Exception as ex:  # pylint: disable=W0703
                 self.logger.warning(f"BasicAuth: error closing access_token_storage Redis: {ex}")
+        guard = getattr(self, "_login_guard", None)
+        if guard is not None:
+            try:
+                await guard.close()
+            except Exception as ex:  # pylint: disable=W0703
+                self.logger.warning(f"BasicAuth: error closing the login guard: {type(ex).__name__}")
         slot = getattr(self, "_mfa_slot", None)
         if slot is not None:
             try:
@@ -110,7 +121,7 @@ class BasicAuth(BaseAuthBackend):
             user = await self._idp.get_user(login)
         except ValidationError as ex:
             raise InvalidAuth(f"Invalid User Information: {ex.payload}") from ex
-        except (InvalidAuth, FailedAuth, UserNotFound):
+        except (InvalidAuth, FailedAuth, UserNotFound, IdentityStoreUnavailable):
             raise
         except Exception as err:
             raise InvalidAuth(f"{err}") from err
@@ -334,14 +345,27 @@ class BasicAuth(BaseAuthBackend):
             raise InvalidAuth("Basic Auth: Missing Credentials", status=401)
         else:
             # making validations
+            login = user
+            guard = getattr(self, "_login_guard", None)
+            if guard is not None:
+                await guard.check(request, login)  # TooManyAttempts when locked
             try:
                 user = await self.validate_user(login=user, password=pwd)
-            except (FailedAuth, UserNotFound, InvalidAuth):  # pylint: disable=W0706
+            except IdentityStoreUnavailable as err:
+                # An outage, not a wrong password: never counted as a failed login.
+                raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
+            except (FailedAuth, UserNotFound):
+                if guard is not None:
+                    await guard.failure(request, login)
+                raise
+            except InvalidAuth:  # pylint: disable=W0706
                 raise
             except ValidationError as err:
                 raise InvalidAuth(str(err), status=401) from err
             except Exception as err:
                 raise AuthException(str(err), status=500) from err
+            if guard is not None:
+                await guard.success(request, login)
             if auth_conf.AUTH_BASIC_2FA_ENABLED:
                 session = await self._second_factor(request, user)
                 if session is not None:
