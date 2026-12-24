@@ -596,10 +596,9 @@ REVOKE_URL = "/api/v1/users/sessions/revoke"
 async def live():
     """A started application with one superuser and one normal user; both are removed afterwards."""
     import navigator_auth.conf as conf
+
     original_backends = conf.AUTHENTICATION_BACKENDS
-    conf.AUTHENTICATION_BACKENDS = (
-        "navigator_auth.backends.BasicAuth",
-    )
+    conf.AUTHENTICATION_BACKENDS = ("navigator_auth.backends.BasicAuth",)
 
     app = web.Application()
     with warnings.catch_warnings():
@@ -622,6 +621,7 @@ async def live():
         def make_password(password: str) -> str:
             import hashlib
             import base64
+
             salt = secrets.token_hex(6)
             key = hashlib.pbkdf2_hmac(
                 "sha256",
@@ -663,6 +663,7 @@ async def live():
         # Patch is_user_enabled to avoid frozen app issue
         from navigator_auth.security_state.active import is_user_enabled, user_is_active
         from navigator_auth.exceptions import IdentityStoreUnavailable
+
         original_is_user_enabled = is_user_enabled
 
         async def patched_is_user_enabled(app, idp, user_id):
@@ -688,6 +689,7 @@ async def live():
             return active
 
         import navigator_auth.security_state.active as active_module
+
         active_module.is_user_enabled = patched_is_user_enabled
 
         yield client
@@ -877,11 +879,11 @@ async def test_password_reset_deletes_session(live):
     """Password reset removes session:{sid} when SESSION_URL and REDIS_AUTH_URL differ."""
     from navigator_session.conf import SESSION_URL
     from navigator_auth.conf import REDIS_AUTH_URL
-    
+
     # Skip if both URLs point to the same database
     if SESSION_URL == REDIS_AUTH_URL:
         pytest.skip("SESSION_URL and REDIS_AUTH_URL are the same database")
-    
+
     # Login as normal user
     normal_data = await _login(live, "test_normaluser", "NormalP@ss1234")
     session_id = normal_data["session_id"]
