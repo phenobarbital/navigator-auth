@@ -94,8 +94,10 @@ VAULT = f"{AUTH_DB_SCHEMA}.user_mfa_secrets"  # FEAT-106 review fix #2: seeds mo
 CHALLENGE_KEYS = {"mfa_required", "challenge", "providers", "preferred", "expires_in"}
 FRESH_FACTORS = {"otp", "totp", "backup"}
 # The BasicAuth login body with 2FA off (unchanged by FEAT-106; no ``mfa``/``amr``).
+# ``login_generation`` comes from the FEAT-126 refresh binding, not from MFA.
 BASELINE_LOGIN_KEYS = {
-    "auth_method", "created", "email", "expires_at", "expires_in", "id", "last_visit", "name",
+    "auth_method", "created", "email", "expires_at", "expires_in", "id", "last_visit",
+    "login_generation", "name",
     "refresh_token", "session", "session_id", "token", "token_type", "upn", "user_id", "username",
 }  # fmt: skip
 
