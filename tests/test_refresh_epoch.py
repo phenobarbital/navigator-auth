@@ -10,6 +10,7 @@ import pytest_asyncio
 import redis.asyncio as aioredis
 from aiohttp.test_utils import TestClient
 
+from navigator_auth import auth as auth_module
 from navigator_auth.handlers.recovery.revoke import (
     REFRESH_EPOCH_PREFIX,
     REFRESH_EPOCH_TTL,
@@ -113,6 +114,7 @@ async def test_non_basic_refresh_refused_after_revoke(live_app: TestClient, sess
     """An older binding is refused and deleted, also when the revocation lands mid-rotation."""
     conn, user_id = session_user
     auth = live_app.server.app["auth"]
+    assert auth_module.REFRESH_EPOCH_PREFIX is REFRESH_EPOCH_PREFIX
     key = await _seed(conn, user_id, "epoch-old", iat=time.time() - 10)
     await _revoke(live_app, user_id)
 

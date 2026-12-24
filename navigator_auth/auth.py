@@ -89,6 +89,7 @@ from .exceptions import (
     IdentityStoreUnavailable,
 )
 from .handlers import setup_handlers
+from .handlers.recovery.revoke import REFRESH_EPOCH_PREFIX
 
 ## Responses
 from .libs.json import JSONContent
@@ -849,7 +850,7 @@ class AuthHandler:
         Raises:
             redis.exceptions.RedisError: The epoch could not be read.
         """
-        epoch = await conn.get(f"auth:refresh_epoch:{binding.get('user_id')}")
+        epoch = await conn.get(f"{REFRESH_EPOCH_PREFIX}{binding.get('user_id')}")
         if epoch is None:
             return False
         try:
@@ -891,7 +892,7 @@ class AuthHandler:
         try:
             async with conn.pipeline() as pipe:
                 # A revocation landing during the rotation aborts the commit.
-                await pipe.watch(binding_key, f"auth:refresh_epoch:{binding.get('user_id')}")
+                await pipe.watch(binding_key, f"{REFRESH_EPOCH_PREFIX}{binding.get('user_id')}")
                 if await pipe.get(binding_key) is None:
                     raise self.Unauthorized(reason="Invalid or expired refresh token")
                 if await self._refresh_revoked(pipe, binding):
