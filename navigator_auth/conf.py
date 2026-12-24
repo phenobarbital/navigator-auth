@@ -393,6 +393,13 @@ TROCTOKEN_MAX_AGE = config.getint("TROCTOKEN_MAX_AGE", fallback=2592000)
 # Reject at login a TrocToken without a ``jti`` claim. A ``jti``, when present,
 # is always single-use at login.
 TROCTOKEN_REQUIRE_JTI = config.getboolean("TROCTOKEN_REQUIRE_JTI", fallback=False)
+# Payload claims a TrocToken may add to the user session (comma-separated).
+# Any other claim is dropped; a value of the user record is never replaced.
+TROCTOKEN_ALLOWED_CLAIMS = frozenset(
+    e.strip()
+    for e in config.get("TROCTOKEN_ALLOWED_CLAIMS", fallback="firstName,lastName,timestamp").split(",")
+    if e.strip()
+)
 ## Oauth2 authentication:
 AUTH_TOKEN_ISSUER = config.get("AUTH_TOKEN_ISSUER", fallback="urn:Navigator")
 AUTH_TOKEN_SECRET = config.get("AUTH_TOKEN_SECRET", fallback=PARTNER_KEY)

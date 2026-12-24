@@ -135,6 +135,13 @@ Generate a key with::
    ``503`` when Redis is unavailable. The middlewares accept the same token on
    every request and do not spend it.
 
+``TROCTOKEN_ALLOWED_CLAIMS``
+   Comma-separated claims of a TrocToken payload that are copied to the user
+   session. Default ``firstName,lastName,timestamp``. Other claims are dropped,
+   and an allowed claim never replaces a value of the user record. Do not add
+   authorization data (``superuser``, ``is_superuser``, ``groups``,
+   ``programs``...) unless every holder of ``PARTNER_KEY`` may grant it.
+
 Backend-Based Password Recovery (FEAT-098)
 --------------------------------------------
 

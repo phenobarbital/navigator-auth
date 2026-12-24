@@ -26,6 +26,7 @@ from ..conf import (
     CYPHER_TYPE,
     AUTH_SUCCESSFUL_CALLBACKS,
     REDIS_AUTH_URL,
+    TROCTOKEN_ALLOWED_CLAIMS,
     TROCTOKEN_MAX_AGE,
     TROCTOKEN_REDIRECT_URI,
     TROCTOKEN_REQUIRE_JTI,
@@ -35,6 +36,10 @@ from ..libs.token_age import check_issued_at
 from ..libs.token_replay import claim_jti, get_jti
 from .abstract import BaseAuthBackend
 from .basic import BasicUser
+
+#: Claims read by the backend itself or already known from the user record;
+#: leaving them out of the session is expected and not worth a log line.
+_EXPECTED_CLAIMS: frozenset = frozenset({"email", "iat", "jti", "magic", "username"})
 
 
 class TrocToken(BaseAuthBackend):
@@ -126,6 +131,26 @@ class TrocToken(BaseAuthBackend):
         except Exception as err:
             raise InvalidAuth(f"Invalid Token: {err!s}", status=401) from err
 
+    def _merge_claims(self, userinfo: dict, claims: dict) -> dict:
+        """Add the allowed token claims to the session data of the user.
+
+        The token states who the user is; what the user may do comes from the
+        user store. A claim outside ``TROCTOKEN_ALLOWED_CLAIMS`` is dropped, and
+        an allowed one never replaces a value of the user record.
+
+        Args:
+            userinfo: Session data built from the user record.
+            claims: The decrypted token payload.
+
+        Returns:
+            A new dict with both.
+        """
+        allowed = {key: value for key, value in claims.items() if key in TROCTOKEN_ALLOWED_CLAIMS}
+        ignored = claims.keys() - allowed.keys() - _EXPECTED_CLAIMS
+        if ignored:
+            self.logger.info(f"TrocToken: ignored claims not in TROCTOKEN_ALLOWED_CLAIMS: {sorted(ignored)}")
+        return {**allowed, **userinfo}
+
     async def _consume_token(self, data: dict) -> None:
         """Spend the token's ``jti``, so it cannot open a second session.
 
@@ -180,10 +205,7 @@ class TrocToken(BaseAuthBackend):
                 userdata = self.get_userdata(user)
                 try:
                     # merging both session objects
-                    userdata[AUTH_SESSION_OBJECT] = {
-                        **userdata[AUTH_SESSION_OBJECT],
-                        **data,
-                    }
+                    userdata[AUTH_SESSION_OBJECT] = self._merge_claims(userdata[AUTH_SESSION_OBJECT], data)
                 except Exception as err:  # pylint: disable=W0703
                     self.logger.exception(err)
                 uid = user[self.username_attribute]
@@ -246,10 +268,7 @@ class TrocToken(BaseAuthBackend):
         userdata = self.get_userdata(user)
         try:
             # merging both session objects
-            userdata[AUTH_SESSION_OBJECT] = {
-                **userdata[AUTH_SESSION_OBJECT],
-                **data,
-            }
+            userdata[AUTH_SESSION_OBJECT] = self._merge_claims(userdata[AUTH_SESSION_OBJECT], data)
             return userdata
         except Exception as err:  # pylint: disable=W0703
             self.logger.exception(err)

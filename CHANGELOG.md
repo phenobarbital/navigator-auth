@@ -1,5 +1,11 @@
 # Unreleased
 
+- **Security fix — a TrocToken no longer sets the user's privileges.** The whole payload was merged over
+  the user's session data, so whoever held `PARTNER_KEY` could send `"superuser": true` or `groups` for any
+  user. Only the claims in `TROCTOKEN_ALLOWED_CLAIMS` (default `firstName,lastName,timestamp`) now reach the
+  session, and they never replace a value of the user record. **Breaking:** an application that reads another
+  claim (e.g. `programs`) from the session must add it to the setting. Version 0.30.4.
+
 - **Security fix — a TrocToken can be single-use at login.** A partner token whose payload carries a
   `jti` claim (a random string of at most 256 characters) opens one session; a second login with it is
   rejected. The use is recorded in Redis (`REDIS_AUTH_URL`) and the login answers `503` when it cannot be.
