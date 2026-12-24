@@ -1,5 +1,12 @@
 # Unreleased
 
+- **New — ``ClientManager`` serves ``/api/v1/clients``.** Opt-in registration via
+  ``ClientManager.configure(app)``, public collection read (anonymous ``GET``
+  with public-columns projection), superuser writes protected by the
+  ``clients_admin_access`` policy, and method-limited exclusions via
+  ``auth.add_exclude_list(path, methods=("GET",))``. See
+  ``docs/auth_crud_authorization.rst``.
+
 - **Security fix — an ADFS login can only be finished by the browser that started it.** The callback completed
   the login even when the `state` was unknown, already used or unreadable, and nothing tied it to a browser, so
   an attacker could sign a victim into the attacker's own account (login CSRF). Starting a login now sets a
