@@ -830,7 +830,7 @@ async def test_mfa_verify_finalizes_session(live):
     if pool is None:
         raise RuntimeError("session storage has no Redis connection pool")
     async with aioredis.Redis(connection_pool=pool) as redis:
-        digest = hashlib.sha256(verified['refresh_token'].encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(verified["refresh_token"].encode("utf-8")).hexdigest()
         binding_key = f"auth:refresh_binding:{digest}"
         raw = await redis.get(binding_key)
         assert raw is not None, f"Binding key {binding_key} not found"
@@ -851,7 +851,7 @@ async def test_refresh_token_key_maps_to_user(live):
     if pool is None:
         raise RuntimeError("session storage has no Redis connection pool")
     async with aioredis.Redis(connection_pool=pool) as redis:
-        digest = hashlib.sha256(body['refresh_token'].encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(body["refresh_token"].encode("utf-8")).hexdigest()
         binding_key = f"auth:refresh_binding:{digest}"
         raw = await redis.get(binding_key)
         assert raw is not None, f"Binding key {binding_key} not found"
