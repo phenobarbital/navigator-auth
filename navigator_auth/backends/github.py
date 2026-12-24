@@ -156,6 +156,8 @@ class GithubAuth(OauthAuth):
                 return self.home_redirect(request, token=data["token"], token_type="Bearer")
             else:
                 return self.redirect(uri=self.login_failed_uri)
+        except web.HTTPServiceUnavailable:
+            raise
         except Exception as err:
             logging.exception(err)
             return self.redirect(uri=self.login_failed_uri)

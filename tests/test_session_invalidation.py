@@ -507,6 +507,27 @@ async def test_unknown_user_and_mail_failure_are_not_errors(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_failed_user_lookup_still_revokes_by_id(monkeypatch):
+    """A lookup outage must not leave the user's credentials alive."""
+    calls = _install_fakes(monkeypatch)
+    send = AsyncMock()
+    monkeypatch.setattr(mail, "send_sessions_revoked", send)
+    app, idp = _app_for({})
+    idp.user_from_id = AsyncMock(side_effect=RuntimeError("store down"))
+    handler = _handler(app, user={"user_id": 7, "superuser": True}, payload={"user_ids": [1]})
+    response = await _post(handler)
+    result = _json_body(response)["results"][0]
+
+    assert response.status == 503
+    assert result["failed"][0] == "user_lookup"
+    for step in ("generation", "api_key", "revoke_user"):
+        assert (step, 1) in calls
+    assert ("purge", (1,)) in calls
+    assert [call[1] for call in calls if call[0] == "audit"] == [1]
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_audit_failure_is_503_and_no_mail(monkeypatch):
     """A failed audit row names only its step and does not send a notice."""
     users = {1: {"user_id": 1, "username": "one", "email": "one@example.test"}}

@@ -165,6 +165,8 @@ class GoogleAuth(ExternalAuth):
                 )
                 data = await self.validate_user_info(request, uid, userdata, access_token)
                 return self.home_redirect(request, token=data["token"], token_type="Bearer")
+            except web.HTTPServiceUnavailable:
+                raise
             except Exception as err:
                 logging.exception(f"Google Auth Error: {err}")
                 return self.redirect(uri=self.login_failed_uri)

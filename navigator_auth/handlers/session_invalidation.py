@@ -110,9 +110,10 @@ class SessionInvalidationHandler(web.View, CorsViewMixin):
                 result.status = "not_found"
             except Exception as err:  # pylint: disable=W0703
                 self._failed(result, "user_lookup", err)
-        found = [result for result in results if result.user_id in users]
+        # A failed lookup is not proof that the user is missing: run every step that needs only the id.
+        found = [result for result in results if result.status != "not_found"]
         for result in found:
-            await self._revoke_credentials(actor, result, users[result.user_id])
+            await self._revoke_credentials(actor, result, users.get(result.user_id))
         if found:
             # After every token is void: a live JWT would rebuild a deleted session.
             failures: list[str] = []
@@ -150,7 +151,11 @@ class SessionInvalidationHandler(web.View, CorsViewMixin):
         )
 
     async def _revoke_credentials(self, actor: int, result: UserInvalidationResult, user: Any) -> None:
-        """Void OAuth2 tokens and API keys, then indexed JWTs, then OAuth2 consents."""
+        """Void OAuth2 tokens and API keys, then indexed JWTs, then OAuth2 consents.
+
+        ``user`` is None when its lookup failed; the indexed JWTs are still revoked, and "tokens" is
+        reported because the username session index cannot be found.
+        """
         uid, app = result.user_id, self.request.app
         try:
             async with security_transition(
@@ -163,7 +168,9 @@ class SessionInvalidationHandler(web.View, CorsViewMixin):
             self._failed(result, "credentials", err)
         try:
             revoker = PasswordRecoveryHandler.session_revoker()
-            result.counts["jti"] = await revoker.revoke_user(self.request, user, strict=True)
+            # The indexed tokens are keyed by id; only the username session index needs the record.
+            target = user if user is not None else {"user_id": uid}
+            result.counts["jti"] = await revoker.revoke_user(self.request, target, strict=True)
         except Exception as err:  # pylint: disable=W0703
             self._failed(result, "tokens", err)
         result.counts["oauth2_grant"] = 0
