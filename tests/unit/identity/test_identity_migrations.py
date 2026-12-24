@@ -182,11 +182,11 @@ class TestEnsureIdentityColumns:
         pool, conn = _make_pool_async_cm()
         await ensure_identity_columns(pool)
         # FEAT-096 TASK-047: 001 then 002; FEAT-099: 003 (INTEGER key_version).
-        assert conn.execute.await_count == 7
+        assert conn.execute.await_count == 8
         # FEAT-103 TASK-102: 004 (base columns), 005 (legacy uid default).
         # FEAT-104: 006 (drop the legacy uid column).
-        # FEAT-127: 007 (public.api_keys expiration column).
-        first, second, third, fourth, fifth, sixth, seventh = (c.args[0] for c in conn.execute.await_args_list)
+        # FEAT-127: 007 (public.api_keys expiration column), then 008 (auth.vw_users).
+        first, second, third, fourth, fifth, sixth, seventh, eighth = (c.args[0] for c in conn.execute.await_args_list)
         assert "auth.user_identities" in first
         assert "id_token" in second
         assert "key_version TYPE INTEGER" in third
@@ -194,6 +194,7 @@ class TestEnsureIdentityColumns:
         assert "ALTER COLUMN uid SET DEFAULT" in fifth
         assert "DROP COLUMN uid" in sixth
         assert "ALTER TABLE public.api_keys ADD COLUMN expiration" in seventh
+        assert "CREATE VIEW auth.vw_users" in eighth
 
     @pytest.mark.asyncio
     async def test_awaitable_acquire_releases(self):
@@ -206,8 +207,8 @@ class TestEnsureIdentityColumns:
         pool.acquire = MagicMock(side_effect=lambda: _acquire())
         pool.release = AsyncMock()
         await ensure_identity_columns(pool)
-        assert conn.execute.await_count == 7
-        assert pool.release.await_count == 7
+        assert conn.execute.await_count == 8
+        assert pool.release.await_count == 8
         pool.release.assert_awaited_with(conn)
 
     @pytest.mark.asyncio
@@ -222,8 +223,8 @@ class TestEnsureIdentityColumns:
         with pytest.raises(RuntimeError) as excinfo:
             await ensure_identity_columns(pool)
 
-        # All seven were attempted, in order, despite 003 blowing up.
-        assert conn.execute.await_count == 7
+        # All eight were attempted, in order, despite 003 blowing up.
+        assert conn.execute.await_count == 8
         executed = [c.args[0] for c in conn.execute.await_args_list]
         assert "identity_id" in executed[3]
         assert "ALTER COLUMN uid SET DEFAULT" in executed[4]
@@ -231,7 +232,7 @@ class TestEnsureIdentityColumns:
         # The error names the file that failed, and only that one.
         message = str(excinfo.value)
         assert "003_identity_key_version_integer.sql" in message
-        assert "1 of 7" in message
+        assert "1 of 8" in message
         assert isinstance(excinfo.value.__cause__, RuntimeError)
 
     @pytest.mark.asyncio
@@ -240,7 +241,7 @@ class TestEnsureIdentityColumns:
         with pytest.raises(RuntimeError) as excinfo:
             await ensure_identity_columns(pool)
         message = str(excinfo.value)
-        assert "6 of 7" in message
+        assert "6 of 8" in message
         for filename in (
             "001_identity_credentials.sql",
             "006_identity_drop_legacy_uid.sql",
@@ -260,7 +261,7 @@ class TestSetupIdentityColumns:
     async def test_calls_through(self):
         pool, conn = _make_pool_async_cm()
         await setup_identity_columns(pool)
-        assert conn.execute.await_count == 7
+        assert conn.execute.await_count == 8
 
     @pytest.mark.asyncio
     async def test_applies_the_rest_when_one_migration_fails(self):
@@ -268,7 +269,7 @@ class TestSetupIdentityColumns:
         pool, conn = _make_failing_pool("key_version TYPE INTEGER", RuntimeError("lock timeout"))
         # must not raise, and must still have run 004/005/006
         await setup_identity_columns(pool)
-        assert conn.execute.await_count == 7
+        assert conn.execute.await_count == 8
 
 
 class TestEnsureIdentityColumnsAsyncdbErrorPair:
@@ -277,6 +278,6 @@ class TestEnsureIdentityColumnsAsyncdbErrorPair:
         """conn.execute returning [None, error] is a failure, not a silent success."""
         pool, conn = _make_pool_async_cm()
         conn.execute = AsyncMock(return_value=[None, RuntimeError("x")])
-        with pytest.raises(RuntimeError, match="7 of 7"):
+        with pytest.raises(RuntimeError, match="8 of 8"):
             await ensure_identity_columns(pool)
-        assert conn.execute.await_count == 7
+        assert conn.execute.await_count == 8

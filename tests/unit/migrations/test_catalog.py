@@ -36,6 +36,7 @@ RELEASED = {
         "identity",
         "007_public_api_keys_expiration.sql",
     ): "cf3ba4181b51b9f16629b622189b66521864a64dfee727b33431f35a6feeea89",
+    ("identity", "008_vw_users.sql"): "7dd60f0329891dcdd27c9684dbe44c7e8c4a205e70d04da3cc5d594deb912735",
     ("passkey", "001_passkey_credentials.sql"): "56ec735aed75c85101da1ef9e60ca3f227ce8a1a135f0c9a0a4e0ae8eef3c710",
 }
 

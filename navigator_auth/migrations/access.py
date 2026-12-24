@@ -26,7 +26,7 @@ RUNTIME_TABLES: dict[str, tuple[tuple[str | None, str], ...]] = {
         (RELEASED_SCHEMA, "user_vault_audit"),
         (RELEASED_SCHEMA, "vault_key_registry"),
     ),
-    "identity": ((RELEASED_SCHEMA, "user_identities"),),
+    "identity": ((RELEASED_SCHEMA, "user_identities"), (RELEASED_SCHEMA, "user_attributes")),
     "passkey": ((None, "user_credentials"), (None, "user_passkey_handles")),
     "mfa": (
         (None, "tenant_mfa_policy"),
@@ -47,6 +47,11 @@ RUNTIME_TABLES: dict[str, tuple[tuple[str | None, str], ...]] = {
         (None, "client_access"),
     ),
     "invitations": ((None, "user_invitations"),),
+}
+
+# Views the application only reads: granted SELECT and nothing else.
+RUNTIME_VIEWS: dict[str, tuple[tuple[str, str], ...]] = {
+    "identity": ((RELEASED_SCHEMA, "vw_users"),),
 }
 
 _SEQUENCES_SQL = (
@@ -92,6 +97,15 @@ async def existing_tables(conn: Any, migration_set: str) -> list[tuple[str, str]
         (schema, table)
         for schema, table in scope_for(migration_set)
         if await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", _qualified(schema, table))
+    ]
+
+
+async def existing_views(conn: Any, migration_set: str) -> list[tuple[str, str]]:
+    """Return the set's read-only views that currently exist."""
+    return [
+        (schema, view)
+        for schema, view in RUNTIME_VIEWS.get(migration_set, ())
+        if await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", _qualified(schema, view))
     ]
 
 
@@ -148,6 +162,12 @@ async def grant_runtime_access(conn: Any, migration_set: str, role: str) -> None
                     f"could not grant sequence access on {sequence_schema}.{sequence} to {role}: {err}"
                 ) from err
 
+    for schema, view in await existing_views(conn, migration_set):
+        try:
+            await execute_checked(conn, f"GRANT SELECT ON {_qualified(schema, view)} TO {role_q}")
+        except Exception as err:
+            raise MigrationError(f"could not grant SELECT on {schema}.{view} to {role}: {err}") from err
+
     logger.debug("Granted runtime access for set %s to %s", migration_set, role)
 
 
@@ -180,6 +200,10 @@ async def missing_runtime_access(conn: Any, migration_set: str, role: str) -> li
                 )
                 if not granted:
                     missing.append(f"{role} lacks {privilege} on {sequence_schema}.{sequence}")
+
+    for schema, view in await existing_views(conn, migration_set):
+        if not await conn.fetchval("SELECT has_table_privilege($1, $2, 'SELECT')", role, _qualified(schema, view)):
+            missing.append(f"{role} lacks SELECT on {schema}.{view}")
     return missing
 
 

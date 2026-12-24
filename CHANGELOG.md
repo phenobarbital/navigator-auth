@@ -1,5 +1,10 @@
 # Unreleased
 
+- **Migration — `auth.vw_users` is now versioned.** Identity migration `008` creates `auth.user_attributes` and
+  the view when they are absent, and grants the runtime role `SELECT` on the view. An existing view is never
+  replaced; one without `organizations` (which breaks every login that reads it) keeps the migration pending
+  with a clear error. Run `navauth self upgrade`.
+
 - **Security fix — an ADFS login can only be finished by the browser that started it.** The callback completed
   the login even when the `state` was unknown, already used or unreadable, and nothing tied it to a browser, so
   an attacker could sign a victim into the attacker's own account (login CSRF). Starting a login now sets a
