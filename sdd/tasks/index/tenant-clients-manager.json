@@ -85,7 +85,7 @@
       "feature_id": "FEAT-133",
       "feature": "tenant-clients-manager",
       "spec": "sdd/specs/tenant-clients-manager.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -96,8 +96,9 @@
       "parallelism_notes": "Imports exclude_methods from TASK-303 (navigator_auth/exclusions.py) and TenantClient from TASK-304 (navigator_auth/models.py); modifies tests/unit/handlers/test_client_manager.py created by TASK-304.",
       "assigned_to": null,
       "started_at": "2026-12-24T04:57:30+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-305-client-manager-handler.md"
+      "completed_at": "2026-12-24T05:08:47+00:00",
+      "file": "sdd/tasks/completed/TASK-305-client-manager-handler.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-306",
