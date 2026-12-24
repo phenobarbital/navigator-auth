@@ -237,18 +237,48 @@ OAuth2 settings such as ``redirect_uris``) are refused with ``403``. ``PATCH``
 never changes ``created_by``. ``POST`` records the caller in ``created_by``,
 so use ``PUT`` to create and ``PATCH`` to update.
 
+Route grants
+^^^^^^^^^^^^
+
+With the ABAC middleware active, the application must also grant the route
+itself. ``clients_admin_access`` only covers the ``client:*`` actions checked by
+the handler. Without a route grant, every request except the anonymous
+collection ``GET`` can be refused with ``428`` before it reaches the handler,
+superusers included. For example, in a YAML policy file:
+
+.. code-block:: yaml
+
+   policies:
+     - name: clients_route_read
+       effect: allow
+       resources: ["uri:/api/v1/clients*", "uri:/api/v1/clients/**"]
+       actions: ["uri:read"]
+       subjects:
+         groups: ["*"]
+     - name: clients_route_write
+       effect: allow
+       resources: ["uri:/api/v1/clients*", "uri:/api/v1/clients/**"]
+       actions: ["uri:write"]
+       subjects:
+         groups: ["superuser"]
+
+With these grants, a write by any other signed-in user is refused with ``428``
+by the middleware instead of ``403`` by the handler.
+
 Deletion
 ^^^^^^^^
 
-``DELETE`` answers ``405 Method Not Allowed`` for every caller, including
-superusers.
+``DELETE`` never deletes. It answers ``405 Method Not Allowed`` to every
+signed-in caller that the route grants let through (``uri:delete``), and
+``401`` to anonymous callers.
 
 Migrating an application
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
 1. Raise the ``navigator-auth`` floor to the release that carries the handler.
    Enable the PDP if the application does not have one, and load the updated
-   ``auth_crud_admin_access.yaml``; without both, writes answer ``403``.
+   ``auth_crud_admin_access.yaml``; without both, writes answer ``403``. Add the
+   route grants shown above.
 2. Replace the local ``ClientManager`` import; the
    ``ClientManager.configure(app, "/api/v1/clients")`` call stays.
 3. Remove ``/api/v1/clients`` from ``ROUTES_EXCLUDED`` in every environment,

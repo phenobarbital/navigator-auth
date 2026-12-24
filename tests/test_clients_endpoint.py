@@ -342,6 +342,16 @@ async def test_meta_hides_the_credential_column(make_app):
             assert "client_name" in str(payload), path
             _no_secret(payload)
 
+        resp = await _request(client, "PATCH", f"{CLIENTS}:meta", tokens["alice"], WRITE)
+        assert resp.status == 403
+
+        resp = await _request(client, "PATCH", f"{CLIENTS}:meta", tokens["root"], WRITE)
+        assert resp.status == 200, await resp.text()
+        payload = await resp.json()
+        assert "client_name" in payload
+        _no_secret(payload)
+        assert calls == []
+
         resp = await _request(client, "HEAD", CLIENTS, tokens["root"])
         assert resp.status < 300, resp.status
         assert "client_name" in resp.headers["X-Columns"]

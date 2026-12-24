@@ -150,6 +150,15 @@ class ClientManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
         response.headers["X-Columns"] = f"{list(schema['properties'])!r}"
         return response
 
+    async def patch(self) -> web.Response:
+        """Keep the credential columns out of the ``PATCH :meta`` column list."""
+        if self.get_args().get("meta") == ":meta":
+            await self._pre_patch()
+            return self.json_response(
+                [name for name in self.model.__fields__ if name not in self.credential_columns]
+            )
+        return await super().patch()
+
     async def _model_response(
         self, response: Any, fields: Optional[list] = None, headers: Optional[dict] = None, status: int = 200
     ) -> web.Response:
