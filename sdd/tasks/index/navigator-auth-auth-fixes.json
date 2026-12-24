@@ -78,7 +78,7 @@
       "feature_id": "FEAT-128",
       "feature": "navigator-auth-auth-fixes",
       "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -86,8 +86,9 @@
       "parallelism_notes": "no dependencies; touches only tests/test_mfa_e2e.py",
       "assigned_to": null,
       "started_at": "2026-12-24T03:40:00+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-282-refresh-record-tests.md"
+      "completed_at": "2026-12-24T02:46:16+00:00",
+      "file": "sdd/tasks/completed/TASK-282-refresh-record-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-283",
