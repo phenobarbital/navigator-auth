@@ -18,6 +18,8 @@ from navigator_auth.models import TenantClient
 
 pytestmark = [
     pytest.mark.asyncio,
+    # navigator's base HEAD returns (not raises) HTTPNoContent.
+    pytest.mark.filterwarnings("ignore:returning HTTPException object is deprecated:DeprecationWarning"),
     pytest.mark.filterwarnings("ignore::jwt.warnings.InsecureKeyLengthWarning"),
     pytest.mark.filterwarnings("ignore::aiohttp.web_exceptions.NotAppKeyWarning"),
 ]
@@ -333,9 +335,17 @@ async def test_meta_hides_the_credential_column(make_app):
         resp = await _request(client, "GET", f"{CLIENTS}:meta", tokens["alice"])
         assert resp.status == 403
 
-        resp = await _request(client, "GET", f"{CLIENTS}:meta", tokens["root"])
-        assert resp.status == 200
-        _no_secret(await resp.json())
+        for path in (f"{CLIENTS}:meta", f"{CLIENTS}:sample", f"{CLIENTS}:info"):
+            resp = await _request(client, "GET", path, tokens["root"])
+            assert resp.status == 200, (path, await resp.text())
+            payload = await resp.json()
+            assert "client_name" in str(payload), path
+            _no_secret(payload)
+
+        resp = await _request(client, "HEAD", CLIENTS, tokens["root"])
+        assert resp.status < 300, resp.status
+        assert "client_name" in resp.headers["X-Columns"]
+        _no_secret(dict(resp.headers))
 
 
 @pytest.mark.asyncio

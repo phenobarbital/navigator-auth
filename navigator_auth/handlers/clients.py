@@ -14,7 +14,7 @@ from ..models import TenantClient
 from .guard_hooks import GuardedModelViewHooks
 from .guards import OwnerOrSuperuserGuard
 from .handler import ModelHandler
-from .redaction import redact_rows
+from .redaction import redact_rows, redact_schema
 
 _FILTER_VALUE = re.compile(r"[A-Za-z0-9._-]{1,254}")
 _CLIENT_ID = re.compile(r"[0-9]+")
@@ -133,6 +133,22 @@ class ClientManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
         if params.get("id"):
             await self.acting_user()
         return True
+
+    async def _get_meta_info(self, meta: str, fields: list) -> Optional[web.Response]:
+        """Serve ``:meta`` without the credential columns.
+
+        The base view serves ``:meta`` from the raw model schema, which lists them.
+        """
+        if meta == ":meta":
+            return self.json_response(redact_schema(self.model.schema(as_dict=True), self.credential_columns))
+        return await super()._get_meta_info(meta, fields)
+
+    async def head(self) -> web.Response:
+        """Keep the credential columns out of ``X-Columns``."""
+        response = await super().head()
+        schema = redact_schema(self.model.schema(as_dict=True), self.credential_columns)
+        response.headers["X-Columns"] = f"{list(schema['properties'])!r}"
+        return response
 
     async def _model_response(
         self, response: Any, fields: Optional[list] = None, headers: Optional[dict] = None, status: int = 200
