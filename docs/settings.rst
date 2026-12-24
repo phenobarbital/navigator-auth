@@ -127,6 +127,14 @@ Generate a key with::
    (30 days). A token without ``iat`` is rejected as expired; an ``iat``
    more than 60 seconds in the future is rejected as invalid.
 
+``TROCTOKEN_REQUIRE_JTI``
+   Reject at login a TrocToken without a ``jti`` claim. Default ``false``.
+   A ``jti`` (random string, at most 256 characters, e.g.
+   ``secrets.token_urlsafe(16)``) is always single-use at login when present;
+   its use is recorded in Redis until the token expires, and the login answers
+   ``503`` when Redis is unavailable. The middlewares accept the same token on
+   every request and do not spend it.
+
 Backend-Based Password Recovery (FEAT-098)
 --------------------------------------------
 

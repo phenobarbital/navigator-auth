@@ -92,13 +92,16 @@ class UserSession(BaseHandler):
             async with await db.acquire() as conn:
                 User.Meta.connection = conn
                 user = await User.get(user_id=userid)
+                now = time.time()
                 data = {
                     "magic": "Navigator",
+                    "iat": int(now),
+                    "jti": secrets.token_urlsafe(16),
                     "firstName": user.first_name,
                     "lastName": user.last_name,
                     "email": user.email,
                     "username": user.username,
-                    "timestamp": str(time.time()),
+                    "timestamp": str(now),
                 }
                 cipher = Cipher(PARTNER_KEY, type="RNC")
                 rnc = cipher.encode(self._json.dumps(data))
