@@ -265,6 +265,7 @@ def _make_post_request(form_data: dict) -> MagicMock:
     req.remote = "127.0.0.1"
     req.host = "testserver"
     req.scheme = "https"
+    req.url = "https://testserver/oauth2/device"
     req.query = {}
     return req
 
