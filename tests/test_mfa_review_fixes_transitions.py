@@ -2,14 +2,24 @@
 
 import asyncio
 import json
+import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import pytest
+import redis.asyncio as aioredis
 from navigator_session import AUTH_SESSION_OBJECT
 
-from navigator_auth.conf import AUTH_DB_SCHEMA, AUTH_USERS_TABLE
-from navigator_auth.handlers.recovery.revoke import RevocationError
+from navigator_auth.auth import AuthHandler
+from navigator_auth.backends.oauth2.backend import Oauth2Provider
+from navigator_auth.backends.oauth2.client_backend import MemoryClientStorage
+from navigator_auth.backends.oauth2.code_backend import AccessTokenStorage, RefreshTokenStorage
+from navigator_auth.backends.oauth2.models import OAuthClient, OauthRefreshToken
+from navigator_auth.conf import AUTH_DB_SCHEMA, AUTH_USERS_TABLE, REDIS_AUTH_URL
+from navigator_auth.handlers.recovery.revoke import JTI_INDEX_PREFIX, RevocationError, SessionRevoker
 from navigator_auth.handlers.users.passwd import check_password, set_basic_password
 from navigator_auth.handlers.users.session import UserSession
 from navigator_auth.mfa.events import TransitionAborted, security_transition
@@ -459,3 +469,115 @@ async def test_password_flows_single_connection(single_connection_authdb, mfa_us
     await asyncio.wait_for(_password_change(single_connection_authdb, user, app), timeout=10)
     await asyncio.wait_for(_password_reset(single_connection_authdb, actor, user, app), timeout=10)
     assert single_connection_authdb.acquires_inside_lock == []
+
+
+async def _oauth_provider(user_id: int):
+    """Return an Oauth2Provider with real token storages, its client id and one refresh token."""
+    client = OAuthClient(
+        client_id=f"reset-client-{uuid4().hex}",
+        client_name="Reset regression",
+        client_type="public",
+        redirect_uris=["https://app.example.com/cb"],
+        enforce_access_gate=False,
+    )
+    provider = Oauth2Provider(user_model=MagicMock(), identity=MagicMock())
+    provider.logger = MagicMock()
+    provider.client_storage = MemoryClientStorage()
+    await provider.client_storage.save_client(client)
+    provider.refresh_token_storage = RefreshTokenStorage()
+    provider.access_token_storage = AccessTokenStorage()
+    # Only the owner's session claims and the JWT signing are stubbed: the generation check is real.
+    provider._token_session_claims = AsyncMock(return_value={})
+    provider._idp.create_token = MagicMock(return_value=("tok", None, time.time() + 60, "Bearer"))
+    token = f"reset-rt-{uuid4().hex}"
+    now = datetime.now()
+    await provider.refresh_token_storage.save_token(
+        OauthRefreshToken(
+            client=client,
+            user_id=user_id,
+            refresh_token=token,
+            scope="default",
+            expires_at=now + timedelta(minutes=5),
+            absolute_expires_at=now + timedelta(minutes=5),
+        )
+    )
+    return provider, client.client_id, token
+
+
+async def _drop_oauth_records(provider, user_id: int) -> None:
+    """Delete the Redis records of one test user and close the storage clients."""
+    refresh, access = provider.refresh_token_storage, provider.access_token_storage
+    index = f"{refresh.user_index_prefix}{user_id}"
+    tokens = await refresh.redis.smembers(index)
+    await refresh.redis.delete(index, *(f"{refresh.prefix}{token}" for token in tokens))
+    await refresh.redis.aclose()
+    await access.redis.delete(f"{JTI_INDEX_PREFIX}{user_id}")
+    await access.redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_password_reset_voids_oauth_tokens(mfa_db, mfa_user_factory, monkeypatch):
+    """issue:248ca2b99d92 — a reset voids the user's OAuth refresh and access tokens."""
+    await ensure_security_state_tables(mfa_db)
+    actor, user = await mfa_user_factory(superuser=True), await mfa_user_factory()
+    uid, app = user["user_id"], {"authdb": mfa_db}
+    request = SimpleNamespace(app=app)
+    provider, client_id, token = await _oauth_provider(uid)
+    monkeypatch.setattr(
+        "navigator_auth.handlers.users.session.PasswordRecoveryHandler.session_revoker",
+        classmethod(lambda cls: _Revoker()),
+    )
+    claims = {"user_id": uid, "client_id": client_id, "jti": uuid4().hex}
+    try:
+        # Control: both tokens work before the reset.
+        before = await provider._handle_refresh_token({"refresh_token": token, "client_id": client_id}, request)
+        assert before.status == 200
+        current = _response_body(before).get("refresh_token", token)
+        assert await AuthHandler._oauth_generation_ok(MagicMock(), request, claims) is True
+
+        assert (await _password_reset(mfa_db, actor, user, app)).status == 202
+
+        after = await provider._handle_refresh_token({"refresh_token": current, "client_id": client_id}, request)
+        assert after.status == 400
+        assert _response_body(after)["error"] == "invalid_grant"
+        assert all(rt.revoked for rt in await provider.refresh_token_storage.list_tokens(uid))
+        assert await AuthHandler._oauth_generation_ok(MagicMock(), request, claims) is False
+    finally:
+        await _drop_oauth_records(provider, uid)
+
+
+@pytest.mark.asyncio
+async def test_password_reset_rolls_back_on_real_revoker_failure(mfa_db, mfa_user_factory, monkeypatch):
+    """issue:af191ca8c856 — a token failure inside SessionRevoker aborts the reset; a retry succeeds."""
+    await ensure_security_state_tables(mfa_db)
+    actor, user = await mfa_user_factory(superuser=True), await mfa_user_factory()
+    uid = user["user_id"]
+    provider, client_id, token = await _oauth_provider(uid)
+    storage = provider.access_token_storage
+    app = {"authdb": mfa_db, "auth": SimpleNamespace(backends={"basic": provider})}
+    pool = aioredis.ConnectionPool.from_url(REDIS_AUTH_URL, decode_responses=True, encoding="utf-8")
+    monkeypatch.setattr(
+        "navigator_auth.handlers.users.session.PasswordRecoveryHandler.session_revoker",
+        classmethod(lambda cls: SessionRevoker(pool)),
+    )
+    before = await _stored_password(mfa_db, uid)
+    await storage.redis.sadd(f"{JTI_INDEX_PREFIX}{uid}", uuid4().hex)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(storage, "revoke", AsyncMock(side_effect=ConnectionError("injected")))
+            failed = await _password_reset(mfa_db, actor, user, app)
+        assert failed.status == 503
+        assert _response_body(failed) == {"error": "temporarily_unavailable"}
+        assert await _stored_password(mfa_db, uid) == before
+        async with await mfa_db.acquire() as conn:
+            assert await current_generation(conn, uid) == 0
+
+        assert (await _password_reset(mfa_db, actor, user, app)).status == 202
+        assert await _stored_password(mfa_db, uid) != before
+        refused = await provider._handle_refresh_token(
+            {"refresh_token": token, "client_id": client_id}, SimpleNamespace(app=app)
+        )
+        assert refused.status == 400
+    finally:
+        await _drop_oauth_records(provider, uid)
+        await pool.disconnect()

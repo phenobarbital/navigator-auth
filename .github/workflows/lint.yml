@@ -76,14 +76,17 @@ jobs:
           }
 
       # graylint runs flake8 but reports only messages landing on changed lines,
-      # so pre-existing E302/C901 debt in a touched file does not block the PR.
+      # so pre-existing E302 debt in a touched file does not block the PR.
+      # C901 is off: its message carries the complexity score, so any edit that
+      # changes the score, even to lower it, is reported as a new message on the
+      # untouched "def" line. pylint still reports R0912/R0915 as hints.
       - name: flake8 (changed lines only)
         if: steps.changed.outputs.count != '0'
         env:
           BASE: ${{ steps.changed.outputs.base }}
         run: |
           uvx --with 'flake8>=7,<8' --from 'graylint>=2,<3' graylint \
-            --lint flake8 --revision "$BASE" -- navigator_auth
+            --lint "flake8 --extend-ignore=C901" --revision "$BASE" -- navigator_auth
 
       # .pylintrc already silences import-error/no-name-in-module; the Cython and
       # Rust extensions are not built here, so c-extension-no-member is off too.
