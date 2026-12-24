@@ -24,6 +24,8 @@ Use a read-only scope allow-list without offline_access.
 Behind a TLS-terminating proxy, set `OAUTH_DEVICE_VERIFICATION_URI` to the public URL of the device page.
 The Allow/Deny request must come from that URL's origin. When the setting is empty, the expected origin is
 `PREFERRED_AUTH_SCHEME` plus the request host.
+Set `PREFERRED_AUTH_SCHEME` to the scheme the browser uses (`http` only for plain-HTTP deployments).
+If the proxy rewrites `Host`, `OAUTH_DEVICE_VERIFICATION_URI` is required.
 
 ## Usage Examples
 
@@ -67,6 +69,7 @@ A device code is marked CONSUMED before the token exchange completes, so a trans
 ### Consent CSRF
 
 The server-rendered consent form carries a hidden `csrf_token` field that the CSRF middleware accepts for form posts.
+
 ### Browser matrix and rollout gates
 
 | Context | Issuance | Polling | Preflight | API | Status |
