@@ -120,7 +120,7 @@
       "feature_id": "FEAT-128",
       "feature": "navigator-auth-auth-fixes",
       "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -130,8 +130,9 @@
       "parallelism_notes": "modifies navigator_auth/auth.py and tests/test_basic_auth.py after TASK-283 (same files, serialized)",
       "assigned_to": null,
       "started_at": "2026-12-24T03:40:00+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-284-token-create-503-on-session-store-outage.md"
+      "completed_at": "2026-12-24T02:59:55+00:00",
+      "file": "sdd/tasks/completed/TASK-284-token-create-503-on-session-store-outage.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-285",
