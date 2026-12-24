@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-24T02:45:00+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-24T03:02:50+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -120,7 +120,7 @@
       "feature_id": "FEAT-130",
       "feature": "oauth2-backend-fixes",
       "spec": "sdd/specs/oauth2-backend-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -132,8 +132,9 @@
       "parallelism_notes": "Documents CSRF_FORM_FIELD from TASK-289 (middlewares/csrf.py), _device_expected_origin from TASK-290 and device_error rendering from TASK-291 (backend.py).",
       "assigned_to": null,
       "started_at": "2026-12-24T02:45:02+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-293-docs-device-verification-and-consent-csrf.md"
+      "completed_at": "2026-12-24T03:02:50+00:00",
+      "file": "sdd/tasks/completed/TASK-293-docs-device-verification-and-consent-csrf.md",
+      "verification": "verified"
     }
   ]
 }
