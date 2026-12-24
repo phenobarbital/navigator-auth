@@ -2010,7 +2010,7 @@ class Oauth2Provider(BaseAuthBackend):
             if fields:
                 publish(
                     self._app,
-                    UserLoggedIn(
+                    UserLoggedIn(  # pylint: disable=E1123
                         trace_context=new_trace(),
                         backend="Oauth2Provider",
                         auth_method="oauth2",
@@ -3431,9 +3431,7 @@ class Oauth2Provider(BaseAuthBackend):
 
         def device_response(status: int, text: str) -> web.Response:
             """Return a non-cacheable browser response without rendering secrets."""
-            return self._device_headers(
-                web.Response(status=status, content_type="text/html", text=text)
-            )
+            return self._device_headers(web.Response(status=status, content_type="text/html", text=text))
 
         def has_duplicate_values(payload, name: str) -> bool:
             """Return whether a form/query parameter was submitted more than once."""
@@ -3643,9 +3641,7 @@ class Oauth2Provider(BaseAuthBackend):
                     return await device_error(403, "Device decision was rejected.", typed_code)
             return await device_error(503, "Device decision is temporarily unavailable.", typed_code)
 
-        return self._device_headers(
-            await self._approve_device_code(dc, user_obj, scopes, client, request)
-        )
+        return self._device_headers(await self._approve_device_code(dc, user_obj, scopes, client, request))
 
     def _device_expected_origin(self, request: web.Request) -> str:
         """Return the origin a device decision's Origin header must equal.
