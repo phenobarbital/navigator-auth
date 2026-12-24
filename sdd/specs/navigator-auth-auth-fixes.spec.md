@@ -343,6 +343,10 @@ tests:
 - tests/test_refresh_epoch.py
 markers: none
 
+### Test Data / Fixtures
+
+No new fixtures: reuse `live_app` (`tests/test_basic_auth.py`) and the revoker fixtures of `tests/test_password_recovery.py`.
+
 ---
 
 ## 5. Acceptance Criteria
