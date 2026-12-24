@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-127 — Invalidate user sessions
 **Spec**: `sdd/specs/invalidate-user-sessions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-273, TASK-275

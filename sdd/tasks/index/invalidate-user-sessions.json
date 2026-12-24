@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-23T23:48:04Z",
-  "completed_at": null,
+  "completed_at": "2026-12-24T00:33:50+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -152,7 +152,7 @@
       "feature_id": "FEAT-127",
       "feature": "invalidate-user-sessions",
       "spec": "sdd/specs/invalidate-user-sessions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -163,8 +163,9 @@
       "parallelism_notes": "TASK-275: exercises SessionInvalidationHandler (navigator_auth/handlers/session_invalidation.py) and extends tests/test_session_invalidation.py. TASK-273: the device-token refusal comes from AuthHandler._device_token_revoked (navigator_auth/auth.py).",
       "assigned_to": null,
       "started_at": "2026-12-24T00:53:10+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-276-session-invalidation-integration-tests.md"
+      "completed_at": "2026-12-24T00:33:50+00:00",
+      "file": "sdd/tasks/completed/TASK-276-session-invalidation-integration-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-277",

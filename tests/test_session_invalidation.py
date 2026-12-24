@@ -581,9 +581,12 @@ REVOKE_URL = "/api/v1/users/sessions/revoke"
 
 
 @pytest_asyncio.fixture
-async def live():
+async def live(monkeypatch):
     """A started application with one superuser and one normal user; both are removed afterwards."""
     import navigator_auth.conf as conf
+
+    # No test may reach an SMTP server.
+    monkeypatch.setattr(mail, "send_mail", AsyncMock())
 
     original_backends = conf.AUTHENTICATION_BACKENDS
     conf.AUTHENTICATION_BACKENDS = ("navigator_auth.backends.BasicAuth",)
@@ -625,14 +628,14 @@ async def live():
         normal_hash = make_password("NormalP@ss1234")
 
         # Clean up any existing users
-        await db_pool.execute("DELETE FROM auth.users WHERE username IN ('test_superuser', 'test_normaluser')")
+        await db_pool.execute("DELETE FROM auth.users WHERE username IN ('feat127_superuser', 'feat127_normaluser')")
 
         # Insert superuser - using the same fields as the basic auth test
         await db_pool.execute(
             f"INSERT INTO auth.users "
             f"(username, password, email, first_name, last_name, "
             f"is_active, is_superuser, is_new, is_staff) "
-            f"VALUES ('test_superuser', '{superuser_hash}', 'superuser@example.test', "
+            f"VALUES ('feat127_superuser', '{superuser_hash}', 'feat127_superuser@example.test', "
             f"'Super', 'User', true, true, false, true)"
         )
 
@@ -641,7 +644,7 @@ async def live():
             f"INSERT INTO auth.users "
             f"(username, password, email, first_name, last_name, "
             f"is_active, is_superuser, is_new, is_staff) "
-            f"VALUES ('test_normaluser', '{normal_hash}', 'normal@example.test', "
+            f"VALUES ('feat127_normaluser', '{normal_hash}', 'feat127_normal@example.test', "
             f"'Normal', 'User', true, false, false, true)"
         )
 
@@ -652,7 +655,7 @@ async def live():
 
         # Teardown - clean up users
         try:
-            await db_pool.execute("DELETE FROM auth.users WHERE username IN ('test_superuser', 'test_normaluser')")
+            await db_pool.execute("DELETE FROM auth.users WHERE username IN ('feat127_superuser', 'feat127_normaluser')")
         except Exception:
             pass
     finally:
@@ -704,12 +707,12 @@ async def test_revoked_user_gets_401_bearer_and_cookie(live, monkeypatch):
     monkeypatch.setattr(live.server.app["auth"], "secure_cookies", True)
     monkeypatch.setattr(live.server.app["auth"].session.storage, "_use_cookies", True)
     # Login as normal user
-    normal_data = await _login(live, "test_normaluser", "NormalP@ss1234")
+    normal_data = await _login(live, "feat127_normaluser", "NormalP@ss1234")
     normal_token = normal_data["token"]
     normal_refresh = normal_data["refresh_token"]
 
     # Login as superuser
-    superuser_data = await _login(live, "test_superuser", "SuperP@ss1234")
+    superuser_data = await _login(live, "feat127_superuser", "SuperP@ss1234")
     superuser_token = superuser_data["token"]
 
     # The cookie alone authenticates before the revocation.
@@ -751,12 +754,12 @@ async def test_revoked_user_gets_401_bearer_and_cookie(live, monkeypatch):
 async def test_session_not_recreated(live):
     """Presenting the revoked token does not write a session row again."""
     # Login as normal user
-    normal_data = await _login(live, "test_normaluser", "NormalP@ss1234")
+    normal_data = await _login(live, "feat127_normaluser", "NormalP@ss1234")
     normal_token = normal_data["token"]
     session_id = normal_data["session_id"]
 
     # Login as superuser
-    superuser_data = await _login(live, "test_superuser", "SuperP@ss1234")
+    superuser_data = await _login(live, "feat127_superuser", "SuperP@ss1234")
     superuser_token = superuser_data["token"]
 
     # Check session exists before revocation
@@ -792,11 +795,11 @@ async def test_session_not_recreated(live):
 async def test_relogin_after_revoke(live):
     """The user logs in at once with the same password; trusted-device rows are unchanged."""
     # Login as normal user
-    first_login = await _login(live, "test_normaluser", "NormalP@ss1234")
+    first_login = await _login(live, "feat127_normaluser", "NormalP@ss1234")
     first_token = first_login["token"]
 
     # Login as superuser
-    superuser_data = await _login(live, "test_superuser", "SuperP@ss1234")
+    superuser_data = await _login(live, "feat127_superuser", "SuperP@ss1234")
     superuser_token = superuser_data["token"]
 
     # Revoke normal user's sessions
@@ -815,7 +818,7 @@ async def test_relogin_after_revoke(live):
     assert resp.status == 401
 
     # Login again with same password should work
-    second_login = await _login(live, "test_normaluser", "NormalP@ss1234")
+    second_login = await _login(live, "feat127_normaluser", "NormalP@ss1234")
     second_token = second_login["token"]
     assert second_login["user_id"] == first_login["user_id"]
 
@@ -831,7 +834,7 @@ async def test_relogin_after_revoke(live):
 async def test_superuser_revokes_self(live):
     """The response arrives with 200, and the caller's own session is gone afterwards."""
     # Login as superuser
-    superuser_data = await _login(live, "test_superuser", "SuperP@ss1234")
+    superuser_data = await _login(live, "feat127_superuser", "SuperP@ss1234")
     superuser_token = superuser_data["token"]
     superuser_user_id = superuser_data["user_id"]
 
@@ -863,14 +866,14 @@ async def test_password_reset_deletes_session(live):
     if SESSION_URL == auth_conf.REDIS_AUTH_URL:
         pytest.skip("SESSION_URL and REDIS_AUTH_URL are the same database")
 
-    data = await _login(live, "test_normaluser", "NormalP@ss1234")
+    data = await _login(live, "feat127_normaluser", "NormalP@ss1234")
     conn = await _session_redis(live)
     assert await conn.get(f"session:{data['session_id']}") is not None
 
     # Same pool choice as the password reset handler, without its class-level cache.
     pool = aioredis.ConnectionPool.from_url(auth_conf.REDIS_AUTH_URL, decode_responses=True, encoding="utf-8")
     try:
-        user = SimpleNamespace(user_id=data["user_id"], username="test_normaluser")
+        user = SimpleNamespace(user_id=data["user_id"], username="feat127_normaluser")
         await SessionRevoker(pool).revoke_user(SimpleNamespace(app=live.server.app), user, strict=True)
     finally:
         await pool.disconnect()
