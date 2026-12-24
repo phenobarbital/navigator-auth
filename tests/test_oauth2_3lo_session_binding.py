@@ -25,7 +25,7 @@ from navigator_auth.backends.idp import IdentityProvider
 from navigator_auth.backends.oauth2.backend import Oauth2Provider
 from navigator_auth.exceptions import UserNotFound
 
-TEMPLATES = Path(__file__).resolve().parent.parent / "templates" / "oauth"
+TEMPLATES = Path(__file__).resolve().parent.parent / "navigator_auth" / "assets" / "templates" / "oauth"
 
 
 # ---------------------------------------------------------------------------

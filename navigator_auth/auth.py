@@ -97,7 +97,7 @@ from .responses import JSONResponse
 from .mfa.types import MFA_DEVICE_TOKEN_KEY, TRUSTED_COOKIE, trusted_cookie_kwargs
 from .storages.postgres import PostgresStorage
 from .storages.redis import RedisStorage
-from .templates import TemplateParser
+from .templates import TEMPLATES_DIR, TemplateParser
 from .events import AuthEvents, UserCreated
 from .invitations.mail import InvitationMailer, valid_url_template
 from .middlewares.security import security_middleware
@@ -164,8 +164,8 @@ class AuthHandler:
             self.auth_scheme = kwargs["scheme"]
         else:
             self.auth_scheme = "Bearer"
-        ## template parser:
-        self._parser = TemplateParser(directory=BASE_DIR.joinpath("templates"))
+        ## template parser: the project's own templates win over the packaged ones
+        self._parser = TemplateParser(directory=BASE_DIR.joinpath("templates"), search_path=[TEMPLATES_DIR])
         self.events = AuthEvents()
         ## Identity Provider
         self._idp = IdentityProvider()

@@ -212,7 +212,7 @@ async def test_device_templates_render():
     from pathlib import Path
     import jinja2
 
-    root = Path(__file__).resolve().parent.parent / "templates"
+    root = Path(__file__).resolve().parent.parent / "navigator_auth" / "assets" / "templates"
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(root)))
     evil = "<script>alert(1)</script>"
 
@@ -628,7 +628,7 @@ def test_device_login_hides_passkey_and_upstream():
     from pathlib import Path
     import jinja2
 
-    root = Path(__file__).resolve().parent.parent / "templates"
+    root = Path(__file__).resolve().parent.parent / "navigator_auth" / "assets" / "templates"
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(root)))
     tpl = env.get_template("oauth/login.html")
     device = tpl.render(device_user_code="BCDF-BCDF", upstream_providers=["google"], action_url="/oauth2/login")

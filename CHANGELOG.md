@@ -13,6 +13,19 @@
 - **Security fix — an OAuth2 client can no longer link identities on the user's behalf.**
   `/api/v1/user/identities/link/{provider}` and `/api/v1/user/identities/manage` answer `403` to access
   tokens issued to OAuth2 clients. Session cookies, login tokens and API keys work as before. Version 0.30.9.
+
+- **Fix — the HTML pages ship with the package.** `/api/v1/user/identities/manage` and the OAuth2 login, consent,
+  second-factor and device pages failed on an installed navigator-auth unless the project copied the templates, and
+  `AuthHandler` did not start without a `templates` directory. They now live in
+  `navigator_auth/assets/templates`; a file of the same name in the project's `templates` directory still wins.
+  Version 0.30.9.
+
+- **Fix — a missing template answers `404`, not `500`.** Template errors are logged and no longer sent to the client;
+  the `X-TEMPLATE-ERROR` header is gone. Version 0.30.9.
+
+- **Security fix — the identities page escapes the data received from the provider.** Name, e-mail and login of a
+  linked account were written as raw HTML. Version 0.30.9.
+
 - **Migration — `auth.vw_users` is now versioned.** Identity migration `008` creates `auth.user_attributes` and
   the view when they are absent, and grants the runtime role `SELECT` on the view. An existing view is never
   replaced; one without `organizations` (which breaks every login that reads it) keeps the migration pending
