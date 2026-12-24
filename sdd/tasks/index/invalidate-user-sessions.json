@@ -216,7 +216,7 @@
       "feature_id": "FEAT-127",
       "feature": "invalidate-user-sessions",
       "spec": "sdd/specs/invalidate-user-sessions.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -228,8 +228,9 @@
       "parallelism_notes": "TASK-271: api_logout revokes through IdentityProvider.access_token_storage (navigator_auth/backends/idp/__init__.py), which that task creates. TASK-273: both tasks modify navigator_auth/auth.py and tests/test_jti_revocation_failures.py. TASK-277: adds a section to wiki/users/session-invalidation.md, which that task creates.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-279-logout-revokes-current-token.md"
+      "completed_at": "2026-12-24T01:55:45+00:00",
+      "file": "sdd/tasks/completed/TASK-279-logout-revokes-current-token.md",
+      "verification": "verified"
     }
   ]
 }

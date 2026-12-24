@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-127 — Invalidate user sessions
 **Spec**: `sdd/specs/invalidate-user-sessions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-271, TASK-273, TASK-277
@@ -362,8 +362,8 @@ bounded by the merged code.
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: Claude (host session, after the FEAT-127 worker finished TASK-271..278)
+**Date**: 2026-12-24
+**Notes**: Implemented in commit 5ac1a57. `pytest tests/test_jti_revocation_failures.py` 50 passed (20 new cases); `tests/test_basic_auth.py` 50 passed; also ran `tests/test_session_invalidation.py` (32), `tests/test_password_recovery.py` (74) and `tests/test_oauth2_grants_revoke.py` (33), all passing. `parrot sdd techwiki check` answers "Docs: required — ok". AC-8 is checked at helper level only (`_refresh_index`), as the Test Specification asks; the three write sites are exercised indirectly by the login tests in `tests/test_basic_auth.py`.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: `_refresh_index` sits after `_drop_refresh_bindings` instead of directly above `get_auth_backend` (same position in practice). The login site reads the token with the `dict`/attribute pattern already used there for `refresh_token`.
