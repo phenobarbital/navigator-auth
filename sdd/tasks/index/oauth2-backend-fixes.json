@@ -40,14 +40,14 @@
       "feature_id": "FEAT-130",
       "feature": "oauth2-backend-fixes",
       "spec": "sdd/specs/oauth2-backend-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: first task to modify navigator_auth/backends/oauth2/backend.py; owns navigator_auth/middlewares/csrf.py alone.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-24T02:45:02+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-289-consent-csrf-form-token.md"
     },
@@ -58,7 +58,7 @@
       "feature_id": "FEAT-130",
       "feature": "oauth2-backend-fixes",
       "spec": "sdd/specs/oauth2-backend-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -67,7 +67,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-289 modifies the same file navigator_auth/backends/oauth2/backend.py (consent); serialized after it.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-24T02:45:02+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-290-device-expected-origin.md"
     },
@@ -78,7 +78,7 @@
       "feature_id": "FEAT-130",
       "feature": "oauth2-backend-fixes",
       "spec": "sdd/specs/oauth2-backend-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -87,7 +87,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-290 modifies the same files (backend.py device_verification, tests/test_device_verification.py) and creates _device_expected_origin next to which the helpers are inserted.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-24T02:45:02+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-291-device-error-rendering-helpers.md"
     },
@@ -98,14 +98,14 @@
       "feature_id": "FEAT-130",
       "feature": "oauth2-backend-fixes",
       "spec": "sdd/specs/oauth2-backend-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent: only tests/test_device_code_storage.py, which no other task touches.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-24T02:45:02+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-292-redis-device-cas-test.md"
     },
@@ -116,7 +116,7 @@
       "feature_id": "FEAT-130",
       "feature": "oauth2-backend-fixes",
       "spec": "sdd/specs/oauth2-backend-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -127,7 +127,7 @@
       "parallel": true,
       "parallelism_notes": "Documents CSRF_FORM_FIELD from TASK-289 (middlewares/csrf.py), _device_expected_origin from TASK-290 and device_error rendering from TASK-291 (backend.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-24T02:45:02+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-293-docs-device-verification-and-consent-csrf.md"
     }
