@@ -1,9 +1,14 @@
+import json
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 import redis.asyncio as aioredis
+from navigator_session import AUTH_SESSION_OBJECT, SESSION_ID, SESSION_KEY
+from navigator_session.conf import SESSION_URL
 
 from navigator_auth.conf import REDIS_AUTH_URL
 from navigator_auth.handlers.users.passwd import set_basic_password
@@ -454,6 +459,196 @@ class TestSessionRevoker:
         count = await revoker.revoke_user(fake_request, user)
         assert count == 1  # only the successful one counted
         assert storage.revoke.call_count == 2
+
+
+class TestPurgeUserSessions:
+    """FEAT-127 Module 2 — sessions live in the session Redis, not the auth one."""
+
+    USER_ID = 771901
+    OTHER_ID = 771902
+    TOKEN_USER_ID = 771903
+    PATTERNS = (
+        "session:purge-test-*",
+        "user:purge_test_*",
+        "auth:refresh_binding:purge-test-*",
+    )
+
+    @staticmethod
+    def _request(pool):
+        storage = SimpleNamespace(_redis=pool)
+        auth = SimpleNamespace(_session=SimpleNamespace(storage=storage))
+        return SimpleNamespace(app={"auth": auth})
+
+    @staticmethod
+    async def _put_session(redis, sid, identity, user_id, *, nested=False, index_sid=None):
+        row = {SESSION_KEY: identity, SESSION_ID: sid}
+        if nested:
+            row[AUTH_SESSION_OBJECT] = {"user_id": user_id}
+        else:
+            row["user_id"] = user_id
+        await redis.set(f"session:{sid}", json_encoder(row))
+        await redis.set(f"user:{identity}", sid if index_sid is None else index_sid)
+
+    @staticmethod
+    async def _put_binding(redis, digest, user_id):
+        await redis.set(
+            f"auth:refresh_binding:{digest}",
+            json_encoder({"v": 1, "kind": "basic", "user_id": user_id, "sid": "purge-test-sid"}),
+        )
+
+    @classmethod
+    async def _clean(cls, pool):
+        async with aioredis.Redis(connection_pool=pool) as redis:
+            keys = []
+            for pattern in cls.PATTERNS:
+                keys.extend([key async for key in redis.scan_iter(match=pattern, count=100)])
+            if keys:
+                await redis.delete(*keys)
+
+    @pytest_asyncio.fixture
+    async def purge_pools(self, redis_pool):
+        """(auth pool, session pool) on the two configured Redis databases."""
+        session_pool = aioredis.ConnectionPool.from_url(
+            SESSION_URL, decode_responses=True, encoding="utf-8"
+        )
+        await self._clean(redis_pool)
+        await self._clean(session_pool)
+        yield redis_pool, session_pool
+        await self._clean(session_pool)
+        await self._clean(redis_pool)
+        await session_pool.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_purge_uses_session_database(self, purge_pools):
+        """Rows are deleted from SESSION_URL even when the constructor pool is REDIS_AUTH_URL."""
+        auth_pool, session_pool = purge_pools
+        request = self._request(session_pool)
+        sid, identity, digest = "purge-test-db-sid", "purge_test_db_user", "purge-test-db-binding"
+        revoke_sid, revoke_identity = "purge-test-revoke-sid", "purge_test_db_revoker"
+
+        async with aioredis.Redis(connection_pool=session_pool) as session_db, aioredis.Redis(
+            connection_pool=auth_pool
+        ) as auth_db:
+            await self._put_session(session_db, sid, identity, self.USER_ID)
+            await self._put_binding(session_db, digest, self.USER_ID)
+            # Belongs to another user, so purge_user_sessions above leaves it.
+            await self._put_session(session_db, revoke_sid, revoke_identity, self.OTHER_ID)
+            # Decoys with the same keys in the auth database must survive.
+            await self._put_session(auth_db, sid, identity, self.USER_ID)
+            await self._put_binding(auth_db, digest, self.USER_ID)
+            await self._put_session(auth_db, revoke_sid, revoke_identity, self.OTHER_ID)
+
+            revoker = SessionRevoker(auth_pool)
+            failures = []
+            counts = await revoker.purge_user_sessions(request, [self.USER_ID], failures)
+
+            assert failures == []
+            assert counts == {self.USER_ID: {"session": 1, "refresh_binding": 1}}
+            assert await session_db.get(f"session:{sid}") is None
+            assert await session_db.get(f"user:{identity}") is None
+            assert await session_db.get(f"auth:refresh_binding:{digest}") is None
+            assert await auth_db.get(f"session:{sid}") is not None
+            assert await auth_db.get(f"user:{identity}") is not None
+            assert await auth_db.get(f"auth:refresh_binding:{digest}") is not None
+
+            user = SimpleNamespace(user_id=self.USER_ID, username=revoke_identity)
+            assert await revoker.revoke_user(request, user) == 2
+            assert await session_db.get(f"session:{revoke_sid}") is None
+            assert await session_db.get(f"user:{revoke_identity}") is None
+            assert await auth_db.get(f"session:{revoke_sid}") is not None
+            assert await auth_db.get(f"user:{revoke_identity}") is not None
+
+    @pytest.mark.asyncio
+    async def test_purge_matches_only_targets(self, purge_pools):
+        """Top-level and nested user_id match as int or string; other users are untouched."""
+        _, session_pool = purge_pools
+        request = self._request(session_pool)
+        target, other = self.USER_ID, self.OTHER_ID
+        async with aioredis.Redis(connection_pool=session_pool) as redis:
+            await self._put_session(redis, "purge-test-int", "purge_test_target_a", target)
+            await self._put_session(
+                redis, "purge-test-str-nested", "purge_test_target_b", str(target), nested=True
+            )
+            # The index now points at a newer sid: delete the old row, keep the index.
+            await self._put_session(
+                redis,
+                "purge-test-old",
+                "purge_test_target_c",
+                str(target),
+                index_sid="purge-test-newer-sid",
+            )
+            await self._put_binding(redis, "purge-test-target-binding", target)
+            await self._put_session(redis, "purge-test-other", "purge_test_other", other)
+            await self._put_binding(redis, "purge-test-other-binding", other)
+
+            failures = []
+            counts = await SessionRevoker(session_pool).purge_user_sessions(request, [target], failures)
+
+            assert failures == []
+            assert counts == {target: {"session": 3, "refresh_binding": 1}}
+            for sid in ("purge-test-int", "purge-test-str-nested", "purge-test-old"):
+                assert await redis.get(f"session:{sid}") is None
+            assert await redis.get("user:purge_test_target_a") is None
+            assert await redis.get("user:purge_test_target_b") is None
+            assert await redis.get("user:purge_test_target_c") == "purge-test-newer-sid"
+            assert await redis.get("auth:refresh_binding:purge-test-target-binding") is None
+            # The other user's records survive.
+            assert await redis.get("session:purge-test-other") is not None
+            assert await redis.get("user:purge_test_other") == "purge-test-other"
+            assert await redis.get("auth:refresh_binding:purge-test-other-binding") is not None
+
+    @pytest.mark.asyncio
+    async def test_purge_reports_scan_failure(self, broken_redis_pool, caplog):
+        """An unreachable session Redis appends session_scan and returns zero counts."""
+        caplog.set_level(logging.WARNING)
+        failures = []
+        counts = await SessionRevoker(broken_redis_pool).purge_user_sessions(
+            None, [self.USER_ID, self.OTHER_ID], failures
+        )
+
+        assert failures == ["session_scan"]
+        assert counts == {
+            self.USER_ID: {"session": 0, "refresh_binding": 0},
+            self.OTHER_ID: {"session": 0, "refresh_binding": 0},
+        }
+        assert "recovery-test-unreachable-host.invalid" not in caplog.text
+        assert "Name or service not known" not in caplog.text
+        assert "session:" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_revoke_user_uses_provider_storage(self, revoker, access_token_storage):
+        """With no backend storage, the identity provider's storage is still used."""
+        from datetime import datetime, timedelta
+
+        from navigator_auth.backends.oauth2.models import OauthAccessTokenRecord
+
+        storage = access_token_storage
+        user_id = self.TOKEN_USER_ID
+        jti = str(uuid4())
+        key = f"auth:user:jti:{user_id}"
+        try:
+            await storage.save(
+                OauthAccessTokenRecord(
+                    jti=jti,
+                    user_id=user_id,
+                    client_id="basic",
+                    expires_at=datetime.now() + timedelta(hours=1),
+                )
+            )
+            await storage.redis.sadd(key, jti)
+            fake_auth = SimpleNamespace(
+                backends={}, _idp=SimpleNamespace(access_token_storage=storage)
+            )
+            request = SimpleNamespace(app={"auth": fake_auth})
+            user = SimpleNamespace(user_id=user_id, username="purge_test_provider_user")
+
+            count = await revoker.revoke_user(request, user, strict=True)
+
+            assert count == 1
+            assert await storage.is_revoked(jti) is True
+            assert await storage.redis.smembers(key) == set()
+        finally:
+            await storage.redis.delete(key, f"oauth2:jti:{jti}", f"oauth2:jti:revoked:{jti}")
 
 
 class TestStrictSessionRevoker:

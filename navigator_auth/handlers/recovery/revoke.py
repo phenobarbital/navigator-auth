@@ -1,8 +1,8 @@
 """SessionRevoker — kills a user's live Redis session and outstanding JWTs
-(FEAT-098, Module 5).
+(FEAT-098, Module 5; FEAT-127, Module 2).
 
 This is what makes step 3 of the recovery flow ("revoke sessions and
-outstanding JWTs") real rather than cosmetic. Two independent halves, both
+outstanding JWTs") real rather than cosmetic. Three independent parts, all
 best-effort so one failing deletion never aborts the rest:
 
   - the Redis session: ``session:{session_id}`` plus the ``user:{identity}``
@@ -10,15 +10,23 @@ best-effort so one failing deletion never aborts the rest:
     ``identity`` is the **username**, not the user_id);
   - every outstanding JWT ``jti`` tracked under
     ``auth:user:jti:{user_id}`` (written by ``BasicAuth.open_session``,
-    TASK-066), revoked via each backend's own ``access_token_storage``
-    (found the same way ``AuthHandler._token_is_revoked`` finds it — by
-    walking ``request.app['auth'].backends``).
+    TASK-066), revoked via each backend's own ``access_token_storage`` and
+    the identity provider's (found the same way
+    ``AuthHandler._token_is_revoked`` finds them);
+  - a scan of the session Redis that deletes every session and refresh
+    binding of the given users, whichever identity their session index uses.
 """
 
+import json
 import logging
+from collections.abc import Collection
 from typing import Optional
 
 import redis.asyncio as aioredis
+from aiohttp import web
+from navigator_session import SESSION_KEY
+
+from navigator_auth.conf import AUTH_SESSION_OBJECT
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +78,7 @@ class SessionRevoker:
         """
         failures: Optional[list[str]] = [] if strict else None
         count = 0
-        count += await self._revoke_session(user, failures)
+        count += await self._revoke_session(user, failures, request)
         count += await self._revoke_jtis(request, user, failures)
         if failures:
             logger.error(
@@ -82,7 +90,22 @@ class SessionRevoker:
             raise RevocationError(f"revocation incomplete: {', '.join(sorted(set(failures)))}")
         return count
 
-    async def _revoke_session(self, user, failures: Optional[list[str]] = None) -> int:
+    def _pool_for(self, request) -> aioredis.ConnectionPool:
+        """Return the pool of the database that holds the sessions.
+
+        ``navigator_session`` keeps its own pool on the session storage; the
+        constructor pool belongs to the auth Redis and can be a different
+        database. Test doubles and an unstarted application keep the
+        constructor pool.
+        """
+        auth = (getattr(request, "app", None) or {}).get("auth")
+        storage = getattr(getattr(auth, "_session", None), "storage", None)
+        pool = getattr(storage, "_redis", None)
+        return pool if isinstance(pool, aioredis.ConnectionPool) else self._session_pool
+
+    async def _revoke_session(
+        self, user, failures: Optional[list[str]] = None, request=None
+    ) -> int:
         username = _username_of(user)
         if not username:
             if failures is not None:
@@ -90,7 +113,7 @@ class SessionRevoker:
             return 0
         revoked = 0
         try:
-            async with aioredis.Redis(connection_pool=self._session_pool) as redis:
+            async with aioredis.Redis(connection_pool=self._pool_for(request)) as redis:
                 session_id = await redis.get(f"user:{username}")
                 if session_id:
                     try:
@@ -100,9 +123,8 @@ class SessionRevoker:
                         if failures is not None:
                             failures.append("session_delete")
                         logger.warning(
-                            "SessionRevoker: failed to delete session:%s: %s",
-                            session_id,
-                            exc,
+                            "SessionRevoker: failed to delete a session: %s",
+                            type(exc).__name__,
                         )
                 try:
                     if await redis.delete(f"user:{username}"):
@@ -111,17 +133,15 @@ class SessionRevoker:
                     if failures is not None:
                         failures.append("session_index_delete")
                     logger.warning(
-                        "SessionRevoker: failed to delete user:%s index: %s",
-                        username,
-                        exc,
+                        "SessionRevoker: failed to delete a session index: %s",
+                        type(exc).__name__,
                     )
         except Exception as exc:  # pylint: disable=W0703
             if failures is not None:
                 failures.append("session_store_unreachable")
             logger.warning(
-                "SessionRevoker: unable to reach session Redis for user %s: %s",
-                username,
-                exc,
+                "SessionRevoker: unable to reach session Redis: %s",
+                type(exc).__name__,
             )
         return revoked
 
@@ -143,7 +163,8 @@ class SessionRevoker:
         revoked = 0
         seen_storage = False
         key = f"{JTI_INDEX_PREFIX}{user_id}"
-        for backend in getattr(auth_handler, "backends", {}).values():
+        owners = (*getattr(auth_handler, "backends", {}).values(), getattr(auth_handler, "_idp", None))
+        for backend in owners:
             storage = getattr(backend, "access_token_storage", None)
             if storage is None:
                 continue
@@ -154,9 +175,8 @@ class SessionRevoker:
                 if failures is not None:
                     failures.append("jti_index_unreadable")
                 logger.warning(
-                    "SessionRevoker: unable to read jti index for user %s: %s",
-                    user_id,
-                    exc,
+                    "SessionRevoker: unable to read a jti index: %s",
+                    type(exc).__name__,
                 )
                 continue
             for jti in jtis:
@@ -167,19 +187,136 @@ class SessionRevoker:
                     if failures is not None:
                         failures.append("jti_revoke")
                     logger.warning(
-                        "SessionRevoker: failed to revoke jti=%s: %s",
-                        jti,
-                        exc,
+                        "SessionRevoker: failed to revoke an indexed token: %s",
+                        type(exc).__name__,
                     )
                     continue
                 try:
                     await storage.redis.srem(key, jti)
                 except Exception as exc:  # pylint: disable=W0703
                     logger.warning(
-                        "SessionRevoker: failed to prune jti=%s from index: %s",
-                        jti,
-                        exc,
+                        "SessionRevoker: failed to prune an indexed token: %s",
+                        type(exc).__name__,
                     )
         if not seen_storage and failures is not None:
             failures.append("jti_backend_missing")
         return revoked
+
+    async def purge_user_sessions(
+        self, request: web.Request, user_ids: Collection[int], failures: list[str]
+    ) -> dict[int, dict[str, int]]:
+        """Delete every session and refresh binding of the given users.
+
+        One SCAN pass over the session Redis for all users. A session matches when
+        its stored user_id (top level or inside the auth session object) is in
+        user_ids; delete session:{sid} and user:{identity} when the index points to
+        that sid. A binding auth:refresh_binding:* matches on its user_id. An
+        undecodable row is skipped and logged without its key. Scan or delete
+        errors append "session_scan" or "session_delete" to failures.
+
+        Args:
+            request: Current request; its session storage selects the database.
+            user_ids: Local user ids to purge.
+            failures: Mutable list receiving the names of failed steps.
+
+        Returns:
+            Per user id, the number of deleted "session" and "refresh_binding" records.
+        """
+        counts = {uid: {"session": 0, "refresh_binding": 0} for uid in user_ids}
+        if not counts:
+            return counts
+        targets = set(counts)
+        prefixes = {"session:": "session", "auth:refresh_binding:": "refresh_binding"}
+        try:
+            async with aioredis.Redis(connection_pool=self._pool_for(request)) as redis:
+                async for key in redis.scan_iter(count=1000):
+                    if isinstance(key, bytes):
+                        key = key.decode("utf-8", "replace")
+                    kind = next((name for prefix, name in prefixes.items() if key.startswith(prefix)), None)
+                    if kind is None:
+                        continue
+                    row = self._decode_row(await redis.get(key))
+                    owner = self._row_owner(row, targets)
+                    if owner is None:
+                        continue
+                    try:
+                        if kind == "session":
+                            deleted = await self._delete_session_row(redis, key, row, failures)
+                        else:
+                            deleted = await redis.delete(key)
+                        if deleted:
+                            counts[owner][kind] += 1
+                    except Exception as exc:  # pylint: disable=W0703
+                        self._record_delete_failure(failures, exc)
+        except Exception as exc:  # pylint: disable=W0703
+            failures.append("session_scan")
+            logger.warning("SessionRevoker: session scan failed: %s", type(exc).__name__)
+        return counts
+
+    async def _delete_session_row(self, redis, key: str, row: dict, failures: list[str]) -> int:
+        """Delete one ``session:{sid}`` and its index when it still points to it.
+
+        A user who logged in again during the scan may already own
+        ``user:{identity}``; that newer index is left alone. A failing index
+        cleanup is reported but does not hide the session deletion.
+        """
+        deleted = await redis.delete(key)
+        sid = key.split(":", 1)[1]
+        identity = row.get(SESSION_KEY)
+        if identity is not None:
+            try:
+                index_key = f"user:{identity}"
+                if await redis.get(index_key) == sid:
+                    await redis.delete(index_key)
+            except Exception as exc:  # pylint: disable=W0703
+                self._record_delete_failure(failures, exc)
+        return deleted
+
+    @staticmethod
+    def _record_delete_failure(failures: list[str], exc: Exception) -> None:
+        """Record one ``session_delete`` failure without leaking key material."""
+        if "session_delete" not in failures:
+            failures.append("session_delete")
+        logger.warning(
+            "SessionRevoker: failed to delete a session record: %s",
+            type(exc).__name__,
+        )
+
+    @staticmethod
+    def _decode_row(raw: Optional[str]) -> dict:
+        """Return the stored JSON object, or an empty dict when it is missing or undecodable."""
+        if raw is None:
+            return {}
+        try:
+            row = json.loads(raw)
+        except (TypeError, ValueError):
+            row = None
+        if not isinstance(row, dict):
+            logger.warning("SessionRevoker: skipping an undecodable session record")
+            return {}
+        return row
+
+    @staticmethod
+    def _row_owner(row: dict, user_ids: Collection[int]) -> Optional[int]:
+        """Return the targeted user this row belongs to, or None.
+
+        Both the top-level ``user_id`` and the one inside the auth session
+        object count; integers and decimal strings are accepted, booleans are
+        not.
+        """
+        candidates = [row.get("user_id")]
+        auth_session = row.get(AUTH_SESSION_OBJECT)
+        if isinstance(auth_session, dict):
+            candidates.append(auth_session.get("user_id"))
+        for value in candidates:
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int):
+                uid = value
+            elif isinstance(value, str) and value.isdecimal():
+                uid = int(value)
+            else:
+                continue
+            if uid in user_ids:
+                return uid
+        return None
