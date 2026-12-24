@@ -119,7 +119,7 @@
       "feature_id": "FEAT-131",
       "feature": "navigator-auth-auth-fixes-2",
       "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -130,8 +130,9 @@
       "parallelism_notes": "TASK-294 also edits navigator_auth/handlers/recovery/revoke.py; TASK-297 also edits tests/test_refresh_epoch.py",
       "assigned_to": null,
       "started_at": "2026-12-24T03:35:51+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-298-refresh-lifetime.md"
+      "completed_at": "2026-12-24T04:04:55+00:00",
+      "file": "sdd/tasks/completed/TASK-298-refresh-lifetime.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-299",
