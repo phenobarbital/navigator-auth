@@ -700,6 +700,8 @@ async def _cookie_status(client: TestClient, sid: str) -> int:
 async def test_revoked_user_gets_401_bearer_and_cookie(live, monkeypatch):
     """Bearer, cookie and refresh are refused; another user's session still works."""
     # The test app runs with session cookies off; browser clients have them on.
+    # The middleware falls back to the cookie only when secure_cookies is set.
+    monkeypatch.setattr(live.server.app["auth"], "secure_cookies", True)
     monkeypatch.setattr(live.server.app["auth"].session.storage, "_use_cookies", True)
     # Login as normal user
     normal_data = await _login(live, "test_normaluser", "NormalP@ss1234")
