@@ -1,5 +1,16 @@
 # Unreleased
 
+- **Security fix — a TrocToken can be single-use at login.** A partner token whose payload carries a
+  `jti` claim (a random string of at most 256 characters) opens one session; a second login with it is
+  rejected. The use is recorded in Redis (`REDIS_AUTH_URL`) and the login answers `503` when it cannot be.
+  `TROCTOKEN_REQUIRE_JTI` (default `false`) also rejects tokens without `jti`; turn it on once every issuer
+  sends the claim. The middlewares accept the same token on every request, so they do not spend it.
+  Version 0.30.3.
+
+- **Fix — `GET /api/v2/user/gen_token/{userid}` issues tokens that work again.** Its payload had no `iat`,
+  so the `TrocToken` backend rejected it as expired. It now carries `iat` and `jti`: the login link it
+  returns works once. Version 0.30.3.
+
 - **Security fix — `GET /api/v1/user/identities/{provider}/credential` checks the bearer token.** Any OAuth2
   client holding a user's access token, whatever its scope, could read that user's linked provider credential.
   An OAuth2 client's token now needs the new `identity:credential` scope (`403` otherwise), and a token whose

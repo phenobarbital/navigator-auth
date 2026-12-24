@@ -8,6 +8,7 @@ from typing import Optional
 from collections.abc import Awaitable, Callable
 from aiohttp import web
 import orjson
+import redis.asyncio as aioredis
 from navigator_session import get_session, AUTH_SESSION_OBJECT
 from ..libs.cipher import Cipher
 from ..exceptions import (
@@ -24,11 +25,14 @@ from ..conf import (
     PARTNER_KEY,
     CYPHER_TYPE,
     AUTH_SUCCESSFUL_CALLBACKS,
+    REDIS_AUTH_URL,
     TROCTOKEN_MAX_AGE,
     TROCTOKEN_REDIRECT_URI,
+    TROCTOKEN_REQUIRE_JTI,
 )
 from ..libs.expiry import expiry_fields
 from ..libs.token_age import check_issued_at
+from ..libs.token_replay import claim_jti, get_jti
 from .abstract import BaseAuthBackend
 from .basic import BasicUser
 
@@ -62,10 +66,12 @@ class TrocToken(BaseAuthBackend):
         # forcing to use Email as Username Attribute
         self.username_attribute = "email"
         self.cypher: Cipher = None
+        self._pool: Optional[aioredis.ConnectionPool] = None
 
     async def on_startup(self, app: web.Application):
         """Used to initialize Backend requirements."""
         self.cypher = Cipher(PARTNER_KEY, type=CYPHER_TYPE)
+        self._pool = aioredis.ConnectionPool.from_url(REDIS_AUTH_URL, decode_responses=True, encoding="utf-8")
         ## Using Startup for detecting and loading functions.
         if self._success_callbacks:
             self._user_model = self._idp.user_model
@@ -73,6 +79,11 @@ class TrocToken(BaseAuthBackend):
 
     async def on_cleanup(self, app: web.Application):
         """Used to cleanup and shutdown any db connection."""
+        if self._pool is not None:
+            try:
+                await self._pool.disconnect(inuse_connections=True)
+            except Exception as err:  # pylint: disable=W0703
+                self.logger.warning(f"TrocToken: error closing Redis pool: {err}")
 
     async def get_payload(self, request: web.Request):
         try:
@@ -115,6 +126,34 @@ class TrocToken(BaseAuthBackend):
         except Exception as err:
             raise InvalidAuth(f"Invalid Token: {err!s}", status=401) from err
 
+    async def _consume_token(self, data: dict) -> None:
+        """Spend the token's ``jti``, so it cannot open a second session.
+
+        Only the login calls this: the middlewares accept the same token on
+        every request. The claim is removed from ``data`` because the payload is
+        merged into the user session.
+
+        Args:
+            data: The payload returned by :meth:`get_token`.
+
+        Raises:
+            InvalidAuth: ``jti`` is malformed, already used, or missing while
+                ``TROCTOKEN_REQUIRE_JTI`` is on.
+            web.HTTPServiceUnavailable: The use could not be recorded.
+        """
+        jti = get_jti(data, required=TROCTOKEN_REQUIRE_JTI)
+        if jti is None:
+            return
+        try:
+            first_use = await claim_jti(self._pool, jti, float(data["iat"]), TROCTOKEN_MAX_AGE)
+        except Exception as err:
+            self.logger.error(f"TrocToken: cannot record token use: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Token storage unavailable") from err
+        if not first_use:
+            self.logger.warning("TrocToken: rejected an already used token")
+            raise InvalidAuth("Invalid Token: already used", status=401)
+        del data["jti"]
+
     async def authenticate(self, request):
         """Authenticate, refresh or return the user credentials."""
         qs = dict(request.query.items())
@@ -136,6 +175,7 @@ class TrocToken(BaseAuthBackend):
                 raise
             except Exception as err:
                 raise AuthException(err, status=500) from err
+            await self._consume_token(data)
             try:
                 userdata = self.get_userdata(user)
                 try:
@@ -240,6 +280,8 @@ class TrocToken(BaseAuthBackend):
             try:
                 data, username = await self.get_token(token)
                 magic = data.pop("magic", None)
+                # not consumed here: this token is sent on every request
+                data.pop("jti", None)
                 # TODO: evaluate the Magic attribute in payload
                 if userdata := await self.check_credentials(request, username, data):
                     usr = await self.create_user(userdata[AUTH_SESSION_OBJECT])
