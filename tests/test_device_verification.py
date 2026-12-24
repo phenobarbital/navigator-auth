@@ -29,6 +29,13 @@ from navigator_auth.backends.oauth2.code_backend import MemoryDeviceCodeStorage
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _device_public_origin(monkeypatch):
+    """Keep the device browser origin independent of local environment config."""
+    monkeypatch.setattr("navigator_auth.backends.oauth2.backend.OAUTH_DEVICE_VERIFICATION_URI", "")
+    monkeypatch.setattr("navigator_auth.backends.oauth2.backend.PREFERRED_AUTH_SCHEME", "https")
+
+
 def _public_client(client_id: str = "device_client") -> OAuthClient:
     return OAuthClient(
         client_id=client_id,
@@ -178,6 +185,7 @@ def _make_post_request(form_data: dict, remote: str = "127.0.0.1") -> MagicMock:
     request.remote = remote
     request.host = "testserver"
     request.scheme = "https"
+    request.url = "https://testserver/oauth2/device"
     request.query = {}
     return request
 
@@ -674,3 +682,69 @@ async def test_device_lockout_honours_trusted_proxy():
     """Behind a configured proxy the lockout keys on the forwarded client."""
     keys = await _bad_user_code_attempt("10.0.0.1", "203.0.113.7", trusted={ip_address("10.0.0.1")})
     assert keys == ["oauth2:device:attempts:203.0.113.7"]
+
+
+def test_device_expected_origin_uses_configured_uri(monkeypatch):
+    """A configured public verification URI supplies the expected origin."""
+    monkeypatch.setattr(
+        "navigator_auth.backends.oauth2.backend.OAUTH_DEVICE_VERIFICATION_URI",
+        "https://auth.example.com/oauth2/device",
+    )
+    provider = _make_provider(_public_client())
+
+    assert provider._device_expected_origin(_make_post_request({})) == "https://auth.example.com"
+
+
+@pytest.mark.asyncio
+async def test_device_decision_accepts_https_origin_behind_proxy(monkeypatch):
+    """The configured scheme wins when a TLS-terminating proxy sends HTTP upstream."""
+    monkeypatch.setattr("navigator_auth.backends.oauth2.backend.OAUTH_DEVICE_VERIFICATION_URI", "")
+    monkeypatch.setattr("navigator_auth.backends.oauth2.backend.PREFERRED_AUTH_SCHEME", "https")
+    client = _public_client()
+    user = OauthUser(user_id=42, username="alice", given_name="Alice", family_name="Smith")
+    dc = _make_dc(client_id=client.client_id)
+    store = MemoryDeviceCodeStorage()
+    await store.save(dc)
+    provider = _make_provider(client, device_store=store, session_user=user)
+
+    review = await provider.device_verification(_make_post_request({"action": "review", "user_code": dc.user_code}))
+    assert review.status == 200
+    _, params = provider.rendered_params[-1]
+    request = _make_post_request(
+        {"action": "deny", "user_code": dc.user_code, "decision_nonce": params["decision_nonce"]}
+    )
+    request.scheme = "http"
+    request.url = "http://testserver/oauth2/device"
+
+    response = await provider.device_verification(request)
+
+    assert response.status == 200
+    updated_dc = await store.get_by_device_code(dc.device_code)
+    assert updated_dc.status == DeviceCodeStatus.DENIED
+
+
+@pytest.mark.asyncio
+async def test_device_decision_rejects_foreign_origin(monkeypatch):
+    """A foreign Origin cannot consume the decision nonce or change device state."""
+    monkeypatch.setattr("navigator_auth.backends.oauth2.backend.OAUTH_DEVICE_VERIFICATION_URI", "")
+    monkeypatch.setattr("navigator_auth.backends.oauth2.backend.PREFERRED_AUTH_SCHEME", "https")
+    client = _public_client()
+    user = OauthUser(user_id=42, username="alice", given_name="Alice", family_name="Smith")
+    dc = _make_dc(client_id=client.client_id)
+    store = MemoryDeviceCodeStorage()
+    await store.save(dc)
+    provider = _make_provider(client, device_store=store, session_user=user)
+
+    review = await provider.device_verification(_make_post_request({"action": "review", "user_code": dc.user_code}))
+    assert review.status == 200
+    _, params = provider.rendered_params[-1]
+    request = _make_post_request(
+        {"action": "deny", "user_code": dc.user_code, "decision_nonce": params["decision_nonce"]}
+    )
+    request.headers = {"Origin": "https://evil.example"}
+
+    response = await provider.device_verification(request)
+
+    assert response.status == 403
+    updated_dc = await store.get_by_device_code(dc.device_code)
+    assert updated_dc.status == DeviceCodeStatus.PENDING
