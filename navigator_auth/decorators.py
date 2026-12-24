@@ -1,5 +1,4 @@
 from functools import wraps
-import fnmatch
 import inspect
 from typing import Any, Optional, TypeVar, Union
 from collections.abc import Callable, Awaitable
@@ -8,7 +7,8 @@ from aiohttp.abc import AbstractView
 from navigator_session import get_session
 from navconfig.logging import logger
 from .exceptions import AuthException, MfaSignal
-from .conf import AUTH_SESSION_OBJECT, AUTH_EXCLUDE_LIST_KEY
+from .conf import AUTH_SESSION_OBJECT
+from .exclusions import is_excluded
 from .backends.noauth import AnonymousUser
 from .vault.integration import _attach_vault_to_request
 
@@ -23,11 +23,11 @@ def _is_path_excluded(request: web.Request) -> bool:
         request: The incoming HTTP request.
 
     Returns:
-        True if the path matches any pattern in ``app[AUTH_EXCLUDE_LIST_KEY]``,
-        False otherwise (including when the key is not present).
+        True if the path matches any pattern in ``app[AUTH_EXCLUDE_LIST_KEY]``
+        or a method-limited entry for the request's method, False otherwise
+        (including when the key is not present).
     """
-    exclude_list = request.app.get(AUTH_EXCLUDE_LIST_KEY, [])
-    return any(fnmatch.fnmatch(request.path, pattern) for pattern in exclude_list)
+    return is_excluded(request)
 
 
 F = TypeVar("F", bound=Callable[..., Any])
