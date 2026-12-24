@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-130 — OAuth2 backend fixes (consent CSRF, device verification)
 **Spec**: `sdd/specs/oauth2-backend-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -173,10 +173,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-292
+- Feature: oauth2-backend-fixes
+- Implementation SHA: 4713e160fe33397c08d5c1e5f2aab500408b5d41
+- Closed at (UTC): 2026-12-24T02:51:41+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_device_code_storage.py::test_device_snapshot_conflict[redis] :: command=pytest tests/test_device_code_storage.py -q -rs :: prerequisite=Redis server |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 86.3s · Tokens: 457857/3186 |

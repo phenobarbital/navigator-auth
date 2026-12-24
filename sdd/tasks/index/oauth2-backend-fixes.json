@@ -99,7 +99,7 @@
       "feature_id": "FEAT-130",
       "feature": "oauth2-backend-fixes",
       "spec": "sdd/specs/oauth2-backend-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -107,8 +107,9 @@
       "parallelism_notes": "Independent: only tests/test_device_code_storage.py, which no other task touches.",
       "assigned_to": null,
       "started_at": "2026-12-24T02:45:02+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-292-redis-device-cas-test.md"
+      "completed_at": "2026-12-24T02:51:41+00:00",
+      "file": "sdd/tasks/completed/TASK-292-redis-device-cas-test.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-293",
