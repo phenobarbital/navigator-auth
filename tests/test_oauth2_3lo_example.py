@@ -2,6 +2,7 @@
 
 import importlib.util
 import logging
+import re
 import secrets
 from pathlib import Path
 from types import ModuleType
@@ -105,6 +106,16 @@ def _query(location: str) -> dict[str, str]:
     return {key: values[0] for key, values in parse_qs(urlparse(location).query).items()}
 
 
+def _consent_csrf_token(page: str) -> str:
+    """Extract the non-empty CSRF hidden-field value from a consent page."""
+    match = re.search(
+        r'<input type="hidden" name="csrf_token" value="([^"]+)">',
+        page,
+    )
+    assert match is not None
+    return match.group(1)
+
+
 async def _login_and_get_tokens(client: TestClient, example: ModuleType) -> dict:
     """Drive login, authorization, consent, and a PKCE token exchange."""
     verifier = secrets.token_urlsafe(48)
@@ -127,7 +138,16 @@ async def _login_and_get_tokens(client: TestClient, example: ModuleType) -> dict
     consent = _query(authorize_response.headers["Location"])
     assert urlparse(authorize_response.headers["Location"]).path == "/oauth2/consent"
 
-    approved = await client.post("/oauth2/consent", data={"action": "approve", **consent}, allow_redirects=False)
+    consent_page = await client.get(authorize_response.headers["Location"])
+    assert consent_page.status == 200
+    csrf_token = _consent_csrf_token(await consent_page.text())
+    assert csrf_token
+
+    approved = await client.post(
+        "/oauth2/consent",
+        data={"action": "approve", "csrf_token": csrf_token, **consent},
+        allow_redirects=False,
+    )
     assert approved.status == 302
     redirect = _query(approved.headers["Location"])
     assert urlparse(approved.headers["Location"]).geturl().startswith(example.REDIRECT_URI)
