@@ -248,6 +248,8 @@ The user's own logout (`/api/v1/logout`, `GET` or `POST`) is narrower than the i
 
 A token issued before the upgrade has no link to its refresh token, so the client must send `refresh_token` in a `POST` body to end it.
 
+The body `refresh_token` is deleted only when the request also identifies its owner, with a valid bearer token or a session cookie. A headless client whose bearer has expired, and that sends no cookie, gets `202` but its refresh token stays usable.
+
 ```bash
 curl -X POST https://example.com/api/v1/logout \
   -H "Authorization: Bearer eyJhbGciOi...access" \
