@@ -1,5 +1,12 @@
 # Unreleased
 
+- **Security fix — `GET /api/v1/user/identities/{provider}/credential` checks the bearer token.** Any OAuth2
+  client holding a user's access token, whatever its scope, could read that user's linked provider credential.
+  An OAuth2 client's token now needs the new `identity:credential` scope (`403` otherwise), and a token whose
+  user is not the session user gets `401`. **Breaking:** the response no longer includes `refresh_token`; the
+  endpoint renews the credential itself. Deployments that set `OAUTH_SCOPES` must add the scope to grant it.
+  Login tokens, session cookies and API keys need no scope. Version 0.30.2.
+
 - **Python compatibility:** navigator-auth 0.30.0 requires Python 3.11 or newer. The auth lifecycle bus and welcome/invitation mail introduce navigator-eventbus and aiosmtplib.
 
 - **Feature — auth lifecycle events (FEAT-125).** User creation, login and profile or role changes
