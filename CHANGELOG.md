@@ -1,5 +1,14 @@
 # Unreleased
 
+- **Security fix — an identity link can only be finished by the browser that started it.** A user could start
+  `/api/v1/user/identities/link/{provider}`, have someone else complete the provider's page, and receive that
+  person's provider tokens in their own vault. The link now sets the same `nav_login_*` cookie as a login and the
+  callback answers `403` without it. The callback also answers `503`, not `500`, when Redis cannot be read.
+  **Breaking:** the browser itself must navigate to `/link/{provider}`, on the host of the callback; a client that
+  requests it server-side and forwards the `Location` no longer works. Links in progress during the upgrade must
+  be started again. **Custom backends** that override `authorize_identity` must end it with
+  `_start_identity_link`. Version 0.30.9.
+
 - **Feature — superusers can manage linked identities on `/api/v1/user/identities`.** With the
   `user_identities_admin_access` policy a superuser can list (`?user_id=<id>`), read and delete another
   user's identities; tokens are never included, and renewing or reading a credential stays owner-only.
