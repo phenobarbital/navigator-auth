@@ -121,6 +121,12 @@ Generate a key with::
 
    python -c "import secrets; print(secrets.token_urlsafe(48))"
 
+``TROCTOKEN_MAX_AGE``
+   Maximum age, in seconds, of a TrocToken (``?auth=``), counted from the
+   ``iat`` claim (UNIX epoch, seconds) in its payload. Default ``2592000``
+   (30 days). A token without ``iat`` is rejected as expired; an ``iat``
+   more than 60 seconds in the future is rejected as invalid.
+
 Backend-Based Password Recovery (FEAT-098)
 --------------------------------------------
 
