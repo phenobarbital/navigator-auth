@@ -804,6 +804,64 @@ class PDP:
             raise PreconditionFailed("No Matching Policies were found, Deny access.")
         return result.allowed
 
+    async def evaluate_resource(
+        self,
+        request: web.Request,
+        ctx: EvalContext,
+        resource_type: Union[ResourceType, str],
+        resource_name: str,
+        action: str,
+        *,
+        user: Any = None,
+        owner_reports_to: Optional[str] = None,
+        require_tenant_evaluator: bool = False,
+    ) -> Tuple[PolicyResponse, PolicyEvaluator]:
+        """Decide one action on one resource and audit the decision.
+
+        Args:
+            request: The incoming HTTP request (used for diagnostics only).
+            ctx: Evaluation context carrying the resolved tenant pair.
+            resource_type: Resource type, or a string for custom types.
+            resource_name: Resource name matched against the policies.
+            action: Qualified action.
+            user: User recorded in the audit log; ``ctx.user`` when omitted.
+            owner_reports_to: Optional manager of the resource owner.
+            require_tenant_evaluator: Deny instead of using the shared evaluator when
+                the evaluator of a non-global tenant cannot be built.
+
+        Returns:
+            The decision and the evaluator that took it, so callers can apply further
+            checks against the same policies.
+
+        Raises:
+            web.HTTPForbidden: ``require_tenant_evaluator`` is set and the tenant
+                evaluator is unavailable.
+        """
+        if ABAC_TENANT_SQL_FILTERING:
+            evaluator = await self._get_tenant_evaluator(ctx.org_id, ctx.client_id)
+            is_global = (ctx.org_id, ctx.client_id) == (1, 1)
+            if require_tenant_evaluator and not is_global and evaluator is self._evaluator:
+                raise AccessDenied("Access Denied: tenant policies are unavailable")
+        else:
+            evaluator = self._evaluator
+
+        result = evaluator.check_access(
+            ctx,
+            resource_type,
+            resource_name,
+            action,
+            owner_reports_to=owner_reports_to,
+            org_id=ctx.org_id,
+            client_id=ctx.client_id,
+        )
+        response = PolicyResponse(
+            effect=result.effect, response=result.reason, rule=result.matched_policy or "default", actions=[action]
+        )
+        audited = user if user is not None else ctx.user
+        self._debug_authorization(request, audited, action, f"{resource_type}:{resource_name}", result)
+        await self.auditlog(response, audited)
+        return response, evaluator
+
     async def is_allowed(
         self,
         request: web.Request,
@@ -848,29 +906,9 @@ class PDP:
         else:
             raise ValueError(f"Invalid type for Resource: {obj}:{type(obj)}")
 
-        # Select evaluator: per-tenant (when SQL filtering enabled) or shared
-        if ABAC_TENANT_SQL_FILTERING:
-            evaluator = await self._get_tenant_evaluator(ctx.org_id, ctx.client_id)
-        else:
-            evaluator = self._evaluator
-
-        # Delegate to evaluator (pass resolved tenant from context)
-        result = evaluator.check_access(
-            ctx,
-            rtype,
-            rname,
-            action,
-            owner_reports_to=owner_reports_to,
-            org_id=ctx.org_id,
-            client_id=ctx.client_id,
+        response, _ = await self.evaluate_resource(
+            request, ctx, rtype, rname, action, user=user, owner_reports_to=owner_reports_to
         )
-
-        response = PolicyResponse(
-            effect=result.effect, response=result.reason, rule=result.matched_policy or "default", actions=[action]
-        )
-
-        self._debug_authorization(request, user, action, f"{rtype}:{rname}", result)
-        await self.auditlog(response, user)
         return response
 
     async def filter_obj(
