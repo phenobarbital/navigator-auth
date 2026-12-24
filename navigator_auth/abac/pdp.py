@@ -88,6 +88,10 @@ async def find_deny_policy(ctx, policies):
     return None
 
 
+# Default of evaluate_resource(user=...): tells an omitted user from a resolved None.
+_CTX_USER: Any = object()
+
+
 class PDP:
     """ABAC Policy Decision Point implementation."""
 
@@ -812,7 +816,7 @@ class PDP:
         resource_name: str,
         action: str,
         *,
-        user: Any = None,
+        user: Any = _CTX_USER,
         owner_reports_to: Optional[str] = None,
         require_tenant_evaluator: bool = False,
     ) -> Tuple[PolicyResponse, PolicyEvaluator]:
@@ -824,7 +828,7 @@ class PDP:
             resource_type: Resource type, or a string for custom types.
             resource_name: Resource name matched against the policies.
             action: Qualified action.
-            user: User recorded in the audit log; ``ctx.user`` when omitted.
+            user: User recorded in the audit log; ``ctx.user`` when omitted; ``None`` is kept.
             owner_reports_to: Optional manager of the resource owner.
             require_tenant_evaluator: Deny instead of using the shared evaluator when
                 the evaluator of a non-global tenant cannot be built.
@@ -857,7 +861,7 @@ class PDP:
         response = PolicyResponse(
             effect=result.effect, response=result.reason, rule=result.matched_policy or "default", actions=[action]
         )
-        audited = user if user is not None else ctx.user
+        audited = ctx.user if user is _CTX_USER else user
         self._debug_authorization(request, audited, action, f"{resource_type}:{resource_name}", result)
         await self.auditlog(response, audited)
         return response, evaluator

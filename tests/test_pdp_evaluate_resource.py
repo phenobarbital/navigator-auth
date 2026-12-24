@@ -11,7 +11,7 @@ from navigator_auth.abac.context import EvalContext
 from navigator_auth.abac.pdp import PDP
 from navigator_auth.abac.policies import PolicyEffect
 from navigator_auth.abac.policies.resources import ResourceType
-from navigator_auth.conf import AUTH_SESSION_OBJECT
+from navigator_auth.conf import AUTH_MECHANISM_BEARER, AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
 from tests.conftest import build_evaluator_from_dicts
 
 USERINFO = {"username": "alice", "groups": ["members"]}
@@ -73,6 +73,7 @@ async def test_returns_deciding_evaluator(monkeypatch: pytest.MonkeyPatch, filte
     assert response.effect is PolicyEffect.ALLOW
     assert evaluator is (tenant_evaluator if filtering else pdp._evaluator)
     assert pdp._build_tenant_evaluator.await_count == int(filtering)
+    assert pdp.auditlog.await_args.args[1] is ctx.user
     assert pdp.auditlog.await_count == 1
 
 
@@ -111,3 +112,15 @@ async def test_tenant_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     assert global_response.effect is PolicyEffect.ALLOW
     assert global_evaluator is pdp._evaluator
     assert pdp.auditlog.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_is_allowed_audits_the_user_it_resolved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bearer request with no session user is audited as None, not as the context's user."""
+    pdp = _pdp(monkeypatch)
+    request = make_mocked_request("GET", "/items/4")
+    request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_BEARER
+
+    await pdp.is_allowed(request, resource="uri:/items/4", action="item:read")
+
+    assert pdp.auditlog.await_args.args[1] is None
