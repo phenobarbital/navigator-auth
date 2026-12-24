@@ -1,5 +1,10 @@
 # Unreleased
 
+- **Migration — `auth.vw_users` is now versioned.** Identity migration `008` creates `auth.user_attributes` and
+  the view when they are absent, and grants the runtime role `SELECT` on the view. An existing view is never
+  replaced; one without `organizations` (which breaks every login that reads it) keeps the migration pending
+  with a clear error. Run `navauth self upgrade`.
+  
 - **Security fix — Azure, Google, GitHub, Okta and Odoo logins can only be finished by the browser that started
   them.** They now use the same `nav_login_*` cookie as ADFS, so an attacker can no longer have a victim finish a
   login the attacker started (login CSRF). The Azure `state` is now single-use; it could be replayed until it

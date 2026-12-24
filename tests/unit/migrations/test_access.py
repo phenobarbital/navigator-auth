@@ -19,7 +19,7 @@ def test_scope_matches_spec_and_excludes_unrelated_tables() -> None:
         ("auth", "user_vault_audit"),
         ("auth", "vault_key_registry"),
     ]
-    assert scope_for("identity") == [("auth", "user_identities")]
+    assert scope_for("identity") == [("auth", "user_identities"), ("auth", "user_attributes")]
     assert scope_for("passkey") == [
         (AUTH_DB_SCHEMA, "user_credentials"),
         (AUTH_DB_SCHEMA, "user_passkey_handles"),
