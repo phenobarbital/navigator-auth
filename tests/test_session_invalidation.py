@@ -20,7 +20,6 @@ pytestmark = [
     pytest.mark.filterwarnings("ignore::aiohttp.web_exceptions.NotAppKeyWarning"),
     pytest.mark.filterwarnings("ignore::DeprecationWarning"),
     pytest.mark.filterwarnings("ignore::jwt.warnings.InsecureKeyLengthWarning"),
-    pytest.mark.asyncio(loop_scope="module"),
 ]
 
 import navigator_auth.handlers.session_invalidation as session_invalidation
@@ -86,6 +85,7 @@ async def test_revoke_api_keys_missing_table(monkeypatch):
         ),
     ],
 )
+@pytest.mark.asyncio
 async def test_revoke_api_keys_follows_table_shape(
     monkeypatch,
     columns,
@@ -163,6 +163,7 @@ async def test_public_api_key_expired(mfa_db, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("result", [None, RuntimeError("database unavailable")])
+@pytest.mark.asyncio
 async def test_record_invalidation_fails_closed(result):
     """An absent audit id and database errors both become SecurityStateError."""
     conn = AsyncMock()
@@ -399,6 +400,7 @@ def test_request_validation_and_authz(monkeypatch):
         {"user_ids": [1], "reason": "x" * 501},
     ],
 )
+@pytest.mark.asyncio
 async def test_post_rejects_bad_bodies(monkeypatch, payload):
     """The endpoint answers 400 before doing any work."""
     _install_fakes(monkeypatch)
