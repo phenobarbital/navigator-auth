@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-131 — Authentication and session revocation fixes
 **Discovered-from**: `issue:61dc0c6ca867`
-**Status**: pending
+**Status**: done
 **Spec**: `sdd/specs/navigator-auth-auth-fixes-2.spec.md`
 
 ## Context
@@ -61,3 +61,17 @@ Verified edit sites in `navigator_auth/auth.py`: AuthHandler._require_session_st
   ]
 }
 ```
+
+## Completion Note
+
+- Task: TASK-299
+- Feature: navigator-auth-auth-fixes-2
+- Implementation SHA: 2b17e19373f7690ea712764ba0d1851d56abee21
+- Closed at (UTC): 2026-12-24T04:04:55+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 125.2s · Tokens: 965388 in / 24163 out |
