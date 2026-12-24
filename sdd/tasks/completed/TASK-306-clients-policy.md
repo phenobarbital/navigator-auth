@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-133 — Shared tenant clients handler and method-aware exclusions
 **Spec**: `sdd/specs/tenant-clients-manager.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -160,10 +160,15 @@ The existing tests cover the new entry through the updated dictionaries.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-306
+- Feature: tenant-clients-manager
+- Implementation SHA: 113388daa4030dc9146c83f1db5623407291d76b
+- Closed at (UTC): 2026-12-24T05:02:03+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: 35.4s · Tokens: 216420 in / 3189 out |

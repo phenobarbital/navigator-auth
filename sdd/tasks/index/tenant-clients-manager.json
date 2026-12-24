@@ -105,7 +105,7 @@
       "feature_id": "FEAT-133",
       "feature": "tenant-clients-manager",
       "spec": "sdd/specs/tenant-clients-manager.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -113,8 +113,9 @@
       "parallelism_notes": "No dependencies: adds data to auth_crud_admin_access.yaml and its pack test, which no other task modifies.",
       "assigned_to": null,
       "started_at": "2026-12-24T04:57:30+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-306-clients-policy.md"
+      "completed_at": "2026-12-24T05:02:03+00:00",
+      "file": "sdd/tasks/completed/TASK-306-clients-policy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-307",
