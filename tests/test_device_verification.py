@@ -767,9 +767,7 @@ async def test_device_invalid_code_rerenders_form():
     provider = _make_provider(client, device_store=store, session_user=user)
     provider.grant_storage = None
 
-    resp = await provider.device_verification(
-        _make_post_request({"action": "approve", "user_code": "XXXXXXXX"})
-    )
+    resp = await provider.device_verification(_make_post_request({"action": "approve", "user_code": "XXXXXXXX"}))
     assert resp.status == 400
     assert provider.rendered_params[-1] == (
         "oauth/device.html",
@@ -791,9 +789,7 @@ async def test_device_lockout_rerenders_form():
     provider = _make_provider(client, device_store=store, session_user=user)
     provider.grant_storage = None
 
-    resp = await provider.device_verification(
-        _make_post_request({"action": "approve", "user_code": "XXXXXXXX"})
-    )
+    resp = await provider.device_verification(_make_post_request({"action": "approve", "user_code": "XXXXXXXX"}))
     assert resp.status == 429
     assert provider.rendered_params[-1] == (
         "oauth/device.html",
@@ -828,9 +824,7 @@ async def test_device_error_falls_back_to_text():
 
     provider._parser.view = _failing_view
 
-    resp = await provider.device_verification(
-        _make_post_request({"action": "approve", "user_code": "XXXXXXXX"})
-    )
+    resp = await provider.device_verification(_make_post_request({"action": "approve", "user_code": "XXXXXXXX"}))
     assert resp.status == 400
     assert resp.text == "Invalid or expired user code."
     assert resp.headers["Cache-Control"] == "no-store"
