@@ -50,7 +50,7 @@
       "feature_id": "FEAT-127",
       "feature": "invalidate-user-sessions",
       "spec": "sdd/specs/invalidate-user-sessions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -58,8 +58,9 @@
       "parallelism_notes": "No dependency: creates IdentityProvider.index_token and IdentityProvider.access_token_storage in navigator_auth/backends/idp/__init__.py.",
       "assigned_to": null,
       "started_at": "2026-12-24T00:53:10+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-271-index-user-tokens.md"
+      "completed_at": "2026-12-24T00:01:48+00:00",
+      "file": "sdd/tasks/completed/TASK-271-index-user-tokens.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-272",

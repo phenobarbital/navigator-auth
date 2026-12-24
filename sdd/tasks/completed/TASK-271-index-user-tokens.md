@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-127 — Invalidate user sessions
 **Spec**: `sdd/specs/invalidate-user-sessions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -357,8 +357,15 @@ The existing `test_provider_revocation_result` and `test_middleware_*` tests mus
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
 
-**Deviations from spec**: none | describe if any
+- Task: TASK-271
+- Feature: invalidate-user-sessions
+- Implementation SHA: 5b5b7a6cd0544072fee1498cbd9594a4a056f3f9
+- Closed at (UTC): 2026-12-24T00:01:48+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 406s · Tokens: 128501 total |
