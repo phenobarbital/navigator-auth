@@ -1823,9 +1823,7 @@ class Oauth2Provider(BaseAuthBackend):
         if request.method == "GET":
             params = dict(data)
             params["csrf_token"] = csrf_form_token(request) or ""
-            page = await self._parser.view(
-                filename="oauth/consent.html", params=params
-            )
+            page = await self._parser.view(filename="oauth/consent.html", params=params)
             page.headers["Cache-Control"] = "no-store"
             return page
 

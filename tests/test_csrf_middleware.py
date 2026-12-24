@@ -419,9 +419,7 @@ def test_csrf_form_token_reuses_valid_cookie():
 
 @pytest.mark.asyncio
 async def test_csrf_form_token_minted_value_becomes_cookie():
-    request = _authenticated(
-        "GET", "/oauth2/consent", AUTH_MECHANISM_COOKIE
-    )
+    request = _authenticated("GET", "/oauth2/consent", AUTH_MECHANISM_COOKIE)
 
     token = csrf_form_token(request)
     response = await csrf_middleware(request, _ok_handler)
@@ -448,9 +446,7 @@ async def test_consent_get_renders_csrf_token():
     )
     request[csrf_module.SESSION_ID] = SESSION_ID
     provider = object.__new__(Oauth2Provider)
-    provider._parser = SimpleNamespace(
-        view=AsyncMock(return_value=web.Response(text="consent"))
-    )
+    provider._parser = SimpleNamespace(view=AsyncMock(return_value=web.Response(text="consent")))
 
     response = await provider.consent(request)
 

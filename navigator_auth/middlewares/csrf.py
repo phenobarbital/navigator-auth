@@ -38,9 +38,7 @@ from ..libs.csrf import generate_csrf_token, verify_csrf_token
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 CSRF_FORM_FIELD = "csrf_token"
 CSRF_REQUEST_KEY = "csrf_form_token"
-_FORM_CONTENT_TYPES = frozenset(
-    {"application/x-www-form-urlencoded", "multipart/form-data"}
-)
+_FORM_CONTENT_TYPES = frozenset({"application/x-www-form-urlencoded", "multipart/form-data"})
 
 
 def csrf_form_token(request: web.Request) -> Optional[str]:
@@ -56,9 +54,7 @@ def csrf_form_token(request: web.Request) -> Optional[str]:
     current = request.cookies.get(CSRF_COOKIE_NAME)
     if current and verify_csrf_token(SECRET_KEY, session_id, current):
         return current
-    token = request.get(CSRF_REQUEST_KEY) or generate_csrf_token(
-        SECRET_KEY, session_id
-    )
+    token = request.get(CSRF_REQUEST_KEY) or generate_csrf_token(SECRET_KEY, session_id)
     request[CSRF_REQUEST_KEY] = token
     return token
 
@@ -124,9 +120,7 @@ async def csrf_middleware(
         if session_id:
             current = request.cookies.get(CSRF_COOKIE_NAME)
             if not current or not verify_csrf_token(SECRET_KEY, session_id, current):
-                token = request.get(CSRF_REQUEST_KEY) or generate_csrf_token(
-                    SECRET_KEY, session_id
-                )
+                token = request.get(CSRF_REQUEST_KEY) or generate_csrf_token(SECRET_KEY, session_id)
                 response.set_cookie(
                     CSRF_COOKIE_NAME,
                     token,
