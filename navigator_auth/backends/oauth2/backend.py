@@ -3568,8 +3568,8 @@ class Oauth2Provider(BaseAuthBackend):
                 return device_response(503, "Device review is temporarily unavailable.")
 
         origin = request.headers.get("Origin")
-        expected_origin = f"{getattr(request, 'scheme', 'https')}://{getattr(request, 'host', '')}"
-        if not origin or not request.host or not hmac.compare_digest(origin, expected_origin):
+        expected_origin = self._device_expected_origin(request)
+        if not origin or not expected_origin or not hmac.compare_digest(origin, expected_origin):
             return device_response(403, "Device decision was rejected.")
         nonce = data.get("decision_nonce", "")
         if not nonce:
@@ -3614,6 +3614,21 @@ class Oauth2Provider(BaseAuthBackend):
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
         return response
+
+    def _device_expected_origin(self, request: web.Request) -> str:
+        """Return the origin a device decision's Origin header must equal.
+
+        The origin of OAUTH_DEVICE_VERIFICATION_URI when it is configured and
+        parses to a scheme and netloc; otherwise self.get_domain(request).
+        Never reads request.scheme or forwarding headers. Returns an empty
+        string when no host is known; the caller rejects that.
+        """
+        if OAUTH_DEVICE_VERIFICATION_URI:
+            configured = urlparse(OAUTH_DEVICE_VERIFICATION_URI)
+            if configured.scheme and configured.netloc:
+                return f"{configured.scheme}://{configured.netloc}"
+        domain = self.get_domain(request)
+        return domain if urlparse(domain).netloc else ""
 
     async def _record_device_attempt(self, attempt_key: str, lockout_key: str) -> None:
         """Increment the bad-attempt counter; lock out if threshold exceeded."""
