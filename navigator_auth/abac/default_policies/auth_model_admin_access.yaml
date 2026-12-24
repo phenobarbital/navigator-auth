@@ -7,7 +7,7 @@ policies:
     description: >-
       Superusers may read (redacted), revoke and delete other users' linked
       identities. Never grants token material: redaction is enforced in code.
-    resources: ["uri:/api/v1/user_identity*"]
+    resources: ["uri:/api/v1/user_identity*", "uri:/api/v1/user/identities*"]
     actions: ["identity:read", "identity:revoke", "identity:delete"]
     subjects:
       groups: ["superuser"]
