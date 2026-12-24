@@ -39,14 +39,14 @@
       "feature_id": "FEAT-131",
       "feature": "navigator-auth-auth-fixes-2",
       "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent changes to navigator_auth/handlers/recovery/revoke.py and tests/test_password_recovery.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-24T03:35:51+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-294-purge-text-decoder.md"
     },
@@ -57,14 +57,14 @@
       "feature_id": "FEAT-131",
       "feature": "navigator-auth-auth-fixes-2",
       "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent changes to navigator_auth/auth.py and tests/test_jti_revocation_failures.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-24T03:35:51+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-295-distinct-revocation-stores.md"
     },
@@ -75,7 +75,7 @@
       "feature_id": "FEAT-131",
       "feature": "navigator-auth-auth-fixes-2",
       "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -84,7 +84,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-295 also edits navigator_auth/auth.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-24T03:35:51+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-296-cookie-logout-owner.md"
     },
@@ -95,7 +95,7 @@
       "feature_id": "FEAT-131",
       "feature": "navigator-auth-auth-fixes-2",
       "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -104,7 +104,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-296 also edits navigator_auth/auth.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-24T03:35:51+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-297-refresh-epoch-prefix.md"
     },
@@ -115,7 +115,7 @@
       "feature_id": "FEAT-131",
       "feature": "navigator-auth-auth-fixes-2",
       "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -125,7 +125,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-294 also edits navigator_auth/handlers/recovery/revoke.py; TASK-297 also edits tests/test_refresh_epoch.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-24T03:35:51+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-298-refresh-lifetime.md"
     },
@@ -136,7 +136,7 @@
       "feature_id": "FEAT-131",
       "feature": "navigator-auth-auth-fixes-2",
       "spec": "sdd/specs/navigator-auth-auth-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -145,7 +145,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-297 also edits navigator_auth/auth.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-24T03:35:51+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-299-session-redis-client.md"
     }
