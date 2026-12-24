@@ -1,5 +1,12 @@
 # Unreleased
 
+- **Security fix — a TrocToken now expires.** The partner token (`?auth=`) was accepted for as long
+  as `PARTNER_KEY` stayed the same. Its payload must now carry an `iat` claim (UNIX epoch, seconds)
+  no older than `TROCTOKEN_MAX_AGE` (default 2592000, 30 days). **Breaking:** a token issued without
+  `iat` is rejected as expired, so issuers must add the claim. An `iat` more than 60 seconds in the
+  future is rejected as invalid. Applies to the `TrocToken` backend and to `troctoken_middleware` /
+  `TrocTokenStrategy` (new `max_age` argument). Version 0.30.2.
+
 - **Python compatibility:** navigator-auth 0.30.0 requires Python 3.11 or newer. The auth lifecycle bus and welcome/invitation mail introduce navigator-eventbus and aiosmtplib.
 
 - **Feature — auth lifecycle events (FEAT-125).** User creation, login and profile or role changes

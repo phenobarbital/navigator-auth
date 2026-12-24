@@ -24,9 +24,11 @@ from ..conf import (
     PARTNER_KEY,
     CYPHER_TYPE,
     AUTH_SUCCESSFUL_CALLBACKS,
+    TROCTOKEN_MAX_AGE,
     TROCTOKEN_REDIRECT_URI,
 )
 from ..libs.expiry import expiry_fields
+from ..libs.token_age import check_issued_at
 from .abstract import BaseAuthBackend
 from .basic import BasicUser
 
@@ -85,15 +87,31 @@ class TrocToken(BaseAuthBackend):
         return token
 
     async def get_token(self, token: str):
-        # TODO: making the validation of token and expiration
+        """Decrypt a TrocToken and return its payload and username.
+
+        Args:
+            token: The encrypted token, as received in the ``auth`` param.
+
+        Returns:
+            A ``(payload, username)`` tuple.
+
+        Raises:
+            AuthExpired: The payload has no ``iat`` claim, or it is older
+                than ``TROCTOKEN_MAX_AGE`` seconds.
+            InvalidAuth: The token cannot be decrypted or its payload is
+                malformed.
+        """
         try:
             data = orjson.loads(self.cypher.decode(token))
+            check_issued_at(data, TROCTOKEN_MAX_AGE)
             # making validation
             try:
                 username = data[self.username_attribute]
             except KeyError as err:
                 raise InvalidAuth(f"Missing Username: {err!s}", status=412) from err
             return data, username
+        except AuthExpired:
+            raise
         except Exception as err:
             raise InvalidAuth(f"Invalid Token: {err!s}", status=401) from err
 

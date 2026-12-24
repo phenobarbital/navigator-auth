@@ -7,7 +7,9 @@ from typing import Any
 import jwt
 from aiohttp import web
 
-from navigator_auth.conf import AUTH_TOKEN_ISSUER, SECRET_KEY
+from navigator_auth.conf import AUTH_TOKEN_ISSUER, SECRET_KEY, TROCTOKEN_MAX_AGE
+from navigator_auth.exceptions import AuthExpired, InvalidAuth
+from navigator_auth.libs.token_age import check_issued_at
 
 
 class TokenStrategy(ABC):
@@ -144,19 +146,24 @@ class TrocTokenStrategy(TokenStrategy):
     """Extract like PlainToken, validate via Cipher.decode().
 
     Wraps a ``Cipher`` instance (from ``navigator_auth.libs.cipher``) to
-    decrypt proprietary Troc tokens.
+    decrypt proprietary Troc tokens. The decrypted payload must be a JSON
+    object with an ``iat`` claim (UNIX epoch, seconds) no older than
+    ``max_age``; a payload without ``iat`` is rejected as expired.
     """
 
     query_params: frozenset = frozenset({"auth"})
 
-    def __init__(self, cipher: Any) -> None:
+    def __init__(self, cipher: Any, max_age: int | None = None) -> None:
         """Initialise the strategy with a cipher instance.
 
         Args:
             cipher: An object exposing a ``decode(passphrase=...)`` method,
                 typically ``navigator_auth.libs.cipher.Cipher``.
+            max_age: Maximum token age in seconds, counted from ``iat``.
+                Defaults to ``TROCTOKEN_MAX_AGE`` from ``navigator_auth.conf``.
         """
         self._cipher = cipher
+        self._max_age = TROCTOKEN_MAX_AGE if max_age is None else max_age
         self._plain = PlainTokenStrategy()
 
     def extract(self, request: web.Request) -> tuple[str | None, str | None]:
@@ -176,13 +183,16 @@ class TrocTokenStrategy(TokenStrategy):
 
         Raises:
             web.HTTPForbidden: When the decoded payload is empty.
-            web.HTTPUnauthorized: On a :exc:`ValueError` during decryption.
+            web.HTTPUnauthorized: On a :exc:`ValueError` during decryption,
+                or when ``iat`` is missing, malformed, in the future or
+                older than the maximum age.
             web.HTTPBadRequest: On any other decryption error.
         """
         try:
             payload = self._cipher.decode(passphrase=token)
             if not payload:
                 raise web.HTTPForbidden(reason="Invalid authorization Token")
+            self._check_age(payload)
             return payload
         except web.HTTPError:
             raise
@@ -194,6 +204,31 @@ class TrocTokenStrategy(TokenStrategy):
             raise web.HTTPBadRequest(
                 reason=f"Token Decryption Error: {err}"
             ) from err
+
+
+    def _check_age(self, payload: Any) -> None:
+        """Enforce the ``iat`` age limit on a decrypted payload.
+
+        Args:
+            payload: The cipher output: JSON text (``str``/``bytes``) or an
+                already decoded object.
+
+        Raises:
+            web.HTTPUnauthorized: The payload is not a JSON object, or its
+                ``iat`` is missing, malformed, in the future or too old.
+        """
+        claims = payload
+        if isinstance(payload, (str, bytes, bytearray)):
+            try:
+                claims = json.loads(payload)
+            except ValueError as err:
+                raise web.HTTPUnauthorized(reason="Invalid authorization Token") from err
+        try:
+            check_issued_at(claims, self._max_age)
+        except AuthExpired as err:
+            raise web.HTTPUnauthorized(reason="Token expired") from err
+        except InvalidAuth as err:
+            raise web.HTTPUnauthorized(reason="Invalid authorization Token") from err
 
 
 class JWTStrategy(TokenStrategy):
