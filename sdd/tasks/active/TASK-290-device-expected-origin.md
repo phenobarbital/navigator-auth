@@ -37,6 +37,7 @@ must come from configuration, the same way `device_authorization` builds `verifi
 |---|---|---|
 | `navigator_auth/backends/oauth2/backend.py` | MODIFY | New helper and its call site |
 | `tests/test_device_verification.py` | MODIFY | Fixture `url`; three tests |
+| `tests/test_oauth2_introspection_device_integration.py` | MODIFY | Fixture `url` only. Added at review: the file was omitted from this table, its mocked request needs the same `url` (spec §7, AC13) |
 
 ---
 
@@ -87,6 +88,10 @@ Line numbers shift after TASK-289 (it adds ~4 lines near line 1823 and one impor
     },
     {
       "path": "tests/test_device_verification.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/test_oauth2_introspection_device_integration.py",
       "action": "MODIFY"
     }
   ],
