@@ -131,7 +131,7 @@ an external provider (token exchange) get no exchangeable refresh token.
 | `400` | The body is not a JSON object, or `refresh_token` is missing or empty. |
 | `401` | Invalid or spent credential, or no live session. |
 | `403` | Disabled account, or missing or invalid CSRF token. |
-| `503` | Session, binding or user storage is unavailable, or the session is busy with other requests. Retry. |
+| `503` | Session, binding or user storage is unavailable, or the session is busy with other requests. `/api/v1/token/create` also returns it when the session store does not answer. Retry. |
 
 ### Concurrency and lost responses
 
