@@ -1696,15 +1696,31 @@ class AuthHandler:
         marks its ``jti`` in the provider's access-token storage. Without this
         check a revoked token would keep passing ``auth_middleware`` until it
         expires. Only tokens that carry a ``jti`` cost a storage lookup.
+        Storages on the same store are asked once.
         Storage errors abort authentication with 503, including for Basic JWTs.
         """
         jti = payload.get("jti") if payload else None
         if not jti:
             return False
+        seen: set = set()
         for owner in (*self.backends.values(), getattr(self, "_idp", None)):
             storage = getattr(owner, "access_token_storage", None)
             if storage is None:
                 continue
+            try:
+                kwargs = storage.redis.connection_pool.connection_kwargs
+                identity = (
+                    storage.revoked_prefix,
+                    kwargs.get("host"),
+                    kwargs.get("port"),
+                    kwargs.get("db"),
+                    kwargs.get("path"),
+                )
+            except AttributeError:
+                identity = id(storage)
+            if identity in seen:
+                continue
+            seen.add(identity)
             try:
                 if await storage.is_revoked(jti):
                     return True
