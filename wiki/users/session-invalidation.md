@@ -15,6 +15,13 @@ The superuser endpoint `POST /api/v1/users/sessions/revoke` revokes every creden
 
 The user can sign in again immediately; MFA and trusted devices are unchanged.
 
+Password reset, recovery completion, first-access invitation, and this
+administrator invalidation also record a refresh epoch at
+`auth:refresh_epoch:{user_id}`. A non-Basic refresh binding issued at or
+before that epoch stops working with `401`, including one being rotated at the
+same time. The epoch remains for 90 days; a binding from a later sign-in is not
+affected.
+
 A second call is safe if any step failed: the endpoint attempts everything, and returns `503` when any user is only partially revoked. The caller repeats the request until it answers `200`.
 
 ## Public API
@@ -233,11 +240,13 @@ Logging in now answers `503` when the token index cannot be written.
 The user's own logout (`/api/v1/logout`, `GET` or `POST`) is narrower than the invalidation call:
 
 - With a bearer token it revokes only that token, until it expires, and the refresh token issued with it. The session and the user's other tokens stay alive, so other devices keep working; the caller's own session cookie, if it sent one, is expired.
-- With only a session cookie it deletes the session, as before.
+- With only a session cookie, it deletes the session and, when a `POST` body
+  supplies `refresh_token`, deletes that refresh binding if it belongs to the
+  session's user. A token belonging to another user is ignored.
 - A missing, expired or invalid bearer is treated as "no bearer": the answer is `202`, never `401`.
 - It answers `503` when the revocation cannot be stored; repeat the call.
 
-A token issued before the upgrade has no link to its refresh token, so the client must send `refresh_token` in a `POST` body to end it. A refresh token that belongs to another user is ignored.
+A token issued before the upgrade has no link to its refresh token, so the client must send `refresh_token` in a `POST` body to end it.
 
 ```bash
 curl -X POST https://example.com/api/v1/logout \
