@@ -65,11 +65,12 @@ async def _status(pdp: PDP, claims: dict | None) -> int:
 @pytest.fixture(autouse=True)
 def patch_context_builder():
     """Patch the context builder to return a consistent session user."""
+
     async def _mock_context(request):
         return EvalContext(request, SESSION_USER, SESSION_USER, {AUTH_SESSION_OBJECT: SESSION_USER})
-    
-    with patch('navigator_auth.decorators._abac_eval_context', side_effect=_mock_context):
-        with patch('socket.gethostbyname', return_value="127.0.0.1"):
+
+    with patch("navigator_auth.decorators._abac_eval_context", side_effect=_mock_context):
+        with patch("socket.gethostbyname", return_value="127.0.0.1"):
             yield
 
 
@@ -78,7 +79,7 @@ def patch_context_builder():
 @pytest.mark.parametrize("call_order", ["mfa_first", "no_mfa_first"])
 async def test_mfa_policy_follows_token(tenant_filtering, call_order):
     """Test that the mfa policy follows the bearer token, not the session.
-    
+
     Expected results (FEAT-119 AC5):
     - Token with mfa=True -> 200 (access granted)
     - Token with mfa=False -> 403 (access denied)
@@ -89,9 +90,9 @@ async def test_mfa_policy_follows_token(tenant_filtering, call_order):
     original_filtering = pdp_module.ABAC_TENANT_SQL_FILTERING
     try:
         pdp_module.ABAC_TENANT_SQL_FILTERING = tenant_filtering
-        
+
         pdp = _pdp()
-        
+
         # Define test cases
         test_cases = [
             ({"user_id": "alice", "mfa": True}, 200),
@@ -99,7 +100,7 @@ async def test_mfa_policy_follows_token(tenant_filtering, call_order):
             ({"user_id": "bob", "mfa": True}, 403),
             (None, 403),
         ]
-        
+
         # Execute in the specified order
         if call_order == "mfa_first":
             # Execute in original order
@@ -113,11 +114,11 @@ async def test_mfa_policy_follows_token(tenant_filtering, call_order):
             for claims, expected in reversed(test_cases):
                 status = await _status(pdp, claims)
                 results.append((claims, status, expected))
-        
+
         # Verify all results
         for claims, status, expected in results:
             assert status == expected, f"Expected {expected} for claims {claims}, got {status}"
-            
+
     finally:
         # Restore original setting
         pdp_module.ABAC_TENANT_SQL_FILTERING = original_filtering
