@@ -1,0 +1,160 @@
+{
+  "feature": "tenant-clients-manager",
+  "feature_id": "FEAT-133",
+  "spec": "sdd/specs/tenant-clients-manager.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-24T04:55:13+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/unit/test_exclusions.py",
+          "tests/unit/test_exclude_list_mutations.py",
+          "tests/unit/test_exclude_provider.py",
+          "tests/unit/test_is_authenticated_exclude.py",
+          "tests/unit/handlers/test_client_manager.py",
+          "tests/unit/handlers/test_auth_crud_policy_pack.py",
+          "tests/unit/handlers/test_guard_model_view_hooks.py",
+          "tests/test_clients_endpoint.py",
+          "tests/test_abac_middleware_order.py",
+          "tests/test_abac_middleware_404.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:fc50ee3593f9c53bfb3edbf75a7f01b5c95a579e77542481002e2cc265fecd53"
+  },
+  "tasks": [
+    {
+      "id": "TASK-303",
+      "slug": "method-aware-exclusions",
+      "title": "Method-aware authentication exclusions",
+      "feature_id": "FEAT-133",
+      "feature": "tenant-clients-manager",
+      "spec": "sdd/specs/tenant-clients-manager.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: creates navigator_auth/exclusions.py and is the first task to modify navigator_auth/conf.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-303-method-aware-exclusions.md"
+    },
+    {
+      "id": "TASK-304",
+      "slug": "tenant-client-model",
+      "title": "TenantClient model",
+      "feature_id": "FEAT-133",
+      "feature": "tenant-clients-manager",
+      "spec": "sdd/specs/tenant-clients-manager.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-303"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-303 modifies the same file navigator_auth/conf.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-304-tenant-client-model.md"
+    },
+    {
+      "id": "TASK-305",
+      "slug": "client-manager-handler",
+      "title": "ClientManager handler",
+      "feature_id": "FEAT-133",
+      "feature": "tenant-clients-manager",
+      "spec": "sdd/specs/tenant-clients-manager.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-303",
+        "TASK-304"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Imports exclude_methods from TASK-303 (navigator_auth/exclusions.py) and TenantClient from TASK-304 (navigator_auth/models.py); modifies tests/unit/handlers/test_client_manager.py created by TASK-304.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-305-client-manager-handler.md"
+    },
+    {
+      "id": "TASK-306",
+      "slug": "clients-policy",
+      "title": "clients_admin_access policy",
+      "feature_id": "FEAT-133",
+      "feature": "tenant-clients-manager",
+      "spec": "sdd/specs/tenant-clients-manager.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: adds data to auth_crud_admin_access.yaml and its pack test, which no other task modifies.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-306-clients-policy.md"
+    },
+    {
+      "id": "TASK-307",
+      "slug": "clients-endpoint-tests",
+      "title": "End-to-end tests of the clients endpoint",
+      "feature_id": "FEAT-133",
+      "feature": "tenant-clients-manager",
+      "spec": "sdd/specs/tenant-clients-manager.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-305",
+        "TASK-306"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Drives ClientManager from TASK-305 (navigator_auth/handlers/clients.py) with clients_admin_access from TASK-306 (auth_crud_admin_access.yaml).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-307-clients-endpoint-tests.md"
+    },
+    {
+      "id": "TASK-308",
+      "slug": "clients-docs",
+      "title": "Document the clients endpoint and the migration",
+      "feature_id": "FEAT-133",
+      "feature": "tenant-clients-manager",
+      "spec": "sdd/specs/tenant-clients-manager.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-305"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents ClientManager from TASK-305 (navigator_auth/handlers/clients.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-308-clients-docs.md"
+    }
+  ]
+}

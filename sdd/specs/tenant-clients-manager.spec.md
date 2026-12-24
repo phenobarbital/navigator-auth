@@ -463,8 +463,8 @@ Verified against: `f2a68fd`
 ### Known Risks / Gotchas
 
 - **Setup order**: `AuthHandler.setup()` replaces `app[AUTH_EXCLUDE_LIST_KEY]` (`navigator_auth/auth.py:1362`), and applications register their views before it. It must not reset `AUTH_EXCLUDE_METHODS_KEY`.
-- **An excluded GET is sessionless**: the middleware does not authenticate it even with a valid token, so everybody gets the same public columns from the collection.
-- **Path still in `ROUTES_EXCLUDED`**: reads work and the guard refuses writes without a session, but a superuser's token is not evaluated either. The entry must be removed for writes to work.
+- **An excluded GET is authenticated on a best-effort basis**: the middleware evaluates a bearer token when there is one and ignores a bad one; it does not read a session cookie. The collection must therefore not depend on the session, and everybody gets the same public columns.
+- **Path still in `ROUTES_EXCLUDED`**: reads work and the guard refuses anonymous writes. A superuser can write only with a bearer token, not with a session cookie, and the ABAC middleware skips the path. The entry must be removed.
 - **Model columns**: rows come from `SELECT *`, and a column the model does not declare makes the row raise. An application with extra columns points `AUTH_TENANT_CLIENT_MODEL` to its own model.
 - **`fields` projection**: `redact_rows` returns empty rows when only non-public columns are asked for. That is the existing contract of the redaction module.
 - **navigator-api versions**: 3.2.2 and 4.0.1 project differently in `_model_response`; the override does not depend on either.
@@ -526,3 +526,4 @@ Status: skipped (no accepted exploration document; `reviewer` is `none` in `sdd/
 |---|---|---|---|
 | 0.1 | 2026-12-24 | Jesus Lara | Initial draft |
 | 0.2 | 2026-12-24 | Jesus Lara | Open questions resolved; approved |
+| 0.3 | 2026-12-24 | Jesus Lara | §7: corrected how an excluded path treats credentials; no design change |
