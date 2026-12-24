@@ -5,7 +5,7 @@
 **Status**: pending
 **Priority**: high
 **Estimated effort**: M (2-4h)
-**Depends-on**: TASK-271, TASK-273
+**Depends-on**: TASK-271, TASK-273, TASK-277
 **Assigned-to**: unassigned
 
 ---
@@ -24,6 +24,7 @@ Spec §3 Module 6 (goal G7). `GET /api/v1/logout` only deletes the Redis session
 - Write the reverse index `auth:refresh_by_jti:{jti}` → binding digest at the three sites that write a refresh binding.
 - Rewrite `api_logout` and register the route for `POST` too.
 - Write the tests listed below.
+- Add the logout section to the wiki page that TASK-277 creates — *why here*: this task was added after the worker had started TASK-277, so the page is written without it.
 
 **NOT in scope**: giving each login its own session (deferred `per-login-sessions`); OAuth2 refresh chains (`/oauth2/revoke` owns them); logging out at the external identity provider; `handlers/users/session.py` `logout` and the backends' `logout` methods; `purge_user_sessions` (TASK-272), which needs no change.
 
@@ -36,6 +37,7 @@ Spec §3 Module 6 (goal G7). `GET /api/v1/logout` only deletes the Redis session
 | `navigator_auth/backends/oauth2/code_backend.py` | MODIFY | `revoke(jti, ttl=None)` |
 | `navigator_auth/auth.py` | MODIFY | reverse index at three sites, `api_logout`, two helpers, `POST` route |
 | `tests/test_jti_revocation_failures.py` | MODIFY | logout and `revoke(ttl)` tests |
+| `wiki/users/session-invalidation.md` | MODIFY | what the user's own logout revokes |
 
 ---
 
@@ -103,6 +105,10 @@ getattr(self._session.storage, "_redis", None)             # session Redis conne
     {
       "path": "tests/test_jti_revocation_failures.py",
       "action": "MODIFY"
+    },
+    {
+      "path": "wiki/users/session-invalidation.md",
+      "action": "MODIFY"
     }
   ],
   "contract_symbols": [
@@ -135,6 +141,7 @@ getattr(self._session.storage, "_redis", None)             # session Redis conne
 2. Add `_refresh_index` and write the index at the three binding sites — *why*: logout receives only the access token and the binding is keyed by the refresh token's hash.
 3. Rewrite `api_logout`, add `_drop_refresh_bindings`, register `POST`.
 4. Write the tests.
+5. Extend the wiki page, then run the documentation check.
 
 ### `navigator_auth/backends/oauth2/code_backend.py` (MODIFY)
 ```python
@@ -287,10 +294,23 @@ getattr(self._session.storage, "_redis", None)             # session Redis conne
 ```
 **Why**: the file already builds `AuthHandler` without a server, which is enough for a handler that only touches the provider and two stores.
 
+### `wiki/users/session-invalidation.md` (MODIFY)
+```markdown
+<!-- occurrences: 1 — BEFORE, insert above the heading line `## Related` (created by TASK-277; if the heading
+     is missing, re-read the page and append the section at the end of `## Gotchas` instead) -->
+## Logout
+The user's own logout (`/api/v1/logout`) is narrower than the invalidation call: with a bearer it revokes only that token and its refresh token, and the session and the user's other tokens stay alive; with only a cookie it deletes the session. A token issued before the upgrade has no link to its refresh token, so the client must send `refresh_token` in a `POST` body to end it.
+
+FILL IN: one `curl` example with a bearer and a `POST` body, using `example.com` and invented values —
+bounded by the merged code.
+```
+**Why**: operators must not read the invalidation call and the logout as the same thing; one ends everything of a user, the other one token. Add `- [`AuthHandler.api_logout`](ref:navigator_auth.auth)` under `## Public API` only if the documentation check accepts the reference.
+
 ### FILL IN checklist
 - [ ] index lookup in `_drop_refresh_bindings` — bounded by AC-2
 - [ ] body `refresh_token` handling with the owner check — bounded by AC-3 and AC-4
 - [ ] test bodies — bounded by the Test Specification
+- [ ] wiki example — bounded by the merged code
 
 ---
 
@@ -303,6 +323,7 @@ getattr(self._session.storage, "_redis", None)             # session Redis conne
 - [ ] AC-5: no bearer, or an expired or invalid one, takes the cookie path: `forgot` is called, the answer is 202, never 401.
 - [ ] AC-6: a failing `revoke` or Redis call answers 503 and the log holds no token, `jti` or digest.
 - [ ] AC-7: `revoke(jti, ttl=120)` writes the marker with `ex=120` without reading a record; `revoke(jti)` behaves as before.
+- [ ] AC-9: `wiki/users/session-invalidation.md` has a Logout section stating what is and is not revoked, and the documentation check passes.
 - [ ] AC-8: login, bound exchange and unbound exchange each write the reverse index with the access token's remaining lifetime.
 
 ---
@@ -311,6 +332,7 @@ getattr(self._session.storage, "_redis", None)             # session Redis conne
 
 - `pytest tests/test_jti_revocation_failures.py -q`
 - `pytest tests/test_basic_auth.py -q`
+- `parrot sdd techwiki check --spec sdd/specs/invalidate-user-sessions.spec.md --root .`
 
 ---
 

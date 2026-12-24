@@ -174,11 +174,10 @@
       "depends_on": [
         "TASK-273",
         "TASK-275",
-        "TASK-278",
-        "TASK-279"
+        "TASK-278"
       ],
       "parallel": true,
-      "parallelism_notes": "TASK-275: documents navigator_auth.handlers.session_invalidation and AUTH_SESSION_REVOKE_MAX_USERS. TASK-273: documents the device-token check in navigator_auth/auth.py. TASK-278: documents the migration navigator_auth/migrations/sql/identity/007_public_api_keys_expiration.sql. TASK-279: documents what the user's own logout revokes (AuthHandler.api_logout, navigator_auth/auth.py).",
+      "parallelism_notes": "TASK-275: documents navigator_auth.handlers.session_invalidation and AUTH_SESSION_REVOKE_MAX_USERS. TASK-273: documents the device-token check in navigator_auth/auth.py. TASK-278: documents the migration navigator_auth/migrations/sql/identity/007_public_api_keys_expiration.sql.",
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
@@ -214,10 +213,11 @@
       "effort": "M",
       "depends_on": [
         "TASK-271",
-        "TASK-273"
+        "TASK-273",
+        "TASK-277"
       ],
       "parallel": true,
-      "parallelism_notes": "TASK-271: api_logout revokes through IdentityProvider.access_token_storage (navigator_auth/backends/idp/__init__.py), which that task creates. TASK-273: both tasks modify navigator_auth/auth.py and tests/test_jti_revocation_failures.py.",
+      "parallelism_notes": "TASK-271: api_logout revokes through IdentityProvider.access_token_storage (navigator_auth/backends/idp/__init__.py), which that task creates. TASK-273: both tasks modify navigator_auth/auth.py and tests/test_jti_revocation_failures.py. TASK-277: adds a section to wiki/users/session-invalidation.md, which that task creates.",
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,

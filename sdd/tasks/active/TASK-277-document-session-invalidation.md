@@ -5,7 +5,7 @@
 **Status**: pending
 **Priority**: medium
 **Estimated effort**: S (< 2h)
-**Depends-on**: TASK-273, TASK-275, TASK-278, TASK-279
+**Depends-on**: TASK-273, TASK-275, TASK-278
 **Assigned-to**: unassigned
 
 ---
@@ -50,7 +50,6 @@ Verified against `41ab8d9` (`dev`).
 SessionInvalidationHandler.post                     # navigator_auth/handlers/session_invalidation.py (TASK-275)
 revoke_api_keys, record_invalidation                # navigator_auth/security_state/invalidation.py (TASK-274)
 AUTH_SESSION_REVOKE_MAX_USERS = 100                 # navigator_auth/conf.py (TASK-275)
-AuthHandler.api_logout                              # navigator_auth/auth.py (TASK-279); GET and POST /api/v1/logout
 ```
 
 ### Does NOT Exist
@@ -131,7 +130,6 @@ FILL IN: every item of the list below.
 - API keys are not restored: the user must create new ones, and a `public.api_keys` row with an expiration loses the original value.
 - Logging in now answers 503 when the token index cannot be written.
 - The call scans the session Redis, so its cost grows with the number of keys there.
-- The user's own logout (`/api/v1/logout`, TASK-279) is narrower than this call: with a bearer it revokes only that token and its refresh token, and the session and the user's other tokens stay alive; with only a cookie it deletes the session. A token issued before the upgrade has no link to its refresh token, so the client must send `refresh_token` in a `POST` body to end it.
 
 ### FILL IN checklist
 - [ ] five prose sections — bounded by the merged code and the Gotchas list
