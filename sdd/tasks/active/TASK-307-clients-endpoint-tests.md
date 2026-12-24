@@ -185,10 +185,20 @@ async def test_path_still_excluded(...): ...
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**NOT COMPLETED** — blocked after three attempts (execution `b95bed07-b50d-4d74-a3a7-6de8cfd566d1`, 2026-12-24).
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Attempts**:
+1. `glm` (zai.glm-4.7-flash): 11 failures. No authentication harness. Discarded.
+2. `glm`, same-seat repair: 6 failures, every request 500. Redispatched.
+3. `ergo` (us.amazon.ergo-1.0): real middlewares and PDP, **3 passed, 3 failed**; also left an undeclared
+   `tmp_probe_policy.py`. Salvaged without the probe script.
 
-**Deviations from spec**: none | describe if any
+**Best candidate** (not merged), under the primary checkout:
+`artifacts/logs/sdd-coder-usage/recovery/fb32531754ec42ce8693cb76ad4ca4b2/candidate-972c8a692d66fa23/`
+
+**Open failures in that candidate**:
+- `test_behaviour_with_pdp`, `test_filters`: item paths answer 428. Likely a test bug: the test policy grants
+  `uri:/api/v1/clients*`, and the URI evaluator did not match that pattern against `/api/v1/clients/1` when probed
+  with the shipped pack. Spec §7 names `/api/v1/clients/**`. The fix has not been run.
+- `test_secret_never_returned`: superuser `:meta` answers 403. Cause not established.
+- `test_without_pdp` passes but omits part of the "No PDP" column (anonymous GET by id, POST, PATCH, DELETE).
