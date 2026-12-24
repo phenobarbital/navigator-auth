@@ -113,9 +113,11 @@ every business action match and defeat the purpose of the mixin. A missing
 business grant, a grant for only `user:read`, or a tenant mismatch denies the
 operation with 403.
 
-An override is a new handler and gets its own effective rule. If an override
-deliberately calls `await super().delete()`, that is a second protected method
-entry and therefore a second check. Inline checks are independent too:
+An override is a new handler and gets its own effective rule. A granted check is
+remembered for the request, the view class and the action, so when an override
+calls `await super().delete()` and both resolve to the same action, the PDP is
+asked once. A different action, for example from `@require_action` on the parent
+handler, is a separate check. Inline checks are always evaluated:
 
 ```python
 async def delete(self):
@@ -147,7 +149,10 @@ operation that needs protection or use automatic mode.
   `require_policy(app, View.abac_policy, "Users.delete")`. This produces a
   startup diagnostic if the policy is absent; the request still fails closed.
   The restriction is evaluated only after the primary action and exact raw URI
-  grant succeeds.
+  grant succeeds. On a native `ResourcePolicy`, `conditions` such as
+  `{"mfa": True}` are evaluated only through `abac_policy`, against the bearer
+  token's assurance for bearer requests; the primary decision does not evaluate
+  them.
 - **Middleware and scopes:** `PDP.setup(app)` may install `abac_middleware`
   before the view. Its coarse URI decision is independent, so configure both
   the coarse URI action and the business action. OAuth2 scopes are also a
@@ -167,5 +172,3 @@ operation that needs protection or use automatic mode.
 ## Related
 
 [CRUD authorization](auth_crud_authorization.rst)
-
-A named policy object that exposes no `org_id` or `client_id` attribute is treated as global `(1, 1)` when tenant filtering is applied. A successful decision is memoized per request and class, so a `super()` call into a guarded parent handler is not evaluated twice.
