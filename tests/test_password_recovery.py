@@ -508,9 +508,7 @@ class TestPurgeUserSessions:
     @pytest_asyncio.fixture
     async def purge_pools(self, redis_pool):
         """(auth pool, session pool) on the two configured Redis databases."""
-        session_pool = aioredis.ConnectionPool.from_url(
-            SESSION_URL, decode_responses=True, encoding="utf-8"
-        )
+        session_pool = aioredis.ConnectionPool.from_url(SESSION_URL, decode_responses=True, encoding="utf-8")
         await self._clean(redis_pool)
         await self._clean(session_pool)
         yield redis_pool, session_pool
@@ -526,9 +524,10 @@ class TestPurgeUserSessions:
         sid, identity, digest = "purge-test-db-sid", "purge_test_db_user", "purge-test-db-binding"
         revoke_sid, revoke_identity = "purge-test-revoke-sid", "purge_test_db_revoker"
 
-        async with aioredis.Redis(connection_pool=session_pool) as session_db, aioredis.Redis(
-            connection_pool=auth_pool
-        ) as auth_db:
+        async with (
+            aioredis.Redis(connection_pool=session_pool) as session_db,
+            aioredis.Redis(connection_pool=auth_pool) as auth_db,
+        ):
             await self._put_session(session_db, sid, identity, self.USER_ID)
             await self._put_binding(session_db, digest, self.USER_ID)
             # Belongs to another user, so purge_user_sessions above leaves it.
@@ -566,9 +565,7 @@ class TestPurgeUserSessions:
         target, other = self.USER_ID, self.OTHER_ID
         async with aioredis.Redis(connection_pool=session_pool) as redis:
             await self._put_session(redis, "purge-test-int", "purge_test_target_a", target)
-            await self._put_session(
-                redis, "purge-test-str-nested", "purge_test_target_b", str(target), nested=True
-            )
+            await self._put_session(redis, "purge-test-str-nested", "purge_test_target_b", str(target), nested=True)
             # The index now points at a newer sid: delete the old row, keep the index.
             await self._put_session(
                 redis,
@@ -636,9 +633,7 @@ class TestPurgeUserSessions:
                 )
             )
             await storage.redis.sadd(key, jti)
-            fake_auth = SimpleNamespace(
-                backends={}, _idp=SimpleNamespace(access_token_storage=storage)
-            )
+            fake_auth = SimpleNamespace(backends={}, _idp=SimpleNamespace(access_token_storage=storage))
             request = SimpleNamespace(app={"auth": fake_auth})
             user = SimpleNamespace(user_id=user_id, username="purge_test_provider_user")
 

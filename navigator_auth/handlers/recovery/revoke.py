@@ -103,9 +103,7 @@ class SessionRevoker:
         pool = getattr(storage, "_redis", None)
         return pool if isinstance(pool, aioredis.ConnectionPool) else self._session_pool
 
-    async def _revoke_session(
-        self, user, failures: Optional[list[str]] = None, request=None
-    ) -> int:
+    async def _revoke_session(self, user, failures: Optional[list[str]] = None, request=None) -> int:
         username = _username_of(user)
         if not username:
             if failures is not None:
