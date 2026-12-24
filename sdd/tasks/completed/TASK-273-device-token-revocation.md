@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-127 — Invalidate user sessions
 **Spec**: `sdd/specs/invalidate-user-sessions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-271
@@ -204,8 +204,15 @@ async with await request.app["authdb"].acquire() as conn: value = await conn.fet
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
 
-**Deviations from spec**: none | describe if any
+- Task: TASK-273
+- Feature: invalidate-user-sessions
+- Implementation SHA: 693ece17775f89144fc56b3bfb85849bcd8f2705
+- Closed at (UTC): 2026-12-24T00:06:35+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 65s · Tokens: 69000 total |

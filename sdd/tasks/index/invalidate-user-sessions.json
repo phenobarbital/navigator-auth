@@ -89,7 +89,7 @@
       "feature_id": "FEAT-127",
       "feature": "invalidate-user-sessions",
       "spec": "sdd/specs/invalidate-user-sessions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -99,8 +99,9 @@
       "parallelism_notes": "TASK-271: both tasks modify navigator_auth/auth.py and tests/test_jti_revocation_failures.py.",
       "assigned_to": null,
       "started_at": "2026-12-24T00:53:10+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-273-device-token-revocation.md"
+      "completed_at": "2026-12-24T00:06:35+00:00",
+      "file": "sdd/tasks/completed/TASK-273-device-token-revocation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-274",
