@@ -390,6 +390,9 @@ TROCTOKEN_REDIRECT_URI = config.get("TROCTOKEN_REDIRECT_URI", fallback=AUTH_REDI
 # Maximum age, in seconds, of a TrocToken counted from its ``iat`` claim
 # (30 days). A token without ``iat`` is rejected as expired.
 TROCTOKEN_MAX_AGE = config.getint("TROCTOKEN_MAX_AGE", fallback=2592000)
+# Reject at login a TrocToken without a ``jti`` claim. A ``jti``, when present,
+# is always single-use at login.
+TROCTOKEN_REQUIRE_JTI = config.getboolean("TROCTOKEN_REQUIRE_JTI", fallback=False)
 ## Oauth2 authentication:
 AUTH_TOKEN_ISSUER = config.get("AUTH_TOKEN_ISSUER", fallback="urn:Navigator")
 AUTH_TOKEN_SECRET = config.get("AUTH_TOKEN_SECRET", fallback=PARTNER_KEY)
