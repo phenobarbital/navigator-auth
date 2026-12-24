@@ -3424,14 +3424,7 @@ class Oauth2Provider(BaseAuthBackend):
 
         async def render(filename: str, params: dict, status: int = 200) -> web.Response:
             """Render a device page with browser security headers."""
-            try:
-                response = await self._parser.view(filename=filename, params=params, status=status)
-            except TypeError:
-                # Template parsers without a status keyword render the default 200 page.
-                response = await self._parser.view(filename=filename, params=params)
-                if status != 200:
-                    response.set_status(status)
-            return self._device_headers(response)
+            return self._device_headers(await self._parser.view(filename=filename, params=params, status=status))
 
         async def device_error(status: int, text: str, user_code: str = "") -> web.Response:
             """Re-render the code form with a generic error; bare text if the template fails."""

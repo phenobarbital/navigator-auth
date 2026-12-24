@@ -239,11 +239,11 @@ def _make_provider(
     provider._idp.create_token = MagicMock(return_value=("generated_access_token", 0, time.time() + 3600, "Bearer"))
     provider._parser = MagicMock()
 
-    async def _view(filename, params=None):
+    async def _view(filename, params=None, status=200):
         from aiohttp import web
 
         provider.rendered_params.append((filename, params or {}))
-        return web.Response(status=200, text=f"TEMPLATE:{filename}")
+        return web.Response(status=status, text=f"TEMPLATE:{filename}")
 
     provider._parser.view = _view
 
