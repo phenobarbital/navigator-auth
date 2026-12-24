@@ -1,5 +1,12 @@
 # Unreleased
 
+- **Security fix — Azure, Google, GitHub, Okta and Odoo logins can only be finished by the browser that started
+  them.** They now use the same `nav_login_*` cookie as ADFS, so an attacker can no longer have a victim finish a
+  login the attacker started (login CSRF). The Azure `state` is now single-use; it could be replayed until it
+  expired. The callback answers `503` when Redis cannot be read. The start of the login and the callback must
+  share a host. **Custom backends** built on `OauthAuth` must store their flow with `_start_login` and read it
+  with `_claim_login`. Version 0.30.8.
+
 - **Security fix — an ADFS login can only be finished by the browser that started it.** The callback completed
   the login even when the `state` was unknown, already used or unreadable, and nothing tied it to a browser, so
   an attacker could sign a victim into the attacker's own account (login CSRF). Starting a login now sets a

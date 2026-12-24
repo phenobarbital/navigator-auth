@@ -5,7 +5,7 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 
 from navigator_auth.backends.github import GithubAuth, GITHUB_LOGIN_FLOW
-from .conftest import make_backend
+from .conftest import bound, browser_headers, make_backend
 
 
 def _github(flow_store=None):
@@ -62,7 +62,7 @@ class TestGithubCallback:
         backend = _github(flow_store)
         await flow_store.set(
             GITHUB_LOGIN_FLOW.format(state="st"),
-            {"redirect_uri": "https://app/auth/github/callback/"},
+            bound({"redirect_uri": "https://app/auth/github/callback/"}),
             ttl=600,
         )
         backend.token_request = AsyncMock(
@@ -78,7 +78,7 @@ class TestGithubCallback:
         backend.home_redirect = MagicMock(return_value="REDIRECT")
 
         request = make_mocked_request(
-            "GET", "/auth/github/callback/?code=c0de&state=st"
+            "GET", "/auth/github/callback/?code=c0de&state=st", headers=browser_headers()
         )
         result = await backend.auth_callback(request)
         assert result == "REDIRECT"
@@ -92,7 +92,7 @@ class TestGithubCallback:
     async def test_null_email_falls_back_to_user_emails(self, flow_store):
         backend = _github(flow_store)
         await flow_store.set(
-            GITHUB_LOGIN_FLOW.format(state="st"), {"redirect_uri": "r"}, ttl=600
+            GITHUB_LOGIN_FLOW.format(state="st"), bound({"redirect_uri": "r"}), ttl=600
         )
         backend.token_request = AsyncMock(
             return_value={"access_token": "gho_at", "token_type": "bearer"}
@@ -118,7 +118,7 @@ class TestGithubCallback:
         backend.home_redirect = MagicMock(return_value="REDIRECT")
 
         request = make_mocked_request(
-            "GET", "/auth/github/callback/?code=c&state=st"
+            "GET", "/auth/github/callback/?code=c&state=st", headers=browser_headers()
         )
         await backend.auth_callback(request)
         assert captured["email"] == "main@x.com"
@@ -129,13 +129,13 @@ class TestGithubCallback:
 
         backend = _github(flow_store)
         await flow_store.set(
-            GITHUB_LOGIN_FLOW.format(state="st"), {"redirect_uri": "r"}, ttl=600
+            GITHUB_LOGIN_FLOW.format(state="st"), bound({"redirect_uri": "r"}), ttl=600
         )
         backend.token_request = AsyncMock(
             side_effect=AuthException("github: Token request failed")
         )
         request = make_mocked_request(
-            "GET", "/auth/github/callback/?code=c&state=st"
+            "GET", "/auth/github/callback/?code=c&state=st", headers=browser_headers()
         )
         response = await backend.auth_callback(request)
         assert response.status == 403
