@@ -321,7 +321,7 @@ class TestResourceIndicator:
 
         template_path = (
             Path(__file__).resolve().parent.parent
-            / "templates" / "oauth" / "consent.html"
+            / "navigator_auth" / "assets" / "templates" / "oauth" / "consent.html"
         )
         template = template_path.read_text(encoding="utf-8")
         assert 'name="resource"' in template

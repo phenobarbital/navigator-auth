@@ -22,9 +22,9 @@ python examples/oauth2_3lo_server.py     # from the repository root
 Open <http://localhost:5000/> and press **Start OAuth2 login**.
 Demo credentials: `demo` / `demo123` (or `alice` / `alice123`).
 
-> Run it from the repository root: the OAuth2 login and consent pages are
-> rendered from `templates/oauth/`, which `TemplateParser` resolves relative to
-> the project directory.
+> The OAuth2 login and consent pages ship with the package
+> (`navigator_auth/assets/templates/oauth/`). A file of the same name under the
+> project's own `templates/oauth/` replaces the packaged one.
 
 ### What the page walks you through
 
@@ -174,9 +174,9 @@ python examples/identity_vault_server.py        # from the repository root
 Open <http://localhost:5000/>. The Basic form is pre-filled with the demo
 account the example seeds (`demo` / `demo123`).
 
-> Run it from the repository root: the OAuth2 login/consent pages and the
-> identities management page are rendered from `templates/`, which
-> `TemplateParser` resolves relative to the project directory.
+> The OAuth2 login/consent pages and the identities management page ship with
+> the package (`navigator_auth/assets/templates/`). A file of the same name under
+> the project's own `templates/` replaces the packaged one.
 
 ### What it needs
 

@@ -98,7 +98,7 @@ CRUD surface `/api/v1/user_identity*` is covered separately in
 | DELETE | `/api/v1/user/identities/{identity_id}` | Delete + invalidate the vault cache |
 | GET | `/api/v1/user/identities/link/{provider}?redirect_uri=/back` | Start the link flow (302) |
 | GET | `/api/v1/user/identities/{provider}/credential` | Decrypted credential; auto-refreshes when expiring |
-| GET | `/api/v1/user/identities/manage` | HTML page to manage the vault |
+| GET | `/api/v1/user/identities/manage` | HTML page to manage the vault; `templates/identity/manage.html` in your project replaces it |
 
 `PUT` returns `409` when the provider issued no refresh token (e.g. GitHub
 classic OAuth apps) — re-link instead. The credential endpoint refreshes
