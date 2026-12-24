@@ -388,12 +388,23 @@ class AuthHandler:
         jti = claims.get("jti") if claims else None
         if not jti:
             owner = None
+            session = None
             try:
                 session = await get_session(request, None, new=False, ignore_cookie=False)
-                user = await self.get_session_user(session) if session else None
-                owner = user.get("user_id") if isinstance(user, dict) else getattr(user, "user_id", None)
             except Exception as err:  # pylint: disable=W0703
                 self.logger.warning(f"Logout: session could not be read: {type(err).__name__}")
+            if session:
+                # Try to get user_id from decoded user first; fall back to stored session data
+                user = await self.get_session_user(session)
+                owner = user.get("user_id") if isinstance(user, dict) else getattr(user, "user_id", None)
+                if owner is None:
+                    # Recover ownership from the stored session row when user decoding fails
+                    try:
+                        session_data = session.session_data()
+                        if isinstance(session_data, dict):
+                            owner = session_data.get("user_id")
+                    except Exception:  # pylint: disable=W0703
+                        pass
             # Drop before forgetting: the session is what proves ownership on a retry.
             if owner is not None:
                 try:
