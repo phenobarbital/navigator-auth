@@ -19,6 +19,7 @@ best-effort so one failing deletion never aborts the rest:
 
 import json
 import logging
+import time
 from collections.abc import Collection
 from typing import Optional
 
@@ -33,6 +34,10 @@ logger = logging.getLogger(__name__)
 # Mirrors navigator_auth.backends.basic.JTI_INDEX_PREFIX. Duplicated (not
 # imported) to avoid a recovery/ -> backends/ import for a single constant.
 JTI_INDEX_PREFIX = "auth:user:jti:"
+
+# Non-Basic refresh bindings issued at or before this per-user instant are refused.
+REFRESH_EPOCH_PREFIX = "auth:refresh_epoch:"
+REFRESH_EPOCH_TTL = 7776000  # the lifetime of a refresh binding
 
 
 def _username_of(user) -> Optional[str]:
@@ -63,6 +68,9 @@ class SessionRevoker:
     async def revoke_user(self, request, user, *, strict: bool = False) -> int:
         """Revoke a user's live session and every indexed JWT ``jti``.
 
+        The refresh epoch is written first, so earlier non-Basic refresh
+        bindings are refused; it is not part of the returned count.
+
         Args:
             request: Current request (its ``app["auth"].backends`` expose ``access_token_storage``).
             user: Mapping or object with ``username`` and ``user_id``.
@@ -78,6 +86,7 @@ class SessionRevoker:
         """
         failures: Optional[list[str]] = [] if strict else None
         count = 0
+        await self._mark_refresh_epoch(request, user, failures)
         count += await self._revoke_session(user, failures, request)
         count += await self._revoke_jtis(request, user, failures)
         if failures:
@@ -102,6 +111,31 @@ class SessionRevoker:
         storage = getattr(getattr(auth, "_session", None), "storage", None)
         pool = getattr(storage, "_redis", None)
         return pool if isinstance(pool, aioredis.ConnectionPool) else self._session_pool
+
+    async def _mark_refresh_epoch(self, request, user, failures: Optional[list[str]] = None) -> None:
+        """Record the instant from which earlier refresh bindings of a user are revoked.
+
+        Never raises. A user without ``user_id`` is skipped, as the ``jti`` step
+        already reports it.
+
+        Args:
+            request: Current request; its session storage selects the database.
+            user: Mapping or object with ``user_id``.
+            failures: In strict mode, receives ``"refresh_epoch"`` when the write fails.
+        """
+        user_id = _user_id_of(user)
+        if user_id is None:
+            return
+        try:
+            async with aioredis.Redis(connection_pool=self._pool_for(request)) as redis:
+                await redis.set(f"{REFRESH_EPOCH_PREFIX}{user_id}", str(time.time()), ex=REFRESH_EPOCH_TTL)
+        except Exception as exc:  # pylint: disable=W0703
+            if failures is not None:
+                failures.append("refresh_epoch")
+            logger.warning(
+                "SessionRevoker: failed to mark the refresh epoch: %s",
+                type(exc).__name__,
+            )
 
     async def _revoke_session(self, user, failures: Optional[list[str]] = None, request=None) -> int:
         username = _username_of(user)
