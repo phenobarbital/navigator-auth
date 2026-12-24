@@ -253,3 +253,24 @@ async def test_basic_authenticate_propagates_failedauth(open_session_app):
     with pytest.raises(FailedAuth) as exc:
         await backend.authenticate(MagicMock())
     assert exc.value.status == 403
+
+
+async def test_index_token_records_and_indexes(open_session_app):
+    """open_session writes the jti record and user index; a longer TTL is kept."""
+    client, secret, algorithm = open_session_app
+    storage = client.app["open_session_backend"]._idp.access_token_storage
+    key = f"auth:user:jti:{TEST_USER_ID}"
+    longer_ttl = 10 * 24 * 3600
+    await storage.redis.sadd(key, "placeholder")
+    await storage.redis.expire(key, longer_ttl)
+    try:
+        resp = await client.post("/_test/open_session", json={"expiration": 120})
+        assert resp.status == 200, await resp.text()
+        jti = _decode((await resp.json())["result"]["token"], secret, algorithm)["jti"]
+        record = await storage.get(jti)
+        assert record is not None and record.user_id == TEST_USER_ID
+        assert record.client_id == "basic"
+        assert jti in await storage.redis.smembers(key)
+        assert await storage.redis.ttl(key) > longer_ttl - 60
+    finally:
+        await storage.redis.delete(key)

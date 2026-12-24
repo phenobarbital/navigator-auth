@@ -410,6 +410,8 @@ class AuthHandler:
                 raise
             except UserNotFound as err:
                 raise self.Unauthorized(reason="Invalid credentials", exception=err)
+            except web.HTTPServiceUnavailable:
+                raise
             except Exception as err:
                 raise self.auth_error(reason=f"Auth Exception: {err}", exception=err)
 
@@ -425,6 +427,8 @@ class AuthHandler:
             raise
         except UserNotFound as err:
             raise self.Unauthorized(reason="Invalid Credentials", exception=err)
+        except web.HTTPServiceUnavailable:
+            raise
         except (InvalidAuth, Forbidden, FailedAuth) as err:
             self.logger.error(str(err))
             raise self.ForbiddenAccess(reason=f"{err.message}", status=err.status)
@@ -679,6 +683,8 @@ class AuthHandler:
             except Exception as err:
                 self.logger.error(f"Refresh exchange revocation failure: {type(err).__name__}")
                 raise web.HTTPServiceUnavailable(reason="Token storage unavailable") from err
+        else:
+            await self._idp.index_token(token, user.user_id)
         new_digest = hashlib.sha256(successor.encode("utf-8")).hexdigest()
         try:
             async with conn.pipeline() as pipe:
@@ -759,10 +765,13 @@ class AuthHandler:
                     with contextlib.suppress(AttributeError):
                         payload[SESSION_ID] = request_session.id
                 token, _, exp, scheme = self._idp.create_ephemeral_token(data=payload)
+                await self._idp.index_token(token, user.user_id)
                 return JSONResponse(
                     {"token": token, **expiry_fields(exp), "token_type": scheme},
                     status=200,
                 )
+            except web.HTTPServiceUnavailable:
+                raise
             except Exception as err:
                 raise self.auth_error(reason=f"Error Creating Token: {err}", exception=err) from err
 
@@ -862,6 +871,8 @@ class AuthHandler:
                         # FEAT-106 R2: BEFORE the tuple below, which would
                         # `continue` and let the NEXT backend mint a session
                         # with no second factor.
+                        raise
+                    except web.HTTPServiceUnavailable:
                         raise
                     except (AuthException, UserNotFound, InvalidAuth, FailedAuth):
                         continue
@@ -1516,8 +1527,8 @@ class AuthHandler:
         jti = payload.get("jti") if payload else None
         if not jti:
             return False
-        for backend in self.backends.values():
-            storage = getattr(backend, "access_token_storage", None)
+        for owner in (*self.backends.values(), getattr(self, "_idp", None)):
+            storage = getattr(owner, "access_token_storage", None)
             if storage is None:
                 continue
             try:

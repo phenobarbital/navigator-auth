@@ -70,6 +70,10 @@ class IdentityProvider:
         self.app: web.Application = None
         # logger
         self.logger = logging.getLogger("Auth.IdP")
+        # Local import: backends.oauth2 imports the backends that import this module.
+        from ..oauth2.code_backend import AccessTokenStorage
+
+        self.access_token_storage = AccessTokenStorage()
         # get search model:
         try:
             self.user_search = self.get_usermodel(AUTH_USER_VIEW)
@@ -82,6 +86,7 @@ class IdentityProvider:
     def setup(self, app: web.Application):
         self.app = app
         self.logger.notice(":: Initializing Identity Provider ::")
+        app.on_cleanup.append(self._close_token_storage)
         # Code Management
 
     def get_usermodel(self, model: str):
@@ -330,6 +335,50 @@ class IdentityProvider:
             if scheme != self.scheme:
                 raise AuthException("Invalid Authentication Scheme", status=400)
         return token
+
+    async def _close_token_storage(self, app: web.Application) -> None:
+        """Close the Redis client of the token storage."""
+        try:
+            await self.access_token_storage.redis.aclose()
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.warning(f"IdP: error closing token storage: {type(err).__name__}")
+
+    async def index_token(self, token: str, user_id: Any, client_id: str = "user") -> None:
+        """Record the token's jti and add it to ``auth:user:jti:{user_id}``.
+
+        The index TTL is never shortened. A ``user_id`` that is not an integer
+        (partner or anonymous identity) is ignored.
+
+        Args:
+            token: The JWT just minted by :meth:`create_token`.
+            user_id: Local user id that owns the token.
+            client_id: Client label stored in the jti record.
+
+        Raises:
+            web.HTTPServiceUnavailable: the record or the index could not be written.
+        """
+        if not str(user_id).isdecimal():
+            return
+        from ..oauth2.models import OauthAccessTokenRecord
+
+        try:
+            _, claims = self.decode_token(token)
+            uid, jti, exp = int(user_id), claims["jti"], claims["exp"]
+            # AccessTokenStorage computes TTLs with a naive now(): keep expires_at naive.
+            await self.access_token_storage.save(
+                OauthAccessTokenRecord(
+                    jti=jti, user_id=uid, client_id=client_id, expires_at=datetime.fromtimestamp(exp)
+                )
+            )
+            # Same key as BasicAuth._index_user_jti and SessionRevoker.
+            key = f"auth:user:jti:{uid}"
+            redis = self.access_token_storage.redis
+            await redis.sadd(key, jti)
+            ttl = max(int(exp - time.time()), 1)
+            await redis.expire(key, max(await redis.ttl(key), ttl))
+        except Exception as err:
+            self.logger.error(f"IdP: token could not be indexed: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Token storage unavailable") from err
 
     def create_ephemeral_token(self, data: dict = None, expiration: int = 1800) -> tuple:
         """Create an Ephemeral Token (short-lived) for accessing resources.
