@@ -393,6 +393,11 @@ class AuthHandler:
             ttl = int(claims.get("exp", 0) - time.time()) + 60
             await self._idp.access_token_storage.revoke(jti, ttl=ttl)
             await self._drop_refresh_bindings(request, claims)
+            # A browser may hold the session cookie next to the bearer: expire the
+            # caller's cookie, but keep the shared session other devices still use.
+            forgot_cookie = getattr(self._session.storage, "forgot_cookie", None)
+            if callable(forgot_cookie):
+                forgot_cookie(response)
         except Exception as err:
             self.logger.error(f"Logout: token could not be revoked: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
@@ -447,7 +452,8 @@ class AuthHandler:
         """Return the reverse-index key and lifetime for an access token.
 
         The key is auth:refresh_by_jti:{jti}; its value is the digest of the refresh
-        binding issued with the token. Returns None for a token without jti.
+        binding issued with the token. It outlives the token by 60 s, so a logout
+        inside the decoding leeway still finds it. Returns None for a token without jti.
 
         Args:
             token: The access JWT issued together with a refresh token.
@@ -464,7 +470,8 @@ class AuthHandler:
         jti = claims.get("jti") if claims else None
         if not jti:
             return None
-        return f"auth:refresh_by_jti:{jti}", max(int(claims.get("exp", 0) - time.time()), 1)
+        # 60 s past exp, like the revocation marker: decoding accepts a token 30 s late.
+        return f"auth:refresh_by_jti:{jti}", max(int(claims.get("exp", 0) - time.time()) + 60, 1)
 
     def get_auth_backend(self, request: web.Request):
         if method := request.headers.get("X-Auth-Method", None):
@@ -1092,13 +1099,16 @@ class AuthHandler:
                 import redis.asyncio as aioredis
 
                 conn = aioredis.Redis(connection_pool=pool)
-                # 3 months = 90 days = 7776000 seconds
-                await conn.setex(binding_key, 7776000, json.dumps(binding))
                 index = self._refresh_index(
                     userdata.get("token") if isinstance(userdata, dict) else getattr(userdata, "token", None)
                 )
+                # Index first: if it cannot be written no binding is stored, so a
+                # binding never stays exchangeable after its owner logged out. An
+                # index without a binding is harmless and expires with the token.
                 if index:
                     await conn.setex(index[0], index[1], digest)
+                # 3 months = 90 days = 7776000 seconds
+                await conn.setex(binding_key, 7776000, json.dumps(binding))
             except Exception as err:
                 self.logger.error(f"Failed to persist refresh binding: {type(err).__name__}")
                 if generation:

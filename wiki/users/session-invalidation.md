@@ -232,7 +232,7 @@ Logging in now answers `503` when the token index cannot be written.
 
 The user's own logout (`/api/v1/logout`, `GET` or `POST`) is narrower than the invalidation call:
 
-- With a bearer token it revokes only that token, until it expires, and the refresh token issued with it. The session and the user's other tokens stay alive, so other devices keep working.
+- With a bearer token it revokes only that token, until it expires, and the refresh token issued with it. The session and the user's other tokens stay alive, so other devices keep working; the caller's own session cookie, if it sent one, is expired.
 - With only a session cookie it deletes the session, as before.
 - A missing, expired or invalid bearer is treated as "no bearer": the answer is `202`, never `401`.
 - It answers `503` when the revocation cannot be stored; repeat the call.

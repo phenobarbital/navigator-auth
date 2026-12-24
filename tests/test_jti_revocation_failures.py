@@ -306,7 +306,9 @@ def _logout_auth(claims: Optional[dict], token: Optional[str] = "token") -> Auth
         decode_token=decode,
         access_token_storage=SimpleNamespace(revoke=AsyncMock(return_value=True)),
     )
-    auth._session = SimpleNamespace(storage=SimpleNamespace(forgot=AsyncMock(), _redis=object()))
+    auth._session = SimpleNamespace(
+        storage=SimpleNamespace(forgot=AsyncMock(), forgot_cookie=MagicMock(), _redis=object())
+    )
     return auth
 
 
@@ -365,6 +367,8 @@ async def test_logout_revokes_only_current_token() -> None:
     assert revoke.await_args.args == ("jti-1",)
     assert abs(revoke.await_args.kwargs["ttl"] - 660) <= 2
     auth._session.storage.forgot.assert_not_awaited()
+    # The caller's own cookie is expired; the shared session is not deleted.
+    auth._session.storage.forgot_cookie.assert_called_once_with(response)
     assert fake.deleted == ["auth:refresh_by_jti:jti-1"]
 
 
@@ -449,6 +453,7 @@ async def test_logout_storage_failure_is_503(failing: str, caplog: pytest.LogCap
         with pytest.raises(web.HTTPServiceUnavailable):
             await auth.api_logout(_logout_request())
     auth._session.storage.forgot.assert_not_awaited()
+    auth._session.storage.forgot_cookie.assert_not_called()
     assert fake.deleted == []
     for secret in ("private-jti", "private-store-detail", "token"):
         assert secret not in caplog.text.replace("token could not be revoked", "")
@@ -459,7 +464,9 @@ def test_refresh_index_key_and_ttl() -> None:
     auth = _logout_auth({"jti": "jti-1", "user_id": 42, "exp": time.time() + 300})
     key, ttl = auth._refresh_index("token")
     assert key == "auth:refresh_by_jti:jti-1"
-    assert abs(ttl - 300) <= 2
+    assert abs(ttl - 360) <= 2
+    # Inside the 30 s decoding leeway the index is still alive.
+    assert _logout_auth({"jti": "jti-1", "exp": time.time() - 20})._refresh_index("token")[1] >= 38
     assert _logout_auth({"jti": "jti-1", "exp": time.time() - 500})._refresh_index("token")[1] == 1
     assert _logout_auth({"user_id": 42, "exp": time.time() + 300})._refresh_index("token") is None
     assert _logout_auth(None)._refresh_index("token") is None
