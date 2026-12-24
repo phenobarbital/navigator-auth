@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-129 — Recovery revoker fixes
 **Spec**: `sdd/specs/recovery-revoke-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -303,10 +303,15 @@ See the blueprint.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-288
+- Feature: recovery-revoke-fixes
+- Implementation SHA: 969df6ae01dd6793b11084528d9c273277d9ac37
+- Closed at (UTC): 2026-12-24T02:43:30+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 130.2s · Tokens: 896995 in / 3638 out |
