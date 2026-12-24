@@ -1184,3 +1184,30 @@ async def test_token_is_revoked_asks_each_store_once(
     failing_lookup.assert_awaited_once_with("jti")
     assert "RuntimeError" in caplog.text
     assert "private-store-detail" not in caplog.text
+
+
+async def test_token_create_session_store_down_is_503(live_app: TestClient, monkeypatch):
+    """A missing Basic session is 503 only when its store is unavailable."""
+    import redis.asyncio as aioredis
+
+    data = await _login(live_app)
+    sid = data["session_id"]
+    conn = await _session_redis(live_app)
+    await conn.delete(f"session:{sid}")
+    redis_client = aioredis.Redis
+
+    class _PingFails(redis_client):
+        async def ping(self) -> bool:
+            """Simulate a failed health check without breaking other Redis I/O."""
+            raise RuntimeError("simulated session storage outage")
+
+    monkeypatch.setattr(aioredis, "Redis", _PingFails)
+    resp = await _renew_bearer(live_app, data["token"])
+    assert resp.status == 503, f"Expected 503, got {resp.status}: {await resp.text()}"
+    assert "token" not in await resp.text()
+
+    monkeypatch.undo()
+    await conn.delete(f"session:{sid}")
+    resp = await _renew_bearer(live_app, data["token"])
+    assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
+    assert "token" not in await resp.text()
