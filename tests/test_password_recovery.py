@@ -627,15 +627,20 @@ class TestPurgeUserSessions:
     async def test_purge_uses_the_storage_decoder(self, purge_pools):
         """issue:e8b73eb9b49c — a session encoding other than JSON is still matched and deleted.
 
-        The decoder receives text (str), not raw bytes. Malformed UTF-8 skips only its own row.
+        The decoder receives text (str), not raw bytes.
         """
         _, session_pool = purge_pools
         request = self._request(session_pool)
-        request.app["auth"]._session.storage._decoder = lambda text: json.loads(text[::-1])
+
+        def _text_only_decoder(text):
+            if not isinstance(text, str):
+                raise TypeError("decoder expects text")
+            return json.loads(text[::-1])
+
+        request.app["auth"]._session.storage._decoder = _text_only_decoder
         async with aioredis.Redis(connection_pool=session_pool) as redis:
             row = json.dumps({SESSION_KEY: "purge_test_enc", "user_id": self.USER_ID})
-            # Store as bytes with reversed text to test decoder receives text
-            await redis.set("session:purge-test-enc", row[::-1].encode("utf-8"))
+            await redis.set("session:purge-test-enc", row[::-1])
             await redis.set("user:purge_test_enc", "purge-test-enc")
             # Bindings are plain JSON whatever the session encoding is.
             await self._put_binding(redis, "purge-test-enc-binding", self.USER_ID)
