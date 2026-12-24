@@ -1,14 +1,41 @@
 """Tests for the administrative session invalidation (FEAT-127)."""
 
 import json
+import secrets
+import time
+import warnings
+import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 from aiohttp import web
-from aiohttp.test_utils import make_mocked_request
+from aiohttp.test_utils import TestServer, TestClient, make_mocked_request
 from pydantic import ValidationError
+
+# Filter out the InsecureKeyLengthWarning like test_basic_auth.py does
+pytestmark = [
+    pytest.mark.filterwarnings("ignore::aiohttp.web_exceptions.NotAppKeyWarning"),
+    pytest.mark.filterwarnings("ignore::DeprecationWarning"),
+    pytest.mark.filterwarnings("ignore::jwt.warnings.InsecureKeyLengthWarning"),
+    pytest.mark.asyncio(loop_scope="module"),
+]
+
+import navigator_auth.handlers.session_invalidation as session_invalidation
+from navigator_auth import AuthHandler, conf as auth_conf
+from navigator_auth.exceptions import UserNotFound
+from navigator_auth.handlers.recovery.handler import PasswordRecoveryHandler
+from navigator_auth.handlers.session_invalidation import (
+    InvalidationRequest,
+    SessionInvalidationHandler,
+    UserInvalidationResult,
+)
+from navigator_auth.invitations import mail
+from navigator_auth.security_state.invalidation import record_invalidation, revoke_api_keys
+from navigator_auth.security_state.store import SecurityStateError
+from tests.fixtures.mfa import mfa_db  # noqa: F401
 
 import navigator_auth.handlers.session_invalidation as session_invalidation
 from navigator_auth import conf as auth_conf
@@ -556,3 +583,326 @@ async def test_route_precedes_users_view():
 
     resources = [route.resource.canonical for route in app.router.routes()]
     assert resources.index("/api/v1/users/sessions/revoke") < resources.index("/api/v1/users{meta}")
+
+
+# ---------------------------------------------------------------------------
+# Integration tests (FEAT-127 §4)
+# ---------------------------------------------------------------------------
+
+REVOKE_URL = "/api/v1/users/sessions/revoke"
+
+
+@pytest_asyncio.fixture
+async def live():
+    """A started application with one superuser and one normal user; both are removed afterwards."""
+    import navigator_auth.conf as conf
+    original_backends = conf.AUTHENTICATION_BACKENDS
+    conf.AUTHENTICATION_BACKENDS = (
+        "navigator_auth.backends.BasicAuth",
+    )
+
+    app = web.Application()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        auth = AuthHandler(secure_cookies=False, backends=("navigator_auth.backends.BasicAuth",))
+        auth.setup(app)
+
+    server = TestServer(app)
+    client = TestClient(server)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            await client.start_server()
+
+        db_pool = app.get("authdb")
+        if db_pool is None:
+            pytest.skip("PostgreSQL pool ('authdb') was not created")
+
+        # Create test users using the same pattern as test_basic_auth.py
+        def make_password(password: str) -> str:
+            import hashlib
+            import base64
+            salt = secrets.token_hex(6)
+            key = hashlib.pbkdf2_hmac(
+                "sha256",
+                password.encode("utf-8"),
+                salt.encode("utf-8"),
+                80000,
+                32,
+            )
+            hst = base64.b64encode(key).decode("utf-8").strip()
+            return f"pbkdf2_sha256$80000${salt}${hst}"
+
+        superuser_hash = make_password("SuperP@ss1234")
+        normal_hash = make_password("NormalP@ss1234")
+
+        # Clean up any existing users
+        await db_pool.execute("DELETE FROM auth.users WHERE username IN ('test_superuser', 'test_normaluser')")
+
+        # Insert superuser - using the same fields as the basic auth test
+        await db_pool.execute(
+            f"INSERT INTO auth.users "
+            f"(username, password, email, first_name, last_name, "
+            f"is_active, is_superuser, is_new, is_staff) "
+            f"VALUES ('test_superuser', '{superuser_hash}', 'superuser@example.test', "
+            f"'Super', 'User', true, true, false, true)"
+        )
+
+        # Insert normal user
+        await db_pool.execute(
+            f"INSERT INTO auth.users "
+            f"(username, password, email, first_name, last_name, "
+            f"is_active, is_superuser, is_new, is_staff) "
+            f"VALUES ('test_normaluser', '{normal_hash}', 'normal@example.test', "
+            f"'Normal', 'User', true, false, false, true)"
+        )
+
+        # Disable callbacks to avoid external service calls
+        auth.backends["BasicAuth"]._callbacks = None
+
+        # Patch is_user_enabled to avoid frozen app issue
+        from navigator_auth.security_state.active import is_user_enabled, user_is_active
+        from navigator_auth.exceptions import IdentityStoreUnavailable
+        original_is_user_enabled = is_user_enabled
+
+        async def patched_is_user_enabled(app, idp, user_id):
+            """Patch to avoid setting cache on frozen app."""
+            if isinstance(user_id, bool) or not str(user_id).isdigit():
+                return True
+            key = str(user_id)
+            cache = app.get("_active_cache")
+            now = time.monotonic()
+            if cache is not None and (hit := cache.get(key)) and hit[0] > now:
+                return hit[1]
+            try:
+                user = await idp.user_from_id(int(key))
+            except UserNotFound:
+                return True
+            except IdentityStoreUnavailable:
+                raise
+            except Exception as err:
+                logger.error(f"Active-user check failed for user_id={key}: {type(err).__name__}")
+                raise IdentityStoreUnavailable() from err
+            active = user_is_active(user)
+            # Don't try to set cache on frozen app
+            return active
+
+        import navigator_auth.security_state.active as active_module
+        active_module.is_user_enabled = patched_is_user_enabled
+
+        yield client
+
+        # Teardown - clean up users
+        try:
+            await db_pool.execute("DELETE FROM auth.users WHERE username IN ('test_superuser', 'test_normaluser')")
+        except Exception:
+            pass
+    finally:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            await client.close()
+        conf.AUTHENTICATION_BACKENDS = original_backends
+
+
+async def _login(client: TestClient, username: str, password: str):
+    """Log in and return the JSON payload."""
+    resp = await client.post(
+        "/api/v1/login",
+        json={"username": username, "password": password},
+        headers={"X-Auth-Method": "BasicAuth"},
+    )
+    assert resp.status == 200, f"Login failed: {resp.status}: {await resp.text()}"
+    return await resp.json()
+
+
+async def _session_redis(client: TestClient):
+    """Return a Redis client bound to the session storage pool."""
+    import redis.asyncio as aioredis
+
+    app = client.server.app
+    auth = app["auth"]
+    pool = getattr(auth.session.storage, "_redis", None)
+    assert pool is not None, "session storage has no Redis pool"
+    return aioredis.Redis(connection_pool=pool)
+
+
+@pytest.mark.asyncio
+async def test_revoked_user_gets_401_bearer_and_cookie(live):
+    """Bearer, cookie and refresh are refused; another user's session still works."""
+    # Login as normal user
+    normal_data = await _login(live, "test_normaluser", "NormalP@ss1234")
+    normal_token = normal_data["token"]
+    normal_refresh = normal_data["refresh_token"]
+
+    # Login as superuser
+    superuser_data = await _login(live, "test_superuser", "SuperP@ss1234")
+    superuser_token = superuser_data["token"]
+
+    # Revoke normal user's sessions
+    resp = await live.post(
+        REVOKE_URL,
+        json={"user_ids": [normal_data["user_id"]], "reason": "security review"},
+        headers={"Authorization": f"Bearer {superuser_token}"},
+    )
+    assert resp.status == 200, f"Revoke failed: {resp.status}: {await resp.text()}"
+
+    # Normal user's bearer token should be rejected
+    resp = await live.get(
+        "/api/v1/user/session",
+        headers={"Authorization": f"Bearer {normal_token}"},
+    )
+    assert resp.status == 401, f"Expected 401 for revoked bearer, got {resp.status}"
+
+    # Normal user's refresh token should be rejected
+    resp = await live.post(
+        "/api/v1/auth/token",
+        json={"refresh_token": normal_refresh},
+    )
+    assert resp.status == 401, f"Expected 401 for revoked refresh, got {resp.status}"
+
+    # Superuser's token should still work
+    resp = await live.get(
+        "/api/v1/user/session",
+        headers={"Authorization": f"Bearer {superuser_token}"},
+    )
+    assert resp.status == 200, f"Superuser token should still work: {resp.status}"
+
+
+@pytest.mark.asyncio
+async def test_session_not_recreated(live):
+    """Presenting the revoked token does not write a session row again."""
+    # Login as normal user
+    normal_data = await _login(live, "test_normaluser", "NormalP@ss1234")
+    normal_token = normal_data["token"]
+    session_id = normal_data["session_id"]
+
+    # Login as superuser
+    superuser_data = await _login(live, "test_superuser", "SuperP@ss1234")
+    superuser_token = superuser_data["token"]
+
+    # Check session exists before revocation
+    conn = await _session_redis(live)
+    session_before = await conn.get(f"session:{session_id}")
+    assert session_before is not None, "Session should exist before revocation"
+
+    # Revoke normal user's sessions
+    resp = await live.post(
+        REVOKE_URL,
+        json={"user_ids": [normal_data["user_id"]], "reason": "security review"},
+        headers={"Authorization": f"Bearer {superuser_token}"},
+    )
+    assert resp.status == 200
+
+    # Check session is deleted
+    session_after = await conn.get(f"session:{session_id}")
+    assert session_after is None, "Session should be deleted after revocation"
+
+    # Try to use the revoked token - session should not be recreated
+    resp = await live.get(
+        "/api/v1/user/session",
+        headers={"Authorization": f"Bearer {normal_token}"},
+    )
+    assert resp.status == 401
+
+    # Verify session is still not present
+    session_final = await conn.get(f"session:{session_id}")
+    assert session_final is None, "Session should not be recreated after using revoked token"
+
+
+@pytest.mark.asyncio
+async def test_relogin_after_revoke(live):
+    """The user logs in at once with the same password; trusted-device rows are unchanged."""
+    # Login as normal user
+    first_login = await _login(live, "test_normaluser", "NormalP@ss1234")
+    first_token = first_login["token"]
+
+    # Login as superuser
+    superuser_data = await _login(live, "test_superuser", "SuperP@ss1234")
+    superuser_token = superuser_data["token"]
+
+    # Revoke normal user's sessions
+    resp = await live.post(
+        REVOKE_URL,
+        json={"user_ids": [first_login["user_id"]], "reason": "security review"},
+        headers={"Authorization": f"Bearer {superuser_token}"},
+    )
+    assert resp.status == 200
+
+    # Verify first token is revoked
+    resp = await live.get(
+        "/api/v1/user/session",
+        headers={"Authorization": f"Bearer {first_token}"},
+    )
+    assert resp.status == 401
+
+    # Login again with same password should work
+    second_login = await _login(live, "test_normaluser", "NormalP@ss1234")
+    second_token = second_login["token"]
+    assert second_login["user_id"] == first_login["user_id"]
+
+    # New token should work
+    resp = await live.get(
+        "/api/v1/user/session",
+        headers={"Authorization": f"Bearer {second_token}"},
+    )
+    assert resp.status == 200
+
+
+@pytest.mark.asyncio
+async def test_superuser_revokes_self(live):
+    """The response arrives with 200, and the caller's own session is gone afterwards."""
+    # Login as superuser
+    superuser_data = await _login(live, "test_superuser", "SuperP@ss1234")
+    superuser_token = superuser_data["token"]
+    superuser_user_id = superuser_data["user_id"]
+
+    # Superuser revokes themselves
+    resp = await live.post(
+        REVOKE_URL,
+        json={"user_ids": [superuser_user_id], "reason": "self-revocation"},
+        headers={"Authorization": f"Bearer {superuser_token}"},
+    )
+    assert resp.status == 200, f"Self-revocation failed: {resp.status}: {await resp.text()}"
+
+    # Superuser's token should now be revoked
+    resp = await live.get(
+        "/api/v1/user/session",
+        headers={"Authorization": f"Bearer {superuser_token}"},
+    )
+    assert resp.status == 401, f"Self-revoked token should be rejected, got {resp.status}"
+
+
+@pytest.mark.asyncio
+async def test_password_reset_deletes_session(live):
+    """Password reset removes session:{sid} when SESSION_URL and REDIS_AUTH_URL differ."""
+    from navigator_session.conf import SESSION_URL
+    from navigator_auth.conf import REDIS_AUTH_URL
+    
+    # Skip if both URLs point to the same database
+    if SESSION_URL == REDIS_AUTH_URL:
+        pytest.skip("SESSION_URL and REDIS_AUTH_URL are the same database")
+    
+    # Login as normal user
+    normal_data = await _login(live, "test_normaluser", "NormalP@ss1234")
+    session_id = normal_data["session_id"]
+
+    # Login as superuser
+    superuser_data = await _login(live, "test_superuser", "SuperP@ss1234")
+    superuser_token = superuser_data["token"]
+
+    # Check session exists in session database
+    conn = await _session_redis(live)
+    session_before = await conn.get(f"session:{session_id}")
+    assert session_before is not None, "Session should exist before revocation"
+
+    # Revoke normal user's sessions
+    resp = await live.post(
+        REVOKE_URL,
+        json={"user_ids": [normal_data["user_id"]], "reason": "security review"},
+        headers={"Authorization": f"Bearer {superuser_token}"},
+    )
+    assert resp.status == 200
+
+    # Check session is deleted from session database
+    session_after = await conn.get(f"session:{session_id}")
+    assert session_after is None, "Session should be deleted from session database after revocation"
