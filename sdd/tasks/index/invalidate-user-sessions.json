@@ -173,7 +173,7 @@
       "feature_id": "FEAT-127",
       "feature": "invalidate-user-sessions",
       "spec": "sdd/specs/invalidate-user-sessions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -185,8 +185,9 @@
       "parallelism_notes": "TASK-275: documents navigator_auth.handlers.session_invalidation and AUTH_SESSION_REVOKE_MAX_USERS. TASK-273: documents the device-token check in navigator_auth/auth.py. TASK-278: documents the migration navigator_auth/migrations/sql/identity/007_public_api_keys_expiration.sql.",
       "assigned_to": null,
       "started_at": "2026-12-24T00:53:10+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-277-document-session-invalidation.md"
+      "completed_at": "2026-12-24T00:33:50+00:00",
+      "file": "sdd/tasks/completed/TASK-277-document-session-invalidation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-278",

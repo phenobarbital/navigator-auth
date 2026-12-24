@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-127 — Invalidate user sessions
 **Spec**: `sdd/specs/invalidate-user-sessions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-273, TASK-275, TASK-278
@@ -169,8 +169,16 @@ No automated test beyond the documentation check.
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
 
-**Deviations from spec**: none | describe if any
+- Task: TASK-277
+- Feature: invalidate-user-sessions
+- Implementation SHA: 61da2a31cab266aa894905ce188f511c07565948
+- Closed at (UTC): 2026-12-24T00:33:50+00:00
+- Fix commits: cbe0cc47634d9becee8edf7df0076a0539ad0c52
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_corrections | 2a8938f and cbe0cc4; feedback coder-feedback:b907471608b01613fec196c9 |
+| seat_summary | Seat: qwen · Backend: nova · Model: qwen.qwen3-coder-next · Attempts: 1 · Duration: 44s · Tokens: 385244 in / 3738 out |
