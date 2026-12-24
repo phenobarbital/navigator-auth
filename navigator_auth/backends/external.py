@@ -1246,6 +1246,7 @@ class ExternalAuth(BaseAuthBackend):
             }
             # Create the User Token.
             token, refresh_token, exp, scheme = self._idp.create_token(data=payload)
+            await self._idp.index_token(token, uid)
             return {
                 "token": token,
                 "refresh_token": refresh_token,

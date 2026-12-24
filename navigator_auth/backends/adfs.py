@@ -273,6 +273,8 @@ class ADFSAuth(ExternalAuth):
             userdata, uid = self.build_user_info(userdata=data, token=access_token, mapping=self.user_mapping)
             userdata[self.username_attribute] = userdata[self.userid_attribute]
             data = await self.validate_user_info(request, uid, userdata, access_token)
+        except web.HTTPServiceUnavailable:
+            raise
         except Exception as err:
             self.logger.exception(f"ADFS: Error getting User information: {err}")
             raise web.HTTPForbidden(reason=f"ADFS: Error with User Information: {err}")

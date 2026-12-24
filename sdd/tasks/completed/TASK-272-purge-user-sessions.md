@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-127 — Invalidate user sessions
 **Spec**: `sdd/specs/invalidate-user-sessions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-271
@@ -251,8 +251,15 @@ Use unique key names and delete them at teardown: these tests run against a shar
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
 
-**Deviations from spec**: none | describe if any
+- Task: TASK-272
+- Feature: invalidate-user-sessions
+- Implementation SHA: 23833a49749941e555abbb68b1b518a47b8fb9f5
+- Closed at (UTC): 2026-12-24T00:12:04+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 522s · Tokens: 5577873 in / 120894 out |

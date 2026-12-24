@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-127 — Invalidate user sessions
 **Spec**: `sdd/specs/invalidate-user-sessions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -259,8 +259,16 @@ END $$;
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
 
-**Deviations from spec**: none | describe if any
+- Task: TASK-278
+- Feature: invalidate-user-sessions
+- Implementation SHA: a1f0267650e0beeb11c4911d1c1c1e2aa578bf75
+- Closed at (UTC): 2026-12-23T23:59:11+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/unit/migrations/test_runner.py::test_public_api_keys_expiration_migration :: command=pytest tests/unit/migrations/test_runner.py :: prerequisite=NAVAUTH_MIGRATIONS_TEST_DSN (disposable PostgreSQL) |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 95s · Tokens: 1153843 in / 8210 out |

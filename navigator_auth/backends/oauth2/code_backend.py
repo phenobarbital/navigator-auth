@@ -380,15 +380,27 @@ class AccessTokenStorage:
                 logger.error("Error decoding access token record from Redis: %s", e)
         return None
 
-    async def revoke(self, jti: str) -> bool:
-        """Revoke a jti (mark in a revocation set with TTL)."""
-        # Keep the revoked marker alive for as long as the JWT can still be valid.
-        rec = await self.get(jti)
-        if rec:
-            remaining = rec.expires_at - _now()
-            ttl = max(int(remaining.total_seconds()), 300)
+    async def revoke(self, jti: str, ttl: Optional[int] = None) -> bool:
+        """Mark a jti revoked.
+
+        Args:
+            jti: The token identifier.
+            ttl: Marker lifetime in seconds. When given it is used as is (minimum 1) and
+                no stored record is needed. When None, the current behaviour is kept.
+
+        Returns:
+            True once the marker is written.
+        """
+        if ttl is not None:
+            ttl = max(int(ttl), 1)
         else:
-            ttl = 3600  # Fallback TTL.
+            # Keep the revoked marker alive for as long as the JWT can still be valid.
+            rec = await self.get(jti)
+            if rec:
+                remaining = rec.expires_at - _now()
+                ttl = max(int(remaining.total_seconds()), 300)
+            else:
+                ttl = 3600  # Fallback TTL.
 
         revoked_key = f"{self.revoked_prefix}{jti}"
         await self.redis.set(revoked_key, "1", ex=ttl)

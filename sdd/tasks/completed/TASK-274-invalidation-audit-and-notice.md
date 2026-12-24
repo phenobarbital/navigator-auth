@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-127 — Invalidate user sessions
 **Spec**: `sdd/specs/invalidate-user-sessions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -341,8 +341,16 @@ from navigator_auth.security_state.store import SecurityStateError
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
 
-**Deviations from spec**: none | describe if any
+- Task: TASK-274
+- Feature: invalidate-user-sessions
+- Implementation SHA: d1fcf873f8e35cf81f7bad8270b09ca072b72222
+- Closed at (UTC): 2026-12-23T23:59:00+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_session_invalidation.py::test_public_api_key_expired :: command=pytest tests/test_session_invalidation.py :: prerequisite=local PostgreSQL |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 230s · Tokens: n/a |

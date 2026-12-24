@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-127 — Invalidate user sessions
 **Spec**: `sdd/specs/invalidate-user-sessions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-271, TASK-273, TASK-277
@@ -362,8 +362,10 @@ bounded by the merged code.
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: Claude (host session, after the FEAT-127 worker finished TASK-271..278)
+**Date**: 2026-12-24
+**Notes**: Implemented in commit 5ac1a57. `pytest tests/test_jti_revocation_failures.py` 50 passed (20 new cases); `tests/test_basic_auth.py` 50 passed; also ran `tests/test_session_invalidation.py` (32), `tests/test_password_recovery.py` (74) and `tests/test_oauth2_grants_revoke.py` (33), all passing. `parrot sdd techwiki check` answers "Docs: required — ok". AC-8 is checked at helper level only (`_refresh_index`), as the Test Specification asks; the three write sites are exercised indirectly by the login tests in `tests/test_basic_auth.py`.
 
-**Deviations from spec**: none | describe if any
+**Review (codex, commit 5ac1a57)**: CONFIRM — bearer logout now expires the caller's session cookie (`forgot_cookie`), the shared session stays. CONFIRM — the reverse index lives 60 s past `exp`, like the revocation marker. CONFIRM — at login the index is written before the binding, so a failed index write stores no binding (a transaction was tried first and dropped: `tests/test_basic_auth.py::test_binding_storage_failure_yields_no_credential` simulates the failure on `setex`). ESCALATE — a cookie-only `POST /api/v1/logout` is not CSRF-checked: the route is in `EXCLUDE_DEFAULTS`, so the request is never marked authenticated and the CSRF middleware skips it. The existing `GET` has the same exposure (forced logout only); the spec's "applies to cookie-only POSTs" is not true for this route. ESCALATE — `IdentityProvider.decode_token` logs the whole payload at DEBUG (`backends/idp/__init__.py`), on every route; out of this task's files.
+
+**Deviations from spec**: `_refresh_index` sits after `_drop_refresh_bindings` instead of directly above `get_auth_backend` (same position in practice). The login site reads the token with the `dict`/attribute pattern already used there for `refresh_token`.
