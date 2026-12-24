@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-127 — Invalidate user sessions
 **Spec**: `sdd/specs/invalidate-user-sessions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-272, TASK-274
@@ -353,8 +353,15 @@ class SessionInvalidationHandler(web.View, CorsViewMixin):
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
 
-**Deviations from spec**: none | describe if any
+- Task: TASK-275
+- Feature: invalidate-user-sessions
+- Implementation SHA: 67e2706fd3fbffffa8b941ec3126fe2e5257bce1
+- Closed at (UTC): 2026-12-24T00:19:10+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 373s · Tokens: 4435106 in / 97473 out |

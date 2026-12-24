@@ -130,7 +130,7 @@
       "feature_id": "FEAT-127",
       "feature": "invalidate-user-sessions",
       "spec": "sdd/specs/invalidate-user-sessions.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -141,8 +141,9 @@
       "parallelism_notes": "TASK-272: calls SessionRevoker.purge_user_sessions (navigator_auth/handlers/recovery/revoke.py). TASK-274: imports revoke_api_keys and record_invalidation (navigator_auth/security_state/invalidation.py) and send_sessions_revoked (navigator_auth/invitations/mail.py), and extends tests/test_session_invalidation.py.",
       "assigned_to": null,
       "started_at": "2026-12-24T00:53:10+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-275-session-invalidation-endpoint.md"
+      "completed_at": "2026-12-24T00:19:10+00:00",
+      "file": "sdd/tasks/completed/TASK-275-session-invalidation-endpoint.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-276",
