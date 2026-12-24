@@ -59,7 +59,7 @@
       "feature_id": "FEAT-132",
       "feature": "abac-mixin-tech-debt",
       "spec": "sdd/specs/abac-mixin-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -67,8 +67,9 @@
       "parallelism_notes": "No dependencies: creates tests/test_abac_mixin_bearer_mfa.py using only behaviour present on the base commit.",
       "assigned_to": null,
       "started_at": "2026-12-24T03:38:38+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-301-bearer-mfa-policy-test.md"
+      "completed_at": "2026-12-24T03:42:14+00:00",
+      "file": "sdd/tasks/completed/TASK-301-bearer-mfa-policy-test.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-302",
