@@ -50,7 +50,7 @@
       "started_at": "2026-12-24T02:36:03+00:00",
       "completed_at": "2026-12-24T02:43:15+00:00",
       "file": "sdd/tasks/completed/TASK-287-purge-scan-hardening.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-288",
