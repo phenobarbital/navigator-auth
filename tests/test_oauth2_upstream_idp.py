@@ -481,7 +481,7 @@ class TestExternalAuthResumeHook:
     async def test_request_marker_takes_precedence_over_cookie(self):
         backend = _FakeBackend(web.HTTPFound("/home"))
         request = _callback_request({OAUTH2_RESUME_COOKIE: "from-cookie"})
-        request.get = MagicMock(return_value="from-backend-record")
+        request.get = {"oauth2_flow": "from-backend-record"}.get
 
         response = await backend._auth_callback_dispatch(request)
 

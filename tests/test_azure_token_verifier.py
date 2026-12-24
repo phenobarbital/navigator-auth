@@ -308,21 +308,17 @@ class TestMsalNormalizer:
 
 
 def _wire_callback(backend, monkeypatch, msal_result):
-    """Wire auth_callback with a stubbed MSAL app, redis flow record and
+    """Wire auth_callback with a stubbed MSAL app, login flow record and
     downstream methods; returns the spies."""
-    import json
-    from navigator_auth.backends import azure as azure_mod
+    from navigator_auth.backends.external import LOGIN_BINDING_FIELD
 
     app = MagicMock()
     app.acquire_token_by_auth_code_flow = MagicMock(return_value=msal_result)
     backend.get_msal_app = MagicMock(return_value=app)
-    redis = MagicMock()
-    redis.get = AsyncMock(return_value=json.dumps({"state": "st1"}))
-    cm = MagicMock()
-    cm.__aenter__ = AsyncMock(return_value=redis)
-    cm.__aexit__ = AsyncMock(return_value=False)
-    monkeypatch.setattr(azure_mod.aioredis, "Redis", MagicMock(return_value=cm))
-    backend._pool = MagicMock()
+    backend._flow_store = MagicMock()
+    backend._flow_store.getdel = AsyncMock(return_value={"state": "st1", LOGIN_BINDING_FIELD: "digest"})
+    # Browser binding has its own suite: tests/test_login_state_binding.py.
+    backend._is_login_browser = MagicMock(return_value=True)
     spies = MagicMock()
     spies.build = MagicMock(wraps=backend.build_user_info)
     backend.build_user_info = spies.build

@@ -5,7 +5,7 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 
 from navigator_auth.backends.odoo import OdooAuth, ODOO_LOGIN_FLOW
-from .conftest import make_backend
+from .conftest import bound, browser_headers, make_backend
 
 
 def _odoo(flow_store=None):
@@ -66,7 +66,7 @@ class TestOdooLogin:
         backend = _odoo(flow_store)
         await flow_store.set(
             ODOO_LOGIN_FLOW.format(state="st"),
-            {"redirect_uri": "https://app/cb"},
+            bound({"redirect_uri": "https://app/cb"}),
             ttl=600,
         )
         backend.token_request = AsyncMock(
@@ -84,7 +84,7 @@ class TestOdooLogin:
             "navigator_auth.backends.odoo.ODOO_CLIENT_ID", "ocid"
         ), patch("navigator_auth.backends.odoo.ODOO_CLIENT_SECRET", "osec"):
             request = make_mocked_request(
-                "GET", "/auth/odoo/callback/?code=c0de&state=st"
+                "GET", "/auth/odoo/callback/?code=c0de&state=st", headers=browser_headers()
             )
             result = await backend.auth_callback(request)
         assert result == "REDIRECT"

@@ -12,7 +12,6 @@ import orjson
 import jwt
 from aiohttp import web
 import msal
-import redis.asyncio as aioredis
 from msal.authority import AuthorityBuilder, AZURE_PUBLIC
 from navconfig.logging import logging
 from navigator_session import get_session
@@ -29,7 +28,7 @@ from ..conf import (
     AZURE_MAPPING,
     AZURE_TRUSTED_APPIDS,
 )
-from ..libs.json import json_encoder, json_decoder
+from ..libs.json import json_decoder
 from ..responses import JSONResponse
 from .external import ExternalAuth
 
@@ -251,13 +250,12 @@ class AzureAuth(ExternalAuth):
                     # credential prompt on every login.
                     prompt=AZURE_LOGIN_PROMPT,
                 )
-                async with aioredis.Redis(connection_pool=self._pool) as redis:
-                    state = flow["state"]
-                    flow["internal_redirect"] = redirect
-                    flow["_nav_device_resume"] = qs.get("device_resume")
-                    await redis.setex(f"azure_auth_{state}", AZURE_FLOW_TTL, json_encoder(flow))
+                state = flow["state"]
+                flow["internal_redirect"] = redirect
+                flow["_nav_device_resume"] = qs.get("device_resume")
+                await self._start_login(request, f"azure_auth_{state}", state, flow, ttl=AZURE_FLOW_TTL)
                 login_url = flow["auth_uri"]
-                return self.redirect(login_url)
+                return self._bind_login_browser(request, self.redirect(login_url))
             except Exception as err:
                 raise AuthException(f"Azure: Client doesn't have info for Authentication: {err}") from err
 
@@ -269,12 +267,8 @@ class AzureAuth(ExternalAuth):
                 state = auth_response["state"]
             except (TypeError, KeyError, ValueError):
                 return self.failed_redirect(request, error="MISSING_AUTH_NONCE", message="Missing Auth Nonce")
-            flow = {}
-            try:
-                async with aioredis.Redis(connection_pool=self._pool) as redis:
-                    result = await redis.get(f"azure_auth_{state}")
-                    flow = orjson.loads(result)
-            except Exception:
+            flow = await self._claim_login(request, f"azure_auth_{state}", state)
+            if not flow:
                 return self.failed_redirect(
                     request, error="ERROR_RATE_LIMIT_EXCEEDED", message="Lost Authentication Flow, please try again."
                 )

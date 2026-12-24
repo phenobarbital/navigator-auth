@@ -98,6 +98,10 @@ OAUTH2_DEVICE_RESUME_COOKIE: str = "nav_oauth2_device_{handle}"
 LOGIN_BINDING_COOKIE: str = "nav_login_{handle}"
 #: Flow-record field holding the digest of that cookie's value.
 LOGIN_BINDING_FIELD: str = "_nav_browser_digest"
+#: Set on the request by ``_start_login``: (state, cookie value, ttl).
+LOGIN_STARTED = "_nav_login_started"
+#: Set on the request by ``_claim_login``: the state whose cookie is spent.
+LOGIN_CLAIMED = "_nav_login_claimed"
 
 
 class OauthUser(AuthUser):
@@ -439,6 +443,9 @@ class ExternalAuth(BaseAuthBackend):
         # any particular backend's flow-record shape.
         resume_flow_id = self._pending_oauth2_flow(request)
         response = await self.auth_callback(request)
+        claimed = request.get(LOGIN_CLAIMED)
+        if claimed:
+            self._clear_login_cookie(response, claimed)
         if resume_flow_id:
             return await self._resume_oauth2_authorize(request, resume_flow_id, response)
         return response
@@ -491,6 +498,63 @@ class ExternalAuth(BaseAuthBackend):
             return False
         digest = hashlib.sha256(binding.encode("utf-8")).hexdigest()
         return hmac.compare_digest(expected, digest)
+
+    async def _start_login(self, request: web.Request, key: str, state: str, payload: dict, ttl: int) -> None:
+        """Store a login flow bound to the browser making this request.
+
+        The response that sends the browser to the provider must then go
+        through :meth:`_bind_login_browser`, or the callback will be refused.
+
+        Args:
+            request: The request starting the login.
+            key: Flow-store key of this flow.
+            state: OAuth2 ``state`` of this flow.
+            payload: Provider-specific flow record.
+            ttl: Seconds the user has to complete the login.
+        """
+        binding, digest = self._new_login_binding()
+        await self._flow_store.set(key, {**payload, LOGIN_BINDING_FIELD: digest}, ttl=ttl)
+        request[LOGIN_STARTED] = (state, binding, ttl)
+
+    def _bind_login_browser(self, request: web.Request, response: web.StreamResponse) -> web.StreamResponse:
+        """Set the cookie of the flow started on this request; return the response."""
+        state, binding, ttl = request[LOGIN_STARTED]
+        self._set_login_cookie(response, state, binding, ttl)
+        return response
+
+    async def _claim_login(self, request: web.Request, key: str, state: Optional[str]) -> Optional[dict]:
+        """Consume a login flow, only for the browser that started it.
+
+        GETDEL makes the flow single-use: it cannot be replayed, nor read by a
+        second callback racing within the TTL window.
+
+        Args:
+            request: The provider callback request.
+            key: Flow-store key of the flow.
+            state: The ``state`` received from the provider.
+
+        Returns:
+            The flow record, or None when it is unknown, expired, already used
+            or was started by another browser. The login must not continue then.
+
+        Raises:
+            web.HTTPServiceUnavailable: The flow store cannot be read.
+        """
+        if not state:
+            return None
+        try:
+            flow = await self._flow_store.getdel(key)
+        except Exception as err:
+            self.logger.error(f"{self._service_name}: cannot read the login flow: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Login temporarily unavailable.") from err
+        if not flow or not self._is_login_browser(request, state, flow):
+            self.logger.warning(
+                f"{self._service_name}: rejected callback: unknown, expired or foreign authentication state"
+            )
+            return None
+        del flow[LOGIN_BINDING_FIELD]
+        request[LOGIN_CLAIMED] = state
+        return flow
 
     async def _bind_device_resume(self, request: web.Request, flow: dict) -> None:
         """Claim and validate a device continuation before creating a session.

@@ -9,7 +9,7 @@ from navigator_auth.backends.google import (
     GOOGLE_LOGIN_FLOW,
     GOOGLE_MAPPING,
 )
-from .conftest import make_backend
+from .conftest import bound, browser_headers, make_backend
 
 
 def _google(flow_store=None):
@@ -104,7 +104,7 @@ class TestGoogleCallback:
         backend = _google(flow_store)
         await flow_store.set(
             GOOGLE_LOGIN_FLOW.format(state="st"),
-            {"nonce": "the-nonce", "redirect_uri": "https://app/cb"},
+            bound({"nonce": "the-nonce", "redirect_uri": "https://app/cb"}),
             ttl=600,
         )
         patcher, google = _patch_aiogoogle(
@@ -121,7 +121,7 @@ class TestGoogleCallback:
         backend.validate_user_info = AsyncMock(return_value={"token": "jwt"})
         backend.home_redirect = MagicMock(return_value="REDIRECT")
         request = make_mocked_request(
-            "GET", "/auth/google/callback/?code=c&state=st"
+            "GET", "/auth/google/callback/?code=c&state=st", headers=browser_headers()
         )
         with patcher:
             result = await backend.auth_callback(request)
