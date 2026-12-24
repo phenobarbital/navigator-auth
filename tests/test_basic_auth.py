@@ -1307,11 +1307,7 @@ async def test_cookie_logout_ignores_foreign_binding_when_user_decoding_fails(li
     await _corrupt_session_user(live_app, data["session_id"])
 
     try:
-        resp = await live_app.post(
-            "/api/v1/logout",
-            json={"refresh_token": "foreign-refresh-token"},
-            cookies=cookies
-        )
+        resp = await live_app.post("/api/v1/logout", json={"refresh_token": "foreign-refresh-token"}, cookies=cookies)
         live_app.session.cookie_jar.clear()
         assert resp.status == 202, await resp.text()
         # Foreign binding should survive - owner mismatch (foreign user_id != session owner)
