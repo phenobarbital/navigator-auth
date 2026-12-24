@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-132 — ABAC mixin follow-ups
 **Spec**: `sdd/specs/abac-mixin-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -308,4 +308,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-300
+- Feature: abac-mixin-tech-debt
+- Implementation SHA: ee43e421925dafc517f978c1643d7f5a8e364003
+- Closed at (UTC): 2026-12-24T03:47:17+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 2 (attempt 1 glm rejected, feedback coder-feedback:f27893fddca233890cf4cc5c) · Duration: 359.9s · Tokens: n/a |

@@ -41,7 +41,7 @@
       "feature_id": "FEAT-132",
       "feature": "abac-mixin-tech-debt",
       "spec": "sdd/specs/abac-mixin-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -49,8 +49,9 @@
       "parallelism_notes": "No dependencies: creates PDP.evaluate_resource; first task to modify tests/test_abac_action_mixin.py.",
       "assigned_to": null,
       "started_at": "2026-12-24T03:38:38+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-300-shared-pdp-decision.md"
+      "completed_at": "2026-12-24T03:47:17+00:00",
+      "file": "sdd/tasks/completed/TASK-300-shared-pdp-decision.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-301",
