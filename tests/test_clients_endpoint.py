@@ -26,11 +26,7 @@ CLIENTS = "/api/v1/clients"
 SECRET = "top-secret"
 WRITE = {"client_name": "Acme", "subdomain_prefix": "acme"}
 PACK = (
-    Path(__file__).resolve().parents[1]
-    / "navigator_auth"
-    / "abac"
-    / "default_policies"
-    / "auth_crud_admin_access.yaml"
+    Path(__file__).resolve().parents[1] / "navigator_auth" / "abac" / "default_policies" / "auth_crud_admin_access.yaml"
 )
 
 #: The pack plus a route-wide allow: ABAC must never be the reason for a refusal.
@@ -227,7 +223,9 @@ def make_app(monkeypatch):
 
         tokens = {}
         for name in IDENTITIES:
-            token, _, _, scheme = auth._idp.create_token(data={"user_id": IDENTITIES[name]["user_id"], "username": name})
+            token, _, _, scheme = auth._idp.create_token(
+                data={"user_id": IDENTITIES[name]["user_id"], "username": name}
+            )
             tokens[name] = f"{scheme} {token}"
         return app, calls, tokens
 
@@ -276,9 +274,9 @@ async def test_behaviour_with_pdp(make_app):
             ):
                 calls.clear()
                 resp = await _request(client, method, path, token, body)
-                assert resp.status == expected, (
-                    f"{label} {method} {path} -> {resp.status}, expected {expected}: {await resp.text()}"
-                )
+                assert (
+                    resp.status == expected
+                ), f"{label} {method} {path} -> {resp.status}, expected {expected}: {await resp.text()}"
                 if expected >= 400:
                     assert calls == [], f"refused {label} {method} {path} made {calls}"
                 if expected in (200, 201, 202):
@@ -298,9 +296,9 @@ async def test_without_pdp(make_app):
             ):
                 calls.clear()
                 resp = await _request(client, method, path, token, body)
-                assert resp.status == expected, (
-                    f"{label} {method} {path} -> {resp.status}, expected {expected}: {await resp.text()}"
-                )
+                assert (
+                    resp.status == expected
+                ), f"{label} {method} {path} -> {resp.status}, expected {expected}: {await resp.text()}"
                 if expected >= 400:
                     assert calls == [], f"refused {label} {method} {path} made {calls}"
                 else:
