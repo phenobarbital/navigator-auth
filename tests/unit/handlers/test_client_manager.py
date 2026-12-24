@@ -252,7 +252,11 @@ class TestClientManager:
     def test_get_parameters_filters_unknown_qp(self):
         """get_parameters filters out unknown query parameters."""
         view = self._make_view(args={}, qp={"subdomain_prefix": "test", "unknown": "value"})
-        with patch.object(ModelHandler, "get_parameters", return_value=[{}, None, {"subdomain_prefix": "test", "unknown": "value"}, None]):
+        with patch.object(
+            ModelHandler,
+            "get_parameters",
+            return_value=[{}, None, {"subdomain_prefix": "test", "unknown": "value"}, None],
+        ):
             result = view.get_parameters()
         assert "subdomain_prefix" in result[2]
         assert "unknown" not in result[2]
@@ -260,14 +264,18 @@ class TestClientManager:
     def test_get_parameters_validates_filter_value(self):
         """get_parameters raises 400 for invalid filter value."""
         view = self._make_view(args={}, qp={"subdomain_prefix": "test value"})
-        with patch.object(ModelHandler, "get_parameters", return_value=[{}, None, {"subdomain_prefix": "test value"}, None]):
+        with patch.object(
+            ModelHandler, "get_parameters", return_value=[{}, None, {"subdomain_prefix": "test value"}, None]
+        ):
             with pytest.raises(web.HTTPBadRequest):
                 view.get_parameters()
 
     def test_get_parameters_accepts_valid_filter_value(self):
         """get_parameters accepts valid filter values."""
         view = self._make_view(args={}, qp={"client_slug": "test-client"})
-        with patch.object(ModelHandler, "get_parameters", return_value=[{}, None, {"client_slug": "test-client"}, None]):
+        with patch.object(
+            ModelHandler, "get_parameters", return_value=[{}, None, {"client_slug": "test-client"}, None]
+        ):
             result = view.get_parameters()
         assert result[2]["client_slug"] == "test-client"
 

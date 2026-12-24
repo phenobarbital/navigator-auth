@@ -49,15 +49,36 @@ class ClientManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
     policy_name: str = "clients_admin_access"
     superuser_actions = frozenset({"client:read", "client:create", "client:update"})
     credential_columns = frozenset({"client_secret"})
-    public_columns = frozenset({
-        "client_id", "client", "client_name", "client_slug", "subdomain_prefix",
-        "is_active", "auth_backends", "attributes", "branding", "slideshow",
-    })
+    public_columns = frozenset(
+        {
+            "client_id",
+            "client",
+            "client_name",
+            "client_slug",
+            "subdomain_prefix",
+            "is_active",
+            "auth_backends",
+            "attributes",
+            "branding",
+            "slideshow",
+        }
+    )
     public_filters: frozenset[str] = frozenset({"subdomain_prefix", "client_slug"})
-    writable_by_admin = frozenset({
-        "client_name", "description", "client_slug", "subdomain_prefix", "is_active", "auth_backends",
-        "attributes", "branding", "slideshow", "client_logo_uri", "policy_uri",
-    })
+    writable_by_admin = frozenset(
+        {
+            "client_name",
+            "description",
+            "client_slug",
+            "subdomain_prefix",
+            "is_active",
+            "auth_backends",
+            "attributes",
+            "branding",
+            "slideshow",
+            "client_logo_uri",
+            "policy_uri",
+        }
+    )
     creatable_by_admin = writable_by_admin | frozenset({"client"})
     privileged_columns = frozenset({"client_id", "client_uid", "client_secret", "user_id", "created_at", "created_by"})
 
@@ -123,11 +144,15 @@ class ClientManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
 
     async def _put_response(self, result: Any, status: int = 200, fields: Optional[list] = None) -> web.Response:
         """Project the created row(s) before the base response."""
-        return await super()._put_response(redact_rows(result, self.public_columns, fields), status=status, fields=fields)
+        return await super()._put_response(
+            redact_rows(result, self.public_columns, fields), status=status, fields=fields
+        )
 
     async def _post_response(self, result: Any, status: int = 200, fields: Optional[list] = None) -> web.Response:
         """Project the written row(s) before the base response."""
-        return await super()._post_response(redact_rows(result, self.public_columns, fields), status=status, fields=fields)
+        return await super()._post_response(
+            redact_rows(result, self.public_columns, fields), status=status, fields=fields
+        )
 
     async def _patch_response(self, result: Any, status: int = 202) -> web.Response:
         """Project the updated row(s) before the base response."""
