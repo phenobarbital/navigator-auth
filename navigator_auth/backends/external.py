@@ -94,6 +94,10 @@ async def write_session_cookie(request: web.Request, response: web.StreamRespons
 OAUTH2_PENDING_FLOW_KEY: str = "oauth2_pending_{flow_id}"
 OAUTH2_DEVICE_RESUME_KEY: str = "oauth2_device_resume_{handle}"
 OAUTH2_DEVICE_RESUME_COOKIE: str = "nav_oauth2_device_{handle}"
+#: Per-flow cookie binding a provider login to the browser that started it.
+LOGIN_BINDING_COOKIE: str = "nav_login_{handle}"
+#: Flow-record field holding the digest of that cookie's value.
+LOGIN_BINDING_FIELD: str = "_nav_browser_digest"
 
 
 class OauthUser(AuthUser):
@@ -437,6 +441,55 @@ class ExternalAuth(BaseAuthBackend):
         if resume_flow_id:
             return await self._resume_oauth2_authorize(request, resume_flow_id, response)
         return response
+
+    # ------------------------------------------------------------------
+    # Login flow <-> browser binding (login CSRF protection)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _login_cookie_name(state: str) -> str:
+        """Return the binding cookie name for ``state``.
+
+        ``state`` comes from the query string on the callback, so it is hashed
+        rather than embedded in the cookie name.
+        """
+        handle = hashlib.sha256(state.encode("utf-8")).hexdigest()[:32]
+        return LOGIN_BINDING_COOKIE.format(handle=handle)
+
+    @staticmethod
+    def _new_login_binding() -> tuple[str, str]:
+        """Return ``(binding, digest)``: the cookie value and what to store."""
+        binding = secrets.token_urlsafe(32)
+        return binding, hashlib.sha256(binding.encode("utf-8")).hexdigest()
+
+    def _set_login_cookie(self, response: web.StreamResponse, state: str, binding: str, ttl: int) -> None:
+        """Hand the binding to the browser that is starting this login."""
+        response.set_cookie(
+            self._login_cookie_name(state),
+            binding,
+            max_age=ttl,
+            httponly=True,
+            samesite="Lax",
+            secure=(PREFERRED_AUTH_SCHEME == "https"),
+            path="/",
+        )
+
+    def _clear_login_cookie(self, response: web.StreamResponse, state: str) -> None:
+        """Drop the single-use binding cookie once the login has finished."""
+        response.del_cookie(self._login_cookie_name(state), path="/")
+
+    def _is_login_browser(self, request: web.Request, state: str, flow: dict) -> bool:
+        """Tell whether this browser is the one that started the login.
+
+        A ``state`` found in the flow store only proves that *someone* started a
+        login here; without this check an attacker can start one and have a
+        victim finish it, signing the victim into the attacker's account.
+        """
+        expected = flow.get(LOGIN_BINDING_FIELD)
+        binding = request.cookies.get(self._login_cookie_name(state))
+        if not expected or not binding:
+            return False
+        digest = hashlib.sha256(binding.encode("utf-8")).hexdigest()
+        return hmac.compare_digest(expected, digest)
 
     async def _bind_device_resume(self, request: web.Request, flow: dict) -> None:
         """Claim and validate a device continuation before creating a session.

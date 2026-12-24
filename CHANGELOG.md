@@ -1,5 +1,13 @@
 # Unreleased
 
+- **Security fix — an ADFS login can only be finished by the browser that started it.** The callback completed
+  the login even when the `state` was unknown, already used or unreadable, and nothing tied it to a browser, so
+  an attacker could sign a victim into the attacker's own account (login CSRF). Starting a login now sets a
+  short-lived `nav_login_*` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` when `PREFERRED_AUTH_SCHEME` is
+  `https`) and the callback answers `403` without it, or `503` when Redis cannot be read. The start of the
+  login and the callback must share a host. The authorization code and the access token are no longer written
+  to the debug log. Version 0.30.7.
+
 - **Security fix — a TrocToken no longer sets the user's privileges.** The whole payload was merged over
   the user's session data, so whoever held `PARTNER_KEY` could send `"superuser": true` or `groups` for any
   user. Only the claims in `TROCTOKEN_ALLOWED_CLAIMS` (default `firstName,lastName,timestamp`) now reach the

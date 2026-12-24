@@ -34,9 +34,12 @@ from ..conf import (
     ADFS_SAML_RELAY_RP,
 )
 from .jwksutils import get_public_key
-from .external import ExternalAuth
+from .external import LOGIN_BINDING_FIELD, ExternalAuth
 
 _jwks_cache = {}
+
+#: Seconds a user has to complete the login at ADFS.
+ADFS_FLOW_TTL = 600
 
 
 class ADFSAuth(ExternalAuth):
@@ -145,6 +148,8 @@ class ADFSAuth(ExternalAuth):
             # nonce. (Previously this was base64(redirect_uri), a constant
             # value shared by every login for the same domain/tenant.)
             state = secrets.token_urlsafe(32)
+            # The nonce alone does not tie the flow to a browser: the cookie does.
+            binding, browser_digest = self._new_login_binding()
             resource = ADFS_RESOURCE if ADFS_RESOURCE else ADFS_DEFAULT_RESOURCE
             query_params = {
                 "client_id": ADFS_CLIENT_ID,
@@ -164,49 +169,46 @@ class ADFSAuth(ExternalAuth):
                     "internal_redirect": redirect,
                     "redirect_uri": redirect_uri,
                     "_nav_device_resume": qs.get("device_resume"),
+                    LOGIN_BINDING_FIELD: browser_digest,
                 },
-                ttl=600,
+                ttl=ADFS_FLOW_TTL,
             )
             # Step A: redirect
-            return self.redirect(login_url)
+            response = self.redirect(login_url)
+            self._set_login_cookie(response, state, binding, ADFS_FLOW_TTL)
+            return response
         except Exception as err:
             self.logger.exception(err)
             raise AuthException(f"Client doesn't have info for ADFS Authentication: {err}") from err
 
     async def auth_callback(self, request: web.Request):
-        domain_url = self.get_domain(request)
-        # Fallback only; overridden below by the redirect_uri recorded at
-        # authorize-time for this exact flow, so it matches what ADFS was
-        # actually given regardless of which domain handles the callback.
-        redirect_uri = self.redirect_uri.format(domain=domain_url, service=self._service_name)
+        auth_response = dict(request.rel_url.query.items())
+        if "error" in auth_response:
+            self.logger.error(f"ADFS: Error getting User information: {auth_response!r}")
+            raise web.HTTPForbidden(reason=f"ADFS: Unable to Authenticate: {auth_response!r}")
+        authorization_code = auth_response.get("code")
+        if not authorization_code:
+            raise web.HTTPForbidden(reason="ADFS: Invalid Callback response: missing code")
+        state = auth_response.get("state")
+        if not state:
+            return self.failed_redirect(request, error="MISSING_AUTH_NONCE", message="Missing Auth Nonce")
+        # One-time use: GETDEL atomically fetches and deletes the flow so
+        # it cannot be replayed or read by a second, unrelated callback
+        # racing within the TTL window.
         try:
-            auth_response = dict(request.rel_url.query.items())
-            if "error" in auth_response:
-                self.logger.exception(f"ADFS: Error getting User information: {auth_response!r}")
-                raise web.HTTPForbidden(reason=f"ADFS: Unable to Authenticate: {auth_response!r}")
-            authorization_code = auth_response["code"]
-            state = None
-            try:
-                state = auth_response["state"]
-            except (TypeError, KeyError, ValueError):
-                return self.failed_redirect(request, error="MISSING_AUTH_NONCE", message="Missing Auth Nonce")
-            internal_redirect = None
-            # One-time use: GETDEL atomically fetches and deletes the flow so
-            # it cannot be replayed or read by a second, unrelated callback
-            # racing within the TTL window.
-            try:
-                flow = await self._flow_store.getdel(f"adfs_auth_{state}")
-            except Exception:
-                flow = None
-            if flow:
-                internal_redirect = self._validate_internal_redirect(flow.get("internal_redirect"))
-                redirect_uri = flow.get("redirect_uri", redirect_uri)
-                await self._bind_device_resume(request, flow)
-        except web.HTTPForbidden:
-            raise
+            flow = await self._flow_store.getdel(f"adfs_auth_{state}")
         except Exception as err:
-            raise web.HTTPForbidden(reason=f"ADFS: Invalid Callback response: {err}: {auth_response}") from err
-        self.logger.debug(f"Authorization Code: {authorization_code}")
+            self.logger.error(f"ADFS: cannot read the login flow: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="ADFS: login temporarily unavailable.") from err
+        # Fail closed: without a flow started here, by this same browser, the
+        # code may belong to somebody else's login (login CSRF).
+        if not flow or not self._is_login_browser(request, state, flow):
+            self.logger.warning("ADFS: rejected callback: unknown, expired or foreign authentication state")
+            raise web.HTTPForbidden(reason="ADFS: Invalid or expired authentication state.")
+        internal_redirect = self._validate_internal_redirect(flow.get("internal_redirect"))
+        # Exactly the redirect_uri ADFS was given at authorize-time.
+        redirect_uri = flow["redirect_uri"]
+        await self._bind_device_resume(request, flow)
         # getting an Access Token
         query_params = {
             "code": authorization_code,
@@ -215,7 +217,6 @@ class ADFSAuth(ExternalAuth):
             "redirect_uri": redirect_uri,
             "scope": ADFS_SCOPES,
         }
-        self.logger.debug(f"Token Params: {query_params!r}")
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
         try:
             exchange = await self.post(self._token_uri, data=query_params, headers=headers)
@@ -230,7 +231,6 @@ class ADFSAuth(ExternalAuth):
                 access_token = exchange["access_token"]
                 token_type = exchange["token_type"]  # ex: Bearer
                 # id_token = exchange["id_token"]
-                self.logger.debug(f"Received access token: {access_token}")
         except Exception as err:
             raise web.HTTPForbidden(reason=f"Invalid Response from Token Server {err}.")
         try:
@@ -293,11 +293,13 @@ class ADFSAuth(ExternalAuth):
                 f"https://{self.server}/adfs/ls/IdpInitiatedSignOn.aspx" f"?loginToRp={quote(ADFS_SAML_RELAY_RP)}"
             )
             self.logger.info(f"SAML Relay: redirecting to IdP-initiated SSO " f"for RP '{ADFS_SAML_RELAY_RP}'")
-            return RedirectResponse(idp_sso_url)
-        device_resume = await self._finish_device_resume(request, flow)
-        if device_resume is not None:
-            return device_resume
-        return self.home_redirect(request, token=token, token_type=token_type, uri=internal_redirect)
+            response = RedirectResponse(idp_sso_url)
+        else:
+            response = await self._finish_device_resume(request, flow)
+            if response is None:
+                response = self.home_redirect(request, token=token, token_type=token_type, uri=internal_redirect)
+        self._clear_login_cookie(response, state)
+        return response
 
     async def logout(self, request):
         # first: removing the existing session
