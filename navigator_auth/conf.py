@@ -387,6 +387,9 @@ DJANGO_USER_MAPPING = {
 PARTNER_KEY = config.get("PARTNER_KEY")
 CYPHER_TYPE = config.get("CYPHER_TYPE", fallback="RNC")
 TROCTOKEN_REDIRECT_URI = config.get("TROCTOKEN_REDIRECT_URI", fallback=AUTH_REDIRECT_URI)
+# Maximum age, in seconds, of a TrocToken counted from its ``iat`` claim
+# (30 days). A token without ``iat`` is rejected as expired.
+TROCTOKEN_MAX_AGE = config.getint("TROCTOKEN_MAX_AGE", fallback=2592000)
 ## Oauth2 authentication:
 AUTH_TOKEN_ISSUER = config.get("AUTH_TOKEN_ISSUER", fallback="urn:Navigator")
 AUTH_TOKEN_SECRET = config.get("AUTH_TOKEN_SECRET", fallback=PARTNER_KEY)

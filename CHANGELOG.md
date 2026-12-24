@@ -6,6 +6,13 @@
   user is not the session user gets `401`. **Breaking:** the response no longer includes `refresh_token`; the
   endpoint renews the credential itself. Deployments that set `OAUTH_SCOPES` must add the scope to grant it.
   Login tokens, session cookies and API keys need no scope. Version 0.30.2.
+  
+- **Security fix — a TrocToken now expires.** The partner token (`?auth=`) was accepted for as long
+  as `PARTNER_KEY` stayed the same. Its payload must now carry an `iat` claim (UNIX epoch, seconds)
+  no older than `TROCTOKEN_MAX_AGE` (default 2592000, 30 days). **Breaking:** a token issued without
+  `iat` is rejected as expired, so issuers must add the claim. An `iat` more than 60 seconds in the
+  future is rejected as invalid. Applies to the `TrocToken` backend and to `troctoken_middleware` /
+  `TrocTokenStrategy` (new `max_age` argument). Version 0.30.2.
 
 - **Python compatibility:** navigator-auth 0.30.0 requires Python 3.11 or newer. The auth lifecycle bus and welcome/invitation mail introduce navigator-eventbus and aiosmtplib.
 
