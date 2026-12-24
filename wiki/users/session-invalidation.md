@@ -228,6 +228,27 @@ The call scans the session Redis, so its cost grows with the number of keys ther
 
 Logging in now answers `503` when the token index cannot be written.
 
+## Logout
+
+The user's own logout (`/api/v1/logout`, `GET` or `POST`) is narrower than the invalidation call:
+
+- With a bearer token it revokes only that token, until it expires, and the refresh token issued with it. The session and the user's other tokens stay alive, so other devices keep working.
+- With only a session cookie it deletes the session, as before.
+- A missing, expired or invalid bearer is treated as "no bearer": the answer is `202`, never `401`.
+- It answers `503` when the revocation cannot be stored; repeat the call.
+
+A token issued before the upgrade has no link to its refresh token, so the client must send `refresh_token` in a `POST` body to end it. A refresh token that belongs to another user is ignored.
+
+```bash
+curl -X POST https://example.com/api/v1/logout \
+  -H "Authorization: Bearer eyJhbGciOi...access" \
+  -H "Content-Type: application/json" \
+  -d '{"refresh_token": "3f9c1e...refresh"}'
+# 202 {"message": "Logout successful", "state": 202}
+```
+
+OAuth2 refresh tokens are not touched here; `/oauth2/revoke` owns them. External logins (SSO with a provider-capped session) get no exchangeable refresh token, so there is nothing more to delete for them.
+
 ## Related
 
 - [BasicAuth token and session renewal](basic-session-renewal.md) — how BasicAuth sessions and tokens are renewed.

@@ -267,3 +267,200 @@ async def test_device_check_costs_nothing_for_other_tokens(payload: dict) -> Non
     request = make_mocked_request("GET", "/resource", app=app)
     assert await _auth(payload, AsyncMock())._device_token_revoked(request, payload) is False
     acquire.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# TASK-279 — logout revokes the calling token, not the shared session
+# ---------------------------------------------------------------------------
+
+
+class _FakeRedis:
+    """Dict-backed stand-in for the session Redis connection."""
+
+    def __init__(self, data: dict, fail: bool = False) -> None:
+        self.data = data
+        self.fail = fail
+        self.deleted: list = []
+
+    async def get(self, key: str) -> Optional[str]:
+        if self.fail:
+            raise RuntimeError("private-store-detail")
+        return self.data.get(key)
+
+    async def delete(self, *keys: str) -> int:
+        self.deleted.extend(keys)
+        return len(keys)
+
+
+def _logout_auth(claims: Optional[dict], token: Optional[str] = "token") -> AuthHandler:
+    """Build a handler whose provider, token storage and session are stubs."""
+
+    def decode(**kwargs: object) -> tuple:
+        if claims is None:
+            raise InvalidAuth("private-decode-detail")
+        return None, claims
+
+    auth = _auth(claims or {}, AsyncMock(return_value=False))
+    auth._idp = SimpleNamespace(
+        get_payload=AsyncMock(return_value=token),
+        decode_token=decode,
+        access_token_storage=SimpleNamespace(revoke=AsyncMock(return_value=True)),
+    )
+    auth._session = SimpleNamespace(storage=SimpleNamespace(forgot=AsyncMock(), _redis=object()))
+    return auth
+
+
+def _logout_request(method: str = "GET", body: Optional[bytes] = None) -> web.Request:
+    """A logout request; a body makes it readable as a POST payload."""
+    request = make_mocked_request(method, "/api/v1/logout", headers={"Authorization": "Bearer token"})
+    if body is not None:
+        request = MagicMock(wraps=request)
+        request.method = method
+        request.can_read_body = True
+        request.json = AsyncMock(side_effect=lambda: json.loads(body))
+    return request
+
+
+def _digest(value: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_revoke_with_ttl_needs_no_record() -> None:
+    """An explicit ttl is used as is; without it the stored record decides."""
+    from navigator_auth.backends.oauth2.code_backend import AccessTokenStorage
+
+    storage = AccessTokenStorage.__new__(AccessTokenStorage)
+    storage.prefix = "oauth2:jti:"
+    storage.revoked_prefix = "oauth2:jti:revoked:"
+    storage.redis = SimpleNamespace(get=AsyncMock(return_value=None), set=AsyncMock())
+
+    assert await storage.revoke("jti-1", ttl=120) is True
+    storage.redis.get.assert_not_awaited()
+    storage.redis.set.assert_awaited_once_with("oauth2:jti:revoked:jti-1", "1", ex=120)
+
+    storage.redis.set.reset_mock()
+    assert await storage.revoke("jti-1", ttl=-5) is True
+    storage.redis.set.assert_awaited_once_with("oauth2:jti:revoked:jti-1", "1", ex=1)
+
+    storage.redis.set.reset_mock()
+    assert await storage.revoke("jti-2") is True
+    storage.redis.get.assert_awaited_once_with("oauth2:jti:jti-2")
+    storage.redis.set.assert_awaited_once_with("oauth2:jti:revoked:jti-2", "1", ex=3600)
+
+
+@pytest.mark.asyncio
+async def test_logout_revokes_only_current_token() -> None:
+    """A bearer logout revokes its jti until the token expires and keeps the session."""
+    claims = {"jti": "jti-1", "user_id": 42, "exp": time.time() + 600}
+    auth = _logout_auth(claims)
+    fake = _FakeRedis({})
+    with patch("redis.asyncio.Redis", return_value=fake):
+        response = await auth.api_logout(_logout_request())
+    assert response.status == 202
+    revoke = auth._idp.access_token_storage.revoke
+    revoke.assert_awaited_once()
+    assert revoke.await_args.args == ("jti-1",)
+    assert abs(revoke.await_args.kwargs["ttl"] - 660) <= 2
+    auth._session.storage.forgot.assert_not_awaited()
+    assert fake.deleted == ["auth:refresh_by_jti:jti-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case, expected",
+    [
+        ("index", ["auth:refresh_by_jti:jti-1", "auth:refresh_binding:" + "a" * 64]),
+        ("index_bytes", ["auth:refresh_by_jti:jti-1", "auth:refresh_binding:" + "a" * 64]),
+        ("body_same_user", ["auth:refresh_by_jti:jti-1", "auth:refresh_binding:BODY"]),
+        ("body_other_user", ["auth:refresh_by_jti:jti-1"]),
+        ("body_unknown", ["auth:refresh_by_jti:jti-1"]),
+        ("bad_json", ["auth:refresh_by_jti:jti-1"]),
+        ("get_with_body", ["auth:refresh_by_jti:jti-1"]),
+    ],
+)
+async def test_logout_kills_refresh_token(case: str, expected: list) -> None:
+    """Only the caller's own refresh bindings are deleted; the answer is always 202."""
+    claims = {"jti": "jti-1", "user_id": 42, "exp": time.time() + 600}
+    body_key = "auth:refresh_binding:" + _digest("refresh-secret")
+    expected = [body_key if key.endswith("BODY") else key for key in expected]
+    data: dict = {}
+    method, body = "GET", None
+    if case == "index":
+        data["auth:refresh_by_jti:jti-1"] = "a" * 64
+    elif case == "index_bytes":
+        data["auth:refresh_by_jti:jti-1"] = b"a" * 64
+    elif case in ("body_same_user", "get_with_body"):
+        data[body_key] = json.dumps({"v": 1, "kind": "basic", "user_id": "42"})
+        method = "GET" if case == "get_with_body" else "POST"
+        body = json.dumps({"refresh_token": "refresh-secret"}).encode()
+    elif case == "body_other_user":
+        data[body_key] = json.dumps({"v": 1, "kind": "basic", "user_id": "7"})
+        method, body = "POST", json.dumps({"refresh_token": "refresh-secret"}).encode()
+    elif case == "body_unknown":
+        method, body = "POST", json.dumps({"refresh_token": "refresh-secret"}).encode()
+    elif case == "bad_json":
+        method, body = "POST", b"{not json"
+    auth = _logout_auth(claims)
+    fake = _FakeRedis(data)
+    with patch("redis.asyncio.Redis", return_value=fake):
+        response = await auth.api_logout(_logout_request(method, body))
+    assert response.status == 202
+    assert fake.deleted == expected
+    auth._session.storage.forgot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["no_header", "invalid_token", "no_jti", "malformed_header"])
+async def test_logout_cookie_only_forgets_session(case: str) -> None:
+    """Without a usable bearer the session is forgotten and nothing is revoked."""
+    claims: Optional[dict] = {"jti": "jti-1", "user_id": 42, "exp": time.time() + 600}
+    token: Optional[str] = "token"
+    if case == "no_header":
+        token = None
+    elif case == "invalid_token":
+        claims = None
+    elif case == "no_jti":
+        claims = {"user_id": 42, "exp": time.time() + 600}
+    auth = _logout_auth(claims, token)
+    if case == "malformed_header":
+        auth._idp.get_payload = AsyncMock(side_effect=InvalidAuth("private-header-detail"))
+    request = _logout_request()
+    response = await auth.api_logout(request)
+    assert response.status == 202
+    auth._session.storage.forgot.assert_awaited_once_with(request, response)
+    auth._idp.access_token_storage.revoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["revoke", "redis", "no_pool"])
+async def test_logout_storage_failure_is_503(failing: str, caplog: pytest.LogCaptureFixture) -> None:
+    """A storage failure answers 503 and leaks nothing into the log."""
+    claims = {"jti": "private-jti", "user_id": 42, "exp": time.time() + 600}
+    auth = _logout_auth(claims)
+    if failing == "revoke":
+        auth._idp.access_token_storage.revoke = AsyncMock(side_effect=RuntimeError("private-store-detail"))
+    elif failing == "no_pool":
+        auth._session.storage._redis = None
+    fake = _FakeRedis({}, fail=failing == "redis")
+    with caplog.at_level(logging.DEBUG), patch("redis.asyncio.Redis", return_value=fake):
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await auth.api_logout(_logout_request())
+    auth._session.storage.forgot.assert_not_awaited()
+    assert fake.deleted == []
+    for secret in ("private-jti", "private-store-detail", "token"):
+        assert secret not in caplog.text.replace("token could not be revoked", "")
+
+
+def test_refresh_index_key_and_ttl() -> None:
+    """The reverse index is keyed by jti and lives as long as the access token."""
+    auth = _logout_auth({"jti": "jti-1", "user_id": 42, "exp": time.time() + 300})
+    key, ttl = auth._refresh_index("token")
+    assert key == "auth:refresh_by_jti:jti-1"
+    assert abs(ttl - 300) <= 2
+    assert _logout_auth({"jti": "jti-1", "exp": time.time() - 500})._refresh_index("token")[1] == 1
+    assert _logout_auth({"user_id": 42, "exp": time.time() + 300})._refresh_index("token") is None
+    assert _logout_auth(None)._refresh_index("token") is None
+    assert auth._refresh_index(None) is None

@@ -363,16 +363,108 @@ class AuthHandler:
         return b
 
     async def api_logout(self, request: web.Request) -> web.Response:
-        """Logout.
-        API-based Logout.
+        """Log out the caller.
+
+        With a valid bearer JWT that carries a jti: revoke that jti until the token
+        expires, delete the refresh binding issued with it, and leave the session and
+        every other token of the user untouched. Otherwise (cookie only, or a token
+        without jti): forget the session, as before.
+
+        Raises:
+            web.HTTPServiceUnavailable: the revocation marker or a binding delete failed.
         """
+        response = web.json_response({"message": "Logout successful", "state": 202}, status=202)
+        claims = None
         try:
-            response = web.json_response({"message": "Logout successful", "state": 202}, status=202)
-            await self._session.storage.forgot(request, response)
+            token = await self._idp.get_payload(request)
+            if token:
+                _, claims = self._idp.decode_token(code=token)
+        except Exception:  # pylint: disable=W0703
+            claims = None  # not a usable bearer: this route never answers 401 for it
+        jti = claims.get("jti") if claims else None
+        if not jti:
+            try:
+                await self._session.storage.forgot(request, response)
+            except Exception as err:
+                self.logger.error(f"Logout: session could not be forgotten: {type(err).__name__}")
+                raise web.HTTPUnauthorized(reason="Logout Error") from err
             return response
+        try:
+            ttl = int(claims.get("exp", 0) - time.time()) + 60
+            await self._idp.access_token_storage.revoke(jti, ttl=ttl)
+            await self._drop_refresh_bindings(request, claims)
         except Exception as err:
-            print(err)
-            raise web.HTTPUnauthorized(reason=f"Logout Error {err.message}")
+            self.logger.error(f"Logout: token could not be revoked: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
+        return response
+
+    async def _drop_refresh_bindings(self, request: web.Request, claims: dict) -> None:
+        """Delete the refresh binding issued with a token, and one sent in the body.
+
+        Args:
+            request: The logout request; a POST may carry {"refresh_token": "..."}.
+            claims: The decoded bearer; needs jti and user_id.
+
+        Raises:
+            RuntimeError: the session storage has no Redis pool.
+        """
+        pool = getattr(self._session.storage, "_redis", None)
+        if pool is None:
+            raise RuntimeError("session storage has no Redis connection pool")
+        import redis.asyncio as aioredis
+
+        conn = aioredis.Redis(connection_pool=pool)
+        index_key = f"auth:refresh_by_jti:{claims['jti']}"
+        keys = [index_key]
+        digest = await conn.get(index_key)
+        if isinstance(digest, bytes):
+            digest = digest.decode("utf-8")
+        if digest:
+            keys.append(f"auth:refresh_binding:{digest}")
+        refresh_token = None
+        if request.method == "POST" and request.can_read_body:
+            try:
+                body = await request.json()
+            except Exception:  # pylint: disable=W0703
+                body = None  # an unreadable body never fails the logout
+            if isinstance(body, dict):
+                refresh_token = body.get("refresh_token")
+        if isinstance(refresh_token, str) and refresh_token:
+            body_key = "auth:refresh_binding:" + hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+            raw = await conn.get(body_key)
+            try:
+                binding = json.loads(raw) if raw else None
+            except (TypeError, ValueError):
+                binding = None
+            # The route is public: only the owner's refresh token may be deleted.
+            owner = claims.get("user_id")
+            if isinstance(binding, dict) and owner is not None and str(binding.get("user_id")) == str(owner):
+                if body_key not in keys:
+                    keys.append(body_key)
+        await conn.delete(*keys)
+
+    def _refresh_index(self, token: Optional[str]) -> Optional[tuple[str, int]]:
+        """Return the reverse-index key and lifetime for an access token.
+
+        The key is auth:refresh_by_jti:{jti}; its value is the digest of the refresh
+        binding issued with the token. Returns None for a token without jti.
+
+        Args:
+            token: The access JWT issued together with a refresh token.
+
+        Returns:
+            The index key and its lifetime in seconds, or None.
+        """
+        if not token:
+            return None
+        try:
+            _, claims = self._idp.decode_token(code=token)
+        except Exception:  # pylint: disable=W0703
+            return None
+        jti = claims.get("jti") if claims else None
+        if not jti:
+            return None
+        return f"auth:refresh_by_jti:{jti}", max(int(claims.get("exp", 0) - time.time()), 1)
 
     def get_auth_backend(self, request: web.Request):
         if method := request.headers.get("X-Auth-Method", None):
@@ -550,6 +642,9 @@ class AuthHandler:
                 pipe.delete(binding_key)
                 new_digest = hashlib.sha256(issued["refresh_token"].encode("utf-8")).hexdigest()
                 pipe.setex(f"auth:refresh_binding:{new_digest}", 7776000, new_binding)
+                index = self._refresh_index(issued["token"])
+                if index:
+                    pipe.setex(index[0], index[1], new_digest)
 
             return queue
 
@@ -695,6 +790,9 @@ class AuthHandler:
                 pipe.multi()
                 pipe.delete(binding_key)
                 pipe.setex(f"auth:refresh_binding:{new_digest}", 7776000, json.dumps(binding))
+                index = self._refresh_index(token)
+                if index:
+                    pipe.setex(index[0], index[1], new_digest)
                 await pipe.execute()
         except WatchError as err:
             raise self.Unauthorized(reason="Invalid or expired refresh token") from err
@@ -996,6 +1094,11 @@ class AuthHandler:
                 conn = aioredis.Redis(connection_pool=pool)
                 # 3 months = 90 days = 7776000 seconds
                 await conn.setex(binding_key, 7776000, json.dumps(binding))
+                index = self._refresh_index(
+                    userdata.get("token") if isinstance(userdata, dict) else getattr(userdata, "token", None)
+                )
+                if index:
+                    await conn.setex(index[0], index[1], digest)
             except Exception as err:
                 self.logger.error(f"Failed to persist refresh binding: {type(err).__name__}")
                 if generation:
@@ -1182,6 +1285,7 @@ class AuthHandler:
         router.add_route("GET", "/api/v1/login", self.api_login, name="api_login")
         router.add_route("POST", "/api/v1/login", self.api_login, name="api_login_post")
         router.add_route("GET", "/api/v1/logout", self.api_logout, name="api_logout")
+        router.add_route("POST", "/api/v1/logout", self.api_logout, name="api_logout_post")
         # API Create Token
         router.add_route("POST", "/api/v1/token/create", self.api_create_token, name="api_create_token")
         # API Refresh Token Exchange
