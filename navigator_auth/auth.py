@@ -436,6 +436,23 @@ class AuthHandler:
             raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
         return response
 
+    def _session_redis_client(self) -> Any:
+        """Return a Redis client backed by the session storage pool.
+
+        The import stays local so importing :mod:`navigator_auth.auth` does
+        not require the Redis client package. The caller owns the returned
+        client's lifecycle, exactly as before this helper was extracted.
+
+        Raises:
+            RuntimeError: the session storage has no Redis pool.
+        """
+        pool = getattr(self._session.storage, "_redis", None)
+        if pool is None:
+            raise RuntimeError("session storage has no Redis connection pool")
+        import redis.asyncio as aioredis
+
+        return aioredis.Redis(connection_pool=pool)
+
     async def _drop_refresh_bindings(self, request: web.Request, claims: dict) -> None:
         """Delete the refresh binding issued with a token, and one sent in the body.
 
@@ -447,12 +464,7 @@ class AuthHandler:
         Raises:
             RuntimeError: the session storage has no Redis pool.
         """
-        pool = getattr(self._session.storage, "_redis", None)
-        if pool is None:
-            raise RuntimeError("session storage has no Redis connection pool")
-        import redis.asyncio as aioredis
-
-        conn = aioredis.Redis(connection_pool=pool)
+        conn = self._session_redis_client()
         keys = []
         if jti := claims.get("jti"):
             index_key = f"auth:refresh_by_jti:{jti}"
@@ -602,12 +614,10 @@ class AuthHandler:
             raise web.HTTPBadRequest(reason="Missing 'refresh_token' parameter")
 
         storage = self._session.storage
-        pool = getattr(storage, "_redis", None)
-        if pool is None:
-            raise web.HTTPServiceUnavailable(reason="Session storage unavailable")
-        import redis.asyncio as aioredis
-
-        conn = aioredis.Redis(connection_pool=pool)
+        try:
+            conn = self._session_redis_client()
+        except RuntimeError as err:
+            raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
         digest = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
         binding_key = f"auth:refresh_binding:{digest}"
         try:
@@ -919,13 +929,8 @@ class AuthHandler:
         Raises:
             web.HTTPServiceUnavailable: The storage has no pool or the ping failed.
         """
-        pool = getattr(self._session.storage, "_redis", None)
         try:
-            if pool is None:
-                raise RuntimeError("session storage has no Redis connection pool")
-            import redis.asyncio as aioredis
-
-            await aioredis.Redis(connection_pool=pool).ping()
+            await self._session_redis_client().ping()
         except Exception as err:
             self.logger.error(f"Session storage probe failed: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
@@ -1201,13 +1206,7 @@ class AuthHandler:
                     "iat": time.time(),
                 }
             try:
-                storage = self._session.storage
-                pool = getattr(storage, "_redis", None)
-                if pool is None:
-                    raise RuntimeError("session storage has no Redis connection pool")
-                import redis.asyncio as aioredis
-
-                conn = aioredis.Redis(connection_pool=pool)
+                conn = self._session_redis_client()
                 index = self._refresh_index(
                     userdata.get("token") if isinstance(userdata, dict) else getattr(userdata, "token", None)
                 )

@@ -283,6 +283,34 @@ async def _session_redis(live_app: TestClient):
     return aioredis.Redis(connection_pool=pool)
 
 
+async def test_session_redis_client_uses_session_storage_pool(live_app: TestClient):
+    """The shared factory builds a client on the configured session pool."""
+    import redis.asyncio as aioredis
+
+    auth = live_app.server.app["auth"]
+    pool = getattr(auth.session.storage, "_redis", None)
+    assert pool is not None, "session storage has no Redis pool"
+
+    conn = auth._session_redis_client()
+
+    assert isinstance(conn, aioredis.Redis)
+    assert conn.connection_pool is pool
+    assert await conn.ping() is True
+
+
+async def test_session_redis_client_without_session_pool_fails():
+    """A missing session pool raises the error callers already map."""
+    from types import SimpleNamespace
+
+    from navigator_auth.auth import AuthHandler
+
+    auth = AuthHandler.__new__(AuthHandler)
+    auth._session = SimpleNamespace(storage=SimpleNamespace(_redis=None))
+
+    with pytest.raises(RuntimeError, match="session storage has no Redis connection pool"):
+        auth._session_redis_client()
+
+
 async def test_basic_login_persists_digest_indexed_binding(live_app: TestClient):
     """A completed Basic login persists a digest-indexed versioned binding
     containing user ID, live SID and generation; the raw credential is not
