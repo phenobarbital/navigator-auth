@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-24T03:37:02+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-24T03:51:28+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -41,16 +41,17 @@
       "feature_id": "FEAT-132",
       "feature": "abac-mixin-tech-debt",
       "spec": "sdd/specs/abac-mixin-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: creates PDP.evaluate_resource; first task to modify tests/test_abac_action_mixin.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-300-shared-pdp-decision.md"
+      "started_at": "2026-12-24T03:38:38+00:00",
+      "completed_at": "2026-12-24T03:47:17+00:00",
+      "file": "sdd/tasks/completed/TASK-300-shared-pdp-decision.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-301",
@@ -59,16 +60,17 @@
       "feature_id": "FEAT-132",
       "feature": "abac-mixin-tech-debt",
       "spec": "sdd/specs/abac-mixin-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: creates tests/test_abac_mixin_bearer_mfa.py using only behaviour present on the base commit.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-301-bearer-mfa-policy-test.md"
+      "started_at": "2026-12-24T03:38:38+00:00",
+      "completed_at": "2026-12-24T03:42:14+00:00",
+      "file": "sdd/tasks/completed/TASK-301-bearer-mfa-policy-test.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-302",
@@ -77,7 +79,7 @@
       "feature_id": "FEAT-132",
       "feature": "abac-mixin-tech-debt",
       "spec": "sdd/specs/abac-mixin-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -86,9 +88,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-300 modifies the same file tests/test_abac_action_mixin.py and gives its _PDP double evaluate_resource.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-302-guard-tests-and-docs.md"
+      "started_at": "2026-12-24T03:38:38+00:00",
+      "completed_at": "2026-12-24T03:51:28+00:00",
+      "file": "sdd/tasks/completed/TASK-302-guard-tests-and-docs.md",
+      "verification": "verified"
     }
   ]
 }

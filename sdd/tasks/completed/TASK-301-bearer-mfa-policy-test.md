@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-132 — ABAC mixin follow-ups
 **Spec**: `sdd/specs/abac-mixin-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -212,4 +212,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-301
+- Feature: abac-mixin-tech-debt
+- Implementation SHA: 1fc28f34d124280e41add4be2bd39d15af9bfe0d
+- Closed at (UTC): 2026-12-24T03:42:14+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 144.5s · Tokens: 1262930 in / 5176 out |
