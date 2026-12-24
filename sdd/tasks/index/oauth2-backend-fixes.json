@@ -59,7 +59,7 @@
       "feature_id": "FEAT-130",
       "feature": "oauth2-backend-fixes",
       "spec": "sdd/specs/oauth2-backend-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -69,8 +69,9 @@
       "parallelism_notes": "TASK-289 modifies the same file navigator_auth/backends/oauth2/backend.py (consent); serialized after it.",
       "assigned_to": null,
       "started_at": "2026-12-24T02:45:02+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-290-device-expected-origin.md"
+      "completed_at": "2026-12-24T02:56:32+00:00",
+      "file": "sdd/tasks/completed/TASK-290-device-expected-origin.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-291",
