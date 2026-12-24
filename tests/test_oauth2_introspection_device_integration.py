@@ -256,6 +256,13 @@ def _make_provider(
     return provider
 
 
+@pytest.fixture(autouse=True)
+def _device_public_origin(monkeypatch):
+    """Keep the device browser origin independent of local environment config."""
+    monkeypatch.setattr("navigator_auth.backends.oauth2.backend.OAUTH_DEVICE_VERIFICATION_URI", "")
+    monkeypatch.setattr("navigator_auth.backends.oauth2.backend.PREFERRED_AUTH_SCHEME", "https")
+
+
 def _make_post_request(form_data: dict) -> MagicMock:
     req = MagicMock()
     req.method = "POST"
