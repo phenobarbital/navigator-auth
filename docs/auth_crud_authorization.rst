@@ -233,8 +233,9 @@ Writes
 Creation and update require a superuser with the ``clients_admin_access``
 policy. ``PUT`` creates a row; ``POST`` is an upsert; ``PATCH`` updates.
 Privileged columns (IDs, ``client_secret``, ``user_id``, audit fields and
-OAuth2 settings such as ``redirect_uris``) are refused with ``403``. The
-``created_by`` column is set automatically and cannot be changed.
+OAuth2 settings such as ``redirect_uris``) are refused with ``403``. ``PATCH``
+never changes ``created_by``. ``POST`` records the caller in ``created_by``,
+so use ``PUT`` to create and ``PATCH`` to update.
 
 Deletion
 ^^^^^^^^
@@ -246,13 +247,13 @@ Migrating an application
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
 1. Raise the ``navigator-auth`` floor to the release that carries the handler.
-2. Enable the PDP and load the updated ``auth_crud_admin_access.yaml``; without
-   both, writes answer ``403``.
-3. Replace the local ``ClientManager`` import; the
+   Enable the PDP if the application does not have one, and load the updated
+   ``auth_crud_admin_access.yaml``; without both, writes answer ``403``.
+2. Replace the local ``ClientManager`` import; the
    ``ClientManager.configure(app, "/api/v1/clients")`` call stays.
-4. Remove ``/api/v1/clients`` from ``ROUTES_EXCLUDED`` in every environment,
-   in the same deployment as step 3.
-5. Verify that the login page loads anonymously and that a superuser can
+3. Remove ``/api/v1/clients`` from ``ROUTES_EXCLUDED`` in every environment,
+   in the same deployment as step 2.
+4. Verify that the login page loads anonymously and that a superuser can
    update ``branding`` and ``slideshow``.
 
 Method-limited exclusions
@@ -260,8 +261,8 @@ Method-limited exclusions
 
 ``AuthHandler.add_exclude_list(path, methods=("GET",))`` excludes only the
 listed HTTP methods. ``GET`` does not imply ``HEAD``; list both when needed.
-The path is still matched against the exclude list for every method, so a
-plain exclusion (without ``methods``) covers all verbs.
+A plain exclusion (without ``methods``) covers every method, as before. So does
+the ``ROUTES_EXCLUDED`` setting: it has no way to name methods.
 
 The four readers of the exclude list honour the limitation:
 ``AuthHandler.verify_exceptions``, ``BaseAuthBackend.verify_exceptions``,
