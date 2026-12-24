@@ -220,7 +220,9 @@ _DEVICE_PAYLOAD = {"user_id": 42, "device_id": "11111111-2222-3333-4444-55555555
         (None, None, 503),
     ],
 )
-async def test_device_token_revoked(tables: Optional[set], revoked_in: Optional[str], status: int, public: bool) -> None:
+async def test_device_token_revoked(
+    tables: Optional[set], revoked_in: Optional[str], status: int, public: bool
+) -> None:
     """Revoked devices are rejected, active ones pass, and outages fail closed."""
     if tables is None:
         fetchval = AsyncMock(side_effect=RuntimeError("private-store-detail"))
