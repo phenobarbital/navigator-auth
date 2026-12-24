@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-128 — navigator_auth/auth.py fixes (ledger group a646aac908f8)
 **Spec**: `sdd/specs/navigator-auth-auth-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-284
@@ -268,10 +268,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-285
+- Feature: navigator-auth-auth-fixes
+- Implementation SHA: 83cddfd0155a12c238b1724525173f4b64eef0a6
+- Closed at (UTC): 2026-12-24T03:04:29+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 93.543s · Tokens: 618565 in / 6700 out |
