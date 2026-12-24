@@ -771,12 +771,47 @@ class AuthHandler:
         await token_storage.save(record)
         await backend._index_user_jti(user_id, jti, max(int(exp - time.time()), 1))
 
+    async def _refresh_revoked(self, conn: Any, binding: dict) -> bool:
+        """Tell whether the user's refresh epoch revokes this binding.
+
+        Args:
+            conn: Session Redis client, or a watching pipeline.
+            binding: Trusted refresh binding; a missing ``iat`` counts as 0.
+
+        Returns:
+            False without an epoch key. True when the binding is not newer than
+            the epoch, or either value cannot be parsed (fail closed).
+
+        Raises:
+            redis.exceptions.RedisError: The epoch could not be read.
+        """
+        epoch = await conn.get(f"auth:refresh_epoch:{binding.get('user_id')}")
+        if epoch is None:
+            return False
+        try:
+            if isinstance(epoch, bytes):
+                epoch = epoch.decode("utf-8")
+            # Negated ">" so that a NaN on either side also revokes.
+            return not float(binding.get("iat") or 0) > float(epoch)
+        except (TypeError, ValueError):
+            return True
+
     async def _unbound_refresh_exchange(self, conn: Any, binding_key: str, binding: dict) -> web.Response:
         """Rotate a tagged non-Basic refresh record (FEAT-126).
 
         The user comes from the trusted binding, and the successor keeps the
-        same tag so it can be exchanged again. No session is involved.
+        same tag so it can be exchanged again. No session is involved. A
+        binding revoked by the user's refresh epoch is deleted and refused.
         """
+        try:
+            revoked = await self._refresh_revoked(conn, binding)
+        except Exception as err:
+            self.logger.error(f"Refresh exchange storage failure: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Refresh binding storage unavailable") from err
+        if revoked:
+            with contextlib.suppress(Exception):
+                await conn.delete(binding_key)
+            raise self.Unauthorized(reason="Invalid or expired refresh token")
         user = await self._refresh_user(binding.get("user_id"))
         payload = {"user_id": user.user_id, "username": user.username, "user": user.user_id}
         token, successor, exp, scheme = self._idp.create_token(data=payload)
@@ -791,8 +826,11 @@ class AuthHandler:
         new_digest = hashlib.sha256(successor.encode("utf-8")).hexdigest()
         try:
             async with conn.pipeline() as pipe:
-                await pipe.watch(binding_key)
+                # A revocation landing during the rotation aborts the commit.
+                await pipe.watch(binding_key, f"auth:refresh_epoch:{binding.get('user_id')}")
                 if await pipe.get(binding_key) is None:
+                    raise self.Unauthorized(reason="Invalid or expired refresh token")
+                if await self._refresh_revoked(pipe, binding):
                     raise self.Unauthorized(reason="Invalid or expired refresh token")
                 pipe.multi()
                 pipe.delete(binding_key)
@@ -1084,12 +1122,14 @@ class AuthHandler:
                     "user_id": str(user_id),
                     "sid": session_id,
                     "generation": generation,
+                    "iat": time.time(),
                 }
             else:
                 binding = {
                     "v": 1,
                     "kind": "non-basic",
                     "user_id": str(user_id),
+                    "iat": time.time(),
                 }
             try:
                 storage = self._session.storage
