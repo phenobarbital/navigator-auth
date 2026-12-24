@@ -1,7 +1,22 @@
 """Shared fixtures for identity/backend unit tests."""
+import hashlib
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+from navigator_auth.backends.external import LOGIN_BINDING_FIELD, ExternalAuth
+
+BROWSER = "browser-binding"
+
+
+def bound(payload):
+    """A stored login flow, as started by the browser of ``browser_headers``."""
+    return {**payload, LOGIN_BINDING_FIELD: hashlib.sha256(BROWSER.encode()).hexdigest()}
+
+
+def browser_headers(state="st"):
+    """Request headers of the browser that started the login ``state``."""
+    return {"Cookie": f"{ExternalAuth._login_cookie_name(state)}={BROWSER}"}
 
 
 class FakeFlowStore:

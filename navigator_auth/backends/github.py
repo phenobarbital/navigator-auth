@@ -58,8 +58,10 @@ class GithubAuth(OauthAuth):
     async def get_credentials(self, request: web.Request, redirect_uri: str):
         # CSRF protection: random state, single-use, stored server-side.
         state = secrets.token_urlsafe(32)
-        await self._flow_store.set(
+        await self._start_login(
+            request,
             GITHUB_LOGIN_FLOW.format(state=state),
+            state,
             {"redirect_uri": redirect_uri},
             ttl=600,
         )
@@ -102,11 +104,7 @@ class GithubAuth(OauthAuth):
     async def auth_callback(self, request: web.Request):
         auth_response = self.get_auth_response(request)
         state = auth_response.get("state")
-        flow = None
-        if state:
-            flow = await self._flow_store.getdel(
-                GITHUB_LOGIN_FLOW.format(state=state)
-            )
+        flow = await self._claim_login(request, GITHUB_LOGIN_FLOW.format(state=state), state)
         if not flow:
             response = {
                 "message": "Github: Invalid or expired authentication state."
