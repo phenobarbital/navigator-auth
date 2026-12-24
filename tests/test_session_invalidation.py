@@ -1,9 +1,24 @@
 """Tests for the administrative session invalidation (FEAT-127)."""
 
+import json
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from pydantic import ValidationError
 
+import navigator_auth.handlers.session_invalidation as session_invalidation
+from navigator_auth import conf as auth_conf
+from navigator_auth.exceptions import UserNotFound
+from navigator_auth.handlers.recovery.handler import PasswordRecoveryHandler
+from navigator_auth.handlers.session_invalidation import (
+    InvalidationRequest,
+    SessionInvalidationHandler,
+    UserInvalidationResult,
+)
 from navigator_auth.invitations import mail
 from navigator_auth.security_state.invalidation import record_invalidation, revoke_api_keys
 from navigator_auth.security_state.store import SecurityStateError
@@ -172,3 +187,372 @@ async def test_sessions_revoked_mail(monkeypatch, caplog):
     assert "user 7" in caplog.text
     assert "raw-secret" not in caplog.text
     assert "raw-secret" not in str(exc_info.value)
+
+
+# ---------------------------------------------------------------------------
+# POST /api/v1/users/sessions/revoke (Module 5)
+# ---------------------------------------------------------------------------
+
+
+class _Acquire:
+    """Awaitable async context manager, like asyncdb's pool ``acquire()``."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __await__(self):
+        async def _self():
+            return self
+
+        return _self().__await__()
+
+    async def __aenter__(self):
+        return self.conn
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class _FakeIdP:
+    """User lookup over a fixed mapping."""
+
+    def __init__(self, users, missing=()):
+        self.users = users
+        self.missing = set(missing)
+        self.calls = []
+
+    async def user_from_id(self, uid, *, conn=None):
+        self.calls.append(uid)
+        if uid in self.missing or uid not in self.users:
+            raise UserNotFound(f"missing {uid}")
+        return self.users[uid]
+
+
+def _app_for(users, *, missing=(), backends=None):
+    """Build the application mapping the handler reads."""
+    idp = _FakeIdP(users, missing=missing)
+    audit_conn = SimpleNamespace(fetchval=AsyncMock(return_value=1))
+    app = {
+        "auth": SimpleNamespace(_idp=idp, backends=backends or {}),
+        "authdb": SimpleNamespace(acquire=lambda: _Acquire(audit_conn)),
+    }
+    return app, idp
+
+
+def _handler(app, *, user=None, session=None, payload=None):
+    """Build the view with a request double, bypassing the session decorator."""
+    request = make_mocked_request("POST", "/api/v1/users/sessions/revoke", app=app)
+
+    async def _json():
+        if isinstance(payload, Exception):
+            raise payload
+        return payload
+
+    request.json = _json
+    handler = SessionInvalidationHandler(request)
+    handler.user = user
+    handler.session = session or {}
+    return handler
+
+
+async def _post(handler):
+    """Call the original ``post`` without the ``@user_session`` wrapper."""
+    return await SessionInvalidationHandler.post.__wrapped__(handler)
+
+
+def _json_body(response):
+    """Decode the handler's JSON response."""
+    return json.loads(response.body)
+
+
+def _install_fakes(
+    monkeypatch,
+    *,
+    revoke_count=2,
+    purge_counts=None,
+    purge_failures=(),
+    transition_errors=(),
+    revoke_error=None,
+):
+    """Replace every database/Redis dependency of the handler with fakes."""
+    calls = []
+
+    class _Revoker:
+        async def revoke_user(self, request, user, *, strict=False):
+            calls.append(("revoke_user", user["user_id"]))
+            if revoke_error is not None:
+                raise revoke_error
+            return revoke_count
+
+        async def purge_user_sessions(self, request, user_ids, failures):
+            calls.append(("purge", tuple(user_ids)))
+            failures.extend(purge_failures)
+            counts = purge_counts or {}
+            return {uid: counts.get(uid, {"session": 1, "refresh_binding": 0}) for uid in user_ids}
+
+    @asynccontextmanager
+    async def _transition(app, uid, event, **kwargs):
+        calls.append(("transition", uid))
+        if uid in transition_errors:
+            raise RuntimeError("transition unavailable")
+        yield object()
+
+    async def _increment(conn, uid):
+        calls.append(("generation", uid))
+        return 1
+
+    async def _revoke_keys(conn, uid):
+        calls.append(("api_key", uid))
+        return 3
+
+    async def _record(conn, **kwargs):
+        calls.append(("audit", kwargs["target_user_id"], kwargs["outcome"], kwargs["detail"]))
+
+    monkeypatch.setattr(session_invalidation, "security_transition", _transition)
+    monkeypatch.setattr(session_invalidation, "increment_generation", _increment)
+    monkeypatch.setattr(session_invalidation, "revoke_api_keys", _revoke_keys)
+    monkeypatch.setattr(session_invalidation, "record_invalidation", _record)
+    monkeypatch.setattr(
+        PasswordRecoveryHandler,
+        "session_revoker",
+        classmethod(lambda cls: _Revoker()),
+    )
+    return calls
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"user_ids": []},
+        {"user_ids": [1, "2"]},
+        {"user_ids": [1.5]},
+        {"user_ids": [True]},
+        {"user_ids": [1], "reason": "x" * 501},
+        [],
+    ],
+)
+def test_invalid_request_bodies(payload):
+    """Malformed, empty, non-integer and over-long bodies are rejected."""
+    with pytest.raises(ValidationError):
+        InvalidationRequest.model_validate(payload)
+
+
+def test_request_validation_and_authz(monkeypatch):
+    """401/403 are explicit, duplicates count once and the limit is live."""
+    assert InvalidationRequest.model_validate({"user_ids": [2, 1, 2, 1]}).user_ids == [2, 1]
+
+    monkeypatch.setattr(auth_conf, "AUTH_SESSION_REVOKE_MAX_USERS", 2)
+    with pytest.raises(ValidationError):
+        InvalidationRequest.model_validate({"user_ids": [1, 2, 3]})
+    # Duplicates are removed before the bound, so this is a two-user call.
+    assert InvalidationRequest.model_validate({"user_ids": [1, 2, 1]}).user_ids == [1, 2]
+
+    anonymous = _handler({}, user=None)
+    with pytest.raises(web.HTTPUnauthorized):
+        anonymous._require_superuser()
+
+    basic = _handler({}, user={"user_id": 3, "is_superuser": False})
+    with pytest.raises(web.HTTPForbidden):
+        basic._require_superuser()
+
+    # A Basic session can keep the id only in the auth session object.
+    session = {auth_conf.AUTH_SESSION_OBJECT: {"user_id": 9}}
+    actor = _handler({}, user={"superuser": True}, session=session)
+    assert actor._require_superuser() == 9
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"user_ids": []},
+        {"user_ids": [1, "2"]},
+        {"user_ids": [1], "reason": "x" * 501},
+    ],
+)
+async def test_post_rejects_bad_bodies(monkeypatch, payload):
+    """The endpoint answers 400 before doing any work."""
+    _install_fakes(monkeypatch)
+    handler = _handler(
+        _app_for({1: {"user_id": 1, "username": "one", "email": "one@example.test"}})[0],
+        user={"user_id": 7, "superuser": True},
+        payload=payload,
+    )
+    with pytest.raises(web.HTTPBadRequest):
+        await _post(handler)
+
+
+@pytest.mark.asyncio
+async def test_partial_failure_is_503_and_retry_succeeds(monkeypatch):
+    """One user's transition fails while every later step still runs; retry is 200."""
+    users = {
+        1: {"user_id": 1, "username": "one", "email": "one@example.test"},
+        2: {"user_id": 2, "username": "two", "email": "two@example.test"},
+    }
+    calls = _install_fakes(monkeypatch, transition_errors={1})
+    sent = []
+
+    async def _send(user):
+        sent.append(user["user_id"])
+
+    monkeypatch.setattr(mail, "send_sessions_revoked", _send)
+    app, _ = _app_for(users)
+
+    first = _handler(app, user={"user_id": 7, "superuser": True}, payload={"user_ids": [1, 2]})
+    response = await _post(first)
+    assert response.status == 503
+    body = _json_body(response)
+    assert [entry["status"] for entry in body["results"]] == ["partial", "revoked"]
+    assert body["results"][0]["failed"] == ["credentials"]
+    assert ("revoke_user", 1) in calls
+    assert ("revoke_user", 2) in calls
+    assert ("purge", (1, 2)) in calls
+    assert sent == [2]
+    audit_rows = [call for call in calls if call[0] == "audit"]
+    assert [row[1] for row in audit_rows] == [1, 2]
+    assert [row[2] for row in audit_rows] == ["partial", "revoked"]
+
+    _install_fakes(monkeypatch)
+    app2, _ = _app_for(users)
+    second = _handler(app2, user={"user_id": 7, "superuser": True}, payload={"user_ids": [1, 2]})
+    retry = await _post(second)
+    assert retry.status == 200
+    retry_results = _json_body(retry)["results"]
+    assert [entry["status"] for entry in retry_results] == ["revoked", "revoked"]
+    assert all(entry["notified"] for entry in retry_results)
+
+
+@pytest.mark.asyncio
+async def test_order_tokens_before_purge(monkeypatch):
+    """All users' tokens are voided before one purge holding every found id."""
+    users = {
+        1: {"user_id": 1, "username": "one", "email": "one@example.test"},
+        2: {"user_id": 2, "username": "two", "email": "two@example.test"},
+    }
+
+    class _Grant:
+        def __init__(self, client_id, revoked=False):
+            self.client_id = client_id
+            self.revoked = revoked
+
+    class _Grants:
+        def __init__(self):
+            self.revoked = []
+
+        async def list_grants(self, uid):
+            return [_Grant("client-a"), _Grant("done", revoked=True)]
+
+        async def revoke_grant(self, uid, client_id):
+            self.revoked.append(client_id)
+            return True
+
+    grants = _Grants()
+    backends = {"oauth2": SimpleNamespace(grant_storage=grants)}
+    calls = _install_fakes(monkeypatch)
+    monkeypatch.setattr(mail, "send_sessions_revoked", AsyncMock())
+    app, _ = _app_for(users, backends=backends)
+    handler = _handler(app, user={"user_id": 7, "superuser": True}, payload={"user_ids": [1, 2]})
+    response = await _post(handler)
+    assert response.status == 200
+
+    assert [call for call in calls if call[0] == "revoke_user"] == [
+        ("revoke_user", 1),
+        ("revoke_user", 2),
+    ]
+    purge_calls = [call for call in calls if call[0] == "purge"]
+    assert purge_calls == [("purge", (1, 2))]
+    assert calls.index(("revoke_user", 2)) < calls.index(("purge", (1, 2)))
+    assert grants.revoked == ["client-a", "client-a"]
+    assert all(entry["counts"]["oauth2_grant"] == 1 for entry in _json_body(response)["results"])
+
+
+@pytest.mark.asyncio
+async def test_unknown_user_and_mail_failure_are_not_errors(monkeypatch):
+    """An unknown user and an SMTP failure leave the response at 200."""
+    users = {1: {"user_id": 1, "username": "one", "email": "one@example.test"}}
+    calls = _install_fakes(monkeypatch)
+
+    async def _failing_send(user):
+        raise RuntimeError("smtp unavailable")
+
+    monkeypatch.setattr(mail, "send_sessions_revoked", _failing_send)
+    app, idp = _app_for(users, missing={99})
+    handler = _handler(app, user={"user_id": 7, "superuser": True}, payload={"user_ids": [1, 99]})
+    response = await _post(handler)
+
+    assert response.status == 200
+    assert idp.calls == [1, 99]
+    body = _json_body(response)
+    assert [entry["status"] for entry in body["results"]] == ["revoked", "not_found"]
+    assert [entry["notified"] for entry in body["results"]] == [False, False]
+    assert [call[1] for call in calls if call[0] == "audit"] == [1]
+    assert ("purge", (1,)) in calls
+
+
+@pytest.mark.asyncio
+async def test_audit_failure_is_503_and_no_mail(monkeypatch):
+    """A failed audit row names only its step and does not send a notice."""
+    users = {1: {"user_id": 1, "username": "one", "email": "one@example.test"}}
+    _install_fakes(monkeypatch)
+    send = AsyncMock()
+    monkeypatch.setattr(mail, "send_sessions_revoked", send)
+    app, _ = _app_for(users)
+
+    class _BrokenAcquire(_Acquire):
+        async def __aenter__(self):
+            raise RuntimeError("audit table unavailable")
+
+    app["authdb"] = SimpleNamespace(acquire=lambda: _BrokenAcquire(None))
+    handler = _handler(app, user={"user_id": 7, "superuser": True}, payload={"user_ids": [1]})
+    response = await _post(handler)
+    result = _json_body(response)["results"][0]
+    assert response.status == 503
+    assert result["status"] == "partial"
+    assert result["failed"] == ["audit"]
+    assert result["notified"] is False
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_purge_failure_is_503_and_later_steps_run(monkeypatch):
+    """A purge crash is reported as session_scan and audit still runs."""
+    users = {1: {"user_id": 1, "username": "one", "email": "one@example.test"}}
+    calls = _install_fakes(monkeypatch)
+    monkeypatch.setattr(mail, "send_sessions_revoked", AsyncMock())
+    app, _ = _app_for(users)
+
+    class _BrokenRevoker:
+        async def revoke_user(self, request, user, *, strict=False):
+            return 0
+
+        async def purge_user_sessions(self, request, user_ids, failures):
+            raise RuntimeError("redis down")
+
+    monkeypatch.setattr(
+        PasswordRecoveryHandler,
+        "session_revoker",
+        classmethod(lambda cls: _BrokenRevoker()),
+    )
+    handler = _handler(app, user={"user_id": 7, "superuser": True}, payload={"user_ids": [1]})
+    response = await _post(handler)
+    result = _json_body(response)["results"][0]
+    assert response.status == 503
+    assert result["failed"] == ["session_scan"]
+    assert [call[1] for call in calls if call[0] == "audit"] == [1]
+
+
+@pytest.mark.asyncio
+async def test_route_precedes_users_view():
+    """The literal route resolves before UserManager's catch-all pattern."""
+    from navigator_auth.handlers import setup_handlers
+
+    app = web.Application()
+    setup_handlers(app, app.router)
+    request = make_mocked_request("POST", "/api/v1/users/sessions/revoke", app=app)
+    match = await app.router.resolve(request)
+    assert match.handler is SessionInvalidationHandler
+
+    resources = [route.resource.canonical for route in app.router.routes()]
+    assert resources.index("/api/v1/users/sessions/revoke") < resources.index("/api/v1/users{meta}")
