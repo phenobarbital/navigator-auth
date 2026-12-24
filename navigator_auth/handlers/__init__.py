@@ -38,9 +38,7 @@ def setup_handlers(app: web.Application, router: web.RouteDef) -> None:
     # User:
     # Literal role route must precede the generic users view.
     router.add_view(r"/api/v1/users/{id:\d+}/role", UserRoleHandler, name="api_user_role")
-    router.add_view(
-        "/api/v1/users/sessions/revoke", SessionInvalidationHandler, name="api_users_sessions_revoke"
-    )
+    router.add_view("/api/v1/users/sessions/revoke", SessionInvalidationHandler, name="api_users_sessions_revoke")
     UserManager.configure(app, "/api/v1/users")
     # User Account:
     router.add_view(r"/api/v1/user_accounts/{id:.*}", UserAccountHandler, name="api_auth_useraccount_id")

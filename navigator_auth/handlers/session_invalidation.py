@@ -60,9 +60,7 @@ class SessionInvalidationHandler(web.View, CorsViewMixin):
             is_superuser = user.get("superuser") is True or user.get("is_superuser") is True
             user_id = user.get("user_id")
         else:
-            is_superuser = (
-                getattr(user, "superuser", None) is True or getattr(user, "is_superuser", None) is True
-            )
+            is_superuser = getattr(user, "superuser", None) is True or getattr(user, "is_superuser", None) is True
             user_id = getattr(user, "user_id", None)
         if user_id is None:
             session = getattr(self, "session", None)

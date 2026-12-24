@@ -288,10 +288,7 @@ def _install_fakes(
             calls.append(("purge", tuple(user_ids)))
             failures.extend(purge_failures)
             counts = purge_counts or {}
-            return {
-                uid: counts.get(uid, {"session": 1, "refresh_binding": 0})
-                for uid in user_ids
-            }
+            return {uid: counts.get(uid, {"session": 1, "refresh_binding": 0}) for uid in user_ids}
 
     @asynccontextmanager
     async def _transition(app, uid, event, **kwargs):
