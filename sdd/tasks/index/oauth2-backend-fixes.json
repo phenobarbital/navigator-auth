@@ -40,7 +40,7 @@
       "feature_id": "FEAT-130",
       "feature": "oauth2-backend-fixes",
       "spec": "sdd/specs/oauth2-backend-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -48,8 +48,9 @@
       "parallelism_notes": "No dependencies: first task to modify navigator_auth/backends/oauth2/backend.py; owns navigator_auth/middlewares/csrf.py alone.",
       "assigned_to": null,
       "started_at": "2026-12-24T02:45:02+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-289-consent-csrf-form-token.md"
+      "completed_at": "2026-12-24T02:51:31+00:00",
+      "file": "sdd/tasks/completed/TASK-289-consent-csrf-form-token.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-290",
