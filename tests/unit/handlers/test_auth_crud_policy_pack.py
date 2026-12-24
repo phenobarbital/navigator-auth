@@ -26,6 +26,7 @@ EXPECTED_ACTIONS = {
     "abac_policies_admin_access": {"policy:read", "policy:reload"},
     "abac_policies_write_access": {"policy:create", "policy:update", "policy:delete"},
     "abac_policies_uri_access": {"uri:read", "uri:write", "uri:delete"},
+    "clients_admin_access": {"client:read", "client:create", "client:update"},
 }
 EXPECTED_GROUPS = {
     "users_admin_access": ["superuser"],
@@ -37,6 +38,7 @@ EXPECTED_GROUPS = {
     "abac_policies_admin_access": ["superuser", "security_admin"],
     "abac_policies_write_access": ["security_admin"],
     "abac_policies_uri_access": ["superuser", "security_admin"],
+    "clients_admin_access": ["superuser"],
 }
 EXPECTED_RESOURCES = {
     "users_admin_access": ["uri:/api/v1/users*"],
@@ -53,6 +55,7 @@ EXPECTED_RESOURCES = {
     "abac_policies_admin_access": ["uri:/api/v1/abac/policies/**", "uri:/api/v1/abac/reload"],
     "abac_policies_write_access": ["uri:/api/v1/abac/policies/**"],
     "abac_policies_uri_access": ["uri:/api/v1/abac/policies/**"],
+    "clients_admin_access": ["uri:/api/v1/clients*"],
 }
 
 
@@ -66,7 +69,7 @@ def parsed():
 class TestPolicyPack:
     def test_policy_pack_parses(self, parsed):
         assert set(parsed) == set(EXPECTED_ACTIONS)
-        assert len(parsed) == 9
+        assert len(parsed) == 10
 
     def test_actions_match_the_handler_contract(self, parsed):
         for name, expected in EXPECTED_ACTIONS.items():
