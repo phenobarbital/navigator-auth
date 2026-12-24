@@ -21,7 +21,7 @@ from ...conf import (
 )
 from .passwd import check_password, set_basic_password
 from ...mfa.events import TransitionAborted, security_transition
-from ...mfa.exceptions import MfaStorageError, MfaUnavailable
+from ...mfa.exceptions import MfaStorageError
 from ...security_state.store import SecurityStateError, increment_generation
 from ..recovery.handler import PasswordRecoveryHandler
 from ..recovery.revoke import RevocationError
@@ -288,11 +288,6 @@ class UserSession(BaseHandler):
         except MfaStorageError:
             error = "temporarily_unavailable" if link_mode else "mfa_unavailable"
             return self.json_response(response={"error": error}, status=503)
-        except MfaUnavailable as err:
-            if link_mode:
-                self.logger.error(f"password_reset link mode unavailable for user {userid}: {type(err).__name__}")
-                return self.json_response(response={"error": "temporarily_unavailable"}, status=503)
-            return self.critical(reason=f"Error getting User: {err}", exception=err)
         except (RevocationError, SecurityStateError) as err:
             self.logger.error(f"password_reset rolled back for user {user.user_id}: {type(err).__name__}")
             return self.json_response(response={"error": "temporarily_unavailable"}, status=503)
