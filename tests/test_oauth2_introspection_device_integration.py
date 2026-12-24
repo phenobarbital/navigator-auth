@@ -298,8 +298,10 @@ def _register_device_routes(provider, provider_name):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider_name", ["azure", "adfs"], ids=["azure", "adfs"])
-async def test_full_device_flow(provider_name):
+async def test_full_device_flow(provider_name, monkeypatch):
     """End-to-end device approval through the registered browser route."""
+    # The test server is plain HTTP, so its public scheme is HTTP too.
+    monkeypatch.setattr("navigator_auth.backends.oauth2.backend.PREFERRED_AUTH_SCHEME", "http")
     client = _public_device_client()
     user = OauthUser(user_id=55, username="eve", given_name="Eve", family_name="Doe")
 
