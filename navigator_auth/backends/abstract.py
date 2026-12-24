@@ -362,7 +362,7 @@ class BaseAuthBackend(ABC):
                     if fields:
                         publish(
                             self._app,
-                            UserLoggedIn(
+                            UserLoggedIn(  # pylint: disable=E1123
                                 trace_context=new_trace(),
                                 backend=type(self).__name__,
                                 auth_method=userdata.get("auth_method"),
