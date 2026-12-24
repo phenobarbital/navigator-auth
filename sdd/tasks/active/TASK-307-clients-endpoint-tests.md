@@ -193,12 +193,13 @@ async def test_path_still_excluded(...): ...
 3. `ergo` (us.amazon.ergo-1.0): real middlewares and PDP, **3 passed, 3 failed**; also left an undeclared
    `tmp_probe_policy.py`. Salvaged without the probe script.
 
-**Best candidate** (not merged), under the primary checkout:
-`artifacts/logs/sdd-coder-usage/recovery/fb32531754ec42ce8693cb76ad4ca4b2/candidate-972c8a692d66fa23/`
+**Fixed by the worker** afterwards, on the user's approval to go past the attempt limit (commit `a654a5b`),
+starting from the salvaged `ergo` file. The earlier failures were test bugs:
+- Item paths answered 428: the test policy needed `uri:/api/v1/clients/**`.
+- Superuser guard requests answered 403: `navigator_auth.decorators.get_session` also has to be patched.
+- No Redis in the sandbox: the revocation check and `AuditLog` are stubbed.
+- The "No PDP" column is now checked in full.
 
-**Open failures in that candidate**:
-- `test_behaviour_with_pdp`, `test_filters`: item paths answer 428. Likely a test bug: the test policy grants
-  `uri:/api/v1/clients*`, and the URI evaluator did not match that pattern against `/api/v1/clients/1` when probed
-  with the shipped pack. Spec §7 names `/api/v1/clients/**`. The fix has not been run.
-- `test_secret_never_returned`: superuser `:meta` answers 403. Cause not established.
-- `test_without_pdp` passes but omits part of the "No PDP" column (anonymous GET by id, POST, PATCH, DELETE).
+**Still open — production defect, task stays open**: `pytest tests/test_clients_endpoint.py -q` gives 6 passed,
+1 failed. `test_meta_hides_the_credential_column` fails because the superuser `:meta` schema of `ClientManager`
+lists the `client_secret` column (name only, no value), against AC6. Fixing it is outside this task's scope.
