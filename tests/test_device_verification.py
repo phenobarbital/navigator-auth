@@ -160,9 +160,9 @@ def _make_provider(
     # Simulate rendering templates by returning a simple Response.
     from aiohttp import web
 
-    async def _view(filename, params=None):
+    async def _view(filename, params=None, status=200):
         provider.rendered_params.append((filename, params or {}))
-        return web.Response(status=200, text=f"TEMPLATE:{filename}")
+        return web.Response(status=status, text=f"TEMPLATE:{filename}")
 
     provider._parser.view = _view
 
@@ -390,7 +390,10 @@ async def test_device_invalid_user_code_returns_error():
     request = _make_post_request({"action": "approve", "user_code": "XXXXXXXX"})
     resp = await provider.device_verification(request)
     assert resp.status == 400
-    assert resp.text == "Invalid or expired user code."
+    assert provider.rendered_params[-1] == (
+        "oauth/device.html",
+        {"error": "Invalid or expired user code.", "user_code": "XXXXXXXX", "action_url": "/oauth2/device"},
+    )
 
 
 @pytest.mark.asyncio
@@ -748,3 +751,94 @@ async def test_device_decision_rejects_foreign_origin(monkeypatch):
     assert response.status == 403
     updated_dc = await store.get_by_device_code(dc.device_code)
     assert updated_dc.status == DeviceCodeStatus.PENDING
+
+
+# ---------------------------------------------------------------------------
+# FEAT-130 TASK-291 — device error rendering and shared helpers (spec §4 M3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_device_invalid_code_rerenders_form():
+    """A bad code re-renders oauth/device.html with the error, typed code and headers."""
+    client = _public_client()
+    user = OauthUser(user_id=42, username="dave", given_name="Dave", family_name="Doe")
+    store = MemoryDeviceCodeStorage()
+    provider = _make_provider(client, device_store=store, session_user=user)
+    provider.grant_storage = None
+
+    resp = await provider.device_verification(_make_post_request({"action": "approve", "user_code": "XXXXXXXX"}))
+    assert resp.status == 400
+    assert provider.rendered_params[-1] == (
+        "oauth/device.html",
+        {"error": "Invalid or expired user code.", "user_code": "XXXXXXXX", "action_url": "/oauth2/device"},
+    )
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["Referrer-Policy"] == "no-referrer"
+    assert resp.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
+
+
+@pytest.mark.asyncio
+async def test_device_lockout_rerenders_form():
+    """A locked-out client gets the form re-rendered with the lockout message (429)."""
+    client = _public_client()
+    user = OauthUser(user_id=42, username="dave", given_name="Dave", family_name="Doe")
+    store = MemoryDeviceCodeStorage()
+    store.redis = _RecordingRedis()
+    store.redis.exists = AsyncMock(return_value=1)  # lockout key present
+    provider = _make_provider(client, device_store=store, session_user=user)
+    provider.grant_storage = None
+
+    resp = await provider.device_verification(_make_post_request({"action": "approve", "user_code": "XXXXXXXX"}))
+    assert resp.status == 429
+    assert provider.rendered_params[-1] == (
+        "oauth/device.html",
+        {
+            "error": "Too many failed attempts. Please try again later.",
+            "user_code": "XXXXXXXX",
+            "action_url": "/oauth2/device",
+        },
+    )
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["Referrer-Policy"] == "no-referrer"
+    assert resp.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
+
+
+@pytest.mark.asyncio
+async def test_device_error_falls_back_to_text():
+    """When the template fails, the same status and message go out as bare text."""
+    from aiohttp import web
+
+    client = _public_client()
+    user = OauthUser(user_id=42, username="dave", given_name="Dave", family_name="Doe")
+    store = MemoryDeviceCodeStorage()
+    provider = _make_provider(client, device_store=store, session_user=user)
+    provider.grant_storage = None
+
+    real_view = provider._parser.view
+
+    async def _failing_view(filename, params=None, status=200):
+        if filename == "oauth/device.html":
+            raise RuntimeError("template boom")
+        return await real_view(filename, params, status)
+
+    provider._parser.view = _failing_view
+
+    resp = await provider.device_verification(_make_post_request({"action": "approve", "user_code": "XXXXXXXX"}))
+    assert resp.status == 400
+    assert resp.text == "Invalid or expired user code."
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["Referrer-Policy"] == "no-referrer"
+    assert resp.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
+    assert isinstance(resp, web.Response)
+
+
+def test_device_nonce_key_format():
+    """The decision-nonce key keeps the existing oauth2:device:decision:<sha256> format."""
+    import hashlib
+
+    from navigator_auth.backends.oauth2.backend import Oauth2Provider
+
+    nonce = secrets.token_urlsafe(32)
+    expected = f"oauth2:device:decision:{hashlib.sha256(nonce.encode('utf-8')).hexdigest()}"
+    assert Oauth2Provider._device_nonce_key(nonce) == expected
