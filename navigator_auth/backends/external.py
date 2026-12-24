@@ -1582,7 +1582,7 @@ class ExternalAuth(BaseAuthBackend):
                         if fields:
                             publish(
                                 self._app,
-                                ExternalUserCreated(
+                                ExternalUserCreated(  # pylint: disable=E1123
                                     trace_context=new_trace(),
                                     provider=self._service_name,
                                     **fields,
