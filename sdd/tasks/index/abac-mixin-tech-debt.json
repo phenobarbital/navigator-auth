@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-24T03:37:02+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-24T03:51:28+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -79,7 +79,7 @@
       "feature_id": "FEAT-132",
       "feature": "abac-mixin-tech-debt",
       "spec": "sdd/specs/abac-mixin-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -89,8 +89,9 @@
       "parallelism_notes": "TASK-300 modifies the same file tests/test_abac_action_mixin.py and gives its _PDP double evaluate_resource.",
       "assigned_to": null,
       "started_at": "2026-12-24T03:38:38+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-302-guard-tests-and-docs.md"
+      "completed_at": "2026-12-24T03:51:28+00:00",
+      "file": "sdd/tasks/completed/TASK-302-guard-tests-and-docs.md",
+      "verification": "verified"
     }
   ]
 }
