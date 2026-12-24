@@ -1744,13 +1744,21 @@ class AuthHandler:
                 continue
             try:
                 kwargs = storage.redis.connection_pool.connection_kwargs
-                identity = (
-                    storage.revoked_prefix,
-                    kwargs.get("host"),
-                    kwargs.get("port"),
-                    kwargs.get("db"),
-                    kwargs.get("path"),
-                )
+                host = kwargs.get("host")
+                path = kwargs.get("path")
+                # Use object identity when neither host nor socket path identifies a pool.
+                # This keeps distinct endpoint-less storages separate while preserving
+                # deduplication for known equivalent stores.
+                if host is None and path is None:
+                    identity = id(storage)
+                else:
+                    identity = (
+                        storage.revoked_prefix,
+                        host,
+                        kwargs.get("port"),
+                        kwargs.get("db"),
+                        path,
+                    )
             except AttributeError:
                 identity = id(storage)
             if identity in seen:

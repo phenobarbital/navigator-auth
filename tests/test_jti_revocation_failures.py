@@ -471,3 +471,143 @@ def test_refresh_index_key_and_ttl() -> None:
     assert _logout_auth({"user_id": 42, "exp": time.time() + 300})._refresh_index("token") is None
     assert _logout_auth(None)._refresh_index("token") is None
     assert auth._refresh_index(None) is None
+
+
+# ---------------------------------------------------------------------------
+# TASK-295 — Keep unidentified revocation stores distinct
+# ---------------------------------------------------------------------------
+
+
+def _storage_with_kwargs(revoked_prefix: str, connection_kwargs: dict) -> SimpleNamespace:
+    """Build a storage stub with the given connection_kwargs."""
+    connection_pool = SimpleNamespace(connection_kwargs=connection_kwargs)
+    redis = SimpleNamespace(connection_pool=connection_pool)
+    return SimpleNamespace(redis=redis, revoked_prefix=revoked_prefix, is_revoked=AsyncMock(return_value=False))
+
+
+def _storage_without_kwargs() -> SimpleNamespace:
+    """Build a storage stub without connection_kwargs (AttributeError path)."""
+    return SimpleNamespace(is_revoked=AsyncMock(return_value=False))
+
+
+@pytest.mark.asyncio
+async def test_distinct_endpoint_less_storages_are_consulted() -> None:
+    """Two distinct endpoint-less storages are consulted when only the second reports revocation."""
+    # Both storages have no host or path (endpoint-less), but are distinct objects
+    storage1 = _storage_with_kwargs("prefix:", {"port": 6379, "db": 0})  # no host, no path
+    storage2 = _storage_with_kwargs("prefix:", {"port": 6379, "db": 0})  # same kwargs, different object
+    storage1.is_revoked.return_value = False
+    storage2.is_revoked.return_value = True  # Only the second reports revoked
+
+    auth = AuthHandler.__new__(AuthHandler)
+    auth.logger = logging.getLogger(__name__)
+    auth.backends = {
+        "backend1": SimpleNamespace(access_token_storage=storage1),
+        "backend2": SimpleNamespace(access_token_storage=storage2),
+    }
+    auth._idp = None
+
+    payload = {"jti": "test-jti"}
+    assert await auth._token_is_revoked(payload) is True
+    # Both storages should be consulted because they are distinct
+    storage1.is_revoked.assert_awaited_once_with("test-jti")
+    storage2.is_revoked.assert_awaited_once_with("test-jti")
+
+
+@pytest.mark.asyncio
+async def test_equivalent_storages_are_deduplicated() -> None:
+    """Storages with the same host/port/db/path are deduplicated (asked once)."""
+    # Both storages point to the same Redis endpoint
+    storage1 = _storage_with_kwargs("prefix:", {"host": "localhost", "port": 6379, "db": 0})
+    storage2 = _storage_with_kwargs("prefix:", {"host": "localhost", "port": 6379, "db": 0})
+    storage1.is_revoked.return_value = False
+
+    auth = AuthHandler.__new__(AuthHandler)
+    auth.logger = logging.getLogger(__name__)
+    auth.backends = {
+        "backend1": SimpleNamespace(access_token_storage=storage1),
+        "backend2": SimpleNamespace(access_token_storage=storage2),
+    }
+    auth._idp = None
+
+    payload = {"jti": "test-jti"}
+    assert await auth._token_is_revoked(payload) is False
+    # Only one storage should be consulted because they are equivalent
+    assert storage1.is_revoked.await_count + storage2.is_revoked.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_storage_with_host_is_deduplicated_by_endpoint() -> None:
+    """Storages with identifiable endpoints are deduplicated by endpoint."""
+    storage1 = _storage_with_kwargs("prefix:", {"host": "redis1.example.com", "port": 6379, "db": 0})
+    storage2 = _storage_with_kwargs("prefix:", {"host": "redis1.example.com", "port": 6379, "db": 0})
+    storage3 = _storage_with_kwargs("prefix:", {"host": "redis2.example.com", "port": 6379, "db": 0})
+    storage1.is_revoked.return_value = False
+    storage2.is_revoked.return_value = False
+    storage3.is_revoked.return_value = True
+
+    auth = AuthHandler.__new__(AuthHandler)
+    auth.logger = logging.getLogger(__name__)
+    auth.backends = {
+        "backend1": SimpleNamespace(access_token_storage=storage1),
+        "backend2": SimpleNamespace(access_token_storage=storage2),  # same as backend1
+        "backend3": SimpleNamespace(access_token_storage=storage3),  # different host
+    }
+    auth._idp = None
+
+    payload = {"jti": "test-jti"}
+    assert await auth._token_is_revoked(payload) is True
+    # storage1 and storage2 are equivalent, so only one of them is consulted
+    # storage3 is different, so it is also consulted
+    assert storage1.is_revoked.await_count + storage2.is_revoked.await_count == 1
+    storage3.is_revoked.assert_awaited_once_with("test-jti")
+
+
+@pytest.mark.asyncio
+async def test_storage_with_socket_path_is_deduplicated_by_path() -> None:
+    """Storages with socket paths are deduplicated by path."""
+    storage1 = _storage_with_kwargs("prefix:", {"path": "/tmp/redis1.sock", "db": 0})
+    storage2 = _storage_with_kwargs("prefix:", {"path": "/tmp/redis1.sock", "db": 0})
+    storage3 = _storage_with_kwargs("prefix:", {"path": "/tmp/redis2.sock", "db": 0})
+    storage1.is_revoked.return_value = False
+    storage2.is_revoked.return_value = False
+    storage3.is_revoked.return_value = True
+
+    auth = AuthHandler.__new__(AuthHandler)
+    auth.logger = logging.getLogger(__name__)
+    auth.backends = {
+        "backend1": SimpleNamespace(access_token_storage=storage1),
+        "backend2": SimpleNamespace(access_token_storage=storage2),  # same as backend1
+        "backend3": SimpleNamespace(access_token_storage=storage3),  # different path
+    }
+    auth._idp = None
+
+    payload = {"jti": "test-jti"}
+    assert await auth._token_is_revoked(payload) is True
+    # storage1 and storage2 are equivalent, so only one of them is consulted
+    # storage3 is different, so it is also consulted
+    assert storage1.is_revoked.await_count + storage2.is_revoked.await_count == 1
+    storage3.is_revoked.assert_awaited_once_with("test-jti")
+
+
+@pytest.mark.asyncio
+async def test_attribute_error_uses_object_identity() -> None:
+    """When connection_kwargs cannot be accessed, object identity is used."""
+    storage1 = _storage_without_kwargs()
+    storage2 = _storage_without_kwargs()
+    storage1.is_revoked.return_value = False
+    storage2.is_revoked.return_value = True
+
+    auth = AuthHandler.__new__(AuthHandler)
+    auth.logger = logging.getLogger(__name__)
+    auth.backends = {
+        "backend1": SimpleNamespace(access_token_storage=storage1),
+        "backend2": SimpleNamespace(access_token_storage=storage2),
+    }
+    auth._idp = None
+
+    payload = {"jti": "test-jti"}
+    assert await auth._token_is_revoked(payload) is True
+    # Both storages should be consulted because they are distinct objects
+    storage1.is_revoked.assert_awaited_once_with("test-jti")
+    storage2.is_revoked.assert_awaited_once_with("test-jti")
