@@ -12,7 +12,7 @@ docs:
 **Feature ID**: FEAT-133
 **Date**: 2026-12-24
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor release
 
 ---
@@ -40,7 +40,7 @@ excluded path is excluded for every method.
 
 - Changing the OAuth2 `Client` model, its storage or its migrations.
 - Creating the tenant columns (`branding`, `subdomain_prefix`, ...): the base `clients` table is platform-owned.
-- Writing OAuth2 client settings or `client_secret` through this endpoint (see §8 Q3).
+- Writing OAuth2 client settings or `client_secret` through this endpoint (§8 Q3).
 - Moving the applications' organization-to-client mapping handler here.
 - Deferred: a method suffix in the `ROUTES_EXCLUDED` setting — worth it when an operator needs a method-limited exclusion without code.
 - Deferred: a wider set of readable columns for superusers — worth it when an administration page needs a non-public column.
@@ -473,7 +473,7 @@ Verified against: `f2a68fd`
 
 ### Application migration
 
-1. Raise the `navigator-auth` floor to the release with this feature and load the updated `auth_crud_admin_access.yaml`.
+1. Raise the `navigator-auth` floor to the release with this feature. Enable the PDP if the application does not have one, and load the updated `auth_crud_admin_access.yaml`; without both, writes answer 403.
 2. Replace the local `ClientManager` import; the `ClientManager.configure(app, "/api/v1/clients")` call stays.
 3. Remove `/api/v1/clients` from `ROUTES_EXCLUDED` in every environment, in the same deployment as step 2.
 4. Check that the login page loads anonymously, and that a superuser can update `branding` and `slideshow`.
@@ -501,9 +501,9 @@ Decision audit is not configured in this repository.
 
 ## 8. Open Questions
 
-- [ ] Q1 Must an application without a PDP be able to write clients? As specified it is read-only (AC11). — *Owner: Jesus Lara*
-- [ ] Q2 May `attributes` and `auth_backends` be public? The login page reads both; confirm that no deployment keeps private values in them. — *Owner: Jesus Lara*
-- [ ] Q3 Does anyone set OAuth2 columns (`redirect_uris`, `client_type`, ...) through this endpoint today? As specified they are refused. — *Owner: Jesus Lara*
+- [x] Q1 Must an application without a PDP be able to write clients? — *Resolved by Jesus Lara, 2026-12-24*: no. Applications that write clients enable the PDP; without it the endpoint stays read-only (AC11).
+- [x] Q2 May `attributes` and `auth_backends` be public? — *Resolved by Jesus Lara, 2026-12-24*: yes, both stay in `public_columns`.
+- [x] Q3 Does anyone set OAuth2 columns (`redirect_uris`, `client_type`, ...) through this endpoint? — *Resolved by Jesus Lara, 2026-12-24*: no, not through this endpoint; they are refused.
 - [x] Q4 Who may write, and is deletion allowed? — *Resolved in discussion*: superusers create clients, everyone including anonymous users reads, and DELETE is closed.
 
 ---
@@ -525,3 +525,4 @@ Status: skipped (no accepted exploration document; `reviewer` is `none` in `sdd/
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-24 | Jesus Lara | Initial draft |
+| 0.2 | 2026-12-24 | Jesus Lara | Open questions resolved; approved |
