@@ -408,3 +408,32 @@ class TestClientManager:
         result = call_args[0][0]
         assert isinstance(result, dict)
         assert "client_secret" not in result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("column", ["id", "client_id", "client_uid", "client_secret", "redirect_uris", "user_id"])
+    @pytest.mark.parametrize("hook", ["_pre_put", "_pre_post", "_pre_patch"])
+    async def test_write_envelope(self, hook, column):
+        """A superuser allowed by the policy still gets 403 for a column outside the envelope."""
+        view = self._make_view()
+        view.error = MagicMock(side_effect=web.HTTPForbidden)
+        view.acting_user = AsyncMock(return_value=(1, True))
+        view.audit_decision = AsyncMock()
+        view.json_data = AsyncMock(return_value={"client_name": "Acme", column: "x"})
+        view.query_parameters = MagicMock(return_value={})
+        allow = AsyncMock(return_value=(True, "allowed", None))
+        with patch("navigator_auth.handlers.guards.policy_allows", new=allow):
+            with pytest.raises(web.HTTPForbidden):
+                await getattr(view, hook)()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("hook", ["_pre_put", "_pre_post", "_pre_patch"])
+    async def test_write_envelope_allows_public_write(self, hook):
+        """The same write without a refused column passes the pre-hook."""
+        view = self._make_view()
+        view.acting_user = AsyncMock(return_value=(1, True))
+        view.audit_decision = AsyncMock()
+        view.json_data = AsyncMock(return_value={"client_name": "Acme", "branding": {}})
+        view.query_parameters = MagicMock(return_value={})
+        allow = AsyncMock(return_value=(True, "allowed", None))
+        with patch("navigator_auth.handlers.guards.policy_allows", new=allow):
+            assert await getattr(view, hook)() is True
