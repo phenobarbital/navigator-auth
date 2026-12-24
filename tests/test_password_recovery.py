@@ -625,10 +625,19 @@ class TestPurgeUserSessions:
 
     @pytest.mark.asyncio
     async def test_purge_uses_the_storage_decoder(self, purge_pools):
-        """issue:e8b73eb9b49c — a session encoding other than JSON is still matched and deleted."""
+        """issue:e8b73eb9b49c — a session encoding other than JSON is still matched and deleted.
+
+        The decoder receives text (str), not raw bytes.
+        """
         _, session_pool = purge_pools
         request = self._request(session_pool)
-        request.app["auth"]._session.storage._decoder = lambda raw: json.loads(bytes(raw)[::-1])
+
+        def _text_only_decoder(text):
+            if not isinstance(text, str):
+                raise TypeError("decoder expects text")
+            return json.loads(text[::-1])
+
+        request.app["auth"]._session.storage._decoder = _text_only_decoder
         async with aioredis.Redis(connection_pool=session_pool) as redis:
             row = json.dumps({SESSION_KEY: "purge_test_enc", "user_id": self.USER_ID})
             await redis.set("session:purge-test-enc", row[::-1])

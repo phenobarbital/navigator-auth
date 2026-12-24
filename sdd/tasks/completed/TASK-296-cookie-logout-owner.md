@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-131 — Authentication and session revocation fixes
 **Discovered-from**: `issue:255fda878e0d`
-**Status**: pending
+**Status**: done
 **Spec**: `sdd/specs/navigator-auth-auth-fixes-2.spec.md`
 
 ## Context
@@ -58,3 +58,18 @@ Verified edit sites in `navigator_auth/auth.py`: AuthHandler.api_logout. Use the
   ]
 }
 ```
+
+## Completion Note
+
+- Task: TASK-296
+- Feature: navigator-auth-auth-fixes-2
+- Implementation SHA: f212cf6d453be367c926f71a392fb6682b54eb39
+- Closed at (UTC): 2026-12-24T03:56:51+00:00
+- Fix commits: ff16215221d6cde05a213656940eeb2afb895d3f
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_fix | session user lookup kept inside a catch-all handler; feedback coder-feedback:58e315a97b43379c33c48ae9; 203 passed |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 223.7s · Tokens: 1643755 in / 5097 out |

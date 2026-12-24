@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-131 — Authentication and session revocation fixes
 **Discovered-from**: `issue:ccdb594dc3fc`
-**Status**: pending
+**Status**: done
 **Spec**: `sdd/specs/navigator-auth-auth-fixes-2.spec.md`
 
 ## Context
@@ -58,3 +58,17 @@ Verified edit sites in `navigator_auth/handlers/recovery/revoke.py`: SessionRevo
   ]
 }
 ```
+
+## Completion Note
+
+- Task: TASK-298
+- Feature: navigator-auth-auth-fixes-2
+- Implementation SHA: d3b098ea9ce9b9ceac1e6ea5213d909de21736c8
+- Closed at (UTC): 2026-12-24T04:04:55+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 183.8s · Tokens: n/a |

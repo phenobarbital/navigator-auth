@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-131 — Authentication and session revocation fixes
 **Discovered-from**: `issue:fa19946cb3e4`
-**Status**: pending
+**Status**: done
 **Spec**: `sdd/specs/navigator-auth-auth-fixes-2.spec.md`
 
 ## Context
@@ -58,3 +58,17 @@ Verified edit sites in `navigator_auth/handlers/recovery/revoke.py`: SessionRevo
   ]
 }
 ```
+
+## Completion Note
+
+- Task: TASK-294
+- Feature: navigator-auth-auth-fixes-2
+- Implementation SHA: f1578346a9007e22172a4d9857bd329d01925de6
+- Closed at (UTC): 2026-12-24T03:51:09+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 3 · Duration: 237.3s · Tokens: 2524940 in / 8427 out |

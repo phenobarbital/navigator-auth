@@ -38,6 +38,7 @@ JTI_INDEX_PREFIX = "auth:user:jti:"
 
 # Non-Basic refresh bindings issued at or before this per-user instant are refused.
 REFRESH_EPOCH_PREFIX = "auth:refresh_epoch:"
+# Must cover the whole refresh-binding lifetime so every binding present at revocation remains refused.
 REFRESH_EPOCH_TTL = 7776000  # the lifetime of a refresh binding
 
 # Key prefixes purged by ``purge_user_sessions``. Bytes: the scan reads raw replies.
@@ -345,10 +346,14 @@ class SessionRevoker:
         )
 
     @staticmethod
-    def _decode_row(raw: bytes, decoder: Callable[[bytes], Any]) -> dict:
-        """Return the stored object, or an empty dict when ``decoder`` cannot read it."""
+    def _decode_row(raw: bytes, decoder: Callable[[str], Any]) -> dict:
+        """Return the stored object, or an empty dict when ``decoder`` cannot read it.
+
+        The raw bytes are decoded to UTF-8 text inside the exception boundary.
+        """
         try:
-            row = decoder(raw)
+            text = raw.decode("utf-8")
+            row = decoder(text)
         except Exception:  # pylint: disable=W0703
             row = None  # each decoder has its own error type
         if not isinstance(row, dict):

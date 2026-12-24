@@ -89,6 +89,7 @@ from .exceptions import (
     IdentityStoreUnavailable,
 )
 from .handlers import setup_handlers
+from .handlers.recovery.revoke import REFRESH_EPOCH_PREFIX
 
 ## Responses
 from .libs.json import JSONContent
@@ -388,12 +389,26 @@ class AuthHandler:
         jti = claims.get("jti") if claims else None
         if not jti:
             owner = None
+            session = None
             try:
                 session = await get_session(request, None, new=False, ignore_cookie=False)
-                user = await self.get_session_user(session) if session else None
-                owner = user.get("user_id") if isinstance(user, dict) else getattr(user, "user_id", None)
             except Exception as err:  # pylint: disable=W0703
                 self.logger.warning(f"Logout: session could not be read: {type(err).__name__}")
+            if session:
+                # Try to get user_id from decoded user first; fall back to stored session data
+                try:
+                    user = await self.get_session_user(session)
+                    owner = user.get("user_id") if isinstance(user, dict) else getattr(user, "user_id", None)
+                except Exception as err:  # pylint: disable=W0703
+                    self.logger.warning(f"Logout: session user could not be read: {type(err).__name__}")
+                if owner is None:
+                    # Recover ownership from the stored session row when user decoding fails
+                    try:
+                        session_data = session.session_data()
+                        if isinstance(session_data, dict):
+                            owner = session_data.get("user_id")
+                    except Exception:  # pylint: disable=W0703
+                        pass
             # Drop before forgetting: the session is what proves ownership on a retry.
             if owner is not None:
                 try:
@@ -421,6 +436,23 @@ class AuthHandler:
             raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
         return response
 
+    def _session_redis_client(self) -> Any:
+        """Return a Redis client backed by the session storage pool.
+
+        The import stays local so importing :mod:`navigator_auth.auth` does
+        not require the Redis client package. The caller owns the returned
+        client's lifecycle, exactly as before this helper was extracted.
+
+        Raises:
+            RuntimeError: the session storage has no Redis pool.
+        """
+        pool = getattr(self._session.storage, "_redis", None)
+        if pool is None:
+            raise RuntimeError("session storage has no Redis connection pool")
+        import redis.asyncio as aioredis
+
+        return aioredis.Redis(connection_pool=pool)
+
     async def _drop_refresh_bindings(self, request: web.Request, claims: dict) -> None:
         """Delete the refresh binding issued with a token, and one sent in the body.
 
@@ -432,12 +464,7 @@ class AuthHandler:
         Raises:
             RuntimeError: the session storage has no Redis pool.
         """
-        pool = getattr(self._session.storage, "_redis", None)
-        if pool is None:
-            raise RuntimeError("session storage has no Redis connection pool")
-        import redis.asyncio as aioredis
-
-        conn = aioredis.Redis(connection_pool=pool)
+        conn = self._session_redis_client()
         keys = []
         if jti := claims.get("jti"):
             index_key = f"auth:refresh_by_jti:{jti}"
@@ -587,12 +614,10 @@ class AuthHandler:
             raise web.HTTPBadRequest(reason="Missing 'refresh_token' parameter")
 
         storage = self._session.storage
-        pool = getattr(storage, "_redis", None)
-        if pool is None:
-            raise web.HTTPServiceUnavailable(reason="Session storage unavailable")
-        import redis.asyncio as aioredis
-
-        conn = aioredis.Redis(connection_pool=pool)
+        try:
+            conn = self._session_redis_client()
+        except RuntimeError as err:
+            raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
         digest = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
         binding_key = f"auth:refresh_binding:{digest}"
         try:
@@ -835,7 +860,7 @@ class AuthHandler:
         Raises:
             redis.exceptions.RedisError: The epoch could not be read.
         """
-        epoch = await conn.get(f"auth:refresh_epoch:{binding.get('user_id')}")
+        epoch = await conn.get(f"{REFRESH_EPOCH_PREFIX}{binding.get('user_id')}")
         if epoch is None:
             return False
         try:
@@ -877,7 +902,7 @@ class AuthHandler:
         try:
             async with conn.pipeline() as pipe:
                 # A revocation landing during the rotation aborts the commit.
-                await pipe.watch(binding_key, f"auth:refresh_epoch:{binding.get('user_id')}")
+                await pipe.watch(binding_key, f"{REFRESH_EPOCH_PREFIX}{binding.get('user_id')}")
                 if await pipe.get(binding_key) is None:
                     raise self.Unauthorized(reason="Invalid or expired refresh token")
                 if await self._refresh_revoked(pipe, binding):
@@ -904,13 +929,8 @@ class AuthHandler:
         Raises:
             web.HTTPServiceUnavailable: The storage has no pool or the ping failed.
         """
-        pool = getattr(self._session.storage, "_redis", None)
         try:
-            if pool is None:
-                raise RuntimeError("session storage has no Redis connection pool")
-            import redis.asyncio as aioredis
-
-            await aioredis.Redis(connection_pool=pool).ping()
+            await self._session_redis_client().ping()
         except Exception as err:
             self.logger.error(f"Session storage probe failed: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
@@ -1186,13 +1206,7 @@ class AuthHandler:
                     "iat": time.time(),
                 }
             try:
-                storage = self._session.storage
-                pool = getattr(storage, "_redis", None)
-                if pool is None:
-                    raise RuntimeError("session storage has no Redis connection pool")
-                import redis.asyncio as aioredis
-
-                conn = aioredis.Redis(connection_pool=pool)
+                conn = self._session_redis_client()
                 index = self._refresh_index(
                     userdata.get("token") if isinstance(userdata, dict) else getattr(userdata, "token", None)
                 )
@@ -1744,13 +1758,21 @@ class AuthHandler:
                 continue
             try:
                 kwargs = storage.redis.connection_pool.connection_kwargs
-                identity = (
-                    storage.revoked_prefix,
-                    kwargs.get("host"),
-                    kwargs.get("port"),
-                    kwargs.get("db"),
-                    kwargs.get("path"),
-                )
+                host = kwargs.get("host")
+                path = kwargs.get("path")
+                # Use object identity when neither host nor socket path identifies a pool.
+                # This keeps distinct endpoint-less storages separate while preserving
+                # deduplication for known equivalent stores.
+                if host is None and path is None:
+                    identity = id(storage)
+                else:
+                    identity = (
+                        storage.revoked_prefix,
+                        host,
+                        kwargs.get("port"),
+                        kwargs.get("db"),
+                        path,
+                    )
             except AttributeError:
                 identity = id(storage)
             if identity in seen:

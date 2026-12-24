@@ -283,6 +283,34 @@ async def _session_redis(live_app: TestClient):
     return aioredis.Redis(connection_pool=pool)
 
 
+async def test_session_redis_client_uses_session_storage_pool(live_app: TestClient):
+    """The shared factory builds a client on the configured session pool."""
+    import redis.asyncio as aioredis
+
+    auth = live_app.server.app["auth"]
+    pool = getattr(auth.session.storage, "_redis", None)
+    assert pool is not None, "session storage has no Redis pool"
+
+    conn = auth._session_redis_client()
+
+    assert isinstance(conn, aioredis.Redis)
+    assert conn.connection_pool is pool
+    assert await conn.ping() is True
+
+
+async def test_session_redis_client_without_session_pool_fails():
+    """A missing session pool raises the error callers already map."""
+    from types import SimpleNamespace
+
+    from navigator_auth.auth import AuthHandler
+
+    auth = AuthHandler.__new__(AuthHandler)
+    auth._session = SimpleNamespace(storage=SimpleNamespace(_redis=None))
+
+    with pytest.raises(RuntimeError, match="session storage has no Redis connection pool"):
+        auth._session_redis_client()
+
+
 async def test_basic_login_persists_digest_indexed_binding(live_app: TestClient):
     """A completed Basic login persists a digest-indexed versioned binding
     containing user ID, live SID and generation; the raw credential is not
@@ -1253,3 +1281,125 @@ async def test_renewal_claims_same_for_refresh_and_create():
         "login_generation",
         "auth_method",
     }
+
+
+# ---------------------------------------------------------------------------
+# FEAT-131 TASK-296 — Recover cookie logout ownership from stored session
+# ---------------------------------------------------------------------------
+async def _corrupt_session_user(live_app: TestClient, sid: str) -> None:
+    """Corrupt the serialized user in the session to simulate decoding failure."""
+    conn = await _session_redis(live_app)
+    key = f"session:{sid}"
+    raw = await conn.get(key)
+    assert raw is not None, "session row missing"
+    row = json.loads(raw)
+    # Replace the encoded user with malformed data that will fail decoding
+    row["user"] = "corrupted-user-data-not-valid-json"
+    await conn.set(key, json.dumps(row), keepttl=True)
+
+
+async def test_cookie_logout_recovers_owner_from_session_when_user_decoding_fails(live_app: TestClient, monkeypatch):
+    """When the serialized user cannot be decoded, logout recovers user_id from
+    the stored session row and deletes the matching refresh binding."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    key = _binding_key(data["refresh_token"])
+    assert await conn.get(key) is not None
+
+    # Corrupt the session user to simulate decoding failure
+    await _corrupt_session_user(live_app, data["session_id"])
+
+    resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert resp.status == 202, await resp.text()
+    # The binding should be deleted even though user decoding failed
+    assert await conn.get(key) is None
+    assert await conn.get(f"session:{data['session_id']}") is None
+    resp = await _refresh(live_app, data["refresh_token"])
+    assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
+
+
+async def test_cookie_logout_ignores_foreign_binding_when_user_decoding_fails(live_app: TestClient, monkeypatch):
+    """When user decoding fails, logout still only deletes bindings matching
+    the recovered owner from the session row."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    owner_key = _binding_key(data["refresh_token"])
+    foreign_key = _binding_key("foreign-refresh-token")
+
+    # Create a foreign binding owned by a different user
+    foreign = json.dumps({"v": 1, "user_id": data["user_id"] + 1, "sid": "foreign-sid"})
+    await conn.set(foreign_key, foreign, ex=60)
+
+    # Corrupt the session user to simulate decoding failure
+    await _corrupt_session_user(live_app, data["session_id"])
+
+    try:
+        resp = await live_app.post("/api/v1/logout", json={"refresh_token": "foreign-refresh-token"}, cookies=cookies)
+        live_app.session.cookie_jar.clear()
+        assert resp.status == 202, await resp.text()
+        # Foreign binding should survive - owner mismatch (foreign user_id != session owner)
+        assert await conn.get(foreign_key) is not None
+        # Owner's binding should also survive - it wasn't provided in the body
+        # and there's no jti to look it up, so only the body token is considered
+        assert await conn.get(owner_key) is not None
+        # But the session should still be forgotten
+        assert await conn.get(f"session:{data['session_id']}") is None
+    finally:
+        await conn.delete(foreign_key)
+
+
+async def test_cookie_logout_with_valid_stored_owner_deletes_matching_binding(live_app: TestClient, monkeypatch):
+    """When the session has a valid stored user_id, logout deletes only the
+    matching refresh binding."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    owner_key = _binding_key(data["refresh_token"])
+    assert await conn.get(owner_key) is not None
+
+    resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert resp.status == 202, await resp.text()
+    # The matching binding should be deleted
+    assert await conn.get(owner_key) is None
+    assert await conn.get(f"session:{data['session_id']}") is None
+    resp = await _refresh(live_app, data["refresh_token"])
+    assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
+
+
+async def test_cookie_logout_with_malformed_user_still_forges_session(live_app: TestClient, monkeypatch):
+    """Even when user decoding fails and no binding exists, the session is still
+    forgotten to complete logout."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+
+    # Delete the binding so there's nothing to drop
+    await conn.delete(_binding_key(data["refresh_token"]))
+
+    # Corrupt the session user to simulate decoding failure
+    await _corrupt_session_user(live_app, data["session_id"])
+
+    resp = await live_app.post("/api/v1/logout", cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert resp.status == 202, await resp.text()
+    # Session should still be forgotten even without binding deletion
+    assert await conn.get(f"session:{data['session_id']}") is None
+
+
+async def test_cookie_logout_survives_unexpected_user_decoding_error(live_app: TestClient, monkeypatch):
+    """Any error while reading the session user still recovers the stored owner,
+    drops its binding and forgets the session."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    key = _binding_key(data["refresh_token"])
+
+    async def _broken_user(session, name="user"):
+        raise KeyError(name)
+
+    monkeypatch.setattr(live_app.app["auth"], "get_session_user", _broken_user)
+
+    resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert resp.status == 202, await resp.text()
+    assert await conn.get(key) is None
+    assert await conn.get(f"session:{data['session_id']}") is None

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-131 — Authentication and session revocation fixes
 **Discovered-from**: `issue:0f459ac51917`
-**Status**: pending
+**Status**: done
 **Spec**: `sdd/specs/navigator-auth-auth-fixes-2.spec.md`
 
 ## Context
@@ -58,3 +58,17 @@ Verified edit sites in `navigator_auth/auth.py`: AuthHandler._token_is_revoked. 
   ]
 }
 ```
+
+## Completion Note
+
+- Task: TASK-295
+- Feature: navigator-auth-auth-fixes-2
+- Implementation SHA: d62a25238bfeb42bf8df24cff222ec2baad775de
+- Closed at (UTC): 2026-12-24T03:51:18+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 3 · Duration: 206.1s · Tokens: 1177698 in / 7194 out |
