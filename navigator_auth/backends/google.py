@@ -106,8 +106,10 @@ class GoogleAuth(ExternalAuth):
         ## getting Finish Redirect URL
         self.get_finish_redirect_url(request)
         credentials = self.get_google_credentials(redirect_uri)
-        await self._flow_store.set(
+        await self._start_login(
+            request,
             GOOGLE_LOGIN_FLOW.format(state=state),
+            state,
             {"nonce": nonce, "redirect_uri": redirect_uri},
             ttl=600,
         )
@@ -123,7 +125,7 @@ class GoogleAuth(ExternalAuth):
                 prompt="select_account",
             )
             # Step A: redirect
-            return self.redirect(uri)
+            return self._bind_login_browser(request, self.redirect(uri))
         else:
             raise AuthException("Client doesn't have info for Authentication")
 
@@ -137,11 +139,7 @@ class GoogleAuth(ExternalAuth):
             return web.json_response(response, status=403)
         if code := request.query.get("code"):
             state = request.query.get("state")
-            flow = None
-            if state:
-                flow = await self._flow_store.getdel(
-                    GOOGLE_LOGIN_FLOW.format(state=state)
-                )
+            flow = await self._claim_login(request, GOOGLE_LOGIN_FLOW.format(state=state), state)
             if not flow:
                 response = {
                     "message": "Something wrong with Authentication State",

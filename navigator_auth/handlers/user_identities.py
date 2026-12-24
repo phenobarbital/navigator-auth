@@ -5,12 +5,14 @@ Endpoints for linking external provider credentials to the current
 session user, managing them (list / retrieve / renew / delete) and
 serving the decrypted credential to authorized consumers.
 
-All endpoints operate strictly on the authenticated session user's own
-identities. Access to other users' credentials (service accounts,
-admin tooling) is out of scope here — compose it via the ABAC layer.
+Every endpoint operates on the authenticated session user's own identities.
+``UserIdentitiesHandler`` additionally lets a superuser read (masked) and
+delete another user's identities, governed by the ABAC policy
+``user_identities_admin_access`` through ``OwnerOrSuperuserGuard``. Renewing,
+linking and reading a decrypted credential stay owner-only for every role.
 """
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, NoReturn, Optional
 
 from aiohttp import hdrs, web
 from aiohttp_cors import CorsViewMixin
@@ -18,7 +20,7 @@ from asyncdb.exceptions import NoDataFound
 from navconfig.logging import logging
 from navigator_session import get_session
 
-from ..decorators import user_session
+from ..decorators import first_party_only, user_session
 from ..exceptions import AuthException, ConfigError, UserNotFound
 from ..identity.crypto import IdentityCipher
 from ..identity.refresh import refresh_linked_identity
@@ -33,6 +35,7 @@ from ..identity.store import (
 from ..identity.types import TokenResponse
 from ..responses import JSONResponse, json_error as _json_error
 from ..conf import AUTH_MECHANISM_KEY, IDENTITY_CREDENTIAL_SCOPE, IDENTITY_REFRESH_LEEWAY
+from .guards import OwnerOrSuperuserGuard
 
 logger = logging.getLogger("navigator.identity")
 
@@ -121,35 +124,77 @@ class BaseIdentityView(web.View, CorsViewMixin):
 
 
 @user_session()
-class UserIdentitiesHandler(BaseIdentityView):
+class UserIdentitiesHandler(OwnerOrSuperuserGuard, BaseIdentityView):
     """
     /api/v1/user/identities            GET: list linked identities (masked)
+                                       ?user_id=<id>: another user's (superuser)
     /api/v1/user/identities/{id}       GET: one identity (masked)
-                                       PUT: renew via the refresh token
+                                       PUT: renew via the refresh token (owner only)
                                        DELETE: remove the identity
+
+    The owner needs no policy. A superuser reaches other users' rows only when
+    ``user_identities_admin_access`` allows it; anyone else gets the same 404
+    for a foreign identity as for one that does not exist.
     """
+
+    owner_column = "user_id"
+    policy_name = "user_identities_admin_access"
+    #: Renewal is deliberately absent: it spends the owner's refresh token.
+    superuser_actions = frozenset({"identity:read", "identity:delete"})
+
+    def error(self, response: Optional[dict] = None, status: int = 400) -> NoReturn:
+        """Raise the guard's refusals as this module's JSON errors."""
+        _json_error(status, str((response or {}).get("error", "Bad Request")))
+
+    async def _authorized_identity(self, store: IdentityStore, user_id: Any, action: str) -> tuple[Any, bool]:
+        """Fetch the identity named in the URL, authorized for ``action``.
+
+        Args:
+            store: The identity store.
+            user_id: The session user.
+            action: ABAC action a non-owner must be allowed to take.
+
+        Returns:
+            ``(identity, is_owner)``.
+
+        Raises:
+            web.HTTPNotFound: No such identity, or the caller may not know of it.
+        """
+        identity_id = self.request.match_info.get("identity_id")
+        if not identity_id:
+            _json_error(400, "Identity ID is required.")
+        identity = await store.get_one(user_id, identity_id)
+        if identity:
+            return identity, True
+        identity = await store.get_by_id(identity_id)
+        if not identity:
+            self._refuse(not_found=True)
+        await self.authorize_row(action, identity.user_id, not_found_on_deny=True)
+        return identity, False
 
     async def get(self):
         user_id = self._user_id()
         store = self._store()
-        if identity_id := self.request.match_info.get("identity_id"):
-            identity = await store.get_one(user_id, identity_id)
-            if not identity:
-                _json_error(404, f"Identity {identity_id} not found.")
+        if self.request.match_info.get("identity_id"):
+            identity, _ = await self._authorized_identity(store, user_id, "identity:read")
             return JSONResponse(store.masked(identity))
-        identities = await store.list_for_user(user_id)
+        owner_id = user_id
+        requested = self.request.query.get("user_id")
+        if requested is not None and requested != str(user_id):
+            try:
+                owner_id = int(requested)
+            except ValueError:
+                _json_error(400, "Invalid user_id.")
+            await self.authorize_row("identity:read", owner_id)
+        identities = await store.list_for_user(owner_id)
         return JSONResponse({"identities": identities})
 
     async def put(self):
         """Renew the stored credential using its refresh token."""
         user_id = self._user_id()
-        identity_id = self.request.match_info.get("identity_id")
-        if not identity_id:
-            _json_error(400, "Identity ID is required.")
         store = self._store()
-        identity = await store.get_one(user_id, identity_id)
-        if not identity:
-            _json_error(404, f"Identity {identity_id} not found.")
+        # "identity:renew" is outside superuser_actions: owner only.
+        identity, _ = await self._authorized_identity(store, user_id, "identity:renew")
         current = self._decrypt(store, identity)
         if not current.refresh_token:
             _json_error(
@@ -168,17 +213,14 @@ class UserIdentitiesHandler(BaseIdentityView):
 
     async def delete(self):
         user_id = self._user_id()
-        identity_id = self.request.match_info.get("identity_id")
-        if not identity_id:
-            _json_error(400, "Identity ID is required.")
         store = self._store()
-        identity = await store.get_one(user_id, identity_id)
-        if not identity:
-            _json_error(404, f"Identity {identity_id} not found.")
+        identity, is_owner = await self._authorized_identity(store, user_id, "identity:delete")
+        identity_id = self.request.match_info["identity_id"]
         provider = identity.auth_provider
-        await store.delete(user_id, identity_id)
-        session = await self._session()
-        if session:
+        await store.delete(user_id if is_owner else identity.user_id, identity_id)
+        # The cache belongs to the session user: a superuser deleting someone
+        # else's identity must not drop their own cached credential.
+        if is_owner and (session := await self._session()):
             await invalidate_cached(session, provider)
         return JSONResponse(
             {"message": f"Identity {identity_id} deleted.", "provider": provider}
@@ -270,11 +312,14 @@ class IdentityCredentialHandler(BaseIdentityView):
         return self._response(credential)
 
 
+@first_party_only()
 @user_session()
 class IdentityLinkHandler(BaseIdentityView):
     """
     /api/v1/user/identities/link/{provider}
     GET: start the identity-link authorization flow (302 to provider).
+
+    Refused to OAuth2 clients: linking binds an external account to the user.
     """
 
     async def get(self):
@@ -294,6 +339,7 @@ class IdentityLinkHandler(BaseIdentityView):
         )
 
 
+@first_party_only()
 @user_session()
 class IdentitiesManageView(BaseIdentityView):
     """

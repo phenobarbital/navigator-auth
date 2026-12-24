@@ -81,6 +81,17 @@ OAUTH2_INDEXES: tuple[str, ...] = (
     "idx_client_access_client_status",
 )
 
+#: Platform tables read by ``auth.vw_users``; identity 008 is a no-op unless all exist.
+VW_USERS_BASE_TABLES: tuple[str, ...] = (
+    "users",
+    "groups",
+    "user_groups",
+    "programs",
+    "program_groups",
+    "organizations",
+    "organization_users",
+)
+
 _COLUMN_SQL = (
     "SELECT a.attnotnull FROM pg_attribute a "
     "WHERE a.attrelid = to_regclass($1) AND a.attname = $2 AND a.attnum > 0 AND NOT a.attisdropped"
@@ -204,6 +215,22 @@ async def _identity_006_unmet(conn: Any) -> list[str]:
     ]
 
 
+async def _identity_008_unmet(conn: Any) -> list[str]:
+    """Return an error when ``auth.vw_users`` lacks what the login reads.
+
+    Absent platform tables are fine: that database does not use the view.
+    """
+    if await _tables_unmet(conn, RELEASED_SCHEMA, VW_USERS_BASE_TABLES):
+        return []
+    unmet = await _tables_unmet(conn, RELEASED_SCHEMA, ("user_attributes", "vw_users"))
+    if not unmet and await column_not_null(conn, RELEASED_SCHEMA, "vw_users", "organizations") is None:
+        unmet.append(
+            "auth.vw_users exists without an organizations column; it is customised by this deployment and is "
+            "never replaced: append the column to its own definition and re-run"
+        )
+    return unmet
+
+
 async def _tables_unmet(conn: Any, schema: str, tables: tuple[str, ...]) -> list[str]:
     """Return names of tables absent from ``schema``."""
     return [f"{schema}.{table} is missing" for table in tables if not await relation_exists(conn, schema, table)]
@@ -230,6 +257,8 @@ async def check_postconditions(conn: Any, file: MigrationFile) -> None:
             and await column_not_null(conn, "public", "api_keys", "expiration") is None
         ):
             unmet = ["public.api_keys.expiration is missing"]
+    elif key == ("identity", "008_vw_users.sql"):
+        unmet = await _identity_008_unmet(conn)
     elif key == OAUTH2_FILE:
         unmet = await _oauth2_unmet(conn)
     elif key == ("mfa", "001_mfa_tables.sql"):

@@ -98,6 +98,10 @@ OAUTH2_DEVICE_RESUME_COOKIE: str = "nav_oauth2_device_{handle}"
 LOGIN_BINDING_COOKIE: str = "nav_login_{handle}"
 #: Flow-record field holding the digest of that cookie's value.
 LOGIN_BINDING_FIELD: str = "_nav_browser_digest"
+#: Set on the request by ``_start_login``: (state, cookie value, ttl).
+LOGIN_STARTED = "_nav_login_started"
+#: Set on the request by ``_claim_login``: the state whose cookie is spent.
+LOGIN_CLAIMED = "_nav_login_claimed"
 
 
 class OauthUser(AuthUser):
@@ -431,14 +435,21 @@ class ExternalAuth(BaseAuthBackend):
         """
         state = await self.get_callback_state(request)
         if state:
-            flow = await self._flow_store.consume_link(state)
+            try:
+                flow = await self._flow_store.consume_link(state)
+            except Exception as err:
+                self.logger.error(f"{self._service_name}: cannot read the link flow: {type(err).__name__}")
+                raise web.HTTPServiceUnavailable(reason="Login temporarily unavailable.") from err
             if flow:
-                return await self.finish_identity_link(request, flow)
+                return await self._finish_bound_link(request, state, flow)
         # Read the AS marker BEFORE auth_callback: the backend consumes its
         # own state-keyed record in there, and the marker must not depend on
         # any particular backend's flow-record shape.
         resume_flow_id = self._pending_oauth2_flow(request)
         response = await self.auth_callback(request)
+        claimed = request.get(LOGIN_CLAIMED)
+        if claimed:
+            self._clear_login_cookie(response, claimed)
         if resume_flow_id:
             return await self._resume_oauth2_authorize(request, resume_flow_id, response)
         return response
@@ -491,6 +502,117 @@ class ExternalAuth(BaseAuthBackend):
             return False
         digest = hashlib.sha256(binding.encode("utf-8")).hexdigest()
         return hmac.compare_digest(expected, digest)
+
+    async def _start_login(self, request: web.Request, key: str, state: str, payload: dict, ttl: int) -> None:
+        """Store a login flow bound to the browser making this request.
+
+        The response that sends the browser to the provider must then go
+        through :meth:`_bind_login_browser`, or the callback will be refused.
+
+        Args:
+            request: The request starting the login.
+            key: Flow-store key of this flow.
+            state: OAuth2 ``state`` of this flow.
+            payload: Provider-specific flow record.
+            ttl: Seconds the user has to complete the login.
+        """
+        binding, digest = self._new_login_binding()
+        await self._flow_store.set(key, {**payload, LOGIN_BINDING_FIELD: digest}, ttl=ttl)
+        request[LOGIN_STARTED] = (state, binding, ttl)
+
+    def _bind_login_browser(self, request: web.Request, response: web.StreamResponse) -> web.StreamResponse:
+        """Set the cookie of the flow started on this request; return the response."""
+        state, binding, ttl = request[LOGIN_STARTED]
+        self._set_login_cookie(response, state, binding, ttl)
+        return response
+
+    async def _claim_login(self, request: web.Request, key: str, state: Optional[str]) -> Optional[dict]:
+        """Consume a login flow, only for the browser that started it.
+
+        GETDEL makes the flow single-use: it cannot be replayed, nor read by a
+        second callback racing within the TTL window.
+
+        Args:
+            request: The provider callback request.
+            key: Flow-store key of the flow.
+            state: The ``state`` received from the provider.
+
+        Returns:
+            The flow record, or None when it is unknown, expired, already used
+            or was started by another browser. The login must not continue then.
+
+        Raises:
+            web.HTTPServiceUnavailable: The flow store cannot be read.
+        """
+        if not state:
+            return None
+        try:
+            flow = await self._flow_store.getdel(key)
+        except Exception as err:
+            self.logger.error(f"{self._service_name}: cannot read the login flow: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Login temporarily unavailable.") from err
+        if not flow or not self._is_login_browser(request, state, flow):
+            self.logger.warning(
+                f"{self._service_name}: rejected callback: unknown, expired or foreign authentication state"
+            )
+            return None
+        del flow[LOGIN_BINDING_FIELD]
+        request[LOGIN_CLAIMED] = state
+        return flow
+
+    async def _start_identity_link(
+        self, request: web.Request, state: str, payload: dict, provider_url: str
+    ) -> web.StreamResponse:
+        """Store an identity-link flow bound to this browser and go to the provider.
+
+        Every ``authorize_identity`` must end here: the callback refuses a link
+        flow that was stored without a browser binding.
+
+        Args:
+            request: The request starting the link.
+            state: OAuth2 ``state`` of this flow.
+            payload: Link-flow record.
+            provider_url: Authorization URL of the provider.
+
+        Returns:
+            The redirect to the provider, carrying the binding cookie.
+        """
+        from ..conf import IDENTITY_LINK_TTL
+
+        binding, digest = self._new_login_binding()
+        await self._flow_store.start_link(state, {**payload, LOGIN_BINDING_FIELD: digest}, ttl=IDENTITY_LINK_TTL)
+        response = self.redirect(provider_url)
+        self._set_login_cookie(response, state, binding, IDENTITY_LINK_TTL)
+        return response
+
+    async def _finish_bound_link(self, request: web.Request, state: str, flow: dict) -> web.StreamResponse:
+        """Finish an identity link, only for the browser that started it.
+
+        The credential is stored for the user who *started* the flow. Without
+        this check, that user could send the provider URL to someone else and
+        receive the other person's provider tokens in their own vault.
+
+        Args:
+            request: The provider callback request.
+            state: The ``state`` received from the provider.
+            flow: The link-flow record, already consumed.
+
+        Returns:
+            The response of ``finish_identity_link``, or a 403.
+        """
+        if not self._is_login_browser(request, state, flow):
+            self.logger.warning(f"{self._service_name}: rejected identity link: not the browser that started it")
+            return web.json_response(
+                {
+                    "message": "This link was not started in this browser. Start it again.",
+                    "error": "Identity Link Error",
+                },
+                status=403,
+            )
+        flow = {key: value for key, value in flow.items() if key != LOGIN_BINDING_FIELD}
+        response = await self.finish_identity_link(request, flow)
+        self._clear_login_cookie(response, state)
+        return response
 
     async def _bind_device_resume(self, request: web.Request, flow: dict) -> None:
         """Claim and validate a device continuation before creating a session.
@@ -789,8 +911,6 @@ class ExternalAuth(BaseAuthBackend):
 
     async def authorize_identity(self, request: web.Request, user_id: Any, finish_redirect: str):
         """Start the identity-link authorization flow (302 to provider)."""
-        from ..conf import IDENTITY_LINK_TTL
-
         state = secrets.token_urlsafe(32)
         redirect_uri = self.get_redirect_uri(request)
         client_id, _ = self.get_identity_client()
@@ -803,7 +923,6 @@ class ExternalAuth(BaseAuthBackend):
             "redirect_uri": redirect_uri,
             "extra": {},
         }
-        await self._flow_store.start_link(state, payload, ttl=IDENTITY_LINK_TTL)
         params = {
             "client_id": client_id,
             "redirect_uri": redirect_uri,
@@ -812,7 +931,7 @@ class ExternalAuth(BaseAuthBackend):
             "response_type": "code",
             **self.identity_authorize_params(),
         }
-        return self.redirect(self.prepare_url(self.authorize_uri, params))
+        return await self._start_identity_link(request, state, payload, self.prepare_url(self.authorize_uri, params))
 
     async def exchange_code_for_tokens(self, request: web.Request, flow: dict) -> "TokenResponse":
         """Generic authorization_code exchange for the identity flow."""

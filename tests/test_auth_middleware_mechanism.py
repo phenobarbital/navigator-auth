@@ -16,6 +16,7 @@ Requirements:
 """
 
 from http.cookies import SimpleCookie
+from unittest.mock import AsyncMock, MagicMock
 import warnings
 
 import pytest
@@ -67,7 +68,7 @@ async def mechanism_app():
     async def _create_session(request: web.Request):
         request[SESSION_KEY] = TEST_IDENTITY
         session = await storage.new_session(request, {SESSION_KEY: TEST_IDENTITY})
-        user = AuthUser(id=TEST_IDENTITY, username=TEST_IDENTITY, email=TEST_EMAIL)
+        user = AuthUser(id=TEST_IDENTITY, username=TEST_IDENTITY, email=TEST_EMAIL, data={"user_id": 7})
         await session.save_encoded_data(request, "user", user)
         return web.json_response({"session_id": request[SESSION_ID]})
 
@@ -116,9 +117,9 @@ def _session_cookie(auth, sid: str) -> str:
     return cookie.output(header="", sep="").strip()
 
 
-def _bearer(auth, sid: str) -> str:
+def _bearer(auth, sid: str, **claims) -> str:
     token, _, _, scheme = auth._idp.create_token(
-        data={SESSION_ID: sid, SESSION_KEY: TEST_IDENTITY, "username": TEST_IDENTITY}
+        data={SESSION_ID: sid, SESSION_KEY: TEST_IDENTITY, "username": TEST_IDENTITY, **claims}
     )
     return f"{scheme} {token}"
 
@@ -214,3 +215,55 @@ async def test_cookie_session_cannot_opt_out_with_junk_apikey(mechanism_app, ses
     client, auth = mechanism_app
     resp = await client.post("/_test/whoami?apikey=junk", headers={"Cookie": _session_cookie(auth, session_id)})
     assert resp.status == 403
+
+
+# ---------------------------------------------------------------------------
+# Identity vault pages: ``@first_party_only()`` behind the real middleware
+# ---------------------------------------------------------------------------
+
+LINK = "/api/v1/user/identities/link/github"
+MANAGE = "/api/v1/user/identities/manage"
+
+
+@pytest.fixture
+def vault(mechanism_app, monkeypatch):
+    """Stub what lies behind the handlers: provider, database and template."""
+    module = "navigator_auth.handlers.user_identities"
+    _, auth = mechanism_app
+    backend = MagicMock()
+    backend.authorize_identity = AsyncMock(
+        side_effect=lambda *_: web.Response(status=302, headers={"Location": "https://provider/authorize"})
+    )
+    store = MagicMock(list_for_user=AsyncMock(return_value=[]))
+    parser = MagicMock(view=AsyncMock(side_effect=lambda *_, **__: web.Response(text="page")))
+    monkeypatch.setattr(auth, "get_external_backend", lambda _: backend)
+    monkeypatch.setattr(auth, "external_backends", lambda: [])
+    monkeypatch.setattr(auth, "_parser", parser)
+    monkeypatch.setattr(f"{module}.IdentityCipher", MagicMock())
+    monkeypatch.setattr(f"{module}.BaseIdentityView._store", lambda _: store)
+    return backend, store
+
+
+@pytest.mark.parametrize("path, status", [(LINK, 302), (MANAGE, 200)])
+async def test_vault_pages_accept_the_user(mechanism_app, session_id, vault, path, status):
+    client, auth = mechanism_app
+    for headers in ({"Cookie": _session_cookie(auth, session_id)}, {"Authorization": _bearer(auth, session_id)}):
+        resp = await client.get(path, headers=headers, allow_redirects=False)
+        assert resp.status == status, await resp.text()
+
+
+@pytest.mark.parametrize("path", [LINK, MANAGE])
+async def test_vault_pages_refuse_oauth2_clients(mechanism_app, session_id, vault, path):
+    client, auth = mechanism_app
+    backend, store = vault
+    headers = {"Authorization": _bearer(auth, session_id, client_id="app", scope="admin")}
+    resp = await client.get(path, headers=headers, allow_redirects=False)
+    assert resp.status == 403
+    backend.authorize_identity.assert_not_awaited()
+    store.list_for_user.assert_not_awaited()
+
+
+@pytest.mark.parametrize("path", [LINK, MANAGE])
+async def test_vault_pages_need_authentication(mechanism_app, path):
+    client, _ = mechanism_app
+    assert (await client.get(path, allow_redirects=False)).status == 401

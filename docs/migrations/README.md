@@ -54,6 +54,9 @@ re-run retries failed files):
 
 - identity `006`: rows missing `identity_id`, views that depend on the legacy
   `uid` column, or duplicate rows.
+- identity `008`: an existing `auth.vw_users` without an `organizations` column.
+  Deployments customise this view, so it is never overwritten: append the column
+  at the end of your own definition with `CREATE OR REPLACE VIEW`.
 - OAuth2 `001`: rows with a NULL `client` or `client_name`.
 
 A file whose checksum changed after being applied is skipped and reported; use
@@ -72,6 +75,7 @@ A file whose checksum changed after being applied is skipped and reported; use
 | identity | `005_identity_legacy_uid_default.sql` | FEAT-103 | Legacy `uid` column made self-filling |
 | identity | `006_identity_drop_legacy_uid.sql` | — | Drops the legacy `uid` column (guarded by postconditions) |
 | identity | `007_public_api_keys_expiration.sql` | FEAT-127 | `expiration` column on `public.api_keys` when the table exists without it; revoked keys are expired |
+| identity | `008_vw_users.sql` | — | `auth.user_attributes` table and `auth.vw_users` view, each created only when absent; an existing view is never replaced |
 | passkey | `001_passkey_credentials.sql` | FEAT-101 | WebAuthn credential and handle tables |
 | mfa | `001_mfa_tables.sql` | FEAT-106 | MFA policy, enrollment, backup-code, trusted-device, audit, and security tables |
 | mfa | `002_mfa_secrets.sql` | FEAT-106 | Encrypted MFA seed storage and vault-seed relocation |

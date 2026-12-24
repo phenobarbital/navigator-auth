@@ -21,6 +21,7 @@ def _request(method, path, app_map=None, match_info=None, user=None):
     if app_map:
         app.update(app_map)
     request = make_mocked_request(method, path, app=app)
+    request["authenticated"] = True
     if match_info:
         request.match_info.update(match_info)
     return request

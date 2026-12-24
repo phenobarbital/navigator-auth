@@ -7,6 +7,40 @@
   ``auth.add_exclude_list(path, methods=("GET",))``. See
   ``docs/auth_crud_authorization.rst``.
 
+- **Security fix — an identity link can only be finished by the browser that started it.** A user could start
+  `/api/v1/user/identities/link/{provider}`, have someone else complete the provider's page, and receive that
+  person's provider tokens in their own vault. The link now sets the same `nav_login_*` cookie as a login and the
+  callback answers `403` without it. The callback also answers `503`, not `500`, when Redis cannot be read.
+  **Breaking:** the browser itself must navigate to `/link/{provider}`, on the host of the callback; a client that
+  requests it server-side and forwards the `Location` no longer works. Links in progress during the upgrade must
+  be started again. **Custom backends** that override `authorize_identity` must end it with
+  `_start_identity_link`. Version 0.30.9.
+
+- **Feature — superusers can manage linked identities on `/api/v1/user/identities`.** With the
+  `user_identities_admin_access` policy a superuser can list (`?user_id=<id>`), read and delete another
+  user's identities; tokens are never included, and renewing or reading a credential stays owner-only.
+  The policy pack now also covers `uri:/api/v1/user/identities*`: deployments that loaded a copy of it must
+  add that resource. A `?user_id=` naming another user, ignored until now, answers `403` to everyone else.
+  Version 0.30.9.
+
+- **Feature — `@first_party_only()` decorator.** Refuses access tokens issued to OAuth2 clients, optionally
+  letting through those that carry a given scope. Version 0.30.9.
+
+- **Security fix — an OAuth2 client can no longer link identities on the user's behalf.**
+  `/api/v1/user/identities/link/{provider}` and `/api/v1/user/identities/manage` answer `403` to access
+  tokens issued to OAuth2 clients. Session cookies, login tokens and API keys work as before. Version 0.30.9.
+- **Migration — `auth.vw_users` is now versioned.** Identity migration `008` creates `auth.user_attributes` and
+  the view when they are absent, and grants the runtime role `SELECT` on the view. An existing view is never
+  replaced; one without `organizations` (which breaks every login that reads it) keeps the migration pending
+  with a clear error. Run `navauth self upgrade`.
+  
+- **Security fix — Azure, Google, GitHub, Okta and Odoo logins can only be finished by the browser that started
+  them.** They now use the same `nav_login_*` cookie as ADFS, so an attacker can no longer have a victim finish a
+  login the attacker started (login CSRF). The Azure `state` is now single-use; it could be replayed until it
+  expired. The callback answers `503` when Redis cannot be read. The start of the login and the callback must
+  share a host. **Custom backends** built on `OauthAuth` must store their flow with `_start_login` and read it
+  with `_claim_login`. Version 0.30.8.
+
 - **Security fix — an ADFS login can only be finished by the browser that started it.** The callback completed
   the login even when the `state` was unknown, already used or unreadable, and nothing tied it to a browser, so
   an attacker could sign a victim into the attacker's own account (login CSRF). Starting a login now sets a

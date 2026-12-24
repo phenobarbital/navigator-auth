@@ -18,10 +18,13 @@ the identity-link flow saves the provider tokens for later use.
    (`idlink:{state}`, TTL `IDENTITY_LINK_TTL`) binding the random OAuth2
    `state` to the session user, and redirects to the provider's authorize
    endpoint with the provider's *identity scopes* (including offline /
-   refresh-token access).
+   refresh-token access). The response also sets a short-lived
+   `nav_login_*` cookie that ties the flow to this browser, so the browser
+   itself must navigate to this URL, on the same host as the callback.
 3. The provider redirects back to the **same** callback URL used for
    login (`/auth/{provider}/callback/`). The callback dispatcher
-   recognizes the link state (single-use `GETDEL`), exchanges the code,
+   recognizes the link state (single-use `GETDEL`), answers `403` unless
+   the browser holds the cookie from step 2, exchanges the code,
    fetches the provider userinfo, and upserts the credential — ciphered —
    into `auth.user_identities`.
 4. The decrypted credential is cached in the user's **Session Vault**
@@ -82,7 +85,8 @@ working.
 ## HTTP API
 
 All endpoints in this table (the **vault** surface, `/api/v1/user/identities*`)
-operate on the authenticated session user's own identities only. The generic
+operate on the authenticated session user's own identities, except for the
+superuser access described below. The generic
 CRUD surface `/api/v1/user_identity*` is covered separately in
 [Generic CRUD surface](#generic-crud-surface-apiv1user_identity).
 
@@ -100,6 +104,20 @@ CRUD surface `/api/v1/user_identity*` is covered separately in
 classic OAuth apps) — re-link instead. The credential endpoint refreshes
 automatically when the token expires within `IDENTITY_REFRESH_LEEWAY`
 seconds.
+
+Superuser access (policy `user_identities_admin_access`, audited, fails closed
+without it):
+
+- `GET /api/v1/user/identities?user_id=<id>` lists another user's identities;
+  `GET` and `DELETE` on `/{identity_id}` work on any user's identity. Tokens are
+  never included.
+- Renewing (`PUT`), linking, the management page and the credential endpoint
+  stay owner-only, superusers included.
+- Linking and the management page also refuse (`403`) access tokens issued to
+  OAuth2 clients (`@first_party_only()`). Listing, renewing and deleting do
+  **not**: a client acts there as the user who authorized it.
+- Anyone else gets `403` for a foreign `?user_id=` and `404` for a foreign
+  identity, identical to one that does not exist.
 
 Access rules of the credential endpoint:
 

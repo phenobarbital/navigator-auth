@@ -462,13 +462,11 @@ class TestExternalAuthResumeHook:
     @pytest.mark.asyncio
     async def test_identity_link_flow_still_wins(self):
         """The identity-link branch is checked before the AS resume."""
-        from navigator_auth.backends.external import ExternalAuth
-
         backend = _FakeBackend(web.HTTPFound("/home"))
         backend._flow_store.consume_link = AsyncMock(
             return_value={"flow": "identity_link"}
         )
-        backend.finish_identity_link = AsyncMock(return_value="linked")
+        backend._finish_bound_link = AsyncMock(return_value="linked")
 
         result = await backend._auth_callback_dispatch(
             _callback_request({OAUTH2_RESUME_COOKIE: "flow-123"}, state="s1")
@@ -481,7 +479,7 @@ class TestExternalAuthResumeHook:
     async def test_request_marker_takes_precedence_over_cookie(self):
         backend = _FakeBackend(web.HTTPFound("/home"))
         request = _callback_request({OAUTH2_RESUME_COOKIE: "from-cookie"})
-        request.get = MagicMock(return_value="from-backend-record")
+        request.get = {"oauth2_flow": "from-backend-record"}.get
 
         response = await backend._auth_callback_dispatch(request)
 

@@ -275,7 +275,7 @@ async def test_migration_runs_002_after_001():
             return FakeCtx()
 
     await migrations.ensure_identity_columns(FakePool())
-    assert len(executed_sql) == 6
+    assert len(executed_sql) == 8
     assert "provider_user_id" in executed_sql[0]
     assert "id_token" in executed_sql[1]
     assert "key_version TYPE INTEGER" in executed_sql[2]
@@ -284,6 +284,8 @@ async def test_migration_runs_002_after_001():
     assert "ALTER COLUMN uid SET DEFAULT" in executed_sql[4]
     # FEAT-104: 006 drops that legacy column, after 005 and never before it.
     assert "DROP COLUMN uid" in executed_sql[5]
+    assert "public.api_keys" in executed_sql[6]
+    assert "CREATE VIEW auth.vw_users" in executed_sql[7]
 
 
 @pytest.mark.asyncio
