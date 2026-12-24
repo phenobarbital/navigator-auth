@@ -368,7 +368,8 @@ class AuthHandler:
         With a valid bearer JWT that carries a jti: revoke that jti until the token
         expires, delete the refresh binding issued with it, and leave the session and
         every other token of the user untouched. Otherwise (cookie only, or a token
-        without jti): forget the session, as before.
+        without jti): delete the body refresh token of the session's user, then
+        forget the session.
 
         Raises:
             web.HTTPServiceUnavailable: the revocation marker or a binding delete failed.
@@ -383,6 +384,20 @@ class AuthHandler:
             claims = None  # not a usable bearer: this route never answers 401 for it
         jti = claims.get("jti") if claims else None
         if not jti:
+            owner = None
+            try:
+                session = await get_session(request, None, new=False, ignore_cookie=False)
+                user = await self.get_session_user(session) if session else None
+                owner = user.get("user_id") if isinstance(user, dict) else getattr(user, "user_id", None)
+            except Exception as err:  # pylint: disable=W0703
+                self.logger.warning(f"Logout: session could not be read: {type(err).__name__}")
+            # Drop before forgetting: the session is what proves ownership on a retry.
+            if owner is not None:
+                try:
+                    await self._drop_refresh_bindings(request, {"user_id": owner})
+                except Exception as err:
+                    self.logger.error(f"Logout: refresh binding could not be deleted: {type(err).__name__}")
+                    raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
             try:
                 await self._session.storage.forgot(request, response)
             except Exception as err:
@@ -408,7 +423,8 @@ class AuthHandler:
 
         Args:
             request: The logout request; a POST may carry {"refresh_token": "..."}.
-            claims: The decoded bearer; needs jti and user_id.
+            claims: Needs user_id. jti is optional; without it only the body
+                refresh token is considered.
 
         Raises:
             RuntimeError: the session storage has no Redis pool.
@@ -419,13 +435,15 @@ class AuthHandler:
         import redis.asyncio as aioredis
 
         conn = aioredis.Redis(connection_pool=pool)
-        index_key = f"auth:refresh_by_jti:{claims['jti']}"
-        keys = [index_key]
-        digest = await conn.get(index_key)
-        if isinstance(digest, bytes):
-            digest = digest.decode("utf-8")
-        if digest:
-            keys.append(f"auth:refresh_binding:{digest}")
+        keys = []
+        if jti := claims.get("jti"):
+            index_key = f"auth:refresh_by_jti:{jti}"
+            keys.append(index_key)
+            digest = await conn.get(index_key)
+            if isinstance(digest, bytes):
+                digest = digest.decode("utf-8")
+            if digest:
+                keys.append(f"auth:refresh_binding:{digest}")
         refresh_token = None
         if request.method == "POST" and request.can_read_body:
             try:
@@ -446,7 +464,8 @@ class AuthHandler:
             if isinstance(binding, dict) and owner is not None and str(binding.get("user_id")) == str(owner):
                 if body_key not in keys:
                     keys.append(body_key)
-        await conn.delete(*keys)
+        if keys:
+            await conn.delete(*keys)
 
     def _refresh_index(self, token: Optional[str]) -> Optional[tuple[str, int]]:
         """Return the reverse-index key and lifetime for an access token.
