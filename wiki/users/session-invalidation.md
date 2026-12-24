@@ -15,12 +15,12 @@ The superuser endpoint `POST /api/v1/users/sessions/revoke` revokes every creden
 
 The user can sign in again immediately; MFA and trusted devices are unchanged.
 
-Password reset, recovery completion, first-access invitation, and this
-administrator invalidation also record a refresh epoch at
-`auth:refresh_epoch:{user_id}`. A non-Basic refresh binding issued at or
-before that epoch stops working with `401`, including one being rotated at the
-same time. The epoch remains for 90 days; a binding from a later sign-in is not
-affected.
+Password reset (by the user or by an administrator), recovery completion,
+first-access invitation, disabling a user, and this administrator invalidation
+also record a refresh epoch at `auth:refresh_epoch:{user_id}`. A non-Basic
+refresh binding issued at or before that epoch stops working with `401`,
+including one being rotated at the same time. The epoch remains for 90 days; a
+binding from a later sign-in is not affected.
 
 A second call is safe if any step failed: the endpoint attempts everything, and returns `503` when any user is only partially revoked. The caller repeats the request until it answers `200`.
 
