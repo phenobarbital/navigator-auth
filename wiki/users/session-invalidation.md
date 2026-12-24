@@ -59,7 +59,7 @@ The response is identical for `200` and `503`:
 | Field | Type | Description |
 |---|---|---|
 | `status` | `"revoked"`, `"partial"`, `"not_found"` | `revoked` when all steps succeeded; `partial` when at least one failed; `not_found` when the user does not exist. |
-| `counts` | `dict[str, int]` | Number of items revoked per category. |
+| `counts` | `dict[str, int]` | Items revoked per category. `jti` is not a pure token count: it also counts the deleted `user:{username}` index entry and its session. |
 | `failed` | `list[str]` | Step names that failed (e.g. `"tokens"`, `"audit"`, `"session_scan"`). |
 | `notified` | `bool` | `true` when the user received an email. |
 
