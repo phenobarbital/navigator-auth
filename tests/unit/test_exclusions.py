@@ -8,6 +8,7 @@ Tests cover:
 - The four readers (AuthHandler.verify_exceptions, BaseAuthBackend.verify_exceptions,
   abac_middleware, decorators._is_path_excluded) agree for GET and POST
 """
+
 import warnings
 from unittest.mock import AsyncMock, MagicMock
 
