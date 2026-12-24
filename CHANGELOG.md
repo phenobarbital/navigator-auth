@@ -1,5 +1,18 @@
 # Unreleased
 
+- **Feature — superusers can manage linked identities on `/api/v1/user/identities`.** With the
+  `user_identities_admin_access` policy a superuser can list (`?user_id=<id>`), read and delete another
+  user's identities; tokens are never included, and renewing or reading a credential stays owner-only.
+  The policy pack now also covers `uri:/api/v1/user/identities*`: deployments that loaded a copy of it must
+  add that resource. A `?user_id=` naming another user, ignored until now, answers `403` to everyone else.
+  Version 0.30.9.
+
+- **Feature — `@first_party_only()` decorator.** Refuses access tokens issued to OAuth2 clients, optionally
+  letting through those that carry a given scope. Version 0.30.9.
+
+- **Security fix — an OAuth2 client can no longer link identities on the user's behalf.**
+  `/api/v1/user/identities/link/{provider}` and `/api/v1/user/identities/manage` answer `403` to access
+  tokens issued to OAuth2 clients. Session cookies, login tokens and API keys work as before. Version 0.30.9.
 - **Migration — `auth.vw_users` is now versioned.** Identity migration `008` creates `auth.user_attributes` and
   the view when they are absent, and grants the runtime role `SELECT` on the view. An existing view is never
   replaced; one without `organizations` (which breaks every login that reads it) keeps the migration pending

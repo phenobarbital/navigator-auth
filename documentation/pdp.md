@@ -38,7 +38,7 @@ Nothing loads it automatically; see "Loading the admin policy packs" below.
 
 | Policy | Resource | Actions | Subjects |
 |---|---|---|---|
-| `user_identities_admin_access` | `uri:/api/v1/user_identity*` | `identity:read`, `identity:revoke`, `identity:delete` | group `superuser` |
+| `user_identities_admin_access` | `uri:/api/v1/user_identity*`, `uri:/api/v1/user/identities*` | `identity:read`, `identity:revoke`, `identity:delete` | group `superuser` |
 | `user_accounts_admin_access` | `uri:/api/v1/user_accounts*` | `account:read`, `account:delete` | group `superuser` |
 | `partner_keys_admin_access` | `uri:/api/v1/partner/tokens*` | `partner:read`, `partner:create`, `partner:revoke`, `partner:delete` | group `superuser` |
 
@@ -80,7 +80,7 @@ pdp = PDP(storage=storage, yaml_storage=YAMLStorage(directory=POLICY_STORAGE_DIR
 | Pack | Policies | Routes |
 |---|---|---|
 | `auth_crud_admin_access.yaml` | `users_admin_access`, `groups_admin_access`, `user_groups_admin_access`, `group_permissions_admin_access`, `permissions_admin_access`, `users_grant_role`, `abac_policies_admin_access`, `abac_policies_write_access`, `abac_policies_uri_access` | `/api/v1/users`, `/api/v1/users/{id}/role`, `/api/v1/groups`, `/api/v1/user_groups`, `/api/v1/usergroups`, `/api/v1/group_permissions`, `/api/v1/permissions`, `/api/v1/abac/policies/`, `/api/v1/abac/policies/{id}`, `POST /api/v1/abac/reload` |
-| `auth_model_admin_access.yaml` | `user_identities_admin_access`, `user_accounts_admin_access`, `partner_keys_admin_access` | `/api/v1/user_identity`, `/api/v1/user_accounts`, `/api/v1/partner/tokens` |
+| `auth_model_admin_access.yaml` | `user_identities_admin_access`, `user_accounts_admin_access`, `partner_keys_admin_access` | `/api/v1/user_identity`, `/api/v1/user/identities`, `/api/v1/user_accounts`, `/api/v1/partner/tokens` |
 | `mfa_admin_access.yaml` | `mfa_admin_access` | `DELETE /auth/mfa/{user_id}` (only with `AUTH_BASIC_2FA_ENABLED`) |
 
 - **`POLICY_STORAGE_DIR` is only a setting.** It names a directory (default

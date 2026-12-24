@@ -8,7 +8,7 @@ from aiohttp.abc import AbstractView
 from navigator_session import get_session
 from navconfig.logging import logger
 from .exceptions import AuthException, MfaSignal
-from .conf import AUTH_SESSION_OBJECT, AUTH_EXCLUDE_LIST_KEY
+from .conf import AUTH_SESSION_OBJECT, AUTH_EXCLUDE_LIST_KEY, AUTH_MECHANISM_KEY
 from .backends.noauth import AnonymousUser
 from .vault.integration import _attach_vault_to_request
 
@@ -438,6 +438,78 @@ def is_superuser(content_type: str = "application/json") -> Callable:
             return _wrap_function(handler)
 
     return _wrapper
+
+
+def _check_first_party(request: web.Request, scope: Optional[str], content_type: str) -> None:
+    """Raise unless the request comes from the user and not from an OAuth2 client."""
+    headers = {hdrs.CONTENT_TYPE: content_type, hdrs.CONNECTION: "keep-alive"}
+    if not request.get("authenticated", False):
+        raise web.HTTPUnauthorized(reason="Access Denied", headers=headers)
+    # published by the auth middleware once the token has been validated
+    claims = request.get("userdata")
+    if not claims:
+        if hdrs.AUTHORIZATION in request.headers and not request.get(AUTH_MECHANISM_KEY):
+            raise web.HTTPUnauthorized(reason="The bearer token could not be verified.", headers=headers)
+        return  # cookie session or API key: no token claims to check
+    # only OAuth2 client tokens carry client_id; login tokens are first-party
+    if not claims.get("client_id"):
+        return
+    if scope:
+        granted = claims.get("scope") or ()
+        if scope in (granted.split() if isinstance(granted, str) else granted):
+            return
+        raise web.HTTPForbidden(reason=f"insufficient_scope: {scope} is required.", headers=headers)
+    raise web.HTTPForbidden(reason="Not available to OAuth2 clients", headers=headers)
+
+
+def first_party_only(scope: Optional[str] = None, content_type: str = "application/json") -> Callable[[F], F]:
+    """Restrict the handler to the user in person, refusing OAuth2 clients.
+
+    An access token issued to an OAuth2 client authenticates as the user who
+    granted it, so ownership checks alone cannot tell the two apart. This
+    decorator refuses those tokens. Login tokens, session cookies and API keys
+    are first-party and pass.
+
+    It says nothing about *whose* data is served: combine it with
+    ``OwnerOrSuperuserGuard`` or an owner-bound query. Works on functions,
+    class-based views and single methods of a view::
+
+        @first_party_only()
+        class SecretsView(web.View): ...
+
+        class ProfileView(web.View):
+            @first_party_only(scope="profile:write")
+            async def put(self): ...
+
+    Args:
+        scope: When given, an OAuth2 client whose token carries this scope is
+            let through; without it every OAuth2 client is refused.
+        content_type: Content-Type header for the error responses.
+
+    Returns:
+        Callable: The decorator to apply to the handler, method or class.
+
+    Raises:
+        web.HTTPUnauthorized: The request is not authenticated, or presents an
+            ``Authorization`` header no authentication middleware resolved.
+        web.HTTPForbidden: An OAuth2 client's token, without ``scope``.
+        ValueError: No ``web.Request`` was found in the handler arguments.
+    """
+
+    def _wrapper(func):
+        @wraps(func)
+        async def _wrap(*args, **kwargs) -> web.StreamResponse:
+            request = _find_request(args, kwargs)
+            if request is None:
+                raise ValueError(f"web.Request was not found in arguments. {func!s}")
+            # avoid check on OPTION method:
+            if request.method != hdrs.METH_OPTIONS:
+                _check_first_party(request, scope, content_type)
+            return await func(*args, **kwargs)
+
+        return _wrap
+
+    return lambda handler: _apply_to_callable(handler, _wrapper)
 
 
 def allowed_groups(groups: list, content_type: str = "application/json") -> Callable:

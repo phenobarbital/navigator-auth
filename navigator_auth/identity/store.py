@@ -513,6 +513,18 @@ class IdentityStore:
             except NoDataFound:
                 return None
 
+    async def get_by_id(self, identity_id: Any) -> Optional[UserIdentity]:
+        """One identity by PK, whoever owns it.
+
+        The caller MUST authorize access against the row's ``user_id``.
+        """
+        async with self._connection() as conn:
+            UserIdentity.Meta.connection = conn
+            try:
+                return await UserIdentity.get(identity_id=identity_id)
+            except NoDataFound:
+                return None
+
     async def get_by_provider(
         self, user_id: Any, provider: str
     ) -> Optional[UserIdentity]:

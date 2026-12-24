@@ -77,6 +77,7 @@ def setup_handlers(app: web.Application, router: web.RouteDef) -> None:
         ("/api/v1/user_accounts", UserAccountHandler),
         ("/api/v1/partner/tokens", PartnerKeyHandler),
         ("/api/v1/user_identity", UserIdentityHandler),
+        ("/api/v1/user/identities", UserIdentitiesHandler),
     ):
         require_policy(app, handler.policy_name, label)
     # Changes touching a protected group (superuser, security_admin, ...).
