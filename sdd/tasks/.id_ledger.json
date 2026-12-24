@@ -1,6 +1,6 @@
 {
   "next_task_id": 280,
-  "next_feature_id": 128,
-  "updated_at": "2026-12-24T00:02:36+00:00",
-  "updated_by": "invalidate-user-sessions"
+  "next_feature_id": 129,
+  "updated_at": "2026-12-24T02:30:45+00:00",
+  "updated_by": "navigator-auth-auth-fixes"
 }
