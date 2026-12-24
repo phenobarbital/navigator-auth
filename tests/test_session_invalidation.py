@@ -655,7 +655,9 @@ async def live(monkeypatch):
 
         # Teardown - clean up users
         try:
-            await db_pool.execute("DELETE FROM auth.users WHERE username IN ('feat127_superuser', 'feat127_normaluser')")
+            await db_pool.execute(
+                "DELETE FROM auth.users WHERE username IN ('feat127_superuser', 'feat127_normaluser')"
+            )
         except Exception:
             pass
     finally:
