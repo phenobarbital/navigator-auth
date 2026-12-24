@@ -519,6 +519,76 @@ async def test_logout_invalidates_refresh(live_app: TestClient):
     assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
 
 
+async def _cookie_login(live_app: TestClient, monkeypatch) -> tuple[dict, dict]:
+    """Log in and return the payload and the cookies of a cookie-only browser."""
+    monkeypatch.setattr(live_app.server.app["auth"].session.storage, "_use_cookies", True)
+    data = await _login(live_app)
+    live_app.session.cookie_jar.clear()
+    return data, _session_cookie(live_app, data["session_id"])
+
+
+def _binding_key(refresh_token: str) -> str:
+    """Return the Redis key of the binding of ``refresh_token``."""
+    return "auth:refresh_binding:" + hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+
+
+async def test_cookie_logout_drops_body_refresh_binding(live_app: TestClient, monkeypatch):
+    """A cookie-only logout deletes the session user's refresh binding."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    key = _binding_key(data["refresh_token"])
+    assert await conn.get(key) is not None
+
+    resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert resp.status == 202, await resp.text()
+    assert await conn.get(key) is None
+    assert await conn.get(f"session:{data['session_id']}") is None
+    resp = await _refresh(live_app, data["refresh_token"])
+    assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
+
+
+async def test_cookie_logout_ignores_foreign_refresh_token(live_app: TestClient, monkeypatch):
+    """A refresh token owned by another user survives the logout."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    key = _binding_key("foreign-refresh-token")
+    foreign = json.dumps({"v": 1, "user_id": data["user_id"] + 1, "sid": "foreign-sid"})
+    await conn.set(key, foreign, ex=60)
+    try:
+        resp = await live_app.post("/api/v1/logout", json={"refresh_token": "foreign-refresh-token"}, cookies=cookies)
+        live_app.session.cookie_jar.clear()
+        assert resp.status == 202, await resp.text()
+        assert await conn.get(key) is not None
+        assert await conn.get(_binding_key(data["refresh_token"])) is not None
+        assert await conn.get(f"session:{data['session_id']}") is None
+    finally:
+        await conn.delete(key)
+
+
+async def test_cookie_logout_binding_delete_failure_is_503(live_app: TestClient, monkeypatch):
+    """A failed binding delete answers 503 and keeps the session."""
+    import redis.asyncio as aioredis
+
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    key = _binding_key(data["refresh_token"])
+    original = aioredis.Redis.delete
+
+    async def failing_delete(self, *names):
+        if key in names:
+            raise ConnectionError("delete failed")
+        return await original(self, *names)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(aioredis.Redis, "delete", failing_delete)
+        resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert resp.status == 503, f"Expected 503, got {resp.status}: {await resp.text()}"
+    assert await conn.get(key) is not None
+    assert await conn.get(f"session:{data['session_id']}") is not None
+
+
 async def test_relogin_with_reused_sid_invalidates_old_credential(live_app: TestClient):
     """A fresh password login reusing the SID bumps the generation, so the
     earlier login's credential can never be reactivated."""
