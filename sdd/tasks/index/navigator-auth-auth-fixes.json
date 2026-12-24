@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-24T02:37:40.022Z",
-  "completed_at": null,
+  "completed_at": "2026-12-24T03:04:32+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -162,7 +162,7 @@
       "feature_id": "FEAT-128",
       "feature": "navigator-auth-auth-fixes",
       "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -174,8 +174,9 @@
       "parallelism_notes": "documents the refresh epoch from TASK-280 (revoke.py), the cookie logout from TASK-281 and the 503 from TASK-284 (auth.py)",
       "assigned_to": null,
       "started_at": "2026-12-24T03:40:00+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-286-docs-session-invalidation-and-renewal.md"
+      "completed_at": "2026-12-24T03:04:32+00:00",
+      "file": "sdd/tasks/completed/TASK-286-docs-session-invalidation-and-renewal.md",
+      "verification": "verified"
     }
   ]
 }
