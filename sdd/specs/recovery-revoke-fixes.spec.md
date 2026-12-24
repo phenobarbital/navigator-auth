@@ -146,6 +146,10 @@ tests:
 - tests/test_disabled_user.py
 markers: none
 
+### Test Data / Fixtures
+
+Existing fixtures only: `purge_pools` (`tests/test_password_recovery.py`), `mfa_db` and `mfa_user_factory` (`tests/fixtures/mfa.py`).
+
 ---
 
 ## 5. Acceptance Criteria
