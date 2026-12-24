@@ -867,6 +867,23 @@ class AuthHandler:
             raise web.HTTPServiceUnavailable(reason="Refresh binding storage unavailable") from err
         return self._refresh_response(token, successor, exp, scheme)
 
+    async def _require_session_store(self) -> None:
+        """Check that the session Redis answers.
+
+        Raises:
+            web.HTTPServiceUnavailable: The storage has no pool or the ping failed.
+        """
+        pool = getattr(self._session.storage, "_redis", None)
+        try:
+            if pool is None:
+                raise RuntimeError("session storage has no Redis connection pool")
+            import redis.asyncio as aioredis
+
+            await aioredis.Redis(connection_pool=pool).ping()
+        except Exception as err:
+            self.logger.error(f"Session storage probe failed: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
+
     async def api_create_token(self, request: web.Request) -> web.Response:
         """Create an ephemeral token.
 
@@ -880,6 +897,7 @@ class AuthHandler:
         A Basic proof whose session was recreated by the authentication
         middleware, expired, deleted, belongs to another identity, or whose
         account is disabled cannot renew and is rejected.
+        A storage outage is reported as unavailable before that rejection.
         """
         if not request.get("authenticated", False):
             raise self.Unauthorized(reason="Access Denied")
@@ -906,6 +924,7 @@ class AuthHandler:
                 # session is renewable.
                 session = request.get(SESSION_OBJECT)
                 if session is None or getattr(session, "new", False):
+                    await self._require_session_store()
                     raise self.Unauthorized(reason="Invalid or expired session")
         elif mechanism == AUTH_MECHANISM_COOKIE:
             try:
