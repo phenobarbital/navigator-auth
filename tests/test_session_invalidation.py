@@ -2,15 +2,14 @@
 
 import json
 import secrets
-import time
 import warnings
-import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+import redis.asyncio as aioredis
 from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient, make_mocked_request
 from pydantic import ValidationError
@@ -26,20 +25,7 @@ import navigator_auth.handlers.session_invalidation as session_invalidation
 from navigator_auth import AuthHandler, conf as auth_conf
 from navigator_auth.exceptions import UserNotFound
 from navigator_auth.handlers.recovery.handler import PasswordRecoveryHandler
-from navigator_auth.handlers.session_invalidation import (
-    InvalidationRequest,
-    SessionInvalidationHandler,
-    UserInvalidationResult,
-)
-from navigator_auth.invitations import mail
-from navigator_auth.security_state.invalidation import record_invalidation, revoke_api_keys
-from navigator_auth.security_state.store import SecurityStateError
-from tests.fixtures.mfa import mfa_db  # noqa: F401
-
-import navigator_auth.handlers.session_invalidation as session_invalidation
-from navigator_auth import conf as auth_conf
-from navigator_auth.exceptions import UserNotFound
-from navigator_auth.handlers.recovery.handler import PasswordRecoveryHandler
+from navigator_auth.handlers.recovery.revoke import SessionRevoker
 from navigator_auth.handlers.session_invalidation import (
     InvalidationRequest,
     SessionInvalidationHandler,
@@ -662,38 +648,6 @@ async def live():
         # Disable callbacks to avoid external service calls
         auth.backends["BasicAuth"]._callbacks = None
 
-        # Patch is_user_enabled to avoid frozen app issue
-        from navigator_auth.security_state.active import is_user_enabled, user_is_active
-        from navigator_auth.exceptions import IdentityStoreUnavailable
-
-        original_is_user_enabled = is_user_enabled
-
-        async def patched_is_user_enabled(app, idp, user_id):
-            """Patch to avoid setting cache on frozen app."""
-            if isinstance(user_id, bool) or not str(user_id).isdigit():
-                return True
-            key = str(user_id)
-            cache = app.get("_active_cache")
-            now = time.monotonic()
-            if cache is not None and (hit := cache.get(key)) and hit[0] > now:
-                return hit[1]
-            try:
-                user = await idp.user_from_id(int(key))
-            except UserNotFound:
-                return True
-            except IdentityStoreUnavailable:
-                raise
-            except Exception as err:
-                logger.error(f"Active-user check failed for user_id={key}: {type(err).__name__}")
-                raise IdentityStoreUnavailable() from err
-            active = user_is_active(user)
-            # Don't try to set cache on frozen app
-            return active
-
-        import navigator_auth.security_state.active as active_module
-
-        active_module.is_user_enabled = patched_is_user_enabled
-
         yield client
 
         # Teardown - clean up users
@@ -721,8 +675,6 @@ async def _login(client: TestClient, username: str, password: str):
 
 async def _session_redis(client: TestClient):
     """Return a Redis client bound to the session storage pool."""
-    import redis.asyncio as aioredis
-
     app = client.server.app
     auth = app["auth"]
     pool = getattr(auth.session.storage, "_redis", None)
@@ -730,9 +682,25 @@ async def _session_redis(client: TestClient):
     return aioredis.Redis(connection_pool=pool)
 
 
+def _session_cookie(client: TestClient, sid: str) -> dict:
+    """Build the session cookie a browser holds for ``sid``."""
+    storage = client.server.app["auth"].session.storage
+    return {storage.__name__: storage._encoder({"session_id": sid})}
+
+
+async def _cookie_status(client: TestClient, sid: str) -> int:
+    """Status of a request authenticated by the session cookie alone."""
+    client.session.cookie_jar.clear()
+    resp = await client.get("/api/v1/user/session", cookies=_session_cookie(client, sid))
+    client.session.cookie_jar.clear()
+    return resp.status
+
+
 @pytest.mark.asyncio
-async def test_revoked_user_gets_401_bearer_and_cookie(live):
+async def test_revoked_user_gets_401_bearer_and_cookie(live, monkeypatch):
     """Bearer, cookie and refresh are refused; another user's session still works."""
+    # The test app runs with session cookies off; browser clients have them on.
+    monkeypatch.setattr(live.server.app["auth"].session.storage, "_use_cookies", True)
     # Login as normal user
     normal_data = await _login(live, "test_normaluser", "NormalP@ss1234")
     normal_token = normal_data["token"]
@@ -741,6 +709,9 @@ async def test_revoked_user_gets_401_bearer_and_cookie(live):
     # Login as superuser
     superuser_data = await _login(live, "test_superuser", "SuperP@ss1234")
     superuser_token = superuser_data["token"]
+
+    # The cookie alone authenticates before the revocation.
+    assert await _cookie_status(live, normal_data["session_id"]) == 200
 
     # Revoke normal user's sessions
     resp = await live.post(
@@ -756,6 +727,8 @@ async def test_revoked_user_gets_401_bearer_and_cookie(live):
         headers={"Authorization": f"Bearer {normal_token}"},
     )
     assert resp.status == 401, f"Expected 401 for revoked bearer, got {resp.status}"
+
+    assert await _cookie_status(live, normal_data["session_id"]) == 401
 
     # Normal user's refresh token should be rejected
     resp = await live.post(
@@ -875,38 +848,29 @@ async def test_superuser_revokes_self(live):
     )
     assert resp.status == 401, f"Self-revoked token should be rejected, got {resp.status}"
 
+    # The session middleware did not save the caller's session back.
+    conn = await _session_redis(live)
+    assert await conn.get(f"session:{superuser_data['session_id']}") is None
+
 
 @pytest.mark.asyncio
 async def test_password_reset_deletes_session(live):
-    """Password reset removes session:{sid} when SESSION_URL and REDIS_AUTH_URL differ."""
+    """The revoker built on REDIS_AUTH_URL deletes the session stored at SESSION_URL."""
     from navigator_session.conf import SESSION_URL
-    from navigator_auth.conf import REDIS_AUTH_URL
 
-    # Skip if both URLs point to the same database
-    if SESSION_URL == REDIS_AUTH_URL:
+    if SESSION_URL == auth_conf.REDIS_AUTH_URL:
         pytest.skip("SESSION_URL and REDIS_AUTH_URL are the same database")
 
-    # Login as normal user
-    normal_data = await _login(live, "test_normaluser", "NormalP@ss1234")
-    session_id = normal_data["session_id"]
-
-    # Login as superuser
-    superuser_data = await _login(live, "test_superuser", "SuperP@ss1234")
-    superuser_token = superuser_data["token"]
-
-    # Check session exists in session database
+    data = await _login(live, "test_normaluser", "NormalP@ss1234")
     conn = await _session_redis(live)
-    session_before = await conn.get(f"session:{session_id}")
-    assert session_before is not None, "Session should exist before revocation"
+    assert await conn.get(f"session:{data['session_id']}") is not None
 
-    # Revoke normal user's sessions
-    resp = await live.post(
-        REVOKE_URL,
-        json={"user_ids": [normal_data["user_id"]], "reason": "security review"},
-        headers={"Authorization": f"Bearer {superuser_token}"},
-    )
-    assert resp.status == 200
+    # Same pool choice as the password reset handler, without its class-level cache.
+    pool = aioredis.ConnectionPool.from_url(auth_conf.REDIS_AUTH_URL, decode_responses=True, encoding="utf-8")
+    try:
+        user = SimpleNamespace(user_id=data["user_id"], username="test_normaluser")
+        await SessionRevoker(pool).revoke_user(SimpleNamespace(app=live.server.app), user, strict=True)
+    finally:
+        await pool.disconnect()
 
-    # Check session is deleted from session database
-    session_after = await conn.get(f"session:{session_id}")
-    assert session_after is None, "Session should be deleted from session database after revocation"
+    assert await conn.get(f"session:{data['session_id']}") is None

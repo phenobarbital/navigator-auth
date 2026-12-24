@@ -15,7 +15,7 @@ The superuser endpoint `POST /api/v1/users/sessions/revoke` revokes every creden
 
 The user can sign in again immediately; MFA and trusted devices are unchanged.
 
-A second call is safe if any step failed: the endpoint attempts everything, returns `503` when any user is only partially revoked, and retries until all steps succeed.
+A second call is safe if any step failed: the endpoint attempts everything, and returns `503` when any user is only partially revoked. The caller repeats the request until it answers `200`.
 
 ## Public API
 
@@ -68,8 +68,8 @@ The response is identical for `200` and `503`:
 | Code | Meaning |
 |---|---|
 | `200` | All users were fully revoked. |
-| `400` | Invalid JSON, missing `user_ids`, empty list, duplicates not removed, or more than `AUTH_SESSION_REVOKE_MAX_USERS` IDs. |
-| `401` | No authentication or the session belongs to an unknown user. |
+| `400` | Invalid JSON, missing or empty `user_ids`, non-integer IDs, `reason` over 500 characters, or more than `AUTH_SESSION_REVOKE_MAX_USERS` distinct IDs. |
+| `401` | No authentication, or the session carries no `user_id`. Cookie-only calls also need the CSRF token. |
 | `403` | The authenticated user is not a superuser. |
 | `503` | At least one user is `partial`; retry the call. |
 
