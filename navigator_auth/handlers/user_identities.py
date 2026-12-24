@@ -10,9 +10,9 @@ identities. Access to other users' credentials (service accounts,
 admin tooling) is out of scope here — compose it via the ABAC layer.
 """
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
-from aiohttp import web
+from aiohttp import hdrs, web
 from aiohttp_cors import CorsViewMixin
 from asyncdb.exceptions import NoDataFound
 from navconfig.logging import logging
@@ -32,7 +32,7 @@ from ..identity.store import (
 )
 from ..identity.types import TokenResponse
 from ..responses import JSONResponse, json_error as _json_error
-from ..conf import IDENTITY_REFRESH_LEEWAY
+from ..conf import AUTH_MECHANISM_KEY, IDENTITY_CREDENTIAL_SCOPE, IDENTITY_REFRESH_LEEWAY
 
 logger = logging.getLogger("navigator.identity")
 
@@ -192,10 +192,51 @@ class IdentityCredentialHandler(BaseIdentityView):
     GET: serve the decrypted credential for a provider, auto-refreshing
     when it is expired/expiring. Session Vault caching avoids the
     database round-trip on repeated calls.
+
+    An OAuth2 client's access token needs the ``identity:credential`` scope.
+    The provider's refresh token is never returned: renewal happens here.
     """
+
+    def _authorize_bearer(self, user_id: Any) -> None:
+        """Check the claims of the bearer token, if the request carries one.
+
+        Args:
+            user_id: The session user whose credential is about to be served.
+
+        Raises:
+            web.HTTPUnauthorized: The token belongs to another user than the
+                session, or a presented ``Authorization`` header was not
+                resolved by any authentication middleware (fail closed).
+            web.HTTPForbidden: An OAuth2 client's token lacks the
+                ``identity:credential`` scope.
+        """
+        # published by the auth middleware once the token has been validated
+        claims = self.request.get("userdata")
+        if not claims:
+            if hdrs.AUTHORIZATION in self.request.headers and not self.request.get(AUTH_MECHANISM_KEY):
+                _json_error(401, "The bearer token could not be verified.")
+            return  # cookie session or API key: no token claims to check
+        token_user = claims.get("user_id")
+        if token_user is not None and str(token_user) != str(user_id):
+            logger.warning(
+                "Identity: token user %s does not match session user %s; credential refused.", token_user, user_id
+            )
+            _json_error(401, "The token does not belong to the session user.")
+        # only OAuth2 client tokens carry client_id; login tokens are first-party
+        if claims.get("client_id"):
+            scope = claims.get("scope") or ()
+            granted = scope.split() if isinstance(scope, str) else scope
+            if IDENTITY_CREDENTIAL_SCOPE not in granted:
+                _json_error(403, f"insufficient_scope: {IDENTITY_CREDENTIAL_SCOPE} is required.")
+
+    @staticmethod
+    def _response(credential: dict) -> web.Response:
+        """The credential as served to clients: without the refresh token."""
+        return JSONResponse({key: value for key, value in credential.items() if key != "refresh_token"})
 
     async def get(self):
         user_id = self._user_id()
+        self._authorize_bearer(user_id)
         provider = self.request.match_info.get("provider")
         session = await self._session()
         # 1) session-vault cache
@@ -204,7 +245,7 @@ class IdentityCredentialHandler(BaseIdentityView):
             if cached:
                 token = TokenResponse.from_credential(cached)
                 if not token.is_expiring(leeway=IDENTITY_REFRESH_LEEWAY):
-                    return JSONResponse(cached)
+                    return self._response(cached)
         # 2) database (source of truth)
         store = self._store()
         identity = await store.get_by_provider(user_id, provider)
@@ -226,7 +267,7 @@ class IdentityCredentialHandler(BaseIdentityView):
         credential = token.credential()
         if session:
             await cache_credential(session, provider, credential)
-        return JSONResponse(credential)
+        return self._response(credential)
 
 
 @user_session()
