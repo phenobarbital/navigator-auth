@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-129 — Recovery revoker fixes
 **Spec**: `sdd/specs/recovery-revoke-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -403,10 +403,16 @@ See the `tests/test_password_recovery.py` hunk in the blueprint.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-287
+- Feature: recovery-revoke-fixes
+- Implementation SHA: f366cff1e32a92874c96bf4c48be484efa4f8dfd
+- Closed at (UTC): 2026-12-24T02:43:15+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | new TestPurgeUserSessions tests fail on the pre-change revoke.py :: command=pytest tests/test_password_recovery.py -q -k "bad_rows or storage_decoder or pages_not_keys" (with revoke.py from 9c5ec62) :: prerequisite=Redis on localhost:6379 reachable from the worker shell |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 280.8s · Tokens: n/a |

@@ -40,7 +40,7 @@
       "feature_id": "FEAT-129",
       "feature": "recovery-revoke-fixes",
       "spec": "sdd/specs/recovery-revoke-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -48,8 +48,9 @@
       "parallelism_notes": "Changes only revoke.py and tests/test_password_recovery.py; uses no symbol of TASK-288.",
       "assigned_to": null,
       "started_at": "2026-12-24T02:36:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-287-purge-scan-hardening.md"
+      "completed_at": "2026-12-24T02:43:15+00:00",
+      "file": "sdd/tasks/completed/TASK-287-purge-scan-hardening.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-288",
