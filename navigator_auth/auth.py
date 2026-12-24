@@ -395,8 +395,11 @@ class AuthHandler:
                 self.logger.warning(f"Logout: session could not be read: {type(err).__name__}")
             if session:
                 # Try to get user_id from decoded user first; fall back to stored session data
-                user = await self.get_session_user(session)
-                owner = user.get("user_id") if isinstance(user, dict) else getattr(user, "user_id", None)
+                try:
+                    user = await self.get_session_user(session)
+                    owner = user.get("user_id") if isinstance(user, dict) else getattr(user, "user_id", None)
+                except Exception as err:  # pylint: disable=W0703
+                    self.logger.warning(f"Logout: session user could not be read: {type(err).__name__}")
                 if owner is None:
                     # Recover ownership from the stored session row when user decoding fails
                     try:

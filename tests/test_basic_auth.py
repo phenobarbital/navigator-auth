@@ -1356,3 +1356,22 @@ async def test_cookie_logout_with_malformed_user_still_forges_session(live_app: 
     assert resp.status == 202, await resp.text()
     # Session should still be forgotten even without binding deletion
     assert await conn.get(f"session:{data['session_id']}") is None
+
+
+async def test_cookie_logout_survives_unexpected_user_decoding_error(live_app: TestClient, monkeypatch):
+    """Any error while reading the session user still recovers the stored owner,
+    drops its binding and forgets the session."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    key = _binding_key(data["refresh_token"])
+
+    async def _broken_user(session, name="user"):
+        raise KeyError(name)
+
+    monkeypatch.setattr(live_app.app["auth"], "get_session_user", _broken_user)
+
+    resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert resp.status == 202, await resp.text()
+    assert await conn.get(key) is None
+    assert await conn.get(f"session:{data['session_id']}") is None
