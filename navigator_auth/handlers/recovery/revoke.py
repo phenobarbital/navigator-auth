@@ -19,12 +19,13 @@ best-effort so one failing deletion never aborts the rest:
 
 import json
 import logging
-from collections.abc import Collection
-from typing import Optional
+from collections.abc import AsyncIterator, Callable, Collection
+from typing import Any, Optional
 
 import redis.asyncio as aioredis
 from aiohttp import web
 from navigator_session import SESSION_KEY
+from redis.client import NEVER_DECODE
 
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 
@@ -33,6 +34,10 @@ logger = logging.getLogger(__name__)
 # Mirrors navigator_auth.backends.basic.JTI_INDEX_PREFIX. Duplicated (not
 # imported) to avoid a recovery/ -> backends/ import for a single constant.
 JTI_INDEX_PREFIX = "auth:user:jti:"
+
+# Key prefixes purged by ``purge_user_sessions``. Bytes: the scan reads raw replies.
+_ROW_KINDS = {b"session:": "session", b"auth:refresh_binding:": "refresh_binding"}
+_SCAN_PAGE = 1000
 
 
 def _username_of(user) -> Optional[str]:
@@ -90,6 +95,12 @@ class SessionRevoker:
             raise RevocationError(f"revocation incomplete: {', '.join(sorted(set(failures)))}")
         return count
 
+    @staticmethod
+    def _session_storage(request) -> Any:
+        """Return the ``navigator_session`` storage of the running application, or None."""
+        auth = (getattr(request, "app", None) or {}).get("auth")
+        return getattr(getattr(auth, "_session", None), "storage", None)
+
     def _pool_for(self, request) -> aioredis.ConnectionPool:
         """Return the pool of the database that holds the sessions.
 
@@ -98,9 +109,7 @@ class SessionRevoker:
         database. Test doubles and an unstarted application keep the
         constructor pool.
         """
-        auth = (getattr(request, "app", None) or {}).get("auth")
-        storage = getattr(getattr(auth, "_session", None), "storage", None)
-        pool = getattr(storage, "_redis", None)
+        pool = getattr(self._session_storage(request), "_redis", None)
         return pool if isinstance(pool, aioredis.ConnectionPool) else self._session_pool
 
     async def _revoke_session(self, user, failures: Optional[list[str]] = None, request=None) -> int:
@@ -208,9 +217,11 @@ class SessionRevoker:
         One SCAN pass over the session Redis for all users. A session matches when
         its stored user_id (top level or inside the auth session object) is in
         user_ids; delete session:{sid} and user:{identity} when the index points to
-        that sid. A binding auth:refresh_binding:* matches on its user_id. An
-        undecodable row is skipped and logged without its key. Scan or delete
-        errors append "session_scan" or "session_delete" to failures.
+        that sid. A binding auth:refresh_binding:* matches on its user_id. Session
+        rows are decoded with the session storage's own decoder. A row that is not
+        a string, or that cannot be decoded, is not a usable session: it is skipped
+        and never stops the scan. Scan or delete errors append "session_scan" or
+        "session_delete" to failures.
 
         Args:
             request: Current request; its session storage selects the database.
@@ -224,16 +235,15 @@ class SessionRevoker:
         if not counts:
             return counts
         targets = set(counts)
-        prefixes = {"session:": "session", "auth:refresh_binding:": "refresh_binding"}
+        # Bindings are written with json.dumps by AuthHandler, not by the session storage.
+        decoders = {
+            "session": getattr(self._session_storage(request), "_decoder", None) or json.loads,
+            "refresh_binding": json.loads,
+        }
         try:
             async with aioredis.Redis(connection_pool=self._pool_for(request)) as redis:
-                async for key in redis.scan_iter(count=1000):
-                    if isinstance(key, bytes):
-                        key = key.decode("utf-8", "replace")
-                    kind = next((name for prefix, name in prefixes.items() if key.startswith(prefix)), None)
-                    if kind is None:
-                        continue
-                    row = self._decode_row(await redis.get(key))
+                async for kind, key, raw in self._scan_rows(redis):
+                    row = self._decode_row(raw, decoders[kind])
                     owner = self._row_owner(row, targets)
                     if owner is None:
                         continue
@@ -251,7 +261,27 @@ class SessionRevoker:
             logger.warning("SessionRevoker: session scan failed: %s", type(exc).__name__)
         return counts
 
-    async def _delete_session_row(self, redis, key: str, row: dict, failures: list[str]) -> int:
+    @staticmethod
+    async def _scan_rows(redis: aioredis.Redis) -> AsyncIterator[tuple[str, bytes, bytes]]:
+        """Yield ``(kind, key, value)`` of every session and refresh binding, one MGET per page.
+
+        Replies stay bytes: the pool decodes them as UTF-8, so one bad key or
+        value would fail a whole page. MGET answers nil for an expired key and
+        for a key that is not a string; both are left out.
+        """
+        cursor = 0
+        while True:
+            cursor, keys = await redis.execute_command("SCAN", cursor, "COUNT", _SCAN_PAGE, **{NEVER_DECODE: True})
+            page = [(kind, key) for key in keys for prefix, kind in _ROW_KINDS.items() if key.startswith(prefix)]
+            if page:
+                values = await redis.execute_command("MGET", *(key for _, key in page), **{NEVER_DECODE: True})
+                for (kind, key), raw in zip(page, values):
+                    if raw is not None:
+                        yield kind, key, raw
+            if cursor == 0:
+                return
+
+    async def _delete_session_row(self, redis, key: bytes, row: dict, failures: list[str]) -> int:
         """Delete one ``session:{sid}`` and its index when it still points to it.
 
         A user who logged in again during the scan may already own
@@ -259,7 +289,7 @@ class SessionRevoker:
         cleanup is reported but does not hide the session deletion.
         """
         deleted = await redis.delete(key)
-        sid = key.split(":", 1)[1]
+        sid = key.split(b":", 1)[1].decode("utf-8", "replace")
         identity = row.get(SESSION_KEY)
         if identity is not None:
             try:
@@ -281,14 +311,12 @@ class SessionRevoker:
         )
 
     @staticmethod
-    def _decode_row(raw: Optional[str]) -> dict:
-        """Return the stored JSON object, or an empty dict when it is missing or undecodable."""
-        if raw is None:
-            return {}
+    def _decode_row(raw: bytes, decoder: Callable[[bytes], Any]) -> dict:
+        """Return the stored object, or an empty dict when ``decoder`` cannot read it."""
         try:
-            row = json.loads(raw)
-        except (TypeError, ValueError):
-            row = None
+            row = decoder(raw)
+        except Exception:  # pylint: disable=W0703
+            row = None  # each decoder has its own error type
         if not isinstance(row, dict):
             logger.warning("SessionRevoker: skipping an undecodable session record")
             return {}

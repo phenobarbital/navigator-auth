@@ -595,6 +595,78 @@ class TestPurgeUserSessions:
             assert await redis.get("auth:refresh_binding:purge-test-other-binding") is not None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad", ["hash_value", "non_utf8_value", "non_utf8_key", "not_json"])
+    async def test_purge_survives_bad_rows(self, purge_pools, bad):
+        """issue:99b1fcec19f0 — one unreadable key neither stops the scan nor reports a failure."""
+        _, session_pool = purge_pools
+        bad_key = b"session:purge-test-\xff" if bad == "non_utf8_key" else b"session:purge-test-bad"
+        async with aioredis.Redis(connection_pool=session_pool) as redis:
+            try:
+                await self._put_session(redis, "purge-test-good", "purge_test_good", self.USER_ID)
+                await self._put_binding(redis, "purge-test-good-binding", self.USER_ID)
+                if bad == "hash_value":
+                    await redis.hset(bad_key, "field", "value")
+                else:
+                    await redis.set(bad_key, b"\xff\xfe" if bad == "non_utf8_value" else b"not json")
+
+                failures = []
+                counts = await SessionRevoker(session_pool).purge_user_sessions(
+                    self._request(session_pool), [self.USER_ID], failures
+                )
+
+                assert failures == []
+                assert counts == {self.USER_ID: {"session": 1, "refresh_binding": 1}}
+                assert await redis.get("session:purge-test-good") is None
+                assert await redis.get("user:purge_test_good") is None
+                assert await redis.exists(bad_key) == 1
+            finally:
+                # The fixture cleanup scans with decoding on, so it cannot see this key.
+                await redis.delete(bad_key)
+
+    @pytest.mark.asyncio
+    async def test_purge_uses_the_storage_decoder(self, purge_pools):
+        """issue:e8b73eb9b49c — a session encoding other than JSON is still matched and deleted."""
+        _, session_pool = purge_pools
+        request = self._request(session_pool)
+        request.app["auth"]._session.storage._decoder = lambda raw: json.loads(bytes(raw)[::-1])
+        async with aioredis.Redis(connection_pool=session_pool) as redis:
+            row = json.dumps({SESSION_KEY: "purge_test_enc", "user_id": self.USER_ID})
+            await redis.set("session:purge-test-enc", row[::-1])
+            await redis.set("user:purge_test_enc", "purge-test-enc")
+            # Bindings are plain JSON whatever the session encoding is.
+            await self._put_binding(redis, "purge-test-enc-binding", self.USER_ID)
+
+            failures = []
+            counts = await SessionRevoker(session_pool).purge_user_sessions(request, [self.USER_ID], failures)
+
+            assert failures == []
+            assert counts == {self.USER_ID: {"session": 1, "refresh_binding": 1}}
+            assert await redis.get("session:purge-test-enc") is None
+            assert await redis.get("user:purge_test_enc") is None
+
+    @pytest.mark.asyncio
+    async def test_purge_reads_pages_not_keys(self, purge_pools, monkeypatch):
+        """issue:0201c7c6b579 — rows of other users cost one MGET per SCAN page and no GET."""
+        _, session_pool = purge_pools
+        commands = []
+        original = aioredis.Redis.execute_command
+
+        async def recording(self, *args, **options):
+            commands.append(args[0])
+            return await original(self, *args, **options)
+
+        async with aioredis.Redis(connection_pool=session_pool) as redis:
+            for number in range(25):
+                await self._put_binding(redis, f"purge-test-page-{number}", self.OTHER_ID)
+        monkeypatch.setattr(aioredis.Redis, "execute_command", recording)
+        failures = []
+        await SessionRevoker(session_pool).purge_user_sessions(self._request(session_pool), [self.USER_ID], failures)
+
+        assert failures == []
+        assert "GET" not in commands
+        assert 1 <= commands.count("MGET") <= commands.count("SCAN")
+
+    @pytest.mark.asyncio
     async def test_purge_reports_scan_failure(self, broken_redis_pool, caplog):
         """An unreachable session Redis appends session_scan and returns zero counts."""
         caplog.set_level(logging.WARNING)
