@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-128 — navigator_auth/auth.py fixes (ledger group a646aac908f8)
 **Spec**: `sdd/specs/navigator-auth-auth-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -169,10 +169,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-282
+- Feature: navigator-auth-auth-fixes
+- Implementation SHA: f02405e341f9f4e299878dc31d76bdf209fcbf72
+- Closed at (UTC): 2026-12-24T02:46:16+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 112.582s · Tokens: 1039152 in / 3263 out |

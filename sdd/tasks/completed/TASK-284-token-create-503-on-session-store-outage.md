@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-128 — navigator_auth/auth.py fixes (ledger group a646aac908f8)
 **Spec**: `sdd/specs/navigator-auth-auth-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-283
@@ -199,10 +199,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-284
+- Feature: navigator-auth-auth-fixes
+- Implementation SHA: 8c004098e3dc5db32d87e7d069634efb06855fa7
+- Closed at (UTC): 2026-12-24T02:59:55+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| reproduction | No evidence the test was run against unchanged code, so the inferred 401 on a real store outage was not reproduced; the test simulates a missing session plus a failing ping |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 238.17s · Tokens: n/a |

@@ -519,6 +519,76 @@ async def test_logout_invalidates_refresh(live_app: TestClient):
     assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
 
 
+async def _cookie_login(live_app: TestClient, monkeypatch) -> tuple[dict, dict]:
+    """Log in and return the payload and the cookies of a cookie-only browser."""
+    monkeypatch.setattr(live_app.server.app["auth"].session.storage, "_use_cookies", True)
+    data = await _login(live_app)
+    live_app.session.cookie_jar.clear()
+    return data, _session_cookie(live_app, data["session_id"])
+
+
+def _binding_key(refresh_token: str) -> str:
+    """Return the Redis key of the binding of ``refresh_token``."""
+    return "auth:refresh_binding:" + hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+
+
+async def test_cookie_logout_drops_body_refresh_binding(live_app: TestClient, monkeypatch):
+    """A cookie-only logout deletes the session user's refresh binding."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    key = _binding_key(data["refresh_token"])
+    assert await conn.get(key) is not None
+
+    resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert resp.status == 202, await resp.text()
+    assert await conn.get(key) is None
+    assert await conn.get(f"session:{data['session_id']}") is None
+    resp = await _refresh(live_app, data["refresh_token"])
+    assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
+
+
+async def test_cookie_logout_ignores_foreign_refresh_token(live_app: TestClient, monkeypatch):
+    """A refresh token owned by another user survives the logout."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    key = _binding_key("foreign-refresh-token")
+    foreign = json.dumps({"v": 1, "user_id": data["user_id"] + 1, "sid": "foreign-sid"})
+    await conn.set(key, foreign, ex=60)
+    try:
+        resp = await live_app.post("/api/v1/logout", json={"refresh_token": "foreign-refresh-token"}, cookies=cookies)
+        live_app.session.cookie_jar.clear()
+        assert resp.status == 202, await resp.text()
+        assert await conn.get(key) is not None
+        assert await conn.get(_binding_key(data["refresh_token"])) is not None
+        assert await conn.get(f"session:{data['session_id']}") is None
+    finally:
+        await conn.delete(key)
+
+
+async def test_cookie_logout_binding_delete_failure_is_503(live_app: TestClient, monkeypatch):
+    """A failed binding delete answers 503 and keeps the session."""
+    import redis.asyncio as aioredis
+
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    key = _binding_key(data["refresh_token"])
+    original = aioredis.Redis.delete
+
+    async def failing_delete(self, *names):
+        if key in names:
+            raise ConnectionError("delete failed")
+        return await original(self, *names)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(aioredis.Redis, "delete", failing_delete)
+        resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert resp.status == 503, f"Expected 503, got {resp.status}: {await resp.text()}"
+    assert await conn.get(key) is not None
+    assert await conn.get(f"session:{data['session_id']}") is not None
+
+
 async def test_relogin_with_reused_sid_invalidates_old_credential(live_app: TestClient):
     """A fresh password login reusing the SID bumps the generation, so the
     earlier login's credential can never be reactivated."""
@@ -1058,3 +1128,128 @@ async def test_parallel_renewals_never_report_an_invalid_session(live_app: TestC
     responses = await asyncio.gather(*(_renew_bearer(live_app, data["token"]) for _ in range(8)))
     statuses = [resp.status for resp in responses]
     assert 200 in statuses and set(statuses) <= {200, 503}, statuses
+
+
+async def test_token_is_revoked_asks_each_store_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Each distinct revocation store is consulted at most once per token."""
+    import logging
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from navigator_auth.auth import AuthHandler
+
+    def storage(db: int = 0, *, error: Exception | None = None) -> tuple[SimpleNamespace, AsyncMock]:
+        """Build a revocation storage double and its lookup mock."""
+        lookup = AsyncMock(side_effect=error, return_value=False)
+        connection_pool = SimpleNamespace(connection_kwargs={"host": "redis", "port": 6379, "db": db})
+        return (
+            SimpleNamespace(
+                redis=SimpleNamespace(connection_pool=connection_pool),
+                revoked_prefix="oauth2:jti:revoked:",
+                is_revoked=lookup,
+            ),
+            lookup,
+        )
+
+    def auth_for(*storages: SimpleNamespace) -> SimpleNamespace:
+        """Build the minimal handler state for a storage sequence."""
+        return SimpleNamespace(
+            backends={str(index): SimpleNamespace(access_token_storage=item) for index, item in enumerate(storages)},
+            _idp=None,
+            logger=logging.getLogger(__name__),
+        )
+
+    first, first_lookup = storage()
+    duplicate, duplicate_lookup = storage()
+    assert await AuthHandler._token_is_revoked(auth_for(first, duplicate), {"jti": "jti"}) is False
+    first_lookup.assert_awaited_once_with("jti")
+    duplicate_lookup.assert_not_awaited()
+
+    other, other_lookup = storage(db=1)
+    assert await AuthHandler._token_is_revoked(auth_for(first, other), {"jti": "jti"}) is False
+    assert first_lookup.await_count == 2
+    other_lookup.assert_awaited_once_with("jti")
+
+    fallback_one = SimpleNamespace(is_revoked=AsyncMock(return_value=False))
+    fallback_two = SimpleNamespace(is_revoked=AsyncMock(return_value=False))
+    assert await AuthHandler._token_is_revoked(auth_for(fallback_one, fallback_two), {"jti": "jti"}) is False
+    fallback_one.is_revoked.assert_awaited_once_with("jti")
+    fallback_two.is_revoked.assert_awaited_once_with("jti")
+
+    failing, failing_lookup = storage(error=RuntimeError("private-store-detail"))
+    with caplog.at_level(logging.ERROR), pytest.raises(web.HTTPServiceUnavailable):
+        await AuthHandler._token_is_revoked(auth_for(failing), {"jti": "jti"})
+    failing_lookup.assert_awaited_once_with("jti")
+    assert "RuntimeError" in caplog.text
+    assert "private-store-detail" not in caplog.text
+
+
+async def test_token_create_session_store_down_is_503(live_app: TestClient, monkeypatch):
+    """A missing Basic session is 503 only when its store is unavailable."""
+    import redis.asyncio as aioredis
+
+    data = await _login(live_app)
+    sid = data["session_id"]
+    conn = await _session_redis(live_app)
+    await conn.delete(f"session:{sid}")
+    redis_client = aioredis.Redis
+
+    class _PingFails(redis_client):
+        async def ping(self) -> bool:
+            """Simulate a failed health check without breaking other Redis I/O."""
+            raise RuntimeError("simulated session storage outage")
+
+    monkeypatch.setattr(aioredis, "Redis", _PingFails)
+    resp = await _renew_bearer(live_app, data["token"])
+    assert resp.status == 503, f"Expected 503, got {resp.status}: {await resp.text()}"
+    assert "token" not in await resp.text()
+
+    monkeypatch.undo()
+    await conn.delete(f"session:{sid}")
+    resp = await _renew_bearer(live_app, data["token"])
+    assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
+    assert "token" not in await resp.text()
+
+
+async def test_renewal_claims_same_for_refresh_and_create():
+    """Both renewals mint the same claims from the same session snapshot."""
+    from types import SimpleNamespace
+
+    from navigator_session import SESSION_ID
+    from navigator_auth.auth import AuthHandler
+
+    account = SimpleNamespace(user_id=42, username="jdoe")
+    snapshot = {
+        SESSION_ID: "sid-1",
+        SESSION_KEY: "jdoe",
+        "login_generation": 3,
+        "auth_method": "basic",
+        "foreign_key": "not-copied",
+    }
+    handler = AuthHandler.__new__(AuthHandler)
+
+    payload = handler._basic_session_claims(account, "jdoe", "username", "sid-1", 3, snapshot)
+
+    assert payload["user"] == 42
+    assert payload["username"] == "jdoe"
+    assert payload["user_id"] == 42
+    assert payload[SESSION_KEY] == "jdoe"
+    assert payload[SESSION_ID] == "sid-1"
+    assert payload["login_generation"] == 3
+    # One _JWT_EXTRA_KEYS entry present in the snapshot is copied.
+    assert payload["auth_method"] == "basic"
+    # A foreign key is never carried into the token.
+    assert "foreign_key" not in payload
+    # Extra keys absent from the snapshot are never invented.
+    assert "auth_origin" not in payload
+    assert set(payload) == {
+        "user",
+        "username",
+        "user_id",
+        SESSION_KEY,
+        SESSION_ID,
+        "login_generation",
+        "auth_method",
+    }

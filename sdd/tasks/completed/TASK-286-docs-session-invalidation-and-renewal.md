@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-128 — navigator_auth/auth.py fixes (ledger group a646aac908f8)
 **Spec**: `sdd/specs/navigator-auth-auth-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-280, TASK-281, TASK-284
@@ -161,10 +161,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-286
+- Feature: navigator-auth-auth-fixes
+- Implementation SHA: c7b1e9591035f742b1414e9e4f7f662d69f9339c
+- Closed at (UTC): 2026-12-24T03:04:32+00:00
+- Fix commits: e021066653e452d7fdb5619c540d226d2426b9b3
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 167.556s · Tokens: n/a |

@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-24T02:37:40.022Z",
-  "completed_at": null,
+  "completed_at": "2026-12-24T03:04:32+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -40,16 +40,17 @@
       "feature_id": "FEAT-128",
       "feature": "navigator-auth-auth-fixes",
       "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependencies; first task to modify navigator_auth/auth.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-280-refresh-epoch.md"
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T02:46:26+00:00",
+      "file": "sdd/tasks/completed/TASK-280-refresh-epoch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-281",
@@ -58,7 +59,7 @@
       "feature_id": "FEAT-128",
       "feature": "navigator-auth-auth-fixes",
       "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -67,9 +68,10 @@
       "parallel": true,
       "parallelism_notes": "modifies navigator_auth/auth.py after TASK-280 (same file, serialized)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-281-logout-without-bearer-drops-refresh.md"
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T02:50:02+00:00",
+      "file": "sdd/tasks/completed/TASK-281-logout-without-bearer-drops-refresh.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-282",
@@ -78,16 +80,17 @@
       "feature_id": "FEAT-128",
       "feature": "navigator-auth-auth-fixes",
       "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependencies; touches only tests/test_mfa_e2e.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-282-refresh-record-tests.md"
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T02:46:16+00:00",
+      "file": "sdd/tasks/completed/TASK-282-refresh-record-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-283",
@@ -96,7 +99,7 @@
       "feature_id": "FEAT-128",
       "feature": "navigator-auth-auth-fixes",
       "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -105,9 +108,10 @@
       "parallel": true,
       "parallelism_notes": "modifies navigator_auth/auth.py and tests/test_basic_auth.py after TASK-281 (same files, serialized)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-283-revocation-lookup-dedupe.md"
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T02:54:33+00:00",
+      "file": "sdd/tasks/completed/TASK-283-revocation-lookup-dedupe.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-284",
@@ -116,7 +120,7 @@
       "feature_id": "FEAT-128",
       "feature": "navigator-auth-auth-fixes",
       "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -125,9 +129,10 @@
       "parallel": true,
       "parallelism_notes": "modifies navigator_auth/auth.py and tests/test_basic_auth.py after TASK-283 (same files, serialized)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-284-token-create-503-on-session-store-outage.md"
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T02:59:55+00:00",
+      "file": "sdd/tasks/completed/TASK-284-token-create-503-on-session-store-outage.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-285",
@@ -136,7 +141,7 @@
       "feature_id": "FEAT-128",
       "feature": "navigator-auth-auth-fixes",
       "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "M",
       "depends_on": [
@@ -145,9 +150,10 @@
       "parallel": true,
       "parallelism_notes": "refactors the final text of navigator_auth/auth.py left by TASK-284 (and through it TASK-280, TASK-281); also tests/test_basic_auth.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-285-renewal-helpers-and-ttl-constant.md"
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T03:04:29+00:00",
+      "file": "sdd/tasks/completed/TASK-285-renewal-helpers-and-ttl-constant.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-286",
@@ -156,7 +162,7 @@
       "feature_id": "FEAT-128",
       "feature": "navigator-auth-auth-fixes",
       "spec": "sdd/specs/navigator-auth-auth-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -167,9 +173,10 @@
       "parallel": true,
       "parallelism_notes": "documents the refresh epoch from TASK-280 (revoke.py), the cookie logout from TASK-281 and the 503 from TASK-284 (auth.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-286-docs-session-invalidation-and-renewal.md"
+      "started_at": "2026-12-24T03:40:00+00:00",
+      "completed_at": "2026-12-24T03:04:32+00:00",
+      "file": "sdd/tasks/completed/TASK-286-docs-session-invalidation-and-renewal.md",
+      "verification": "verified"
     }
   ]
 }
