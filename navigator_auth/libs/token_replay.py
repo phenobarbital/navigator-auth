@@ -4,6 +4,7 @@ The ``jti`` is a random identifier chosen by the issuer. It says nothing about
 who issued the token (the cipher's HMAC does that); recording it on first use is
 what stops a copied token from opening a second session.
 """
+
 import hashlib
 import math
 import time
