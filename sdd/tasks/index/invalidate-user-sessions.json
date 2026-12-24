@@ -174,10 +174,11 @@
       "depends_on": [
         "TASK-273",
         "TASK-275",
-        "TASK-278"
+        "TASK-278",
+        "TASK-279"
       ],
       "parallel": true,
-      "parallelism_notes": "TASK-275: documents navigator_auth.handlers.session_invalidation and AUTH_SESSION_REVOKE_MAX_USERS. TASK-273: documents the device-token check in navigator_auth/auth.py. TASK-278: documents the migration navigator_auth/migrations/sql/identity/007_public_api_keys_expiration.sql.",
+      "parallelism_notes": "TASK-275: documents navigator_auth.handlers.session_invalidation and AUTH_SESSION_REVOKE_MAX_USERS. TASK-273: documents the device-token check in navigator_auth/auth.py. TASK-278: documents the migration navigator_auth/migrations/sql/identity/007_public_api_keys_expiration.sql. TASK-279: documents what the user's own logout revokes (AuthHandler.api_logout, navigator_auth/auth.py).",
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
@@ -200,6 +201,27 @@
       "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-278-public-api-keys-expiration-migration.md"
+    },
+    {
+      "id": "TASK-279",
+      "slug": "logout-revokes-current-token",
+      "title": "Logout revokes the calling token, not the shared session",
+      "feature_id": "FEAT-127",
+      "feature": "invalidate-user-sessions",
+      "spec": "sdd/specs/invalidate-user-sessions.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-271",
+        "TASK-273"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-271: api_logout revokes through IdentityProvider.access_token_storage (navigator_auth/backends/idp/__init__.py), which that task creates. TASK-273: both tasks modify navigator_auth/auth.py and tests/test_jti_revocation_failures.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-279-logout-revokes-current-token.md"
     }
   ]
 }
