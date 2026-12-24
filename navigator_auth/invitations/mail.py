@@ -5,7 +5,6 @@ import logging
 from collections.abc import Mapping
 from email.message import EmailMessage
 from functools import lru_cache
-from pathlib import Path
 from typing import Any, Optional
 
 import aiosmtplib
@@ -16,9 +15,8 @@ from navigator_auth.conf import AUTH_MAIL_FROM
 from navigator_auth.events import ExternalUserCreated, UserCreated
 from navigator_auth.events.types import user_fields
 from navigator_auth.invitations.store import issue_invitation
-from navigator_auth.templates import TemplateParser
+from navigator_auth.templates import TEMPLATES_DIR, TemplateParser
 
-TEMPLATES_DIR = Path(__file__).parent.parent / "assets" / "templates"
 logger = logging.getLogger("navigator.invitations")
 # Bound on simultaneous database issues and SMTP deliveries (bulk user creation).
 MAX_CONCURRENT_MAIL = 8

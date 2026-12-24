@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-133 — Shared tenant clients handler and method-aware exclusions
 **Spec**: `sdd/specs/tenant-clients-manager.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-303
@@ -227,10 +227,15 @@ See the CREATE block above. Remove the `UUID` import if it ends up unused.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-304
+- Feature: tenant-clients-manager
+- Implementation SHA: 7b1f19456169fbdbee9d21b17490cc76c7322456
+- Closed at (UTC): 2026-12-24T05:03:38+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: 65.1s · Tokens: 864212 in / 4163 out |

@@ -18,10 +18,13 @@ the identity-link flow saves the provider tokens for later use.
    (`idlink:{state}`, TTL `IDENTITY_LINK_TTL`) binding the random OAuth2
    `state` to the session user, and redirects to the provider's authorize
    endpoint with the provider's *identity scopes* (including offline /
-   refresh-token access).
+   refresh-token access). The response also sets a short-lived
+   `nav_login_*` cookie that ties the flow to this browser, so the browser
+   itself must navigate to this URL, on the same host as the callback.
 3. The provider redirects back to the **same** callback URL used for
    login (`/auth/{provider}/callback/`). The callback dispatcher
-   recognizes the link state (single-use `GETDEL`), exchanges the code,
+   recognizes the link state (single-use `GETDEL`), answers `403` unless
+   the browser holds the cookie from step 2, exchanges the code,
    fetches the provider userinfo, and upserts the credential — ciphered —
    into `auth.user_identities`.
 4. The decrypted credential is cached in the user's **Session Vault**
@@ -95,7 +98,7 @@ CRUD surface `/api/v1/user_identity*` is covered separately in
 | DELETE | `/api/v1/user/identities/{identity_id}` | Delete + invalidate the vault cache |
 | GET | `/api/v1/user/identities/link/{provider}?redirect_uri=/back` | Start the link flow (302) |
 | GET | `/api/v1/user/identities/{provider}/credential` | Decrypted credential; auto-refreshes when expiring |
-| GET | `/api/v1/user/identities/manage` | HTML page to manage the vault |
+| GET | `/api/v1/user/identities/manage` | HTML page to manage the vault; `templates/identity/manage.html` in your project replaces it |
 
 `PUT` returns `409` when the provider issued no refresh token (e.g. GitHub
 classic OAuth apps) — re-link instead. The credential endpoint refreshes

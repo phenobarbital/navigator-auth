@@ -65,7 +65,7 @@ AUTHORIZE_PARAMS = {
     "nonce": "n-1",
     "prompt": "login",
 }
-TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
+TEMPLATES = Path(__file__).resolve().parents[1] / "navigator_auth" / "assets" / "templates"
 
 
 async def _noop(request):  # pragma: no cover - route placeholder

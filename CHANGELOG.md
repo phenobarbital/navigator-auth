@@ -14,6 +14,22 @@
   `IdentityStoreUnavailable` on a storage failure instead of `UserNotFound`, so a database outage answers
   `503` instead of `401 Invalid Credentials` with the driver error in the body. `auth_error` now maps `429`
   and `503` (they were sent as `400`). Version 0.30.9.
+  
+- **New — ``ClientManager`` serves ``/api/v1/clients``.** Opt-in registration via
+  ``ClientManager.configure(app)``, public collection read (anonymous ``GET``
+  with public-columns projection), superuser writes protected by the
+  ``clients_admin_access`` policy, and method-limited exclusions via
+  ``auth.add_exclude_list(path, methods=("GET",))``. See
+  ``docs/auth_crud_authorization.rst``.
+
+- **Security fix — an identity link can only be finished by the browser that started it.** A user could start
+  `/api/v1/user/identities/link/{provider}`, have someone else complete the provider's page, and receive that
+  person's provider tokens in their own vault. The link now sets the same `nav_login_*` cookie as a login and the
+  callback answers `403` without it. The callback also answers `503`, not `500`, when Redis cannot be read.
+  **Breaking:** the browser itself must navigate to `/link/{provider}`, on the host of the callback; a client that
+  requests it server-side and forwards the `Location` no longer works. Links in progress during the upgrade must
+  be started again. **Custom backends** that override `authorize_identity` must end it with
+  `_start_identity_link`. Version 0.30.9.
 
 - **Feature — superusers can manage linked identities on `/api/v1/user/identities`.** With the
   `user_identities_admin_access` policy a superuser can list (`?user_id=<id>`), read and delete another
@@ -28,6 +44,19 @@
 - **Security fix — an OAuth2 client can no longer link identities on the user's behalf.**
   `/api/v1/user/identities/link/{provider}` and `/api/v1/user/identities/manage` answer `403` to access
   tokens issued to OAuth2 clients. Session cookies, login tokens and API keys work as before. Version 0.30.9.
+
+- **Fix — the HTML pages ship with the package.** `/api/v1/user/identities/manage` and the OAuth2 login, consent,
+  second-factor and device pages failed on an installed navigator-auth unless the project copied the templates, and
+  `AuthHandler` did not start without a `templates` directory. They now live in
+  `navigator_auth/assets/templates`; a file of the same name in the project's `templates` directory still wins.
+  Version 0.30.9.
+
+- **Fix — a missing template answers `404`, not `500`.** Template errors are logged and no longer sent to the client;
+  the `X-TEMPLATE-ERROR` header is gone. Version 0.30.9.
+
+- **Security fix — the identities page escapes the data received from the provider.** Name, e-mail and login of a
+  linked account were written as raw HTML. Version 0.30.9.
+
 - **Migration — `auth.vw_users` is now versioned.** Identity migration `008` creates `auth.user_attributes` and
   the view when they are absent, and grants the runtime role `SELECT` on the view. An existing view is never
   replaced; one without `organizations` (which breaks every login that reads it) keeps the migration pending

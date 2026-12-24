@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-133 — Shared tenant clients handler and method-aware exclusions
 **Spec**: `sdd/specs/tenant-clients-manager.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-305
@@ -150,10 +150,16 @@ No new tests. The command only checks that the documented policy still parses.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-308
+- Feature: tenant-clients-manager
+- Implementation SHA: 8ce2b4f4f394b3399fff2664136268a174a3939a
+- Closed at (UTC): 2026-12-24T13:44:40+00:00
+- Fix commits: 8ce2b4f4f394b3399fff2664136268a174a3939a
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| notes | Docs added by the coder; review fixed the created_by claim, added the ROUTES_EXCLUDED statement and restored the four migration steps. Feedback coder-feedback:ee87084eaeb0ba382b0064ee. Reuse: extends the existing Guarded surfaces table; no new behaviour. |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 78s · Tokens: 575717 in / 2857 out |

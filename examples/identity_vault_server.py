@@ -28,7 +28,7 @@ a credential (access + refresh token). It is stored ciphered in
   * ``GET /api/v1/user/identities/{provider}/credential`` serves the
     decrypted credential (auto-refreshing when it expires),
   * ``GET /api/v1/user/identities/manage`` is the bundled HTML management
-    page (``templates/identity/manage.html``).
+    page (``identity/manage.html``, shipped with the package).
 
 All of those come from ``navigator_auth.handlers.setup_handlers``, which
 ``AuthHandler.setup(app)`` calls for you — there is nothing to register

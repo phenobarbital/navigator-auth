@@ -4,7 +4,7 @@ Model System for Navigator Auth.
 Model for User, Group and Roles for Navigator Auth.
 """
 from uuid import UUID, uuid4
-from typing import Optional
+from typing import Optional, Union
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 import jwt
@@ -349,6 +349,58 @@ class Client(Model):
         super(Client, self).__post_init__()
         if not self.client and self.client_name:
             self.client = slugify(self.client_name)
+
+    class Meta:
+        name = "clients"
+        schema = AUTH_DB_SCHEMA
+        strict = True
+        connection = None
+        frozen = False
+
+
+class TenantClient(Model):
+    """A tenant: the ``clients`` table seen by the platform, not by the OAuth2 server.
+
+    Declares the OAuth2 columns too, because rows are built from ``SELECT *`` and an
+    undeclared column makes the row raise.
+    """
+
+    client_id: int = Column(required=False, primary_key=True, db_default="auto", repr=False)
+    # VARCHAR or UUID, depending on the deployment.
+    client_uid: Union[str, UUID] = Column(required=False, default_factory=lambda: str(uuid4()))
+    client: str = Column(required=False)
+    client_name: str = Column(required=True)
+    client_secret: str = Column(required=False, secret=True, repr=False)
+    client_type: str = Column(required=False, default="public")
+    description: str = Column(required=False)
+    auth_backends: Optional[list] = Column(required=False, default_factory=list)
+    attributes: Optional[dict] = Column(required=False, default_factory=dict)
+    client_slug: str = Column(required=False)
+    subdomain_prefix: str = Column(required=False)
+    branding: Optional[dict] = Column(required=False, default_factory=dict)
+    slideshow: Optional[list] = Column(required=False, default_factory=list)
+    client_logo_uri: str = Column(required=False)
+    policy_uri: str = Column(required=False)
+    redirect_uris: Optional[list] = Column(required=False, default_factory=list)
+    default_scopes: Optional[list] = Column(required=False, default_factory=list)
+    allowed_grant_types: Optional[list] = Column(required=False, default_factory=list)
+    token_endpoint_auth_method: Optional[str] = Column(required=False)
+    registration_source: Optional[str] = Column(required=False, default="static")
+    enforce_access_gate: Optional[bool] = Column(required=False, default=False)
+    user_id: Optional[int] = Column(required=False)
+    is_active: bool = Column(required=False, default=True)
+    created_at: datetime = Column(required=False, default=datetime.now, repr=False)
+    updated_at: datetime = Column(required=False, default=datetime.now, repr=False)
+    expiration_date: Optional[datetime] = Column(required=False)
+    created_by: Optional[str] = Column(required=False, repr=False)
+
+    def __post_init__(self) -> None:
+        super(TenantClient, self).__post_init__()
+        # Fill client from client_name, and client_slug from client, when missing.
+        if not self.client and self.client_name:
+            self.client = slugify(self.client_name)
+        if not self.client_slug and self.client:
+            self.client_slug = self.client
 
     class Meta:
         name = "clients"

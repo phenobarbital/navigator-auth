@@ -169,7 +169,7 @@ what conditional UI (autofill) uses.
      passkeySignIn(undefined, "conditional");
    }
 
-The OAuth2 login page (``templates/oauth/login.html``) ships this flow and
+The OAuth2 login page (``oauth/login.html``, shipped with the package) ships this flow and
 continues to ``/oauth2/authorize`` after a successful sign-in.
 
 Session, JWT and ABAC

@@ -76,6 +76,15 @@ handler's local allowlist.
      - ``permission``, ``description``
      - Same as admin updates
      - ``permission_id``, ``created_at``
+   * - ``/api/v1/clients`` (opt-in: ``ClientManager.configure(app)``)
+     - ``ClientManager`` / ``ModelView``
+     - None
+     - ``clients_admin_access``
+     - ``client:read``, ``client:create``, ``client:update``
+     - None
+     - ``client_name``, ``description``, ``client_slug``, ``subdomain_prefix``, ``is_active``, ``auth_backends``, ``attributes``, ``branding``, ``slideshow``, ``client_logo_uri``, ``policy_uri``
+     - Admin update set plus ``client``
+     - IDs, ``client_secret``, ``user_id``, audit fields and OAuth2 settings
 
 For completeness, FEAT-105 continues to guard ``/api/v1/user_identity*``
 (``UserIdentityHandler``, owner ``user_id``, ``user_identities_admin_access``),
@@ -179,7 +188,7 @@ The pack is not auto-loaded. Copy
 deployment's ``POLICY_STORAGE_DIR``. Without it, every admin path fails closed.
 It contains ``users_admin_access``, ``groups_admin_access``,
 ``user_groups_admin_access``, ``group_permissions_admin_access``,
-``permissions_admin_access``, and ``users_grant_role``.
+``permissions_admin_access``, ``clients_admin_access``, and ``users_grant_role``.
 
 ``UserManager`` now uses the ``authdb`` connection pool rather than the
 ``nav.model`` default. Deployments using a separate auth database must configure
@@ -191,3 +200,103 @@ Finding affected callers
 The guard audits every refusal through ``AuditLog``. After upgrading, query
 ``DENY`` audit records for ``403`` responses on these routes; they name the
 actor, action, and reason and identify callers that need migration.
+
+Tenant clients
+--------------
+
+The ``/api/v1/clients`` endpoint serves the ``clients`` table as a tenant
+registry. It is opt-in: ``ClientManager.configure(app)`` registers the route,
+the ``clients_admin_access`` policy, and a method-limited exclusion that makes
+the collection ``GET`` public. The endpoint is designed for login pages that
+need tenant branding before authentication.
+
+Public columns
+^^^^^^^^^^^^^^
+
+Anonymous and authenticated callers receive the same projection:
+``client_id``, ``client``, ``client_name``, ``client_slug``,
+``subdomain_prefix``, ``is_active``, ``auth_backends``, ``attributes``,
+``branding`` and ``slideshow``. ``client_secret`` never appears in any
+response. The model setting ``AUTH_TENANT_CLIENT_MODEL`` lets deployments with
+extra columns point to their own model.
+
+Filters
+^^^^^^^
+
+Only ``subdomain_prefix`` and ``client_slug`` are accepted as query filters.
+Values must match ``[A-Za-z0-9._-]{1,254}``; anything else answers ``400``.
+Unknown parameters are ignored.
+
+Writes
+^^^^^^
+
+Creation and update require a superuser with the ``clients_admin_access``
+policy. ``PUT`` creates a row; ``POST`` is an upsert; ``PATCH`` updates.
+Privileged columns (IDs, ``client_secret``, ``user_id``, audit fields and
+OAuth2 settings such as ``redirect_uris``) are refused with ``403``. ``PATCH``
+never changes ``created_by``. ``POST`` records the caller in ``created_by``,
+so use ``PUT`` to create and ``PATCH`` to update.
+
+Route grants
+^^^^^^^^^^^^
+
+With the ABAC middleware active, the application must also grant the route
+itself. ``clients_admin_access`` only covers the ``client:*`` actions checked by
+the handler. Without a route grant, every request except the anonymous
+collection ``GET`` can be refused with ``428`` before it reaches the handler,
+superusers included. For example, in a YAML policy file:
+
+.. code-block:: yaml
+
+   policies:
+     - name: clients_route_read
+       effect: allow
+       resources: ["uri:/api/v1/clients*", "uri:/api/v1/clients/**"]
+       actions: ["uri:read"]
+       subjects:
+         groups: ["*"]
+     - name: clients_route_write
+       effect: allow
+       resources: ["uri:/api/v1/clients*", "uri:/api/v1/clients/**"]
+       actions: ["uri:write"]
+       subjects:
+         groups: ["superuser"]
+
+With these grants, a write by any other signed-in user is refused with ``428``
+by the middleware instead of ``403`` by the handler.
+
+Deletion
+^^^^^^^^
+
+``DELETE`` never deletes. It answers ``405 Method Not Allowed`` to every
+signed-in caller that the route grants let through (``uri:delete``), and
+``401`` to anonymous callers.
+
+Migrating an application
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+1. Raise the ``navigator-auth`` floor to the release that carries the handler.
+   Enable the PDP if the application does not have one, and load the updated
+   ``auth_crud_admin_access.yaml``; without both, writes answer ``403``. Add the
+   route grants shown above.
+2. Replace the local ``ClientManager`` import; the
+   ``ClientManager.configure(app, "/api/v1/clients")`` call stays.
+3. Remove ``/api/v1/clients`` from ``ROUTES_EXCLUDED`` in every environment,
+   in the same deployment as step 2.
+4. Verify that the login page loads anonymously and that a superuser can
+   update ``branding`` and ``slideshow``.
+
+Method-limited exclusions
+-------------------------
+
+``AuthHandler.add_exclude_list(path, methods=("GET",))`` excludes only the
+listed HTTP methods. ``GET`` does not imply ``HEAD``; list both when needed.
+A plain exclusion (without ``methods``) covers every method, as before. So does
+the ``ROUTES_EXCLUDED`` setting: it has no way to name methods.
+
+The four readers of the exclude list honour the limitation:
+``AuthHandler.verify_exceptions``, ``BaseAuthBackend.verify_exceptions``,
+``abac_middleware`` and ``decorators._is_path_excluded``. A request that
+matches a method-limited entry is treated as excluded for authentication
+purposes, but the middleware still evaluates a bearer token when one is
+present, on a best-effort basis.

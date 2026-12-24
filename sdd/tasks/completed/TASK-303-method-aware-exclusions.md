@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-133 — Shared tenant clients handler and method-aware exclusions
 **Spec**: `sdd/specs/tenant-clients-manager.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -293,10 +293,15 @@ Build `AuthHandler` as `_auth()` does in `tests/test_abac_middleware_order.py` (
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-303
+- Feature: tenant-clients-manager
+- Implementation SHA: 8ef8856c0c92c41dbc083551056bec2c649ec3cd
+- Closed at (UTC): 2026-12-24T05:01:50+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 181.8s · Tokens: 2902293 in / 22379 out |

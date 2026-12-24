@@ -23,7 +23,7 @@ from navigator_auth.backends.oauth2.pkce import generate_challenge
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "oauth2_3lo_server.py"
 SETTINGS = Path(__file__).resolve().parent.parent / "settings" / "settings.py"
-TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
+TEMPLATES = Path(__file__).resolve().parent.parent / "navigator_auth" / "assets" / "templates"
 _TEST_SECRET = "feat108-" + "k" * 40
 
 
