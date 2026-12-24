@@ -53,6 +53,8 @@ AUTH_ADMIN_PWD = config.get("AUTH_ADMIN_PWD", fallback=None)
 
 ### Exclude List:
 AUTH_EXCLUDE_LIST_KEY = "auth_exclude_list"
+### Method-limited exclusions: {pattern: {methods}}. See navigator_auth/exclusions.py.
+AUTH_EXCLUDE_METHODS_KEY = "auth_exclude_methods"
 
 ### Request key set when a request is authorized by a *sessionless* authz
 ### backend (authz_allowed_ips, authz_hosts, authz_allow_hosts,
