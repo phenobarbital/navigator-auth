@@ -447,6 +447,8 @@ async def test_consent_get_renders_csrf_token():
     request[csrf_module.SESSION_ID] = SESSION_ID
     provider = object.__new__(Oauth2Provider)
     provider._parser = SimpleNamespace(view=AsyncMock(return_value=web.Response(text="consent")))
+    client = SimpleNamespace(client_name="Client One", redirect_uris=[], default_scopes=["default"])
+    provider.client_storage = SimpleNamespace(get_client=AsyncMock(return_value=client))
 
     response = await provider.consent(request)
 

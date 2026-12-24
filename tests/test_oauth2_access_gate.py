@@ -803,3 +803,51 @@ class TestRateLimitSourceIsNotSpoofable:
     def test_falls_back_to_the_peer_when_no_headers(self, provider):
         provider._trusted_proxies = set()
         assert provider._client_source_ip(self._request("203.0.113.9")) == "203.0.113.9"
+
+
+class TestConsentValidatesTheClientRequest:
+    """consent mints codes and redirects on its own, so it checks what authorize checks."""
+
+    @pytest.fixture
+    def consent_provider(self, provider):
+        return TestConsentEndpointIsGated.consent_provider.__wrapped__(self, provider)
+
+    @staticmethod
+    def _request(provider, method="POST", **overrides):
+        request = TestConsentEndpointIsGated._consent_provider(provider)
+        request.method = method
+        provider.get_payload.return_value = {**provider.get_payload.return_value, **overrides}
+        return request
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "method, overrides",
+        [
+            ("GET", {"redirect_uri": "https://evil.example/cb"}),
+            ("GET", {"scope": "admin superuser"}),
+            ("GET", {"client_id": "nobody"}),
+            ("POST", {"redirect_uri": "https://evil.example/cb"}),
+            ("POST", {"scope": "admin superuser"}),
+            ("POST", {"action": "deny", "redirect_uri": "https://evil.example/cb"}),
+            ("POST", {"action": "deny", "client_id": "nobody"}),
+        ],
+    )
+    async def test_unregistered_values_are_rejected(self, consent_provider, method, overrides):
+        await consent_provider.client_storage.save_client(_client(gated=False))
+
+        response = await consent_provider.consent(self._request(consent_provider, method, **overrides))
+
+        assert response.status == 400
+        assert "Location" not in response.headers
+        assert consent_provider.code_storage.codes == {}
+        assert consent_provider.grant_storage.grants == {}
+
+    @pytest.mark.asyncio
+    async def test_deny_redirects_to_the_registered_uri(self, consent_provider):
+        await consent_provider.client_storage.save_client(_client(gated=False))
+
+        with pytest.raises(web.HTTPFound) as denied:
+            await consent_provider.consent(self._request(consent_provider, action="deny"))
+
+        assert denied.value.location.startswith(REDIRECT_URI)
+        assert "error=access_denied" in denied.value.location

@@ -93,6 +93,9 @@ def _valid_csrf_request(
     header_token = request.headers.get(CSRF_HEADER_NAME) or submitted
     if not session_id or not cookie_token or not header_token:
         return False
+    # compare_digest raises TypeError on non-ASCII str; a real token is ASCII.
+    if not cookie_token.isascii() or not header_token.isascii():
+        return False
     if not hmac.compare_digest(cookie_token, header_token):
         return False
     return verify_csrf_token(SECRET_KEY, session_id, header_token)

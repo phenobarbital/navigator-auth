@@ -40,6 +40,7 @@ from urllib.parse import urlencode, unquote_plus, urlparse, urlunparse
 from uuid import uuid4
 
 from aiohttp import web
+from yarl import URL
 from datamodel.exceptions import ValidationError
 from navconfig import config
 import jsonpickle
@@ -1674,34 +1675,11 @@ class Oauth2Provider(BaseAuthBackend):
         client = await self.client_storage.get_client(client_id, request=request)
         if not client:
             raise web.HTTPBadRequest(reason="Invalid client_id")
-        if redirect_uri and redirect_uri not in client.redirect_uris:
-            # B3: do NOT redirect — render error page.
-            return self._error_response(
-                "invalid_request",
-                "redirect_uri does not match registered URIs.",
-                status=400,
-            )
-
-        # Validate requested scope against client allow-list
         requested_scope = data.get("scope", "default")
+        rejected = self._validate_client_grant(client, redirect_uri, requested_scope)
+        if rejected is not None:
+            return rejected
         scopes = requested_scope.split()
-        allowed = client.default_scopes if isinstance(client.default_scopes, list) else [client.default_scopes]
-        invalid_scopes = [s for s in scopes if s not in allowed]
-        if invalid_scopes and allowed:
-            return self._error_response(
-                "invalid_scope",
-                f"Scope(s) not allowed: {', '.join(invalid_scopes)}",
-            )
-
-        # Validate requested scope against the global OAUTH_SCOPES registry.
-        # When configured, granted scopes must be a subset of the known scopes.
-        if OAUTH_SCOPES:
-            unknown_scopes = [s for s in scopes if s not in OAUTH_SCOPES]
-            if unknown_scopes:
-                return self._error_response(
-                    "invalid_scope",
-                    f"Unknown scope(s): {', '.join(unknown_scopes)}",
-                )
 
         # Check user session.
         session = await self.check_session(request)
@@ -1772,6 +1750,43 @@ class Oauth2Provider(BaseAuthBackend):
         url = location.with_query(**payload)
         self.redirect(url, location=True)
 
+    def _validate_client_grant(
+        self, client, redirect_uri: Optional[str], requested_scope: str
+    ) -> Optional[web.Response]:
+        """Check a requested redirect_uri and scope against the registered client.
+
+        Shared by `authorize` and `consent`, which both lead to `_issue_code`.
+        Returns the error response to send (never a redirect), or None when valid.
+        """
+        if redirect_uri and redirect_uri not in client.redirect_uris:
+            # B3: do NOT redirect — render error page.
+            return self._error_response(
+                "invalid_request",
+                "redirect_uri does not match registered URIs.",
+                status=400,
+            )
+
+        # Validate requested scope against client allow-list
+        scopes = requested_scope.split()
+        allowed = client.default_scopes if isinstance(client.default_scopes, list) else [client.default_scopes]
+        invalid_scopes = [s for s in scopes if s not in allowed]
+        if invalid_scopes and allowed:
+            return self._error_response(
+                "invalid_scope",
+                f"Scope(s) not allowed: {', '.join(invalid_scopes)}",
+            )
+
+        # Validate requested scope against the global OAUTH_SCOPES registry.
+        # When configured, granted scopes must be a subset of the known scopes.
+        if OAUTH_SCOPES:
+            unknown_scopes = [s for s in scopes if s not in OAUTH_SCOPES]
+            if unknown_scopes:
+                return self._error_response(
+                    "invalid_scope",
+                    f"Unknown scope(s): {', '.join(unknown_scopes)}",
+                )
+        return None
+
     async def _issue_code(
         self,
         request,
@@ -1821,7 +1836,16 @@ class Oauth2Provider(BaseAuthBackend):
     async def consent(self, request: web.Request):
         data = await self.get_payload(request)
         if request.method == "GET":
+            client_id = data.get("client_id")
+            client = await self.client_storage.get_client(client_id, request=request) if client_id else None
+            if not client:
+                return self._error_response("invalid_client", "Unknown client.", status=400)
+            rejected = self._validate_client_grant(client, data.get("redirect_uri"), data.get("scope", "default"))
+            if rejected is not None:
+                return rejected
             params = dict(data)
+            # The page names the registered client, never a query parameter.
+            params["client_name"] = client.client_name
             params["csrf_token"] = csrf_form_token(request) or ""
             page = await self._parser.view(filename="oauth/consent.html", params=params)
             page.headers["Cache-Control"] = "no-store"
@@ -1866,6 +1890,9 @@ class Oauth2Provider(BaseAuthBackend):
                 client = await self.client_storage.get_client(client_id, request=request)
                 if not client:
                     return self._error_response("invalid_client", "Unknown client.", status=400)
+                rejected = self._validate_client_grant(client, redirect_uri, scope)
+                if rejected is not None:
+                    return rejected
 
                 # FEAT-095 TASK-042: ACCESS GATE — re-checked here, not only in
                 # `authorize`.  This endpoint mints a code on its own, so a
@@ -1898,7 +1925,14 @@ class Oauth2Provider(BaseAuthBackend):
                 )
 
             else:
-                redirect_uri = data.get("redirect_uri")
+                client_id = data.get("client_id")
+                client = await self.client_storage.get_client(client_id, request=request) if client_id else None
+                if not client:
+                    return self._error_response("invalid_client", "Unknown client.", status=400)
+                registered = client.redirect_uris
+                redirect_uri = data.get("redirect_uri") or (registered[0] if registered else "")
+                if redirect_uri not in registered:
+                    return self._error_response("invalid_request", "redirect_uri does not match registered URIs.")
                 uri = self.prepare_url(redirect_uri, params={"error": "access_denied"})
                 self.redirect(uri)
 
@@ -3621,12 +3655,12 @@ class Oauth2Provider(BaseAuthBackend):
         Never reads request.scheme or forwarding headers. Returns an empty
         string when no host is known; the caller rejects that.
         """
-        if OAUTH_DEVICE_VERIFICATION_URI:
-            configured = urlparse(OAUTH_DEVICE_VERIFICATION_URI)
-            if configured.scheme and configured.netloc:
-                return f"{configured.scheme}://{configured.netloc}"
-        domain = self.get_domain(request)
-        return domain if urlparse(domain).netloc else ""
+        for url in (OAUTH_DEVICE_VERIFICATION_URI, self.get_domain(request)):
+            try:
+                return str(URL(url).origin())
+            except ValueError:
+                continue
+        return ""
 
     @staticmethod
     def _device_headers(response: web.StreamResponse) -> web.StreamResponse:

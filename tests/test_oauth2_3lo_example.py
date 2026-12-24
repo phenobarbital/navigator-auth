@@ -78,6 +78,8 @@ async def example_client(monkeypatch):
     # The test client speaks plain http, so a Secure session cookie would never be
     # sent back (navigator_session defaults SESSION_COOKIE_SECURE to True).
     monkeypatch.setattr(storage, "_secure", False, raising=False)
+    # Same reason for the CSRF cookie, which is Secure unless the public scheme is http.
+    monkeypatch.setattr("navigator_auth.middlewares.csrf.PREFERRED_AUTH_SCHEME", "http")
 
     async def create_foreign_session(request):
         """Create a session whose owner does not exist in the demo IdP."""
