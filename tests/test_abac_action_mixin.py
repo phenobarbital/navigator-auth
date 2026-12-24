@@ -494,6 +494,44 @@ class TestUnmappedVerbs:
         with pytest.raises(web.HTTPForbidden):
             await View(request).trace()
 
+    @pytest.mark.asyncio
+    async def test_connect_without_arguments_denied(self) -> None:
+        """A zero-argument CONNECT handler is an HTTP handler and is denied."""
+        request = make_mocked_request("CONNECT", "/x", app=web.Application())
+        request["authenticated"] = True
+
+        class View(ABACMixin, web.View):
+            abac_namespace = "item"
+            abac_enforce = True
+
+            async def connect(self):
+                raise AssertionError("handler must not run")
+
+        with pytest.raises(web.HTTPForbidden):
+            await View(request).connect()
+
+    @pytest.mark.asyncio
+    async def test_mapped_trace_is_evaluated(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An explicit mapping replaces the automatic denial."""
+        pdp = _PDP(_response(PolicyEffect.ALLOW))
+        request = make_mocked_request("TRACE", "/x", app=web.Application())
+        request["authenticated"] = True
+        request.app["abac"] = pdp
+        monkeypatch.setattr(decorators, "_abac_eval_context", AsyncMock(return_value=_Context()))
+
+        class View(ABACMixin, web.View):
+            abac_namespace = "item"
+            abac_enforce = True
+            abac_actions = {"TRACE": "trace"}
+
+            async def trace(self):
+                return web.Response()
+
+        response = await View(request).trace()
+        assert response.status == 200
+        assert pdp.evaluate_resource.await_count == 1
+        assert pdp.evaluate_resource.await_args.kwargs["action"] == "item:trace"
+
 
 class TestGuardBehavior:
     """Guard memoization, re-guarding and verb binding."""
@@ -536,8 +574,14 @@ class TestGuardBehavior:
 
             require_action("item:x")(View.get)
 
-    def test_wraps_less_decorator_still_guarded(self) -> None:
+    @pytest.mark.asyncio
+    async def test_wraps_less_decorator_still_guarded(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A handler wrapped without functools.wraps is guarded under its verb."""
+        pdp = _PDP(_response(PolicyEffect.ALLOW))
+        request = make_mocked_request("DELETE", "/items/1", app=web.Application())
+        request["authenticated"] = True
+        request.app["abac"] = pdp
+        monkeypatch.setattr(decorators, "_abac_eval_context", AsyncMock(return_value=_Context()))
 
         def passthrough(func):
             async def inner(self):
@@ -553,13 +597,7 @@ class TestGuardBehavior:
             async def delete(self):
                 return web.Response()
 
-        assert View.delete.__abac_guarded__
-        assert View.delete.__abac_action__ is None
-        assert _action_for(View, "delete") == "delete"
-
-
-def _action_for(cls: type, verb: str) -> str | None:
-    """Resolve the automatic action name the guard uses for a verb."""
-    from navigator_auth.abac.mixin import _method_action
-
-    return _method_action(cls, verb, None, True)
+        response = await View(request).delete()
+        assert response.status == 200
+        assert pdp.evaluate_resource.await_count == 1
+        assert pdp.evaluate_resource.await_args.kwargs["action"] == "item:delete"
