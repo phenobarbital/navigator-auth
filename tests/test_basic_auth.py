@@ -1211,3 +1211,45 @@ async def test_token_create_session_store_down_is_503(live_app: TestClient, monk
     resp = await _renew_bearer(live_app, data["token"])
     assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
     assert "token" not in await resp.text()
+
+
+async def test_renewal_claims_same_for_refresh_and_create():
+    """Both renewals mint the same claims from the same session snapshot."""
+    from types import SimpleNamespace
+
+    from navigator_session import SESSION_ID
+    from navigator_auth.auth import AuthHandler
+
+    account = SimpleNamespace(user_id=42, username="jdoe")
+    snapshot = {
+        SESSION_ID: "sid-1",
+        SESSION_KEY: "jdoe",
+        "login_generation": 3,
+        "auth_method": "basic",
+        "foreign_key": "not-copied",
+    }
+    handler = AuthHandler.__new__(AuthHandler)
+
+    payload = handler._basic_session_claims(account, "jdoe", "username", "sid-1", 3, snapshot)
+
+    assert payload["user"] == 42
+    assert payload["username"] == "jdoe"
+    assert payload["user_id"] == 42
+    assert payload[SESSION_KEY] == "jdoe"
+    assert payload[SESSION_ID] == "sid-1"
+    assert payload["login_generation"] == 3
+    # One _JWT_EXTRA_KEYS entry present in the snapshot is copied.
+    assert payload["auth_method"] == "basic"
+    # A foreign key is never carried into the token.
+    assert "foreign_key" not in payload
+    # Extra keys absent from the snapshot are never invented.
+    assert "auth_origin" not in payload
+    assert set(payload) == {
+        "user",
+        "username",
+        "user_id",
+        SESSION_KEY,
+        SESSION_ID,
+        "login_generation",
+        "auth_method",
+    }

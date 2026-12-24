@@ -109,6 +109,9 @@ from .abac.context import bearer_context_from_claims
 url = logging.getLogger("urllib3.connectionpool")
 url.setLevel(logging.WARNING)
 
+# Lifetime of a refresh binding: 90 days.
+REFRESH_BINDING_TTL = 7776000
+
 
 class AuthHandler:
     """Authentication Backend for Navigator."""
@@ -647,17 +650,7 @@ class AuthHandler:
                 return None
 
             if not issued:
-                payload = {
-                    "user": user.user_id,
-                    "username": user.username,
-                    username_attribute: identity,
-                    "user_id": user.user_id,
-                    SESSION_KEY: identity,
-                    SESSION_ID: sid,
-                    "login_generation": generation,
-                }
-                # Carry the login's authentication provenance; never add to it.
-                payload.update({k: snapshot[k] for k in BasicAuth._JWT_EXTRA_KEYS if k in snapshot})
+                payload = self._basic_session_claims(user, identity, username_attribute, sid, generation, snapshot)
                 token, successor, exp, scheme = self._idp.create_token(data=payload, expiration=access_ttl)
                 # Recorded before the commit: a failure aborts the exchange, and
                 # a password reset racing the commit already sees this jti.
@@ -667,7 +660,7 @@ class AuthHandler:
             def queue(pipe):
                 pipe.delete(binding_key)
                 new_digest = hashlib.sha256(issued["refresh_token"].encode("utf-8")).hexdigest()
-                pipe.setex(f"auth:refresh_binding:{new_digest}", 7776000, new_binding)
+                pipe.setex(f"auth:refresh_binding:{new_digest}", REFRESH_BINDING_TTL, new_binding)
                 index = self._refresh_index(issued["token"])
                 if index:
                     pipe.setex(index[0], index[1], new_digest)
@@ -689,14 +682,52 @@ class AuthHandler:
         response = self._refresh_response(issued["token"], issued["refresh_token"], issued["exp"], issued["scheme"])
         # A cookie client gets its own session cookie back with the remaining
         # session lifetime; a headless exchange never sets a browser cookie.
-        cookie = None
         # The rotation is committed: an unreadable cookie must not lose the response.
+        self._reissue_session_cookie(request, response, storage, sid, deadline)
+        return response
+
+    def _basic_session_claims(
+        self, account: Any, identity: Any, username_attribute: str, sid: str, generation: Any, snapshot: dict
+    ) -> dict:
+        """Build the JWT payload of a renewed Basic session.
+
+        Args:
+            account: The active user.
+            identity: The login stored in the session.
+            username_attribute: The claim name BasicAuth indexes sessions by.
+            sid: The live session id.
+            generation: The login generation of that session.
+            snapshot: The stored session; its authentication provenance is copied, never extended.
+
+        Returns:
+            The claims both renewals put in the access token.
+        """
+        payload = {
+            "user": account.user_id,
+            "username": account.username,
+            username_attribute: identity,
+            "user_id": account.user_id,
+            SESSION_KEY: identity,
+            SESSION_ID: sid,
+            "login_generation": generation,
+        }
+        payload.update({k: snapshot[k] for k in BasicAuth._JWT_EXTRA_KEYS if k in snapshot})
+        return payload
+
+    def _reissue_session_cookie(
+        self, request: web.Request, response: web.Response, storage: Any, sid: str, deadline: float
+    ) -> None:
+        """Send the session cookie back with the remaining lifetime.
+
+        Only a request that carried the cookie of this session gets one; an
+        unreadable cookie is ignored, because the renewal is already committed.
+        """
+        cookie = None
         with contextlib.suppress(Exception):
             cookie = storage.load_cookie(request)
         if isinstance(cookie, dict) and cookie.get("session_id") == sid:
             cookie_data = storage._encoder({"session_id": sid})
             storage.save_cookie(response, cookie_data=cookie_data, max_age=max(0, int(deadline - time.time())))
-        return response
 
     def _refresh_response(self, token: str, refresh_token: str, exp: int, scheme: str) -> web.Response:
         """Build the refresh exchange response body."""
@@ -853,7 +884,7 @@ class AuthHandler:
                     raise self.Unauthorized(reason="Invalid or expired refresh token")
                 pipe.multi()
                 pipe.delete(binding_key)
-                pipe.setex(f"auth:refresh_binding:{new_digest}", 7776000, json.dumps(binding))
+                pipe.setex(f"auth:refresh_binding:{new_digest}", REFRESH_BINDING_TTL, json.dumps(binding))
                 index = self._refresh_index(token)
                 if index:
                     pipe.setex(index[0], index[1], new_digest)
@@ -984,17 +1015,7 @@ class AuthHandler:
             if snapshot.get("login_generation") != generation:
                 return None
             if not issued:
-                payload = {
-                    "user": account.user_id,
-                    "username": account.username,
-                    username_attribute: identity,
-                    "user_id": account.user_id,
-                    SESSION_KEY: identity,
-                    SESSION_ID: sid,
-                    "login_generation": generation,
-                }
-                # Carry the login's authentication provenance; never add to it.
-                payload.update({k: snapshot[k] for k in BasicAuth._JWT_EXTRA_KEYS if k in snapshot})
+                payload = self._basic_session_claims(account, identity, username_attribute, sid, generation, snapshot)
                 token, _, exp, scheme = self._idp.create_ephemeral_token(data=payload, expiration=access_ttl)
                 # Recorded before the response: a password reset must be able
                 # to revoke this renewed access token.
@@ -1020,12 +1041,7 @@ class AuthHandler:
         )
         # A browser that presented the same-SID cookie receives it back with
         # the remaining session lifetime. A token-only client gets no cookie.
-        cookie = None
-        with contextlib.suppress(Exception):
-            cookie = storage.load_cookie(request)
-        if isinstance(cookie, dict) and cookie.get("session_id") == sid:
-            cookie_data = storage._encoder({"session_id": sid})
-            storage.save_cookie(response, cookie_data=cookie_data, max_age=max(0, int(deadline - time.time())))
+        self._reissue_session_cookie(request, response, storage, sid, deadline)
         return response
 
     async def api_login(self, request: web.Request) -> web.Response:
@@ -1185,8 +1201,8 @@ class AuthHandler:
                 # index without a binding is harmless and expires with the token.
                 if index:
                     await conn.setex(index[0], index[1], digest)
-                # 3 months = 90 days = 7776000 seconds
-                await conn.setex(binding_key, 7776000, json.dumps(binding))
+                # 3 months = 90 days = REFRESH_BINDING_TTL seconds
+                await conn.setex(binding_key, REFRESH_BINDING_TTL, json.dumps(binding))
             except Exception as err:
                 self.logger.error(f"Failed to persist refresh binding: {type(err).__name__}")
                 if generation:
