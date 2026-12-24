@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-133 — Shared tenant clients handler and method-aware exclusions
 **Spec**: `sdd/specs/tenant-clients-manager.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-305, TASK-306
@@ -185,10 +185,27 @@ async def test_path_still_excluded(...): ...
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**COMPLETED** (see the end of this note). The coder seats were blocked after three attempts (execution `b95bed07-b50d-4d74-a3a7-6de8cfd566d1`, 2026-12-24).
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Attempts**:
+1. `glm` (zai.glm-4.7-flash): 11 failures. No authentication harness. Discarded.
+2. `glm`, same-seat repair: 6 failures, every request 500. Redispatched.
+3. `ergo` (us.amazon.ergo-1.0): real middlewares and PDP, **3 passed, 3 failed**; also left an undeclared
+   `tmp_probe_policy.py`. Salvaged without the probe script.
 
-**Deviations from spec**: none | describe if any
+**Fixed by the worker** afterwards, on the user's approval to go past the attempt limit (commit `a654a5b`),
+starting from the salvaged `ergo` file. The earlier failures were test bugs:
+- Item paths answered 428: the test policy needed `uri:/api/v1/clients/**`.
+- Superuser guard requests answered 403: `navigator_auth.decorators.get_session` also has to be patched.
+- No Redis in the sandbox: the revocation check and `AuditLog` are stubbed.
+- The "No PDP" column is now checked in full.
+
+**Production defect found and fixed** (commit `f0c2b63`, outside this task's file list, approved by the user):
+the superuser `:meta` schema and the `HEAD` `X-Columns` header of `ClientManager` listed the `client_secret`
+column (name only, no value), against AC6. Both now go through `redact_schema`. Ledger `issue:44e9bccf1b24`.
+The `:meta` answer is no longer translated by locale, as in the partner handler.
+
+**Test note**: the file ignores aiohttp's "returning HTTPException object is deprecated" warning, which
+navigator's base `HEAD` triggers.
+
+**Verification**: engine merge-tier validation, 143 passed.

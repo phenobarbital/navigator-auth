@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-133 — Shared tenant clients handler and method-aware exclusions
 **Spec**: `sdd/specs/tenant-clients-manager.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-303, TASK-304
@@ -253,10 +253,16 @@ Build bare instances as `tests/unit/handlers/test_group_handlers_access.py` does
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-305
+- Feature: tenant-clients-manager
+- Implementation SHA: 07188fceb3e1d40ebc8ab15d41af34d5998e7946
+- Closed at (UTC): 2026-12-24T05:08:47+00:00
+- Fix commits: 28dd3453a4b694c938438bd8dcb89d8d77438f2e
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:1aafa7c14a03cd747111b8c9 (test_write_envelope added; verified 136 passed) |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 209.3s · Tokens: 1528454 in / 8245 out |

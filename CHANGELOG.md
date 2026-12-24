@@ -1,5 +1,12 @@
 # Unreleased
 
+- **New — ``ClientManager`` serves ``/api/v1/clients``.** Opt-in registration via
+  ``ClientManager.configure(app)``, public collection read (anonymous ``GET``
+  with public-columns projection), superuser writes protected by the
+  ``clients_admin_access`` policy, and method-limited exclusions via
+  ``auth.add_exclude_list(path, methods=("GET",))``. See
+  ``docs/auth_crud_authorization.rst``.
+
 - **Security fix — an identity link can only be finished by the browser that started it.** A user could start
   `/api/v1/user/identities/link/{provider}`, have someone else complete the provider's page, and receive that
   person's provider tokens in their own vault. The link now sets the same `nav_login_*` cookie as a login and the

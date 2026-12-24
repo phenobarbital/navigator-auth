@@ -18,7 +18,6 @@ import time
 from datetime import datetime
 from typing import Any, Optional, Tuple, Union
 from collections.abc import Awaitable, Callable, Iterable
-import fnmatch
 from redis.exceptions import WatchError
 import importlib
 import orjson
@@ -49,6 +48,7 @@ from .security_state.active import is_user_enabled
 from .backends.basic import BasicAuth
 from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
 from .security_state.store import SecurityStateError, generation_matches, generation_of
+from .exclusions import exclude_methods, is_excluded
 from .libs.expiry import expiry_fields
 from .libs.hmac_keys import warn_short_hmac_keys
 from .identities import AuthUser
@@ -58,6 +58,7 @@ from .conf import (
     AUTH_BEARER_CONTEXT_KEY,
     AUTH_MECHANISM_COOKIE,
     AUTH_EXCLUDE_LIST_KEY,
+    AUTH_EXCLUDE_METHODS_KEY,
     AUTHORIZED_KEY,
     AUTHZ_BACKEND_KEY,
     BASE_DIR,
@@ -1580,12 +1581,17 @@ class AuthHandler:
     def Unauthorized(self, reason: Union[str, dict], **kwargs) -> web.HTTPError:
         return self.auth_error(reason=reason, **kwargs, status=401)
 
-    def add_exclude_list(self, path: str) -> None:
+    def add_exclude_list(self, path: str, methods: Optional[Iterable[str]] = None) -> None:
         """Idempotent: append path only if not already present.
 
         Args:
             path: URL pattern (fnmatch glob) to add to the per-app exclude list.
+            methods: When given, exclude ``path`` for these HTTP methods only
+                (delegated to :func:`exclude_methods`) instead of every method.
         """
+        if methods is not None:
+            exclude_methods(self.app, path, methods)
+            return
         lst: list[str] = self.app[AUTH_EXCLUDE_LIST_KEY]
         if path not in lst:
             lst.append(path)
@@ -1601,6 +1607,7 @@ class AuthHandler:
             lst.remove(path)
         except ValueError:
             pass
+        (self.app.get(AUTH_EXCLUDE_METHODS_KEY) or {}).pop(path, None)
 
     def register_exclusions(self, paths: Iterable[str]) -> None:
         """Bulk idempotent add of multiple paths to the per-app exclude list.
@@ -1690,10 +1697,9 @@ class AuthHandler:
             return True
 
         # Check for explicit exclude list matches (per-app, not global)
-        for pattern in request.app.get(AUTH_EXCLUDE_LIST_KEY, ()):
-            if fnmatch.fnmatch(request.path, pattern):
-                self._mark_authz(request, "exclude_list")
-                return True
+        if is_excluded(request):
+            self._mark_authz(request, "exclude_list")
+            return True
 
         # Check if it's a static route
         with contextlib.suppress(AttributeError):

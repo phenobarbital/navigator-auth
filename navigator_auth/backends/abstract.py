@@ -2,7 +2,6 @@ from typing import Union, Optional, Set
 from collections.abc import Callable, Iterable, Mapping
 from abc import ABC, abstractmethod
 import asyncio
-import fnmatch
 from functools import partial, wraps
 from concurrent.futures import ThreadPoolExecutor
 import importlib
@@ -28,10 +27,10 @@ from ..conf import (
     AUTH_USERNAME_ATTRIBUTE,
     USER_MAPPING,
     AUTH_SUCCESSFUL_CALLBACKS,
-    AUTH_EXCLUDE_LIST_KEY,
     PREFERRED_AUTH_SCHEME,
     AUTH_REDIRECT_URI,
 )
+from ..exclusions import is_excluded
 from ..libs.json import json_encoder
 from ..libs.sanitize import sanitize_request
 from ..libs.redirect import safe_redirect_url, is_safe_redirect
@@ -363,7 +362,7 @@ class BaseAuthBackend(ABC):
                     if fields:
                         publish(
                             self._app,
-                            UserLoggedIn(
+                            UserLoggedIn(  # pylint: disable=E1123
                                 trace_context=new_trace(),
                                 backend=type(self).__name__,
                                 auth_method=userdata.get("auth_method"),
@@ -469,9 +468,8 @@ class BaseAuthBackend(ABC):
             return True
 
         # Check for explicit exclude list matches (per-app, not global):
-        for pattern in request.app.get(AUTH_EXCLUDE_LIST_KEY, ()):
-            if fnmatch.fnmatch(request.path, pattern):
-                return True
+        if is_excluded(request):
+            return True
 
         # Check if it's a static route
         try:

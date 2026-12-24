@@ -63,6 +63,18 @@ policies:
     priority: 90
     enforcing: true
 
+  - name: clients_admin_access
+    effect: allow
+    description: >-
+      Superusers may read, create and update tenant clients. Deletion is closed
+      in code, and client_secret is never written or returned.
+    resources: ["uri:/api/v1/clients*"]
+    actions: ["client:read", "client:create", "client:update"]
+    subjects:
+      groups: ["superuser"]
+    priority: 90
+    enforcing: true
+
   - name: users_grant_role
     effect: allow
     description: >-
