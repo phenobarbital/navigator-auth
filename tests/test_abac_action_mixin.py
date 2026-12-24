@@ -29,8 +29,8 @@ class _PDP:
 
     def __init__(self, response: PolicyResponse) -> None:
         self.response = response
-        self.is_allowed = AsyncMock(return_value=response)
         self._evaluator = object()
+        self.evaluate_resource = AsyncMock(return_value=(response, self._evaluator))
 
 
 def _response(effect: PolicyEffect) -> PolicyResponse:
@@ -85,9 +85,9 @@ class TestActionUnit:
 
         view = View(request)
         await getattr(view, method.lower())()
-        assert pdp.is_allowed.await_count == 1
-        assert pdp.is_allowed.await_args.kwargs["action"] == f"item:{expected}"
-        assert pdp.is_allowed.await_args.kwargs["resource"] == "uri:/items/4"
+        assert pdp.evaluate_resource.await_count == 1
+        assert pdp.evaluate_resource.await_args.kwargs["action"] == f"item:{expected}"
+        assert pdp.evaluate_resource.await_args.kwargs["resource_name"] == "/items/4"
 
     @pytest.mark.asyncio
     async def test_decision_boundary(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -109,12 +109,12 @@ class TestActionUnit:
         with pytest.raises(web.HTTPForbidden):
             await View(request).post()
         assert not called
-        assert pdp.is_allowed.await_count == 1
+        assert pdp.evaluate_resource.await_count == 1
 
         request["authenticated"] = False
         with pytest.raises(web.HTTPUnauthorized):
             await View(request).post()
-        assert pdp.is_allowed.await_count == 1
+        assert pdp.evaluate_resource.await_count == 1
 
         monkeypatch.setattr(decorators, "_abac_eval_context", AsyncMock(side_effect=asyncio.CancelledError()))
         with pytest.raises(asyncio.CancelledError):
@@ -441,15 +441,15 @@ class TestActionDispatch:
                 return web.Response(text="ok")
 
         await SecureView(request).get()
-        assert pdp.is_allowed.await_count == 1
+        assert pdp.evaluate_resource.await_count == 1
 
         request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims({"user_id": "alice", "scopes": []})
         base_userinfo["scopes"] = []
-        pdp.is_allowed.reset_mock()
+        pdp.evaluate_resource.reset_mock()
         with pytest.raises(web.HTTPForbidden) as error:
             await SecureView(request).get()
         assert error.value.reason == "insufficient_scope"
-        assert pdp.is_allowed.await_count == 0
+        assert pdp.evaluate_resource.await_count == 0
 
         cache = PolicyEvaluator()
         first = cache._make_cache_key(
@@ -519,7 +519,7 @@ class TestGuardBehavior:
                 return await super().get()
 
         await Child(request).get()
-        assert pdp.is_allowed.await_count == 1
+        assert pdp.evaluate_resource.await_count == 1
 
     def test_require_action_rejects_guarded_handler(self) -> None:
         """Applying require_action over an already guarded handler raises."""

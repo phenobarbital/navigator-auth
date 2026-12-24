@@ -80,7 +80,6 @@ async def _evaluate(
 
     from navigator_auth import decorators
     from navigator_auth.backends.noauth import AnonymousUser
-    from navigator_auth.abac import pdp as pdp_module
 
     try:
         namespace = getattr(owner, "abac_namespace", None) if owner is not None else None
@@ -93,39 +92,14 @@ async def _evaluate(
         pdp = decorators._get_pdp(request)
         if pdp is None:
             return False, "forbidden", None
-        resource = f"uri:{request.path}"
-        if pdp_module.ABAC_TENANT_SQL_FILTERING:
-            evaluator = await pdp._get_tenant_evaluator(ctx.org_id, ctx.client_id)
-            if (ctx.org_id, ctx.client_id) != (1, 1) and evaluator is pdp._evaluator:
-                return False, "forbidden", None
-            result = evaluator.check_access(
-                ctx,
-                ResourceType.URI,
-                request.path,
-                qualified,
-                env=Environment(),
-                org_id=ctx.org_id,
-                client_id=ctx.client_id,
-            )
-            response = PolicyResponse(
-                effect=result.effect,
-                response=result.reason,
-                rule=result.matched_policy or "default",
-                actions=[qualified],
-            )
-            pdp._debug_authorization(request, ctx.user, qualified, resource, result)
-            await pdp.auditlog(response, ctx.user)
-        else:
-            response = await pdp.is_allowed(
-                request,
-                session=ctx.session,
-                user=ctx.user,
-                org_id=ctx.org_id,
-                client_id=ctx.client_id,
-                resource=resource,
-                action=qualified,
-            )
-            evaluator = getattr(pdp, "_evaluator", None)
+        response, evaluator = await pdp.evaluate_resource(
+            request,
+            ctx,
+            ResourceType.URI,
+            resource_name=request.path,
+            action=qualified,
+            require_tenant_evaluator=True,
+        )
         if not _response_allowed(response):
             return False, "forbidden", response if isinstance(response, PolicyResponse) else None
 
