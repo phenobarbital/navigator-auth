@@ -64,7 +64,7 @@
       "feature_id": "FEAT-133",
       "feature": "tenant-clients-manager",
       "spec": "sdd/specs/tenant-clients-manager.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -74,8 +74,9 @@
       "parallelism_notes": "TASK-303 modifies the same file navigator_auth/conf.py.",
       "assigned_to": null,
       "started_at": "2026-12-24T04:57:30+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-304-tenant-client-model.md"
+      "completed_at": "2026-12-24T05:03:38+00:00",
+      "file": "sdd/tasks/completed/TASK-304-tenant-client-model.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-305",
