@@ -367,6 +367,12 @@ async def _grant_provider(provider, claims_effect):
             client_name="App",
             client_type="public",
             redirect_uris=[REDIRECT_URI],
+            # The device grant is never implied: it must be registered.
+            allowed_grant_types=[
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:device_code",
+            ],
             enforce_access_gate=False,
         )
     )

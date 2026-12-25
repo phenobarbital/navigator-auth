@@ -865,6 +865,12 @@ OAUTH_REFRESH_ROTATION = config.getboolean("OAUTH_REFRESH_ROTATION", fallback=Tr
 # Require PKCE for public clients (default: True per FEAT-093 spec).
 OAUTH_REQUIRE_PKCE_PUBLIC = config.getboolean("OAUTH_REQUIRE_PKCE_PUBLIC", fallback=True)
 
+# Require a `state` on authorization requests that carry no PKCE code_challenge
+# (RFC 6749 §10.12, RFC 9700 §2.1): without either, the client has no CSRF
+# protection for its redirect URI. Set to false only for legacy clients that
+# send neither.
+OAUTH_REQUIRE_STATE = config.getboolean("OAUTH_REQUIRE_STATE", fallback=True)
+
 # Revocation cache TTL in seconds (default: 30 s).
 # Controls how long a jti revocation marker survives independently of the token's remaining TTL.
 OAUTH_REVOCATION_CACHE_TTL = config.getint("OAUTH_REVOCATION_CACHE_TTL", fallback=30)
