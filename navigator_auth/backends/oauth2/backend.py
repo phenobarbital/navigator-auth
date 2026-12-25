@@ -61,6 +61,7 @@ from ...conf import (
     AUTH_EXCLUDE_LIST_KEY,
     REDIS_URL,
     OAUTH_ACCESS_TOKEN_TTL,
+    OAUTH_ALLOW_PUBLIC_CLIENTS,
     OAUTH_REQUIRE_PKCE_PUBLIC,
     OAUTH_REQUIRE_STATE,
     OAUTH_REFRESH_TOKEN_TTL,
@@ -116,6 +117,7 @@ from ...exceptions import (
     IdentityStoreUnavailable,
 )
 from ...responses import JSONResponse, RedirectResponse
+from ...scopes import enforce_baseline, scope_exempt
 from ..abstract import BaseAuthBackend, user_is_active
 from ... import conf as auth_conf
 from ...exceptions import MFARefused
@@ -1132,6 +1134,20 @@ class Oauth2Provider(BaseAuthBackend):
         """
         return str(getattr(client, "client_type", "") or "").strip().lower() == "public"
 
+    def _public_client_refused(self, client) -> Optional[web.Response]:
+        """Refuse a public client when ``OAUTH_ALLOW_PUBLIC_CLIENTS`` is off.
+
+        Returns:
+            The ``unauthorized_client`` response to send, or ``None``.
+        """
+        if OAUTH_ALLOW_PUBLIC_CLIENTS or not self._is_public_client(client):
+            return None
+        return self._error_response("unauthorized_client", "Public clients are disabled on this server.")
+
+    def _client_type_claim(self, client) -> str:
+        """Value of the ``client_type`` claim of a token issued to ``client``."""
+        return "public" if self._is_public_client(client) else "confidential"
+
     @staticmethod
     def _client_allows_grant(client, grant_type: str) -> bool:
         """Whether ``grant_type`` is registered for the client.
@@ -1691,7 +1707,9 @@ class Oauth2Provider(BaseAuthBackend):
             )
 
         try:
-            reg = validate_registration(body, OAUTH_DCR_POLICY, OAUTH_DCR_REDIRECT_ALLOWLIST)
+            reg = validate_registration(
+                body, OAUTH_DCR_POLICY, OAUTH_DCR_REDIRECT_ALLOWLIST, allow_public=OAUTH_ALLOW_PUBLIC_CLIENTS
+            )
         except DCRError as exc:
             return self._error_response(exc.error, exc.description, status=exc.status)
 
@@ -1902,6 +1920,10 @@ class Oauth2Provider(BaseAuthBackend):
                 "redirect_uri does not match registered URIs.",
                 status=400,
             )
+
+        rejected = self._public_client_refused(client)
+        if rejected is not None:
+            return rejected
 
         # The client must be registered for the authorization-code grant.
         if not self._client_allows_grant(client, "authorization_code"):
@@ -2484,7 +2506,7 @@ class Oauth2Provider(BaseAuthBackend):
 
         # B2: authenticate the client (confidential clients must present
         # their secret; an empty stored secret never authenticates).
-        rejected = self._authenticate_client(client, payload, request)
+        rejected = self._public_client_refused(client) or self._authenticate_client(client, payload, request)
         if rejected is not None:
             return rejected
 
@@ -2573,6 +2595,9 @@ class Oauth2Provider(BaseAuthBackend):
                     {
                         "user_id": user_id,
                         "client_id": client.client_id,  # public uid in JWT claim
+                        # Lets a resource server refuse tokens of public
+                        # clients (OAUTH_ALLOW_PUBLIC_CLIENTS).
+                        "client_type": self._client_type_claim(client),
                         "scope": scope,
                         "jti": jti,
                         # Bind the token to a session so the auth middleware,
@@ -2723,6 +2748,7 @@ class Oauth2Provider(BaseAuthBackend):
         jti = str(uuid4())
         token_data = {
             "client_id": client.client_id,
+            "client_type": "confidential",
             "scope": scope,
             "jti": jti,
         }
@@ -2791,7 +2817,7 @@ class Oauth2Provider(BaseAuthBackend):
             return self._error_response("invalid_client", "Unknown client.")
 
         # B2: confidential client must verify secret.
-        rejected = self._authenticate_client(client, payload, request)
+        rejected = self._public_client_refused(client) or self._authenticate_client(client, payload, request)
         if rejected is not None:
             return rejected
 
@@ -2872,6 +2898,7 @@ class Oauth2Provider(BaseAuthBackend):
                     {
                         "user_id": user_id,
                         "client_id": client.client_id,
+                        "client_type": self._client_type_claim(client),
                         "scope": scope,
                         "jti": jti,
                         # Same session binding as the authorization_code grant.
@@ -3094,6 +3121,7 @@ class Oauth2Provider(BaseAuthBackend):
     # userinfo (TASK-028)
     # ------------------------------------------------------------------
 
+    @scope_exempt  # filters its own claims by scope; needs no baseline scope
     async def userinfo(self, request):
         """Return scope-gated userinfo claims.
 
@@ -3475,6 +3503,10 @@ class Oauth2Provider(BaseAuthBackend):
         client = await self.client_storage.get_client(client_id, request=request)
         if not client:
             return self._error_response("invalid_client", "Unknown client.", status=400)
+
+        rejected = self._public_client_refused(client)
+        if rejected is not None:
+            return rejected
 
         # The client must be registered for the device grant.
         if not self._client_allows_grant(client, DEVICE_CODE_GRANT):
@@ -4005,6 +4037,9 @@ class Oauth2Provider(BaseAuthBackend):
         )  # noqa: PLC0415 — lazy: oauth2 must not import abac at load
 
         request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims(payload)
+        # Authenticated is not enough for a delegated token: apply the scope
+        # baseline before the request is marked as authenticated.
+        enforce_baseline(request)
         request["authenticated"] = True
         self._set_user_request(request, user, mechanism=AUTH_MECHANISM_BEARER)
         return payload

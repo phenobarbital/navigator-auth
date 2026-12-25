@@ -15,6 +15,7 @@ import inspect
 from navigator_session import get_session
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 from navigator_auth.decorators import _apply_decorator
+from navigator_auth.scopes import SCOPES_ATTRIBUTE, ScopeRequirement
 
 from navigator_auth.abac.context import EvalContext, effective_userinfo
 from navigator_auth.abac.policies.resources import ResourceType
@@ -152,6 +153,9 @@ def scope_required(*scopes: str, content_type: str = "application/json") -> Call
         web.HTTPUnauthorized (401): when the request is not authenticated.
     """
     scope_set = set(scopes)
+    # Recorded on the handler so the authentication middleware knows the scopes
+    # are declared here and does not apply its baseline on top.
+    requirement = ScopeRequirement(frozenset(scope_set), first_party=False)
 
     def _func_wrapper(handler):
         @wraps(handler)
@@ -161,6 +165,7 @@ def scope_required(*scopes: str, content_type: str = "application/json") -> Call
                 raise ValueError(f"web.Request was not found in arguments. {handler!s}")
             return await _check_scopes_and_call(request, handler, args, kwargs, scope_set, content_type)
 
+        setattr(_wrap, SCOPES_ATTRIBUTE, requirement)
         return _wrap
 
     def _method_wrapper(method):
@@ -169,6 +174,7 @@ def scope_required(*scopes: str, content_type: str = "application/json") -> Call
             request = self.request
             return await _check_scopes_and_call(request, method, (self, *args), kwargs, scope_set, content_type)
 
+        setattr(_wrap, SCOPES_ATTRIBUTE, requirement)
         return _wrap
 
     return lambda handler: _apply_decorator(handler, _func_wrapper, _method_wrapper)

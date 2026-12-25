@@ -871,6 +871,19 @@ OAUTH_REQUIRE_PKCE_PUBLIC = config.getboolean("OAUTH_REQUIRE_PKCE_PUBLIC", fallb
 # send neither.
 OAUTH_REQUIRE_STATE = config.getboolean("OAUTH_REQUIRE_STATE", fallback=True)
 
+# Public clients (no secret: SPAs, native and device apps). Set to false to
+# refuse them everywhere: /authorize, /token, the device flow and dynamic
+# registration reject them, and access tokens already issued to one stop
+# being accepted by the authentication middleware.
+OAUTH_ALLOW_PUBLIC_CLIENTS = config.getboolean("OAUTH_ALLOW_PUBLIC_CLIENTS", fallback=True)
+
+# Scopes an OAuth2 access token needs to reach a handler that declares no
+# scope of its own (see navigator_auth.scopes). An access token is a delegated
+# credential, so being authenticated with one is not enough by itself.
+# Comma-separated; set it empty to accept any authenticated token (legacy).
+_oauth_undeclared_scopes_raw = config.get("OAUTH_UNDECLARED_HANDLER_SCOPES", fallback="default")
+OAUTH_UNDECLARED_HANDLER_SCOPES: list[str] = [s.strip() for s in _oauth_undeclared_scopes_raw.split(",") if s.strip()]
+
 # Revocation cache TTL in seconds (default: 30 s).
 # Controls how long a jti revocation marker survives independently of the token's remaining TTL.
 OAUTH_REVOCATION_CACHE_TTL = config.getint("OAUTH_REVOCATION_CACHE_TTL", fallback=30)
