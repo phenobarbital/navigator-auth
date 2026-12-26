@@ -56,7 +56,7 @@
       "started_at": "2026-12-26T15:56:26+00:00",
       "completed_at": "2026-12-26T16:06:27+00:00",
       "file": "sdd/tasks/completed/TASK-309-independent-secrets.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-310",
@@ -77,7 +77,7 @@
       "started_at": "2026-12-26T15:56:26+00:00",
       "completed_at": "2026-12-26T16:15:37+00:00",
       "file": "sdd/tasks/completed/TASK-310-troc-key-ring.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-311",
@@ -98,7 +98,7 @@
       "started_at": "2026-12-26T15:56:26+00:00",
       "completed_at": "2026-12-26T16:23:43+00:00",
       "file": "sdd/tasks/completed/TASK-311-troctoken-v2-codec.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-312",
