@@ -311,3 +311,17 @@ async def test_refresh_obeys_narrowed_live_client_policy(grants, expected, monke
     provider._token_session_claims.assert_not_awaited()
     provider.refresh_token_storage.save_token.assert_not_awaited()
     provider.refresh_token_storage.revoke_token.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["absolute_expires_at", "issuance_id", "generation", "expires_at"])
+async def test_partial_refresh_record_cannot_inherit_defaults(field):
+    redis = _Redis()
+    store = _refresh_storage(redis)
+    await store.save_token(_refresh())
+    key = "oauth2:refresh:refresh"
+    damaged = json.loads(redis.data[key])
+    del damaged[field]
+    redis.data[key] = json.dumps(damaged)
+    with pytest.raises(RuntimeError, match="Unreadable grant record"):
+        await store.get_token("refresh")

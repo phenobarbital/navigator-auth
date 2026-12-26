@@ -75,7 +75,9 @@ def _load_grant(model: Any, raw: str, field: str, expected: str) -> Any:
     if data.get("envelope_version") != 2:
         logger.warning("Rejected a grant record with an unsupported envelope version")
         return None
-    if "client" in data:
+    # A persisted v2 record must not inherit constructor defaults (notably a
+    # fresh deadline, generation zero or loss of the issuance identifier).
+    if "client" in data or not (model.model_fields.keys() - {"client"}).issubset(data):
         raise RuntimeError("Unreadable grant record")
     data["client"] = {"client_id": data.pop("client_id", None)}
     try:
@@ -227,14 +229,14 @@ class AuthorizationCodeStorage:
                         }
                     ),
                 )
-                binding = json.dumps({"user_id": receipt.user_id, "client_id": receipt.client_id})
+                base = _issuance_keys(issuance_id)[0]
                 pipe.multi()
                 pipe.set(receipt_key, receipt.model_dump_json(), px=remaining)
-                pipe.set(
-                    _issuance_keys(issuance_id)[0],
-                    binding,
-                    ex=remaining // 1000 + ISSUANCE_INDEX_GRACE,
+                pipe.hset(
+                    base,
+                    mapping={"user_id": receipt.user_id, "client_id": receipt.client_id, "refresh": 0, "jtis": 0},
                 )
+                pipe.expire(base, remaining // 1000 + ISSUANCE_INDEX_GRACE)
                 pipe.delete(key)
                 await pipe.execute()
                 return True
@@ -310,9 +312,11 @@ class RefreshTokenStorage:
             pipe.sadd(user_key, token.refresh_token)
             pipe.expire(user_key, abs_ttl)
             if token.issuance_id:
-                family = _issuance_keys(token.issuance_id)[1]
+                base, family, _ = _issuance_keys(token.issuance_id)
                 pipe.sadd(family, token.refresh_token)
                 pipe.expire(family, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
+                pipe.hincrby(base, "refresh", 1)
+                pipe.expire(base, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
             await pipe.execute()
 
         return True
@@ -519,9 +523,11 @@ class AccessTokenStorage:
             pipe.zadd(index, {str(record.jti): now.timestamp() + ttl})
             pipe.expire(index, max(ttl, OAUTH_ACCESS_TOKEN_TTL + 31))
             if record.issuance_id:
-                family = _issuance_keys(record.issuance_id)[2]
+                base, _, family = _issuance_keys(record.issuance_id)
                 pipe.zadd(family, {str(record.jti): now.timestamp() + ttl})
                 pipe.expire(family, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
+                pipe.hincrby(base, "jtis", 1)
+                pipe.expire(base, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
             await pipe.execute()
         return True
 
@@ -538,7 +544,7 @@ class AccessTokenStorage:
 
     async def revoke_code_family(self, user_id: int, client_id: str, issuance_id: str) -> None:
         """Under the owner lock verify all bindings, revoke only indexed descendants and raise on incomplete writes."""
-        from .models import OauthRefreshToken  # avoid circular import
+        from .models import OauthAccessTokenRecord, OauthRefreshToken  # avoid circular import
 
         refresh = self._refresh_store
         if refresh is None:
@@ -548,12 +554,17 @@ class AccessTokenStorage:
             for _ in range(3):
                 try:
                     await pipe.watch(base, refresh_index, jti_index)
-                    raw = await pipe.get(base)
-                    if not raw or json.loads(raw) != {"user_id": user_id, "client_id": client_id}:
+                    binding = await pipe.hgetall(base)
+                    if binding.get("user_id") != str(user_id) or binding.get("client_id") != client_id:
                         raise RuntimeError("Issuance binding unavailable")
+                    refreshes = await pipe.smembers(refresh_index)
+                    if binding.get("refresh") != str(len(refreshes)) or binding.get("jtis") != str(
+                        await pipe.zcard(jti_index)
+                    ):
+                        raise RuntimeError("Inconsistent issuance index")
                     now = _now()
                     live = []
-                    for value in await pipe.smembers(refresh_index):
+                    for value in refreshes:
                         key = f"{refresh.prefix}{value}"
                         await pipe.watch(key)
                         stored = await pipe.get(key)
@@ -569,6 +580,17 @@ class AccessTokenStorage:
                         if not grant.revoked:
                             live.append((key, grant))
                     jtis = await pipe.zrangebyscore(jti_index, now.timestamp(), "+inf", withscores=True)
+                    for jti, expiry in jtis:
+                        key = f"{self.prefix}{jti}"
+                        await pipe.watch(key)
+                        try:
+                            record = OauthAccessTokenRecord.model_validate_json(await pipe.get(key))
+                        except ValueError:
+                            raise RuntimeError("Access record unavailable") from None
+                        if (str(record.jti), record.user_id, record.client_id, record.issuance_id) != (
+                            jti, user_id, client_id, issuance_id
+                        ) or expiry < record.expires_at.timestamp() + 30:
+                            raise RuntimeError("Inconsistent issuance index")
                     pipe.multi()
                     for key, grant in live:
                         pipe.set(key, refresh.revoked_value(grant, "reuse_detected"), ex=300)

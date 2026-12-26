@@ -840,3 +840,68 @@ async def test_redis_holds_no_client_or_secret(live_providers, stores):
     assert raw_code not in dump
     assert client_id in dump  # non-vacuous: the scan really read the stored grant state
     assert (await codes.get_receipt(raw_code)).client_id == client_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["missing_refresh", "missing_jtis", "foreign_jti", "bad_binding"])
+async def test_damaged_family_does_not_report_revocation(stores, damage):
+    """Reject missing or inconsistent indexes before writing any revocation."""
+    codes, refresh, access = stores
+    client = _client(f"app-{secrets.token_hex(8)}")
+    user_id = secrets.randbelow(2**30)
+    issuance = secrets.token_urlsafe(32)
+    code = _code(client, user_id, secrets.token_urlsafe(48))
+    await codes.save_code(code)
+    assert await codes.consume_with_receipt(code.code, code, issuance)
+    token = _refresh(client, user_id, issuance, secrets.token_urlsafe(48))
+    record = _access(client, user_id, issuance)
+    await refresh.save_token(token)
+    await access.save_grant_token(record)
+    base, refresh_key, jti_key = _issuance_keys(issuance)
+    redis = codes.redis
+    if damage == "missing_refresh":
+        await redis.delete(refresh_key)
+    elif damage == "missing_jtis":
+        await redis.delete(jti_key)
+    elif damage == "foreign_jti":
+        record.issuance_id = "unrelated"
+        await redis.set(f"{access.prefix}{record.jti}", record.model_dump_json(), ex=120)
+    else:
+        await redis.set(base, "{", ex=120)
+
+    with pytest.raises((RuntimeError, aioredis.RedisError)):
+        await access.revoke_code_family(user_id, client.client_id, issuance)
+    assert not (await refresh.get_token(token.refresh_token)).revoked
+    assert not await access.is_revoked(str(record.jti))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["save_token", "save_grant_token", "rotate", "revoke_token", "revoke_code_family"])
+async def test_false_storage_result_never_returns_credentials(provider, operation):
+    code = _auth_code()
+    code.scope = "default offline_access"
+    replay = operation == "revoke_code_family"
+    await _token_provider(provider, _codes(None if replay else code, receipt=_receipt()))
+    refresh, access = provider.refresh_token_storage, provider.access_token_storage
+    payload = {**_code_payload(), "grant_type": "authorization_code"}
+    if operation in ("rotate", "revoke_token"):
+        stored = _refresh(_client(CLIENT_UID), 35, "issuance-1", "original")
+        refresh.get_token = AsyncMock(return_value=stored)
+        refresh.revoke_token = AsyncMock(return_value=operation != "revoke_token")
+        refresh.save_token.return_value = operation != "rotate"
+        payload = {"client_id": CLIENT_UID, "refresh_token": "original", "grant_type": "refresh_token"}
+    elif operation == "save_token":
+        refresh.save_token.return_value = False
+    else:
+        getattr(access, operation).return_value = False
+
+    provider.get_payload = AsyncMock(return_value=payload)
+    response = await provider.token_request(MagicMock(method="POST", headers={}))
+    body = json.loads(response.body)
+    assert response.status == 503
+    assert body["error"] == "temporarily_unavailable"
+    assert "access_token" not in body and "refresh_token" not in body
+    if operation in ("rotate", "revoke_token"):
+        getattr(refresh, "save_token" if operation == "rotate" else operation).assert_awaited_once()
+    else:
+        access.revoke_code_family.assert_awaited_once()

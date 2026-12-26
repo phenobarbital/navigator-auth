@@ -2778,7 +2778,11 @@ class Oauth2Provider(BaseAuthBackend):
                     self.logger.error(f"Oauth2: token issuance failed after consumption: {type(err).__name__}")
                     if issuance_id:
                         try:
-                            await self.access_token_storage.revoke_code_family(user_id, client.client_id, issuance_id)
+                            revoked = await self.access_token_storage.revoke_code_family(
+                                user_id, client.client_id, issuance_id
+                            )
+                            if revoked is False:
+                                raise RuntimeError("Partial issuance revocation failed")
                         except Exception as revoke_err:  # pylint: disable=W0703
                             # The receipt stays, so a proven replay can still revoke this issuance.
                             self.logger.error(
@@ -2869,7 +2873,8 @@ class Oauth2Provider(BaseAuthBackend):
                 generation=auth_code.generation,
                 issuance_id=issuance_id,
             )
-            await self.refresh_token_storage.save_token(rt)
+            if await self.refresh_token_storage.save_token(rt) is False:
+                raise RuntimeError("Refresh token write failed")
 
         # TASK-027: persist access token jti.
         if self.access_token_storage:
@@ -2919,9 +2924,11 @@ class Oauth2Provider(BaseAuthBackend):
             and self._replay_is_proven(receipt, client, payload)
         ):
             try:
-                await self.access_token_storage.revoke_code_family(
+                revoked = await self.access_token_storage.revoke_code_family(
                     receipt.user_id, receipt.client_id, receipt.issuance_id
                 )
+                if revoked is False:
+                    raise RuntimeError("Code family revocation failed")
             except Exception:
                 self.logger.error(
                     "OAuth2: revoking reused-code issuance %s failed; its tokens may still be active",
@@ -2973,7 +2980,8 @@ class Oauth2Provider(BaseAuthBackend):
         """Use the grant index when the storage supports cascading revocation."""
         storage = self.access_token_storage
         if record.issuance_id:
-            await storage.save_grant_token(record)
+            if await storage.save_grant_token(record) is False:
+                raise RuntimeError("Access token indexing failed")
         else:
             save = getattr(storage, "save_grant_token", None) or storage.save
             await save(record)
@@ -3234,9 +3242,11 @@ class Oauth2Provider(BaseAuthBackend):
                         generation=rt.generation,
                         issuance_id=rt.issuance_id,
                     )
-                    await self.refresh_token_storage.save_token(new_rt)
+                    if await self.refresh_token_storage.save_token(new_rt) is False:
+                        raise RuntimeError("Refresh token rotation failed")
                     # Mark old token as rotated.
-                    await self.refresh_token_storage.revoke_token(refresh_token, "rotated")
+                    if await self.refresh_token_storage.revoke_token(refresh_token, "rotated") is False:
+                        raise RuntimeError("Parent refresh token revocation failed")
                     response["refresh_token"] = new_refresh_token
                 else:
                     response["refresh_token"] = refresh_token
