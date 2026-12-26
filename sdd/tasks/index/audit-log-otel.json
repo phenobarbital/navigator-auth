@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-26T18:02:40Z",
-  "completed_at": null,
+  "completed_at": "2026-12-26T19:28:17+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -169,7 +169,7 @@
       "feature": "audit-log-otel",
       "feature_id": "FEAT-139",
       "spec": "sdd/specs/audit-log-otel.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -184,8 +184,9 @@
       "parallelism_notes": "Documents TASK-352 otel settings, TASK-353 _OtelAuditSink transport, TASK-354 AuditLog and AuditContext, TASK-355 PDP/guard sources and TASK-356 AuthHandler boundaries. Uses TASK-357 test_login_outcome_wire as the event fixture reference for dashboard verification.",
       "assigned_to": null,
       "started_at": "2026-12-26T18:18:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-358-docs-audit-log-otel.md"
+      "completed_at": "2026-12-26T19:28:17+00:00",
+      "file": "sdd/tasks/completed/TASK-358-docs-audit-log-otel.md",
+      "verification": "partial"
     }
   ]
 }

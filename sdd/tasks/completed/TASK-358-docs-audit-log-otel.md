@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-139 - Audit access decisions and failed logins with OpenTelemetry and Grafana
 **Spec**: `sdd/specs/audit-log-otel.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-352, TASK-353, TASK-354, TASK-355, TASK-356, TASK-357
@@ -219,4 +219,16 @@ Evaluate once a minute, no pending delay, five-minute range, threshold strictly 
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-358
+- Feature: audit-log-otel
+- Implementation SHA: 3eefc1294466145e81ecb26af18171bd14f82fd6
+- Closed at (UTC): 2026-12-26T19:28:17+00:00
+- Fix commits: 416df17c4b7232f951be4cc1ceac69933aecca46
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| host_deferred | denial and login alert exercises (AC6, AC9, AC10) :: command=run both exercises in wiki/abac/audit-log-otel.md :: prerequisite=authorized isolated Grafana and Loki stack |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 3 (2 stopped on a brief conflict) · Duration: 552s for attempt 3 · Tokens: n/a |
