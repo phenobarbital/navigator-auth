@@ -11,7 +11,7 @@ from navigator_auth.backends.troc import TrocToken
 from navigator_auth.exceptions import AuthExpired, ConfigError, InvalidAuth
 from navigator_auth.libs.cipher import Cipher
 from navigator_auth.libs.token_age import check_issued_at
-from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_decode, _b64url_encode
+from navigator_auth.libs.troc_keys import ACCESS, LOGIN, TrocKeyRing, _b64url_decode, _b64url_encode
 from navigator_auth.libs.troctoken import TrocTokenCodec
 import navigator_auth.libs.troctoken as troctoken
 
@@ -319,52 +319,32 @@ def test_troctoken_projects_only_protocol_and_safe_display_claims(codec, monkeyp
 
 
 @pytest.fixture
-def backend():
-    """A TrocToken backend with a real RNC cipher and no application."""
+def backend(codec):
+    """A TrocToken backend using the v2 codec fixture."""
     obj = TrocToken.__new__(TrocToken)
-    obj.username_attribute = "email"
-    obj.cypher = Cipher(KEY, type="RNC")
+    obj.codec = codec
     return obj
-
-
-def _mint(backend, **claims) -> str:
-    return backend.cypher.encode(json.dumps(claims))
 
 
 class TestBackendGetToken:
     @pytest.mark.asyncio
-    async def test_fresh_token_accepted(self, backend):
-        token = _mint(backend, email="user@example.com", iat=int(time.time()))
-        data, username = await backend.get_token(token)
-        assert username == "user@example.com"
-        assert "iat" in data
+    async def test_login_vector_returns_claims_and_subject_id(self, backend):
+        data, userid = await backend.get_token(LOGIN_VECTOR, purpose=LOGIN)
+        assert userid == 42
+        assert data["sub"] == "42"
 
     @pytest.mark.asyncio
-    async def test_token_without_iat_expired(self, backend):
-        token = _mint(backend, email="user@example.com")
-        with pytest.raises(AuthExpired):
-            await backend.get_token(token)
+    async def test_access_vector_is_not_a_login_ticket(self, backend):
+        with pytest.raises(InvalidAuth, match="Invalid Token"):
+            await backend.get_token(ACCESS_VECTOR, purpose=LOGIN)
 
     @pytest.mark.asyncio
-    async def test_old_token_expired(self, backend):
-        token = _mint(backend, email="user@example.com", iat=int(time.time()) - 31 * DAY)
-        with pytest.raises(AuthExpired):
-            await backend.get_token(token)
+    async def test_login_vector_is_not_an_access_credential(self, backend):
+        with pytest.raises(InvalidAuth, match="Invalid Token"):
+            await backend.get_token(LOGIN_VECTOR, purpose=ACCESS)
 
     @pytest.mark.asyncio
-    async def test_max_age_is_configurable(self, backend, monkeypatch):
-        monkeypatch.setattr("navigator_auth.backends.troc.TROCTOKEN_MAX_AGE", 60)
-        token = _mint(backend, email="user@example.com", iat=int(time.time()) - 120)
-        with pytest.raises(AuthExpired):
-            await backend.get_token(token)
-
-    @pytest.mark.asyncio
-    async def test_future_iat_invalid(self, backend):
-        token = _mint(backend, email="user@example.com", iat=int(time.time()) + 3600)
-        with pytest.raises(InvalidAuth):
-            await backend.get_token(token)
-
-    @pytest.mark.asyncio
-    async def test_garbage_token_invalid(self, backend):
-        with pytest.raises(InvalidAuth):
-            await backend.get_token("deadbeef")
+    @pytest.mark.parametrize("token", [Cipher(KEY, type="RNC").encode(json.dumps({"sub": "42"})), "deadbeef"])
+    async def test_legacy_and_garbage_tokens_are_invalid(self, backend, token):
+        with pytest.raises(InvalidAuth, match="Invalid Token"):
+            await backend.get_token(token, purpose=LOGIN)
