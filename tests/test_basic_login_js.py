@@ -277,3 +277,27 @@ def test_postman_script_plaintext_only_when_disabled():
     assert result["variables"]["Token"] == "tok-plain"
     assert result["variables"]["tokenExpiry"] == "2030-01-01T00:00:00.000Z"
     assert result["output"] == []
+
+
+@pytest.mark.asyncio
+async def test_postman_script_custom_field_names(store):
+    """USERNAME_FIELD / PASSWORD_FIELD name the values inside the envelope."""
+    data = {
+        "script": str(POSTMAN_SCRIPT),
+        "variables": {
+            "DOMAIN": "http://api.test/",
+            "USERNAME": "ana",
+            "PASSWORD": "s3cret",
+            "USERNAME_FIELD": "email",
+            "PASSWORD_FIELD": "secret",
+        },
+        "answers": [
+            {"code": 200, "body": await store.create()},
+            {"code": 200, "body": {"token": "tok-123", "expires_at": 1893456000}},
+        ],
+    }
+
+    result = run_node(POSTMAN, data)
+
+    envelope = result["requests"][1]["body"]["credentials"]
+    assert await store.open(envelope, ("email", "secret")) == ("ana", "s3cret")

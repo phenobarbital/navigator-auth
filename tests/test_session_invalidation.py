@@ -604,13 +604,8 @@ REVOKE_URL = "/api/v1/users/sessions/revoke"
 @pytest_asyncio.fixture
 async def live(monkeypatch):
     """A started application with one superuser and one normal user; both are removed afterwards."""
-    import navigator_auth.conf as conf
-
     # No test may reach an SMTP server.
     monkeypatch.setattr(mail, "send_mail", AsyncMock())
-
-    original_backends = conf.AUTHENTICATION_BACKENDS
-    conf.AUTHENTICATION_BACKENDS = ("navigator_auth.backends.BasicAuth",)
 
     app = web.Application()
     with warnings.catch_warnings():
@@ -685,7 +680,6 @@ async def live(monkeypatch):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             await client.close()
-        conf.AUTHENTICATION_BACKENDS = original_backends
 
 
 async def _login(client: TestClient, username: str, password: str):

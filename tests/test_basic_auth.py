@@ -1519,7 +1519,7 @@ async def test_flag_off_has_no_handshake_and_ignores_envelope(live_app: TestClie
     """With the flag off there is no handshake and the envelope field is ignored (AC 8)."""
     assert "basic_handshake" not in live_app.server.app.router.named_resources()
     resp = await live_app.post("/auth/basic/handshake")
-    assert resp.status != 200, await resp.text()
+    assert resp.status == 404, await resp.text()
     assert "public_key" not in await resp.text()
     resp = await live_app.get(LOGIN_URL, params={"credentials": "v1.a.b.c.d"}, headers=BASIC_HEADERS)
     assert resp.status == 401, await resp.text()
@@ -1678,3 +1678,10 @@ async def test_encrypted_login_reaches_second_factor(secure_app: TestClient, mon
     assert resp.status == 401, body
     assert "test-challenge" in body
     assert "refresh_token" not in body
+
+
+async def test_handshake_before_startup_is_unavailable():
+    """A handshake on a backend that never started answers 503, not an AttributeError."""
+    backend = BasicAuth.__new__(BasicAuth)
+    with pytest.raises(web.HTTPServiceUnavailable):
+        await backend.handshake(None)

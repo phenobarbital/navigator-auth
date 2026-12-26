@@ -91,6 +91,23 @@ async def test_tampered_ciphertext_or_aad_is_rejected(store, index):
 
 
 @pytest.mark.asyncio
+async def test_non_canonical_ciphertext_spelling_is_rejected(store):
+    """Another spelling of the same ciphertext bytes is a modified envelope."""
+    # {"username": "ana", "password": "secret"} plus the tag is 57 + extra bytes;
+    # pick a password that leaves unused bits in the last base64url character.
+    for password in ("secret", "secret1", "secret12"):
+        envelope = make_envelope(await store.create(), "ana", password)
+        head, ciphertext = envelope.rsplit(".", 1)
+        if len(ciphertext) % 4:
+            break
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    other = ciphertext[:-1] + alphabet[alphabet.index(ciphertext[-1]) ^ 1]
+    assert other != ciphertext
+    assert unb64url(other) == unb64url(ciphertext)
+    await assert_refused(store, f"{head}.{other}")
+
+
+@pytest.mark.asyncio
 async def test_kid_is_single_use(store):
     envelope = make_envelope(await store.create(), "ana", "secret")
     assert await store.open(envelope, FIELDS) == ("ana", "secret")

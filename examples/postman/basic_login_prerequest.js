@@ -1,6 +1,8 @@
 // navigator-auth: BasicAuth login for Postman. Paste into the collection's "Pre-request Script".
 //
-// Collection variables read:    DOMAIN, USERNAME, PASSWORD, BASIC_SECURITY ("true" | "false", default "true")
+// Collection variables read:    DOMAIN, USERNAME, PASSWORD, BASIC_SECURITY ("true" | "false", default "true"),
+//                               USERNAME_FIELD, PASSWORD_FIELD (optional; the server's AUTH_USERNAME_ATTRIBUTE
+//                               and AUTH_PASSWORD_ATTRIBUTE, default "username" and "password")
 // Collection variables written: Token, tokenExpiry (ISO-8601)
 //
 // BASIC_SECURITY=true  -> handshake + encrypted envelope (server with AUTH_BASIC_SECURITY=true).
@@ -34,7 +36,7 @@ function fromBase64Url(text) {
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
 
-async function encryptCredentials(handshake, username, password) {
+async function encryptCredentials(handshake, credentials) {
   const encoder = new TextEncoder();
   const curve = { name: "ECDH", namedCurve: "P-256" };
   const pair = await crypto.subtle.generateKey(curve, false, ["deriveBits"]);
@@ -59,22 +61,23 @@ async function encryptCredentials(handshake, username, password) {
   const ciphertext = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: encoder.encode(header) },
     key,
-    encoder.encode(JSON.stringify({ username, password })),
+    encoder.encode(JSON.stringify(credentials)),
   );
   return `${header}.${toBase64Url(iv)}.${toBase64Url(ciphertext)}`;
 }
 
 async function login() {
-  const username = vars.get("USERNAME");
-  const password = vars.get("PASSWORD");
-  let body = { username, password };
+  let body = {
+    [vars.get("USERNAME_FIELD") || "username"]: vars.get("USERNAME"),
+    [vars.get("PASSWORD_FIELD") || "password"]: vars.get("PASSWORD"),
+  };
   if (String(vars.get("BASIC_SECURITY") ?? "true").toLowerCase() !== "false") {
     const handshake = await jsonPost("/auth/basic/handshake", {});
     if (handshake.code !== 200) {
       console.error(`BasicAuth handshake failed: ${handshake.code}`);
       return;
     }
-    body = { credentials: await encryptCredentials(handshake.json(), username, password) };
+    body = { credentials: await encryptCredentials(handshake.json(), body) };
   }
   const response = await jsonPost("/api/v1/login", body);
   if (response.code !== 200) {

@@ -65,6 +65,7 @@ class BasicAuth(BaseAuthBackend):
     # that does not own the password path.
     _credentials_required: bool = False
     _handshake: Optional[CredentialHandshake] = None
+    _handshake_limiter: Optional[StrictRateLimiter] = None
 
     def configure(self, app):
         router = app.router
@@ -153,6 +154,8 @@ class BasicAuth(BaseAuthBackend):
             web.HTTPServiceUnavailable: The handshake store is unavailable.
         """
         headers = {"Cache-Control": "no-store"}
+        if self._handshake is None or self._handshake_limiter is None:
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable")
         client = limiter_client_ip(request, self._handshake_proxies)
         if not await self._handshake_limiter.check(client):
             raise web.HTTPTooManyRequests(headers={**headers, "Retry-After": str(self._handshake_window)})

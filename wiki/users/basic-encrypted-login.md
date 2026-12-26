@@ -67,7 +67,9 @@ v1.<kid>.<epk>.<iv>.<ciphertext>
 - Shared secret: ECDH between the client ephemeral private key and the server public key.
 - Key: HKDF-SHA256, 32 bytes, `salt` = UTF-8 bytes of `kid`, `info` = `navigator-auth/basic-login/v1`.
 - Additional data: UTF-8 bytes of the first three parts exactly as sent, `v1.<kid>.<epk>`.
-- Plaintext: a UTF-8 JSON object `{"username": "...", "password": "..."}`. Both values must be non-empty strings.
+- Plaintext: a UTF-8 JSON object `{"username": "...", "password": "..."}`. Both values must be non-empty strings. A server that sets
+  `AUTH_USERNAME_ATTRIBUTE` or `AUTH_PASSWORD_ATTRIBUTE` expects those names instead.
+- Each part must be canonical base64url: unused trailing bits are zero, as every standard encoder writes them.
 - Maximum envelope length: 4096 characters. A longer envelope is refused.
 
 ### Rules by method and flag
@@ -87,6 +89,9 @@ These are the rules `/api/v1/login` applies to the credentials in the request.
 
 The login must also send the header `X-Auth-Method: BasicAuth`. Without that header the server tries its other
 backends, and when none accepts the request the answer is `403` "Access Denied".
+
+`AUTH_BASIC_SECURITY` covers only BasicAuth. Other enabled backends are unchanged: one that accepts a username and
+password, such as Azure, still receives a plaintext `POST` sent without `X-Auth-Method` or with its own name in it.
 
 ### Errors
 
@@ -179,11 +184,13 @@ Installation:
    - `USERNAME` and `PASSWORD` — the login.
    - `BASIC_SECURITY` — `true` (the default when empty) for a server with `AUTH_BASIC_SECURITY=true`, `false` for a
      server with the flag off.
+   - `USERNAME_FIELD` and `PASSWORD_FIELD` — only for a server that changes `AUTH_USERNAME_ATTRIBUTE` or
+     `AUTH_PASSWORD_ATTRIBUTE`; the default names are `username` and `password`.
    - `Token` and `tokenExpiry` — the script writes them; leave them empty at first.
 2. Open the collection's **Pre-request Script** tab and paste the whole script below.
 3. In requests that need the token, set the authorization to Bearer token with the value `{{Token}}`.
 
-The script reads `DOMAIN`, `USERNAME`, `PASSWORD` and `BASIC_SECURITY`. It writes `Token` and `tokenExpiry`, an
+The script reads `DOMAIN`, `USERNAME`, `PASSWORD`, `BASIC_SECURITY`, `USERNAME_FIELD` and `PASSWORD_FIELD`. It writes `Token` and `tokenExpiry`, an
 ISO-8601 instant made from the response's `expires_at`. With `BASIC_SECURITY` set to `false` it sends a plaintext
 `POST`; it never uses that path as a fallback when the handshake fails. It prints the HTTP status on failure and no
 credential.
@@ -193,7 +200,9 @@ Full script (copied byte for byte from `examples/postman/basic_login_prerequest.
 ```javascript
 // navigator-auth: BasicAuth login for Postman. Paste into the collection's "Pre-request Script".
 //
-// Collection variables read:    DOMAIN, USERNAME, PASSWORD, BASIC_SECURITY ("true" | "false", default "true")
+// Collection variables read:    DOMAIN, USERNAME, PASSWORD, BASIC_SECURITY ("true" | "false", default "true"),
+//                               USERNAME_FIELD, PASSWORD_FIELD (optional; the server's AUTH_USERNAME_ATTRIBUTE
+//                               and AUTH_PASSWORD_ATTRIBUTE, default "username" and "password")
 // Collection variables written: Token, tokenExpiry (ISO-8601)
 //
 // BASIC_SECURITY=true  -> handshake + encrypted envelope (server with AUTH_BASIC_SECURITY=true).
@@ -227,7 +236,7 @@ function fromBase64Url(text) {
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
 
-async function encryptCredentials(handshake, username, password) {
+async function encryptCredentials(handshake, credentials) {
   const encoder = new TextEncoder();
   const curve = { name: "ECDH", namedCurve: "P-256" };
   const pair = await crypto.subtle.generateKey(curve, false, ["deriveBits"]);
@@ -252,22 +261,23 @@ async function encryptCredentials(handshake, username, password) {
   const ciphertext = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: encoder.encode(header) },
     key,
-    encoder.encode(JSON.stringify({ username, password })),
+    encoder.encode(JSON.stringify(credentials)),
   );
   return `${header}.${toBase64Url(iv)}.${toBase64Url(ciphertext)}`;
 }
 
 async function login() {
-  const username = vars.get("USERNAME");
-  const password = vars.get("PASSWORD");
-  let body = { username, password };
+  let body = {
+    [vars.get("USERNAME_FIELD") || "username"]: vars.get("USERNAME"),
+    [vars.get("PASSWORD_FIELD") || "password"]: vars.get("PASSWORD"),
+  };
   if (String(vars.get("BASIC_SECURITY") ?? "true").toLowerCase() !== "false") {
     const handshake = await jsonPost("/auth/basic/handshake", {});
     if (handshake.code !== 200) {
       console.error(`BasicAuth handshake failed: ${handshake.code}`);
       return;
     }
-    body = { credentials: await encryptCredentials(handshake.json(), username, password) };
+    body = { credentials: await encryptCredentials(handshake.json(), body) };
   }
   const response = await jsonPost("/api/v1/login", body);
   if (response.code !== 200) {
@@ -314,6 +324,7 @@ A GET with `credentials` in the query string also works when the flag is on, but
 - This does not replace TLS. The handshake response is not authenticated, so without TLS an active attacker can
   substitute the key.
 - Turning the setting on stops every BasicAuth client that sends a plaintext password, scripts and services included.
+  It does not stop other password backends from accepting one; disable them if no plaintext password may be sent.
 - Encrypted credentials need a secure context in the browser (HTTPS or `localhost`), because WebCrypto is not
   available elsewhere.
 - Clients behind one NAT share the handshake limit. The client IP is resolved with `ALLOWED_IP_TRUSTED_PROXIES`

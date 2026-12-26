@@ -26,6 +26,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .. import conf as auth_conf
 from ..exceptions import InvalidAuth
+from .b64url import b64url_encode
 
 ENVELOPE_FIELD: str = "credentials"  #: request field that carries the envelope
 HANDSHAKE_TTL: int = 120  #: seconds a handshake key can be used
@@ -41,16 +42,18 @@ _IV_BYTES = 12
 _B64URL = re.compile(r"[A-Za-z0-9_-]+")
 
 
-def _b64url(data: bytes) -> str:
-    """Encode as base64url without padding."""
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
-
-
 def _unb64url(text: str) -> bytes:
-    """Decode unpadded base64url, refusing characters the stdlib would skip."""
+    """Decode unpadded base64url in its one canonical spelling.
+
+    Refuses characters the stdlib would skip, and unused trailing bits that
+    would let a modified string decode to the same bytes.
+    """
     if not _B64URL.fullmatch(text):
         raise ValueError("not base64url")
-    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    data = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    if b64url_encode(data) != text:
+        raise ValueError("not canonical base64url")
+    return data
 
 
 def _refused() -> InvalidAuth:
@@ -83,7 +86,7 @@ class CredentialHandshake:
             redis.exceptions.RedisError: The store is unavailable.
         """
         private_key = ec.generate_private_key(ec.SECP256R1())
-        kid = _b64url(secrets.token_bytes(_KID_BYTES))
+        kid = b64url_encode(secrets.token_bytes(_KID_BYTES))
         record = base64.b64encode(
             private_key.private_bytes(
                 serialization.Encoding.DER,
@@ -99,7 +102,7 @@ class CredentialHandshake:
         return {
             "kid": kid,
             "alg": _ALG,
-            "public_key": _b64url(point),
+            "public_key": b64url_encode(point),
             "expires_in": HANDSHAKE_TTL,
         }
 
