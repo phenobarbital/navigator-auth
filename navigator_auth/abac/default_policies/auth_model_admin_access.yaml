@@ -37,3 +37,15 @@ policies:
       groups: ["superuser"]
     priority: 90
     enforcing: true
+
+  - name: api_keys_admin_access
+    effect: allow
+    description: >-
+      Users manage their own API keys; superusers may read, create and revoke
+      the keys of any user. The key is returned once at creation.
+    resources: ["uri:/api/v1/api_keys*"]
+    actions: ["apikey:read", "apikey:create", "apikey:revoke"]
+    subjects:
+      groups: ["superuser"]
+    priority: 90
+    enforcing: true
