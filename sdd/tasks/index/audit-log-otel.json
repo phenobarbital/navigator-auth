@@ -44,7 +44,7 @@
       "feature": "audit-log-otel",
       "feature_id": "FEAT-139",
       "spec": "sdd/specs/audit-log-otel.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -52,8 +52,9 @@
       "parallelism_notes": "Changes the dependency manifest pyproject.toml. Run exclusively and resolve packages in an isolated environment.",
       "assigned_to": null,
       "started_at": "2026-12-26T18:18:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-352-audit-otel-extra.md"
+      "completed_at": "2026-12-26T18:23:03+00:00",
+      "file": "sdd/tasks/completed/TASK-352-audit-otel-extra.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-353",
