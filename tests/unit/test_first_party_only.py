@@ -126,7 +126,7 @@ PRIVILEGED = (
     "/auth/mfa/totp", "/auth/mfa/backup-codes", "/auth/mfa/status", "/auth/mfa/{user_id}",
     "/api/v1/permissions", "/api/v1/groups", "/api/v1/user_groups", "/api/v1/usergroups", "/api/v1/group_permissions",
     "/api/v1/users", "/api/v1/user_accounts", "/api/v1/user_identity", "/api/v1/user/identities",
-    "/api/v1/partner/tokens", "/api/v1/oauth2/clients/", "/api/v1/security/",
+    "/api/v1/partner/tokens", "/api/v1/api_keys", "/api/v1/oauth2/clients/", "/api/v1/security/",
     "/api/v2/user/set_password", "/api/v2/user/password_reset", "/api/v2/user/invitation", "/api/v2/user/gen_token",
 )
 OPEN = (

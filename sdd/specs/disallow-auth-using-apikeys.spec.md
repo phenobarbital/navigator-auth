@@ -698,6 +698,8 @@ Verified against: a500d76
 | `navigator_auth/migrations/sql/identity/009_api_keys_expiration.sql` | CREATE | — | — | — |
 | `navigator_auth/migrations/checks.py` | MODIFY | `    elif key == ("identity", "008_vw_users.sql"):` | `checks.py:260` | 1 |
 | `tests/unit/migrations/test_catalog.py` | MODIFY | `        "007_public_api_keys_expiration.sql",` | `test_catalog.py:37` | 1 |
+| `tests/unit/identity/test_identity_migrations.py` | MODIFY | `        assert "6 of 8" in message` | `test_identity_migrations.py:244` | 1 |
+| `tests/test_identity_id_token.py` | MODIFY | `    assert len(executed_sql) == 8` | `test_identity_id_token.py:278` | 1 |
 | `docs/migrations/README.md` | MODIFY | the `008_vw_users.sql` index row | `README.md:78` | 1 |
 | `navigator_auth/backends/api.py` | MODIFY | `    async def authenticate(self, request):` | `api.py:141` | 1 |
 | `navigator_auth/backends/api.py` | MODIFY | `    async def check_token_info(self, request, payload):` | `api.py:189` | 1 |
@@ -844,4 +846,5 @@ Status: skipped (no accepted exploration document; `reviewer` is `none` in `sdd/
 |---|---|---|---|
 | 0.1 | 2026-12-26 | Jesus Lara | Initial draft |
 | 0.2 | 2026-12-26 | Jesus Lara | Open questions resolved: 730-day maximum, best-effort reverse DNS, device JWT rejected (M7) |
+| 0.4 | 2026-12-26 | Jesus Lara | Two tests that count the identity migration set added to the Edit Sites (M1) |
 | 0.3 | 2026-12-26 | Jesus Lara | Found at task time: ABAC guardian needs the session-less identity (M8); marker anchor verified |

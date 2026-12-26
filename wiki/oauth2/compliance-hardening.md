@@ -27,8 +27,8 @@ owner is recorded. Do not start a production cutover on the strength of the test
 ## Privileged operations
 
 For every registered non-`OPTIONS` business method below, a delegated OAuth2 access token is refused with `403` before
-the existing authorization code runs. A first-party login token, session cookie, or API key still has to satisfy the
-route's existing role, owner, ABAC, and scope checks.
+the existing authorization code runs. First-party requests still have to satisfy the route's role, owner, ABAC,
+and scope checks. API keys work only on routes that explicitly allow them under [FEAT-138](../users/api-keys.md).
 
 | Path | Methods | Delegated token | First-party request |
 |---|---|---|---|
@@ -42,6 +42,7 @@ route's existing role, owner, ABAC, and scope checks.
 | `/api/v1/user_identity` | All registered business methods | `403` | Existing authorization applies. |
 | `/api/v1/user/identities` | All registered business methods | `403` | Existing authorization applies. |
 | `/api/v1/partner/tokens` | All registered business methods | `403` | Existing authorization applies. |
+| `/api/v1/api_keys` and `/api/v1/api_keys/{id}` | All registered business methods | `403` | Owner or authorized superuser. API keys cannot manage keys. |
 | `/api/v1/oauth2/clients/` | All registered business methods | `403` | Existing authorization applies. |
 | `/api/v1/security/` | All registered business methods | `403` | Existing authorization applies. |
 | `/api/v2/user/set_password` | All registered business methods | `403` | Existing authorization applies. |

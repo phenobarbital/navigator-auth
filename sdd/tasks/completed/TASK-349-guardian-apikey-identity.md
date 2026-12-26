@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-138 — Disallow authentication using API keys
 **Spec**: `sdd/specs/disallow-auth-using-apikeys.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -162,10 +162,15 @@ The scaffolds for `tests/test_guardian_filter_resources.py` are in the blueprint
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-349
+- Feature: disallow-auth-using-apikeys
+- Implementation SHA: c58d33bffdcd571f9c9c9f1b587fc06664dbddb4
+- Closed at (UTC): 2026-12-26T18:10:48+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a |

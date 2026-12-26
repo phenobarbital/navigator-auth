@@ -57,6 +57,7 @@ from .libs.sanitize import header_safe
 from .identities import AuthUser
 from .conf import (
     AUTH_MECHANISM_KEY,
+    AUTH_MECHANISM_APIKEY,
     AUTH_MECHANISM_BEARER,
     AUTH_BEARER_CONTEXT_KEY,
     AUTH_MECHANISM_COOKIE,
@@ -1836,12 +1837,13 @@ class AuthHandler:
         return False
 
     async def _device_token_revoked(self, request: web.Request, payload: dict) -> bool:
-        """True when a device token belongs to a revoked device.
+        """True when a device token must be refused.
 
         Applies only to a payload with device_id and no jti (UserDevices tokens), so
         other requests cost no query. Looks in {schema}.user_devices and auth.api_keys,
-        whichever exist, for a row of (user_id, device_id) with revoked true. A token
-        with no row is not rejected.
+        whichever exist, for a row of (user_id, device_id): in {schema}.user_devices
+        only a row with revoked true rejects the token, while any auth.api_keys row,
+        revoked or not, rejects it. A token with no row is not rejected.
 
         Raises:
             web.HTTPServiceUnavailable: the database could not be read.
@@ -1858,9 +1860,9 @@ class AuthHandler:
                 for table in dict.fromkeys((f"{AUTH_DB_SCHEMA}.user_devices", "auth.api_keys")):
                     if await conn.fetchval("SELECT to_regclass($1)::text", table) is None:
                         continue
-                    sql = (
-                        f"SELECT 1 FROM {table} WHERE user_id = $1 AND device_id::text = $2 AND revoked = TRUE LIMIT 1"
-                    )
+                    # FEAT-138: the JWT of an API key is no longer a credential, whatever the row's state.
+                    revoked = "" if table == "auth.api_keys" else " AND revoked = TRUE"
+                    sql = f"SELECT 1 FROM {table} WHERE user_id = $1 AND device_id::text = $2{revoked} LIMIT 1"
                     if await conn.fetchval(sql, int(user_id), str(device_id)) is not None:
                         return True
         except Exception as err:  # pylint: disable=W0703
@@ -1932,7 +1934,8 @@ class AuthHandler:
         if await self.verify_exceptions(request):
             # Still attempt authentication if a token is present,
             # so downstream middlewares (e.g. ABAC) see authenticated=True.
-            if hdrs.AUTHORIZATION in request.headers:
+            # An API-key request keeps its identity: a bearer sent along must not replace it.
+            if hdrs.AUTHORIZATION in request.headers and request.get(AUTH_MECHANISM_KEY) != AUTH_MECHANISM_APIKEY:
                 try:
                     token = await self._idp.get_payload(request)
                     _, payload = self._idp.decode_token(code=token)

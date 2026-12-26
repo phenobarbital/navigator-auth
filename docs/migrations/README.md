@@ -76,6 +76,7 @@ A file whose checksum changed after being applied is skipped and reported; use
 | identity | `006_identity_drop_legacy_uid.sql` | — | Drops the legacy `uid` column (guarded by postconditions) |
 | identity | `007_public_api_keys_expiration.sql` | FEAT-127 | `expiration` column on `public.api_keys` when the table exists without it; revoked keys are expired |
 | identity | `008_vw_users.sql` | — | `auth.user_attributes` table and `auth.vw_users` view, each created only when absent; an existing view is never replaced |
+| identity | `009_api_keys_expiration.sql` | FEAT-138 | `duration_days` and `expires_at` on `auth.api_keys` when the table exists without them; existing keys expire 180 days after the migration |
 | passkey | `001_passkey_credentials.sql` | FEAT-101 | WebAuthn credential and handle tables |
 | mfa | `001_mfa_tables.sql` | FEAT-106 | MFA policy, enrollment, backup-code, trusted-device, audit, and security tables |
 | mfa | `002_mfa_secrets.sql` | FEAT-106 | Encrypted MFA seed storage and vault-seed relocation |
