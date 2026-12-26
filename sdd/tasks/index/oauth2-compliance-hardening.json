@@ -81,7 +81,7 @@
       "started_at": "2026-12-26T15:51:51+00:00",
       "completed_at": "2026-12-26T15:59:07+00:00",
       "file": "sdd/tasks/completed/TASK-335-first-party-privileged-handlers.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-336",
@@ -102,7 +102,7 @@
       "started_at": "2026-12-26T15:51:51+00:00",
       "completed_at": "2026-12-26T16:15:22+00:00",
       "file": "sdd/tasks/completed/TASK-336-privileged-operation-matrix-tests.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-337",
@@ -121,7 +121,7 @@
       "started_at": "2026-12-26T15:51:51+00:00",
       "completed_at": "2026-12-26T16:02:22+00:00",
       "file": "sdd/tasks/completed/TASK-337-grant-envelope-v2.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-338",
@@ -142,7 +142,7 @@
       "started_at": "2026-12-26T15:51:51+00:00",
       "completed_at": "2026-12-26T16:10:09+00:00",
       "file": "sdd/tasks/completed/TASK-338-code-receipt-storage.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-339",
@@ -163,7 +163,7 @@
       "started_at": "2026-12-26T15:51:51+00:00",
       "completed_at": "2026-12-26T16:21:23+00:00",
       "file": "sdd/tasks/completed/TASK-339-verified-code-reuse.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-340",
@@ -184,7 +184,7 @@
       "started_at": "2026-12-26T15:51:51+00:00",
       "completed_at": "2026-12-26T16:27:12+00:00",
       "file": "sdd/tasks/completed/TASK-340-code-reuse-live-evidence.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-341",
