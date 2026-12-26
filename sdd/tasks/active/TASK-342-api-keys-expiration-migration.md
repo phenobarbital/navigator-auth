@@ -236,10 +236,13 @@ The scaffolds for `tests/unit/migrations/test_catalog.py`, `tests/unit/migration
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**BLOCKED, not implemented** (2026-12-26): the task's file list is incomplete; the owner must amend it.
 
-**Completed by**:
-**Date**:
-**Notes**:
+`navigator_auth/identity/migrations.py:23` discovers every file of the `identity` set, so adding
+`009_api_keys_expiration.sql` makes 9 migrations where two existing tests expect 8. Neither file is
+listed in this task or in spec §6 Edit Sites.
 
-**Deviations from spec**: none | describe if any
+Proposed amendment (add both as MODIFY, to the Complexity Contract and to Validation Commands):
+- `tests/unit/identity/test_identity_migrations.py`: counts 8 -> 9 (lines 185, 210, 211, 227, 235,
+  244 `6 of 9`, 264, 272, 281 `9 of 9`, 283); add the ninth statement to the unpacking near line 189.
+- `tests/test_identity_id_token.py`: line 278, 8 -> 9, and assert `auth.api_keys` in `executed_sql[8]`.
