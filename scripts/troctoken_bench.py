@@ -12,6 +12,7 @@ consumes a unit of ``TROCTOKEN_ISSUE_BUDGET`` and opens a session)::
 
 Only timings and hardware facts are printed, never a credential.
 """
+
 import argparse
 import asyncio
 import json
@@ -73,9 +74,7 @@ def bench_codec(samples: int) -> None:
         claims["pad"] = "x" * (size - len(json.dumps(claims)))
         iv = os.urandom(12)
         sealed = AESGCM(key).encrypt(iv, json.dumps(claims).encode(), protected.encode())
-        return ".".join(
-            (protected, "", _b64url_encode(iv), _b64url_encode(sealed[:-16]), _b64url_encode(sealed[-16:]))
-        )
+        return ".".join((protected, "", _b64url_encode(iv), _b64url_encode(sealed[:-16]), _b64url_encode(sealed[-16:])))
 
     for size in (256, 1024):
         tokens = [seal(size) for _ in range(samples)]
