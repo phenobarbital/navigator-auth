@@ -71,14 +71,14 @@
       "feature_id": "FEAT-137",
       "feature": "oauth2-compliance-hardening",
       "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: first_party_only already exists in navigator_auth/decorators.py; edits only handler files and their fixtures.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:51:51+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-335-first-party-privileged-handlers.md"
     },
@@ -89,7 +89,7 @@
       "feature_id": "FEAT-137",
       "feature": "oauth2-compliance-hardening",
       "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -98,7 +98,7 @@
       "parallel": true,
       "parallelism_notes": "Tests the call sites TASK-335 decorates (handlers/*.py, auth.py api_create_token); would fail without them.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:51:51+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-336-privileged-operation-matrix-tests.md"
     },
@@ -109,14 +109,14 @@
       "feature_id": "FEAT-137",
       "feature": "oauth2-compliance-hardening",
       "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: adds the envelope to models.py/code_backend.py; shares no file with the handler tasks.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:51:51+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-337-grant-envelope-v2.md"
     },
@@ -127,7 +127,7 @@
       "feature_id": "FEAT-137",
       "feature": "oauth2-compliance-hardening",
       "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -136,7 +136,7 @@
       "parallel": true,
       "parallelism_notes": "Uses _dump_grant/_load_grant from TASK-337 (backends/oauth2/code_backend.py) and modifies the same models.py and code_backend.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:51:51+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-338-code-receipt-storage.md"
     },
@@ -147,7 +147,7 @@
       "feature_id": "FEAT-137",
       "feature": "oauth2-compliance-hardening",
       "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -156,7 +156,7 @@
       "parallel": true,
       "parallelism_notes": "Calls consume_with_receipt, get_receipt and revoke_code_family from TASK-338 (backends/oauth2/code_backend.py); both edit tests/test_oauth2_code_reuse.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:51:51+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-339-verified-code-reuse.md"
     },
@@ -167,7 +167,7 @@
       "feature_id": "FEAT-137",
       "feature": "oauth2-compliance-hardening",
       "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -176,7 +176,7 @@
       "parallel": true,
       "parallelism_notes": "Exercises the provider flow of TASK-339 (backends/oauth2/backend.py) and extends tests/test_oauth2_code_reuse.py, which TASK-339 also modifies.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:51:51+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-340-code-reuse-live-evidence.md"
     },
@@ -187,7 +187,7 @@
       "feature_id": "FEAT-137",
       "feature": "oauth2-compliance-hardening",
       "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -201,7 +201,7 @@
       "parallel": true,
       "parallelism_notes": "Documents first_party_only coverage from TASK-335, the route tuples of TASK-336 (tests/unit/test_first_party_only.py), grant_client_ref from TASK-337, OauthCodeReceipt from TASK-338, the startup check of TASK-339 and the live evidence log of TASK-340.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:51:51+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-341-docs-compliance-hardening.md"
     }
