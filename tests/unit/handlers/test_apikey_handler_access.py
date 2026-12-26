@@ -36,7 +36,7 @@ class _Patches:
             patch("navigator_auth.decorators.get_session", new=AsyncMock(return_value=session)),
             patch("navigator_auth.handlers.guards.get_session", new=AsyncMock(return_value=session)),
             patch("navigator_auth.handlers.model.get_session", new=AsyncMock(return_value=session)),
-            patch.object(apikeys, "AUTH_TOKEN_SECRET", SECRET),
+            patch("navigator_auth.conf.AUTH_DEVICE_API_KEY", SECRET),
         ]
 
     def __enter__(self):

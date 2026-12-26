@@ -1,3 +1,16 @@
+# 1.0.0
+
+- **Breaking — TrocToken v2; every v1 credential is refused.** TrocToken is now a compact JWE with AES-256-GCM
+  and a key ring (`TROCTOKEN_KEYRING`). There is no dual reader, grace period or downgrade. See
+  `wiki/users/troctoken-v2.md` before upgrading.
+- **Breaking — transports.** Send the token in `Authorization: TrocToken <token>`. `?auth=`, `X-Token` and
+  `redirect_uri` on a TrocToken login answer `403`. `/api/v2/user/gen_token/{userid}` is `POST` only, for a
+  superuser, and returns `token` and `expires_at`.
+- **Breaking — settings.** `AUTH_TOKEN_SECRET` no longer falls back to `PARTNER_KEY`, which is retired. Device
+  API keys need their own `AUTH_DEVICE_API_KEY` (32 ASCII bytes). Ticket issuance needs
+  `TROCTOKEN_ISSUE_BUDGET`. `TROCTOKEN_MAX_AGE` is now `1`-`300` (default `300`); a larger value fails
+  startup. `CYPHER_TYPE`, `TROCTOKEN_REQUIRE_JTI` and `TROCTOKEN_REDIRECT_URI` are removed.
+
 # Unreleased
 
 - **Breaking — API keys no longer log in (FEAT-138).** A key authorizes one request on a route that opted in with

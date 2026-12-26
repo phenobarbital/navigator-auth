@@ -1,22 +1,50 @@
-"""RNC Token Middleware — backward-compatible alias for UnifiedAuthMiddleware."""
-from typing import Optional
-from collections.abc import Coroutine
-from navigator_auth.libs.cipher import Cipher
-from navigator_auth.conf import PARTNER_KEY, CYPHER_TYPE
+"""Standalone TrocToken v2 middleware (access credentials only)."""
+
+import logging
+from collections.abc import Callable, Mapping
+
+from aiohttp import web
+
+from navigator_auth import conf
+from navigator_auth.exceptions import ConfigError, FailedAuth, InvalidAuth, UserNotFound
+from navigator_auth.libs.troc_keys import TrocKeyRing
+from navigator_auth.libs.troctoken import TrocTokenCodec
 from .unified import UnifiedAuthMiddleware
 from .strategies import TrocTokenStrategy
 
-CIPHER = Cipher(PARTNER_KEY, type=CYPHER_TYPE)
-
 
 class troctoken_middleware(UnifiedAuthMiddleware):
-    def __init__(
-        self,
-        user_fn: Optional[Coroutine] = None,
-        protected_routes: Optional[tuple] = tuple(),
-    ):
+    """Construct an access validator with a mandatory identity resolver."""
+
+    def __init__(self, user_fn: Callable, protected_routes: tuple):
+        """Reject missing resolver or empty protection set. Wrap resolver with active subject matching."""
+        if not callable(user_fn) or not protected_routes:
+            raise ConfigError("troctoken_middleware requires user_fn and protected_routes")
+
+        async def resolve(claims: dict, request: web.Request):
+            """Return the active user that matches the authorized subject."""
+            try:
+                user = await user_fn(claims, request)
+                if not user:
+                    raise web.HTTPUnauthorized(reason="Invalid Token")
+
+                user_id = user.get("user_id") if isinstance(user, Mapping) else getattr(user, "user_id", None)
+                from navigator_auth.backends.abstract import user_is_active  # pylint: disable=import-outside-toplevel
+
+                if str(user_id) != claims["sub"] or not user_is_active(user):
+                    raise web.HTTPUnauthorized(reason="Invalid Token")
+                return user
+            except web.HTTPException:
+                raise
+            except (UserNotFound, InvalidAuth, FailedAuth):
+                raise web.HTTPUnauthorized(reason="Invalid Token") from None
+            except Exception as err:  # pylint: disable=W0718
+                logging.getLogger(__name__).error("TrocToken identity resolution failed: %s", type(err).__name__)
+                raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
+
+        codec = TrocTokenCodec(TrocKeyRing.from_config(), conf.TROCTOKEN_MAX_AGE)
         super().__init__(
-            strategy=TrocTokenStrategy(cipher=CIPHER),
-            user_fn=user_fn,
-            protected_routes=protected_routes,
+            strategy=TrocTokenStrategy(codec),
+            user_fn=resolve,
+            protected_routes=tuple(p for p in protected_routes if p != "/api/v1/login"),
         )

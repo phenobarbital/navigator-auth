@@ -582,11 +582,12 @@ async def apikey_app():
     app.router.add_view(r"/api/v1/api_keys{meta:\:?.*}", APIKeyHandler)
 
     client = TestClient(TestServer(app), cookie_jar=DummyCookieJar())
-    with warnings.catch_warnings():
+    # The setting itself is patched: the endpoint and the backend must read the same one.
+    device_secret = patch("navigator_auth.conf.AUTH_DEVICE_API_KEY", SECRET)
+    with device_secret, warnings.catch_warnings():
         warnings.simplefilter("ignore")
         await client.start_server()
     backend = auth.backends["APIKeyAuth"]
-    backend.cipher = Cipher(SECRET, type="AES")
     backend.validate_user = AsyncMock(return_value=_OWNER_RECORD)
     owner = _OwnerSession({AUTH_SESSION_OBJECT: {"user_id": _OWNER_USER_ID, "username": "jdoe", "groups": ["developers"]}})
     try:
@@ -594,7 +595,7 @@ async def apikey_app():
             stack.enter_context(patch("navigator_auth.handlers.guards.get_session", new=AsyncMock(return_value=owner)))
             stack.enter_context(patch("navigator_auth.handlers.model.get_session", new=AsyncMock(return_value=owner)))
             stack.enter_context(patch("navigator_auth.decorators.get_session", new=AsyncMock(return_value=owner)))
-            stack.enter_context(patch("navigator_auth.handlers.apikeys.AUTH_TOKEN_SECRET", SECRET))
+            stack.enter_context(device_secret)
             yield client, auth, store
     finally:
         await client.close()

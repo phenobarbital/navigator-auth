@@ -94,6 +94,11 @@ class ReportView(AllowAPIKeysMixin, web.View):
 
 ### Create, call, and revoke a key
 
+Set `AUTH_DEVICE_API_KEY` first: exactly 32 ASCII bytes, shared with no other
+setting. It encrypts the keys, so creating or using one fails without it, and
+changing it invalidates every key already issued. Keys issued before 1.0.0 were
+encrypted with `AUTH_TOKEN_SECRET` and must be created again.
+
 First create the database columns before serving this code. Otherwise every
 API-key request fails closed with `503`:
 

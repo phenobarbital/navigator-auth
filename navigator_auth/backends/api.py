@@ -23,9 +23,9 @@ from ..conf import (
     ALLOWED_IP_TRUSTED_PROXIES,
     AUTH_MECHANISM_APIKEY,
     AUTH_USERID_ATTRIBUTE,
-    AUTH_TOKEN_SECRET,
     AUTH_SESSION_OBJECT,
 )
+from ..libs.hmac_keys import _independent_secret
 
 # Authenticated Entity
 from ..identities import AuthUser
@@ -70,7 +70,7 @@ class APIKeyAuth(BaseAuthBackend):
 
     async def on_startup(self, app: web.Application):
         """Used to initialize Backend requirements."""
-        self.cipher = Cipher(AUTH_TOKEN_SECRET, type="AES")
+        self.cipher = Cipher(_independent_secret("AUTH_DEVICE_API_KEY"), type="AES")
         self._lookups = set()
         # Built here: its constructor blocks on a host name lookup, too slow for a request.
         try:

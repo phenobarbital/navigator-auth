@@ -8,8 +8,9 @@ from uuid import UUID, uuid4
 from aiohttp import web
 from asyncdb.models import Column, Model
 
-from ..conf import AUTH_DEFAULT_ISSUER, AUTH_TOKEN_SECRET
+from ..conf import AUTH_DEFAULT_ISSUER
 from ..libs.cipher import Cipher
+from ..libs.hmac_keys import _independent_secret
 from ..libs.json import json_encoder
 from .guards import OwnerOrSuperuserGuard
 from .model import ModelHandler
@@ -51,7 +52,7 @@ class APIKey(Model):
             self.token = f"disabled:{secrets.token_urlsafe(32)}"
         if not self.api_key:
             data = {"user_id": self.user_id, "device_id": str(self.device_id)}
-            self.api_key = Cipher(AUTH_TOKEN_SECRET, type="AES").encode(json_encoder(data))
+            self.api_key = Cipher(_independent_secret("AUTH_DEVICE_API_KEY"), type="AES").encode(json_encoder(data))
 
     class Meta:
         name = "api_keys"
