@@ -274,7 +274,7 @@ p = Policy(
 Valid scopes are defined by `OAUTH_SCOPES` (env var, comma-separated).  Unknown
 scopes are rejected at the `/oauth2/authorize` step.
 
-Default registry: `default, profile, email, offline_access, read, write, admin, identity:credential`
+Default registry: `default, profile, email, offline_access, read, write, admin`
 
 Action → scope mapping is defined by `OAUTH_SCOPE_ACTIONS` (env var):
 

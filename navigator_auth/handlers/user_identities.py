@@ -34,7 +34,7 @@ from ..identity.store import (
 )
 from ..identity.types import TokenResponse
 from ..responses import JSONResponse, json_error as _json_error
-from ..conf import AUTH_MECHANISM_KEY, IDENTITY_CREDENTIAL_SCOPE, IDENTITY_REFRESH_LEEWAY
+from ..conf import AUTH_MECHANISM_KEY, IDENTITY_REFRESH_LEEWAY
 from .guards import OwnerOrSuperuserGuard
 
 logger = logging.getLogger("navigator.identity")
@@ -123,6 +123,7 @@ class BaseIdentityView(web.View, CorsViewMixin):
             _json_error(502, f"Provider refresh failed: {err}")
 
 
+@first_party_only()
 @user_session()
 class UserIdentitiesHandler(OwnerOrSuperuserGuard, BaseIdentityView):
     """
@@ -227,6 +228,7 @@ class UserIdentitiesHandler(OwnerOrSuperuserGuard, BaseIdentityView):
         )
 
 
+@first_party_only()
 @user_session()
 class IdentityCredentialHandler(BaseIdentityView):
     """
@@ -235,7 +237,7 @@ class IdentityCredentialHandler(BaseIdentityView):
     when it is expired/expiring. Session Vault caching avoids the
     database round-trip on repeated calls.
 
-    An OAuth2 client's access token needs the ``identity:credential`` scope.
+    OAuth2 client access tokens are refused by ``@first_party_only()``.
     The provider's refresh token is never returned: renewal happens here.
     """
 
@@ -249,8 +251,6 @@ class IdentityCredentialHandler(BaseIdentityView):
             web.HTTPUnauthorized: The token belongs to another user than the
                 session, or a presented ``Authorization`` header was not
                 resolved by any authentication middleware (fail closed).
-            web.HTTPForbidden: An OAuth2 client's token lacks the
-                ``identity:credential`` scope.
         """
         # published by the auth middleware once the token has been validated
         claims = self.request.get("userdata")
@@ -264,12 +264,6 @@ class IdentityCredentialHandler(BaseIdentityView):
                 "Identity: token user %s does not match session user %s; credential refused.", token_user, user_id
             )
             _json_error(401, "The token does not belong to the session user.")
-        # only OAuth2 client tokens carry client_id; login tokens are first-party
-        if claims.get("client_id"):
-            scope = claims.get("scope") or ()
-            granted = scope.split() if isinstance(scope, str) else scope
-            if IDENTITY_CREDENTIAL_SCOPE not in granted:
-                _json_error(403, f"insufficient_scope: {IDENTITY_CREDENTIAL_SCOPE} is required.")
 
     @staticmethod
     def _response(credential: dict) -> web.Response:

@@ -49,22 +49,15 @@ class AcceptBackend:
 
 @pytest_asyncio.fixture
 async def auth_app():
-    import navigator_auth.conf as conf
+    from navigator_auth import AuthHandler
 
-    original = conf.AUTHENTICATION_BACKENDS
-    conf.AUTHENTICATION_BACKENDS = ("navigator_auth.backends.BasicAuth",)
-    try:
-        from navigator_auth import AuthHandler
-
-        app = web.Application()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            auth = AuthHandler(secure_cookies=False)
-            auth.setup(app)
-        auth._session.storage.load_session = AsyncMock()
-        yield app, auth
-    finally:
-        conf.AUTHENTICATION_BACKENDS = original
+    app = web.Application()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        auth = AuthHandler(secure_cookies=False, backends=("navigator_auth.backends.BasicAuth",))
+        auth.setup(app)
+    auth._session.storage.load_session = AsyncMock()
+    yield app, auth
 
 
 def _req(app, path="/api/v1/login", headers=None):

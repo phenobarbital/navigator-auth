@@ -19,6 +19,7 @@ from aiohttp import web
 from .. import conf as auth_conf
 from ..authorizations._client_ip import limiter_client_ip, parse_proxies
 from ..conf import AUTH_EXCLUDE_LIST_KEY
+from ..decorators import first_party_only
 from ..exceptions import AuthException, ConfigError, FailedAuth, InvalidAuth, UserNotFound
 from ..identities import AuthUser
 from ..identity.store import IdentityStore
@@ -230,6 +231,7 @@ class PasskeyAuth(BasicAuth):
     # ------------------------------------------------------------------
     # Ceremony handlers (TASK-94 / TASK-95)
     # ------------------------------------------------------------------
+    @first_party_only()
     @_json_errors
     async def register_options(self, request: web.Request) -> web.Response:
         """Creation options for the session user on the resolved RP (C3, E10, E12, E15)."""
@@ -274,6 +276,7 @@ class PasskeyAuth(BasicAuth):
             content_type="application/json",
         )
 
+    @first_party_only()
     @_json_errors
     async def register_verify(self, request: web.Request) -> web.Response:
         """Verify the attestation and store the credential with its rp_id (C3)."""
@@ -534,6 +537,7 @@ class PasskeyAuth(BasicAuth):
             raise web.HTTPNotFound(reason="Passkey: credential not found")
         return raw
 
+    @first_party_only()
     @_json_errors
     async def list_credentials(self, request: web.Request) -> web.Response:
         """The caller's passkeys across all RPs (no key material)."""
@@ -556,6 +560,7 @@ class PasskeyAuth(BasicAuth):
             ]
         )
 
+    @first_party_only()
     @_json_errors
     async def rename_credential(self, request: web.Request) -> web.Response:
         """Rename one of the caller's passkeys."""
@@ -573,6 +578,7 @@ class PasskeyAuth(BasicAuth):
             raise web.HTTPNotFound(reason="Passkey: credential not found")
         return JSONResponse({"status": "renamed"})
 
+    @first_party_only()
     @_json_errors
     async def delete_credential(self, request: web.Request) -> web.Response:
         """Delete one of the caller's passkeys; 409 when it would lock the user out (E13).

@@ -324,11 +324,11 @@ async def test_session_carries_tenant(passkey_app, soft_authenticator):
     data = await resp.json()
     assert data["org_id"] == 7 and data["client_id"] == 2 and data["passkey_rp_id"] == "b.test"
 
-    from unittest.mock import MagicMock
+    from aiohttp.test_utils import make_mocked_request
 
     from navigator_auth.abac.context import EvalContext
 
-    ctx = EvalContext(MagicMock(), None, data, {})
+    ctx = EvalContext(make_mocked_request("GET", "/"), None, data, {})
     assert ctx.store["auth_method"] == "passkey" and ctx.store["mfa"] is True
 
 

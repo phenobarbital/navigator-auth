@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-137 — OAuth2 delegation, credential lifecycle and code reuse
 **Spec**: `sdd/specs/oauth2-compliance-hardening.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -11,6 +11,8 @@
 ---
 
 ## Context
+
+**Discovered-from**: `issue:8a58ddc0a8b9`
 
 Spec §3 Module 2, Goal 2, AC 3. Codes, refresh tokens and device carriers are stored in Redis with the whole client object, secret included. This task stores only the public client identifier and rejects the old format.
 
@@ -388,10 +390,16 @@ See the CREATE block. Use synthetic canaries only.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-337
+- Feature: oauth2-compliance-hardening
+- Implementation SHA: 1e9ea2937459bfc0ba2c71d6cd8bff1dd3eb6ae6
+- Closed at (UTC): 2026-12-26T16:02:22+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_oauth2_3lo_example.py (6 failed) :: command=pytest tests/test_oauth2_3lo_example.py -q :: prerequisite=Redis localhost:6379 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 389s · Tokens: n/a |

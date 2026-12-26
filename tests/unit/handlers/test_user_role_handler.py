@@ -15,6 +15,7 @@ pytestmark = pytest.mark.filterwarnings("ignore::aiohttp.web_exceptions.NotAppKe
 
 def _handler(payload):
     request = make_mocked_request("POST", "/api/v1/users/2/role", app={})
+    request["authenticated"] = True
     handler = UserRoleHandler.__new__(UserRoleHandler)
     handler._request = request
     handler.json_data = AsyncMock(return_value=payload)

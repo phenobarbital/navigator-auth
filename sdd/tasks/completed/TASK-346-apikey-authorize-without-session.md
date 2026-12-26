@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-138 — Disallow authentication using API keys
 **Spec**: `sdd/specs/disallow-auth-using-apikeys.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-342, TASK-343
@@ -435,10 +435,15 @@ The scaffolds for `tests/test_apikey_authorization.py`, `tests/test_apikey_authe
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-346
+- Feature: disallow-auth-using-apikeys
+- Implementation SHA: e9ae6668051b42053c071ff87de50d84c3189d0d
+- Closed at (UTC): 2026-12-26T18:26:40+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 227s · Tokens: n/a |

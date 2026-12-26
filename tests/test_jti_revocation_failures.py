@@ -188,8 +188,11 @@ def _device_app(fetchval: AsyncMock) -> tuple[web.Application, AsyncMock]:
     return app, acquire
 
 
-def _device_fetchval(tables: set, revoked_in: Optional[str]) -> AsyncMock:
-    """Fake fetchval: ``tables`` exist, and only ``revoked_in`` holds a revoked row."""
+def _device_fetchval(tables: set, row_in: Optional[str]) -> AsyncMock:
+    """Fake fetchval: ``tables`` exist, and only the query on ``row_in`` finds a row.
+
+    Also checks the predicate: revoked-only for user_devices, any row for auth.api_keys.
+    """
 
     async def fetchval(sql: str, *args: object) -> object:
         if "to_regclass" in sql:
@@ -197,7 +200,8 @@ def _device_fetchval(tables: set, revoked_in: Optional[str]) -> AsyncMock:
         table = sql.split(" FROM ")[1].split()[0]
         assert table in tables, "a missing table must not be queried"
         assert args == (42, "11111111-2222-3333-4444-555555555555")
-        return 1 if table == revoked_in else None
+        assert ("revoked = TRUE" in sql) is (table == _DEVICES)
+        return 1 if table == row_in else None
 
     return AsyncMock(side_effect=fetchval)
 
@@ -209,7 +213,7 @@ _DEVICE_PAYLOAD = {"user_id": 42, "device_id": "11111111-2222-3333-4444-55555555
 @pytest.mark.asyncio
 @pytest.mark.parametrize("public", [False, True])
 @pytest.mark.parametrize(
-    "tables, revoked_in, status",
+    "tables, row_in, status",
     [
         ({_DEVICES, "auth.api_keys"}, _DEVICES, 401),
         ({_DEVICES, "auth.api_keys"}, "auth.api_keys", 401),
@@ -220,14 +224,12 @@ _DEVICE_PAYLOAD = {"user_id": 42, "device_id": "11111111-2222-3333-4444-55555555
         (None, None, 503),
     ],
 )
-async def test_device_token_revoked(
-    tables: Optional[set], revoked_in: Optional[str], status: int, public: bool
-) -> None:
+async def test_device_token_revoked(tables: Optional[set], row_in: Optional[str], status: int, public: bool) -> None:
     """Revoked devices are rejected, active ones pass, and outages fail closed."""
     if tables is None:
         fetchval = AsyncMock(side_effect=RuntimeError("private-store-detail"))
     else:
-        fetchval = _device_fetchval(tables, revoked_in)
+        fetchval = _device_fetchval(tables, row_in)
     app, _ = _device_app(fetchval)
     auth = _auth(dict(_DEVICE_PAYLOAD), AsyncMock())
     auth.verify_exceptions.return_value = public
@@ -250,6 +252,21 @@ async def test_device_token_revoked(
             if status == 401:
                 assert "token_revoked" in caught.value.text
             handler.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_device_token_of_api_key_row_rejected() -> None:
+    """A live (not revoked) auth.api_keys row answers 401 token_revoked."""
+    fetchval = _device_fetchval({_DEVICES, "auth.api_keys"}, "auth.api_keys")
+    app, _ = _device_app(fetchval)
+    auth = _auth(dict(_DEVICE_PAYLOAD), AsyncMock())
+    auth._json = json  # __new__ skips __init__; 401 bodies need a serializer
+    request = make_mocked_request("GET", "/resource", headers={"Authorization": "Bearer token"}, app=app)
+    handler = AsyncMock(return_value=web.Response())
+    with pytest.raises(web.HTTPUnauthorized) as caught:
+        await auth.auth_middleware(request, handler)
+    assert "token_revoked" in caught.value.text
+    handler.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-135 — BasicAuth — hard cut of plaintext GET and encrypted credentials
 **Spec**: `sdd/specs/basicauth-hardcut-get-encrypted-credentials.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1-2h)
 **Depends-on**: TASK-321
@@ -314,10 +314,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-322
+- Feature: basicauth-hardcut-get-encrypted-credentials
+- Implementation SHA: c3f5c52b0a764fa2787035eef357570a0dd46fc7
+- Closed at (UTC): 2026-12-26T16:55:54+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 286s · Tokens: n/a |

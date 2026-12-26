@@ -15,8 +15,27 @@
   twelve OAuth2 fields from tenants and deletes DCR-created tenant rows. It purges
   refresh tokens, access tokens, device codes, grants and access-gate records.
   Recreate credentials with `navauth oauth2 client create`. No credentials migrate.
+- **Breaking — BasicAuth no longer accepts a password in the query string.** `GET /api/v1/login?username=&password=`
+  answers `400`, with no flag and no deprecation window. Use `POST`.
+  **New — encrypted credentials.** With `AUTH_BASIC_SECURITY=true` (default `false`) the client asks
+  `POST /auth/basic/handshake` for a single-use key and sends username and password encrypted in the `credentials`
+  field, by GET or POST; a plaintext password is then refused for every client. The handshake is limited per client IP
+  by `AUTH_BASIC_HANDSHAKE_RATE` (`30/minute`). See `wiki/users/basic-encrypted-login.md`.
 
 # Unreleased
+
+- **Breaking — OAuth2 client tokens lose identity and administrative routes (FEAT-137).** Those routes answer `403`
+  to tokens issued to OAuth2 clients, including the linked-identity credential endpoint: `identity:credential` no
+  longer grants it. Grants store only a client reference (envelope v2), so older refresh grants are refused and users
+  must authorize again. A proven authorization-code replay revokes that issuance's tokens. See
+  `wiki/oauth2/compliance-hardening.md`, including the passkey, vault, MFA management and ABAC policy routes.
+
+- **Breaking — API keys no longer log in (FEAT-138).** A key authorizes one request on a route that opted in with
+  `@allow_apikeys()` or `AllowAPIKeysMixin`; every other route answers `403`. Login with a key is refused, no session
+  or bearer token is issued, the device JWT stored with a key is rejected, and keys expire (90–730 days, default 180;
+  existing keys get 180 days from the upgrade). A key must also equal the `api_key` stored in its row,
+  when the row has one. No grace period. Run `navauth self upgrade` before serving: without it
+  every API-key request answers `503`. New endpoint `/api/v1/api_keys`. See `wiki/users/api-keys.md`.
 
 - **Security — failed password logins are counted and locked.** After `AUTH_LOGIN_MAX_ATTEMPTS` (20) failed
   logins for one user within `AUTH_LOGIN_ATTEMPTS_WINDOW` (900 s), one warning is logged on
@@ -117,9 +136,9 @@
 
 - **Security fix — `GET /api/v1/user/identities/{provider}/credential` checks the bearer token.** Any OAuth2
   client holding a user's access token, whatever its scope, could read that user's linked provider credential.
-  An OAuth2 client's token now needs the new `identity:credential` scope (`403` otherwise), and a token whose
+  Before FEAT-137, an OAuth2 client's token needed the `identity:credential` scope (`403` otherwise), and a token whose
   user is not the session user gets `401`. **Breaking:** the response no longer includes `refresh_token`; the
-  endpoint renews the credential itself. Deployments that set `OAUTH_SCOPES` must add the scope to grant it.
+  endpoint renews the credential itself. FEAT-137 removes this scope from the default registry.
   Login tokens, session cookies and API keys need no scope. Version 0.30.2.
   
 - **Security fix — a TrocToken now expires.** The partner token (`?auth=`) was accepted for as long

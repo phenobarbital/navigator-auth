@@ -288,6 +288,7 @@ class TestClientManager:
         view._request.path = "/api/v1/clients"
         view._request.method = "GET"
         view._request.app = web.Application()
+        view._request.get = {"authenticated": True}.get
         view.get_args = MagicMock(return_value=args or {})
         view.error = MagicMock(side_effect=web.HTTPBadRequest)
         # Mock parent's get_parameters result
