@@ -54,7 +54,7 @@
       "started_at": "2026-12-26T18:18:07+00:00",
       "completed_at": "2026-12-26T18:23:03+00:00",
       "file": "sdd/tasks/completed/TASK-352-audit-otel-extra.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-353",
@@ -97,7 +97,7 @@
       "started_at": "2026-12-26T18:18:07+00:00",
       "completed_at": "2026-12-26T18:51:34+00:00",
       "file": "sdd/tasks/completed/TASK-354-audit-otel-routing.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-355",
@@ -186,7 +186,7 @@
       "started_at": "2026-12-26T18:18:07+00:00",
       "completed_at": "2026-12-26T19:28:17+00:00",
       "file": "sdd/tasks/completed/TASK-358-docs-audit-log-otel.md",
-      "verification": "partial"
+      "verification": "verified"
     }
   ]
 }
