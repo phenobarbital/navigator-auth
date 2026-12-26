@@ -198,9 +198,10 @@ class ReportView(AllowAPIKeysMixin, BaseView): ...
 | M4: Usage record | R7 | `AuditLog.log` — verified: `navigator_auth/abac/audit.py:277`; `get_client_ip` — verified: `navigator_auth/authorizations/_client_ip.py:80`. No API-key usage record: Does NOT Exist D4 (query: `grep -rn "apikey_usage" navigator_auth/`) | Goal 5, AC 8–9 | 2 private methods | ~65 |
 | M5: Key management endpoint | R7 | `OwnerOrSuperuserGuard.authorize_row` — verified: `navigator_auth/handlers/guards.py:144`; `PartnerKeyHandler` shape — verified: `navigator_auth/handlers/partners.py:33`. No handler or model for `auth.api_keys`: Does NOT Exist D5 (query: `grep -rn "api_keys" navigator_auth/handlers/ navigator_auth/models.py`) | Goal 6, AC 10–14 | 1 model, 1 handler, 2 routes | ~195 |
 | M6: Admin policy | R6 | Policy pack entry — verified: `navigator_auth/abac/default_policies/auth_model_admin_access.yaml:28` | Goal 6, AC 11 | 1 YAML entry | ~12 |
+| M8: Session-less identity in the ABAC guardian | R6 | `Guardian.get_user` — verified: `navigator_auth/abac/guardian.py:34` | Goals 2–3, AC 16 | one branch in one method | ~8 |
 | M7: Device JWT rejection in the main middleware | R6 | `AuthHandler._device_token_revoked` — verified: `navigator_auth/auth.py:1822` | Goal 7, AC 15 | the per-table predicate of one query | ~6 |
 
-Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 5 · deferred 4 · est. new LOC 468
+Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 5 · deferred 4 · est. new LOC 476
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -218,6 +219,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | M4: Usage record | yes | field list and order, `rule`, never-raise contract | — |
 | M5: Key management endpoint | yes | routes, verbs, column sets, action names, statuses | — |
 | M6: Admin policy | yes | policy name, resources, actions | — |
+| M8: Session-less identity in the ABAC guardian | yes | the branch condition and the returned pair | — |
 | M7: Device JWT rejection in the main middleware | yes | which table drops the `revoked` predicate, unchanged status and code | — |
 
 ### Module 1: Expiration migration
@@ -413,12 +415,31 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
       async def patch(self):
           """405: a key is not editable."""
+
+      async def head(self):
+          """authorize_row("apikey:read", caller); X-Columns omits credential_columns, as
+          PartnerKeyHandler.head does (verified: navigator_auth/handlers/partners.py:118)."""
   ```
   ```python
   # navigator_auth/handlers/__init__.py  (modifies setup_handlers, verified: handlers/__init__.py:27)
   #   router.add_view(r"/api/v1/api_keys/{id:.*}", APIKeyHandler, name="api_auth_apikeys_id")
   #   router.add_view(r"/api/v1/api_keys{meta:\:?.*}", APIKeyHandler, name="api_auth_apikeys")
   #   ("/api/v1/api_keys", APIKeyHandler) added to the require_policy tuple (verified: __init__.py:78)
+  ```
+
+### Module 8: Session-less identity in the ABAC guardian
+- **Path**: `navigator_auth/abac/guardian.py`
+- **Responsibility**: let ABAC evaluate an API-key request. `Guardian.get_user` reads the user only from the
+  session; without one it returns no user, and every subject-bound policy denies the request.
+- **Depends on**: none (it reads the request keys §2 fixes)
+- **Interface Skeleton**:
+  ```python
+  # navigator_auth/abac/guardian.py  (modifies)
+  async def get_user(self, request: web.Request) -> tuple:  # verified: guardian.py:34
+      """When get_session() returns None AND request[AUTH_MECHANISM_KEY] == AUTH_MECHANISM_APIKEY,
+      return (request["userdata"], request.user): the userdata mapping carries AUTH_SESSION_OBJECT,
+      which is all PDP.authorize reads from the session (verified: abac/pdp.py:672). Every other
+      request keeps its current result."""
   ```
 
 ### Module 7: Device JWT rejection in the main middleware
@@ -482,13 +503,13 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_read_never_returns_credentials` | M5 | list, single row and `:meta` omit `api_key` and `token` |
 | `test_revoke_own_and_foreign_key` | M5 | owner 200; non-owner 404; superuser 200; row kept with `revoked` true |
 | `test_patch_not_allowed` | M5 | 405 |
-
 ### Integration Tests
 | Test | Description |
 |---|---|
 | `test_login_with_apikey_is_refused` | `/api/v1/login?apikey=` and `X-API-KEY` answer 403 with no token and no session cookie |
 | `test_apikey_request_writes_no_session` | a marked route answers 200 and the session store holds no new entry |
 | `test_revoked_key_refused_on_next_request` | revoke through the endpoint, then the same key answers 401 |
+| `test_guardian_uses_apikey_user` | an API-key request without a session yields its userdata and user; a session-less request with another mechanism still yields no user |
 | `test_apikey_cannot_manage_keys` | a valid key on `/api/v1/api_keys` answers 403 `apikey_not_allowed` |
 | `test_policy_pack_lists_api_keys_admin_access` | the default pack and the required-policy list include the new policy |
 | `test_device_token_of_api_key_row_rejected` | `_device_token_revoked` is true for a live `auth.api_keys` row and still revoked-only for `user_devices` |
@@ -503,6 +524,7 @@ tests:
 - tests/test_resource_server_bearer.py
 - tests/test_pdp_required_policies.py
 - tests/test_jti_revocation_failures.py
+- tests/test_guardian_filter_resources.py
 - tests/unit/test_allow_apikeys.py
 - tests/unit/handlers/test_apikey_handler_access.py
 - tests/unit/handlers/test_auth_model_policy_pack.py
@@ -557,6 +579,8 @@ def expired_api_key_row(api_key_row):
 - [ ] AC 15: a device JWT of an `auth.api_keys` row, sent as `Authorization: Bearer`, answers 401 on a
       protected route and cannot log in, whether or not the row is revoked; an OAuth2 access token and a
       session JWT behave as before; a key created by the endpoint stores no JWT.
+- [ ] AC 16: with ABAC enabled, an API-key request to a marked route is evaluated with the key owner's groups:
+      allowed when a policy allows that user, denied when it does not.
 - [ ] The Validation Contract files pass, each run per file.
 - [ ] `wiki/users/api-keys.md` exists and lists the breaking changes of §7.
 - [ ] No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
@@ -640,7 +664,7 @@ def apikey_required(content_type: str = "application/json") -> Callable:  # line
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
 | `APIKeyAuth.authorize` | `get_payload`, `check_token_info`, `validate_user` | method calls | `navigator_auth/backends/api.py:54`, `:189`; `abstract.py:280` |
-| `auth_middleware` marker check | `request.match_info.handler` | attribute read | aiohttp `UrlMappingMatchInfo.handler` (unverified — check before use) |
+| `auth_middleware` marker check | `request.match_info.handler` | attribute read | aiohttp `UrlMappingMatchInfo.handler` returns the registered route handler (`web_urldispatcher.py:254`); a view class is kept as is (`:190`) |
 | `_record_usage` | `AuditLog.log` | `PolicyResponse` answer, as `audit_decision` builds it | `navigator_auth/handlers/guards.py:452` |
 | `APIKeyHandler` | `setup_handlers` | `router.add_view` + `require_policy` tuple | `navigator_auth/handlers/__init__.py:48`, `:78` |
 | `009_api_keys_expiration.sql` | migration catalog | file in `sql/identity/` (set listed at `catalog.py:20`) | `navigator_auth/migrations/catalog.py:20` |
@@ -678,6 +702,7 @@ Verified against: a500d76
 | `navigator_auth/backends/api.py` | MODIFY | `    async def check_credentials(self, request: web.Request):` | `api.py:218` | 1 |
 | `navigator_auth/auth.py` | MODIFY | `    async def _device_token_revoked(self, request: web.Request, payload: dict) -> bool:` | `auth.py:1822` | 1 |
 | `tests/test_jti_revocation_failures.py` | MODIFY | `async def test_device_token_revoked(` | `test_jti_revocation_failures.py:223` | 1 |
+| `navigator_auth/abac/guardian.py` | MODIFY | `    async def get_user(self, request: web.Request) -> tuple:` | `guardian.py:34` | 1 |
 | `navigator_auth/decorators.py` | MODIFY | `def apikey_required(content_type: str = "application/json") -> Callable:` | `decorators.py:667` | 1 |
 | `navigator_auth/handlers/apikeys.py` | CREATE | — | — | — |
 | `navigator_auth/handlers/__init__.py` | MODIFY | `from .partners import PartnerKeyHandler` | `__init__.py:17` | 1 |
@@ -715,8 +740,14 @@ Verified against: a500d76
   session. That is intended: it is not opted in to API keys.
 - `request.match_info.handler` is the view class for class-based views and the outermost callable for
   functions. A decorator above `@allow_apikeys` that does not use `functools.wraps` hides the marker; the
-  route then stays closed (fail closed). An unresolved route (404) has no marker and is refused with 403
-  before the 404 — acceptable, it confirms nothing about the key.
+  route then stays closed (fail closed). An unresolved route (404) skips the middleware, as it does now
+  (abstract.py:487). A subclass of a marked view inherits the marker.
+- `BaseAuthBackend.auth_error` raises `KeyError` for a `dict` reason (abstract.py:253) and passes `code` on to
+  aiohttp: refusals that carry a `code` are built directly in `backends/api.py`.
+- `conn.queryrow` reports "no row" and a database error the same way; the key lookup uses `fetch_one`, which
+  raises on an error.
+- Decorators that read the session (`allowed_groups`, `allowed_programs`, `is_superuser`…) refuse an API-key
+  request, because it has none. Use ABAC policies on routes opened to API keys.
 - The middleware must keep answering `OPTIONS` and excluded paths first, as it does now (api.py:260-263).
 - `?apikey=` travels in the URL: the usage record takes `request.path`, never `request.rel_url` or
   `path_qs`.
@@ -759,7 +790,7 @@ Verified against: a500d76
   - M4 → M2: `_record_usage` is called from the middleware M2 rewrites.
   - M5 → M1: the model declares `duration_days` and `expires_at`.
   - M5 → M6: `require_policy` at startup needs `api_keys_admin_access` in the pack.
-  - M1, M3, M6 and M7 have no edges among themselves and run concurrently.
+  - M1, M3, M6, M7 and M8 have no edges among themselves and run concurrently.
 - **Shared files**: `navigator_auth/backends/api.py` (M2, M4).
 - **Exclusive resources**: none. No extension rebuild, no lockfile change; the migration is a file, applied
   by `navauth self upgrade`, not by a task.
@@ -810,3 +841,4 @@ Status: skipped (no accepted exploration document; `reviewer` is `none` in `sdd/
 |---|---|---|---|
 | 0.1 | 2026-12-26 | Jesus Lara | Initial draft |
 | 0.2 | 2026-12-26 | Jesus Lara | Open questions resolved: 730-day maximum, best-effort reverse DNS, device JWT rejected (M7) |
+| 0.3 | 2026-12-26 | Jesus Lara | Found at task time: ABAC guardian needs the session-less identity (M8); marker anchor verified |
