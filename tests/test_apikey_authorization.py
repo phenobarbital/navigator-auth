@@ -14,7 +14,7 @@ from aiohttp import DummyCookieJar, web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from navigator_auth.backends import abstract
-from navigator_auth.backends.api import APIKEY_ROW, BEARER_CHALLENGE_KEY, APIKeyAuth
+from navigator_auth.backends.api import _APIKEY_ROW, BEARER_CHALLENGE_KEY, APIKeyAuth
 from navigator_auth.conf import AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
 from navigator_auth.decorators import allow_apikeys
 from navigator_auth.exceptions import AuthExpired, FailedAuth, InvalidAuth, UserNotFound
@@ -227,7 +227,7 @@ async def test_middleware_denies_unmarked_route(api_key_row, extra):
     with pytest.raises(web.HTTPForbidden) as caught:
         await make_backend().auth_middleware(request, handler)
     assert body(caught.value)["code"] == "apikey_not_allowed"
-    assert request[APIKEY_ROW]["user_id"] == 7
+    assert request[_APIKEY_ROW]["user_id"] == 7
     request.app["authdb"].fetch_one.assert_not_awaited()
     handler.assert_not_awaited()
 
@@ -782,3 +782,14 @@ async def test_stored_key_accepted(api_key_row, no_session):
     row = {**api_key_row, "api_key": key}
     request = make_request(row, handler=marked_handler(), headers={"X-API-KEY": key})
     assert (await make_backend().authorize(request))["auth_method"] == "apikey"
+
+
+@pytest.mark.asyncio
+async def test_key_decoded_once_per_request(api_key_row, no_session):
+    """An accepted request decrypts its key a single time."""
+    handler = marked_handler()
+    request = make_request(api_key_row, handler=handler, headers={"X-API-KEY": make_key()})
+    backend = make_backend()
+    backend._decode_key = MagicMock(wraps=backend._decode_key)
+    assert (await backend.auth_middleware(request, handler)).status == 200
+    backend._decode_key.assert_called_once()

@@ -109,6 +109,8 @@ class APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
 
     async def put(self) -> web.Response:
         """Create a key and return ``api_key`` for this response only."""
+        if self._device_id():
+            raise web.HTTPMethodNotAllowed(self.request.method, ["GET", "HEAD", "DELETE"])
         caller, _ = await self.acting_user()
         body = await self.json_data()
         allowed = {"name", "duration_days", "user_id"}

@@ -393,3 +393,14 @@ async def test_insert_without_returned_row_is_503():
     handler = _handler(connection, method="PUT", body={"name": "missing return"})
     with _patch_sessions(_session()), pytest.raises(web.HTTPServiceUnavailable):
         await handler.put()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["put", "post"])
+async def test_create_on_one_key_not_allowed(method):
+    """PUT and POST on an existing key's URL create nothing."""
+    connection = FakeConnection()
+    handler = _handler(connection, method=method.upper(), device_id=DEVICE_ID)
+    with _patch_sessions(_session()), pytest.raises(web.HTTPMethodNotAllowed) as error:
+        await getattr(handler, method)()
+    assert error.value.status == 405

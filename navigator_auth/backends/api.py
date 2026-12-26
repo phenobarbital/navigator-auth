@@ -39,7 +39,7 @@ BEARER_CHALLENGE_KEY: str = "_oauth2_bearer_challenge"
 
 
 #: Request key with what is known about the presented key: user_id, device_id, name. Read by the usage record.
-APIKEY_ROW: str = "_apikey_row"
+_APIKEY_ROW: str = "_apikey_row"
 
 
 def _coded(err: AuthException, code: str) -> AuthException:
@@ -222,7 +222,7 @@ class APIKeyAuth(BaseAuthBackend):
         payload = self._decode_key(token)
         if payload is None:
             raise _coded(InvalidAuth("API Key: Invalid Token", status=401), "apikey_invalid")
-        request[APIKEY_ROW] = {**payload, "name": None}
+        request[_APIKEY_ROW] = {**payload, "name": None}
         try:
             row = await self._load_key_row(request, payload)
         except Exception as err:  # pylint: disable=W0703
@@ -232,7 +232,7 @@ class APIKeyAuth(BaseAuthBackend):
         stored = row.pop("api_key", None) if row else None
         if row is None or (stored and not hmac.compare_digest(stored.encode(), token.encode())):
             raise _coded(InvalidAuth("API Key: Invalid Token", status=401), "apikey_invalid")
-        request[APIKEY_ROW]["name"] = row["name"]
+        request[_APIKEY_ROW]["name"] = row["name"]
         if row["expired"]:
             raise _coded(AuthExpired("API Key expired", status=401), "apikey_expired")
         try:
@@ -355,11 +355,12 @@ class APIKeyAuth(BaseAuthBackend):
         token: str,
     ) -> web.StreamResponse:
         """Serve one request that presents an API key: opt-in, authorization, request-scoped identity."""
-        request[APIKEY_ROW] = {"name": None, **(self._decode_key(token) or {})}
         outcome, status, userdata = "invalid", 500, None
         try:
             if not getattr(request.match_info.handler, "__allow_apikeys__", False):
                 outcome = "not_allowed"
+                # Attribute the refusal to what the key claims; an open route decodes it in authorize().
+                request[_APIKEY_ROW] = {"name": None, **(self._decode_key(token) or {})}
                 raise self._refusal(403, "apikey_not_allowed", "API Key: not allowed on this resource")
             try:
                 userdata = await self.authorize(request)
@@ -425,7 +426,7 @@ class APIKeyAuth(BaseAuthBackend):
             from ..abac.policies import PolicyEffect
             from ..abac.policies.abstract import PolicyResponse
 
-            row = request.get(APIKEY_ROW) or {}
+            row = request.get(_APIKEY_ROW) or {}
             if self._proxies is None:
                 self._proxies = parse_proxies(ALLOWED_IP_TRUSTED_PROXIES)
             client_ip = get_client_ip(request, self._proxies)
