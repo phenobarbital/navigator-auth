@@ -165,8 +165,8 @@ class TestTrocTokenStrategy:
         assert exc.value.reason == "Token expired"
 
     @pytest.mark.asyncio
-    async def test_validate_within_default_30_days(self):
-        recent = int(time.time()) - 29 * 86400
+    async def test_validate_within_default_max_age(self):
+        recent = int(time.time()) - 290
         self.mock_cipher.decode.return_value = json.dumps({"user": "t", "iat": recent})
         assert await self.strategy.validate("ENC", None, None)
 

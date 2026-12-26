@@ -401,13 +401,17 @@ DJANGO_USER_MAPPING = {
     "employee": "employee",
 }
 
-# used by tokenauth with RNC.
+# Retired TrocToken v1 secret. It authorizes nothing: it is read only so that a
+# new secret equal to it can be refused.
 PARTNER_KEY = config.get("PARTNER_KEY")
 CYPHER_TYPE = config.get("CYPHER_TYPE", fallback="RNC")
 TROCTOKEN_REDIRECT_URI = config.get("TROCTOKEN_REDIRECT_URI", fallback=AUTH_REDIRECT_URI)
-# Maximum age, in seconds, of a TrocToken counted from its ``iat`` claim
-# (30 days). A token without ``iat`` is rejected as expired.
-TROCTOKEN_MAX_AGE = config.getint("TROCTOKEN_MAX_AGE", fallback=2592000)
+# Lifetime, in seconds, of a TrocToken v2: 1 to 300. A larger value fails startup.
+TROCTOKEN_MAX_AGE = config.getint("TROCTOKEN_MAX_AGE", fallback=300)
+# TrocToken v2 key ring: a secret JSON document injected by the secret manager.
+TROCTOKEN_KEYRING = config.get("TROCTOKEN_KEYRING")
+# Encryptions this process may perform; a fresh allocation for every start.
+TROCTOKEN_ISSUE_BUDGET = config.get("TROCTOKEN_ISSUE_BUDGET")
 # Reject at login a TrocToken without a ``jti`` claim. A ``jti``, when present,
 # is always single-use at login.
 TROCTOKEN_REQUIRE_JTI = config.getboolean("TROCTOKEN_REQUIRE_JTI", fallback=False)
@@ -420,7 +424,10 @@ TROCTOKEN_ALLOWED_CLAIMS = frozenset(
 )
 ## Oauth2 authentication:
 AUTH_TOKEN_ISSUER = config.get("AUTH_TOKEN_ISSUER", fallback="urn:Navigator")
-AUTH_TOKEN_SECRET = config.get("AUTH_TOKEN_SECRET", fallback=PARTNER_KEY)
+# Signs partner JWTs. No fallback: its consumers fail closed when it is missing.
+AUTH_TOKEN_SECRET = config.get("AUTH_TOKEN_SECRET")
+# Encrypts device API keys: exactly 32 ASCII bytes, shared with no other setting.
+AUTH_DEVICE_API_KEY = config.get("AUTH_DEVICE_API_KEY")
 AUTH_CODE_EXPIRATION = config.getint("AUTH_CODE_EXPIRATION", fallback=600)
 AUTH_DEFAULT_SCHEME = config.get("AUTH_DEFAULT_SCHEME", fallback="Bearer")
 AUTH_DEFAULT_ISSUER = AUTH_TOKEN_ISSUER
