@@ -126,7 +126,7 @@ async def test_malformed_envelope_is_rejected(store, envelope):
             [
                 "v1",
                 handshake["kid"],
-                b64url(b"\0" * 65),
+                b64url(b"\x04" + b"\0" * 64),  # uncompressed form of (0, 0), not on P-256
                 b64url(b"i" * 12),
                 b64url(b"ciphertext"),
             ]
