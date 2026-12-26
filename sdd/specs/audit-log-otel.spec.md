@@ -13,7 +13,7 @@ docs:
 
 **Feature ID**: FEAT-139
 **Date**: 2026-12-26
-**Author**: Codex
+**Author**: approved
 **Status**: draft
 **Target version**: 0.31.0 (proposed)
 
