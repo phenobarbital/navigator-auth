@@ -4,7 +4,7 @@ from aiohttp import web
 from navigator.views import BaseHandler
 from navigator_session import get_session
 from navconfig.logging import logger
-from navigator_auth.conf import AUTH_SESSION_OBJECT
+from navigator_auth.conf import AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
 from .errors import PreconditionFailed, AccessDenied
 from .policies import PolicyEffect, Environment
 from .context import EvalContext, effective_userinfo
@@ -37,6 +37,9 @@ class Guardian:
         except RuntimeError as ex:
             logger.error("NAV User Session system is not installed.")
             raise PreconditionFailed(reason="Missing User session for validating Access.", exception=ex) from ex
+        if session is None and request.get(AUTH_MECHANISM_KEY) == AUTH_MECHANISM_APIKEY:
+            # FEAT-138: an API key authorizes one request and has no session.
+            return (request["userdata"], request.user)
         try:
             user = session.decode("user")
         except KeyError:

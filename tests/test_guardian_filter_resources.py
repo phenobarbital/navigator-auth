@@ -8,9 +8,15 @@ Covers:
 """
 import pytest
 from unittest.mock import MagicMock, AsyncMock, patch
+from aiohttp.test_utils import make_mocked_request
 from navigator_auth.abac.guardian import Guardian
 from navigator_auth.abac.policies.resources import ResourceType
 from navigator_auth.abac.policies.evaluator import FilteredResources
+from navigator_auth.conf import (
+    AUTH_MECHANISM_APIKEY,
+    AUTH_MECHANISM_KEY,
+    AUTH_SESSION_OBJECT,
+)
 
 
 class FakePDP:
@@ -23,7 +29,7 @@ class FakePDP:
 def _make_request(authenticated: bool = True):
     """Create a minimal mock request."""
     req = MagicMock()
-    req.get.return_value = authenticated
+    req.get.side_effect = lambda key, default=None: authenticated if key == "authenticated" else default
     req.remote = "127.0.0.1"
     req.method = "GET"
     req.headers = {}
@@ -143,3 +149,27 @@ async def test_filter_resources_empty_list():
 
     assert result.allowed == []
     assert result.denied == []
+
+
+@pytest.mark.asyncio
+async def test_guardian_uses_apikey_user():
+    """An API-key request yields its own identity; another session-less request yields none."""
+    guardian = Guardian(pdp=FakePDP())
+    userdata = {AUTH_SESSION_OBJECT: {"username": "owner", "groups": ["users"]}}
+    user = MagicMock()
+
+    def _request(mechanism):
+        request = make_mocked_request("GET", "/api/v1/resource")
+        request[AUTH_MECHANISM_KEY] = mechanism
+        request["userdata"] = userdata
+        request.user = user
+        return request
+
+    with patch("navigator_auth.abac.guardian.get_session", new=AsyncMock(return_value=None)):
+        session, resolved = await guardian.get_user(_request(AUTH_MECHANISM_APIKEY))
+        assert session is userdata
+        assert resolved is user
+
+        session, resolved = await guardian.get_user(_request("token"))
+        assert session is None
+        assert resolved is None
