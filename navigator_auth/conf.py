@@ -739,6 +739,14 @@ if FORGOT_PASSWORD_CALLBACK and not AUTH_RECOVERY_CALLBACK:
 ## Two-factor authentication for BasicAuth (FEAT-106).
 # Global kill switch. The per-tenant policy is data, not configuration.
 AUTH_BASIC_2FA_ENABLED = config.getboolean("AUTH_BASIC_2FA_ENABLED", fallback=False)
+
+## Encrypted credentials for BasicAuth. When true: POST /auth/basic/handshake exists, and
+## /api/v1/login requires the "credentials" envelope (a plaintext password is refused).
+## GET never accepts a plaintext password, whatever this flag says.
+AUTH_BASIC_SECURITY = config.getboolean("AUTH_BASIC_SECURITY", fallback=False)
+# Handshakes allowed per client IP, as count/window (second, minute, hour or day). Empty disables the limit.
+AUTH_BASIC_HANDSHAKE_RATE = config.get("AUTH_BASIC_HANDSHAKE_RATE", fallback="30/minute")
+
 # REQUIRED when enabled; deliberately no fallback to SECRET_KEY.
 AUTH_OTP_SECRET = config.get("AUTH_OTP_SECRET")
 if isinstance(AUTH_OTP_SECRET, str):
