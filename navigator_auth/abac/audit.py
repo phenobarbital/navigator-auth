@@ -798,10 +798,12 @@ class AuditLog:
                 self._login_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="audit-login")
 
             def write() -> None:
-                asyncio.run(asyncio.wait_for(
-                    writer._log_primary(record, status, user, tenant=None),
-                    _LOGIN_PRIMARY_TIMEOUT,
-                ))
+                asyncio.run(
+                    asyncio.wait_for(
+                        writer._log_primary(record, status, user, tenant=None),
+                        _LOGIN_PRIMARY_TIMEOUT,
+                    )
+                )
 
             await asyncio.get_running_loop().run_in_executor(self._login_executor, write)
             return

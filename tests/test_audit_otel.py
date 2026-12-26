@@ -1149,9 +1149,7 @@ async def test_concurrent_login_writes_are_kept(monkeypatch: pytest.MonkeyPatch,
     _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True)
     monkeypatch.setattr(AuditLog, "_init_driver", lambda self: setattr(self, "_driver", _ExclusiveDriver()))
     audit = AuditLog()
-    await asyncio.gather(*(
-        audit.log_login_failure(method="POST", status_code=401, kind="rejected") for _ in range(20)
-    ))
+    await asyncio.gather(*(audit.log_login_failure(method="POST", status_code=401, kind="rejected") for _ in range(20)))
     writer = audit._login_writer()
     assert writer._driver is not audit._driver
     assert (writer._driver.writes, audit._driver.generation) == (20, 0)
