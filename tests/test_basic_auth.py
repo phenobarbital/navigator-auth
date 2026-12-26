@@ -23,6 +23,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient
 from navigator_session import SESSION_KEY
 from navigator_auth.backends.basic import BasicAuth
+from tests.test_credential_envelope import make_envelope
 
 # All tests share one event loop so the server stays alive across tests.
 pytestmark = [
@@ -77,18 +78,12 @@ async def live_app():
     Build and start an aiohttp Application with AuthHandler (BasicAuth only).
     Insert a test user into auth.users, yield the TestClient, then clean up.
     """
-    import navigator_auth.conf as conf
-    original_backends = conf.AUTHENTICATION_BACKENDS
-    conf.AUTHENTICATION_BACKENDS = (
-        "navigator_auth.backends.BasicAuth",
-    )
-
     from navigator_auth import AuthHandler
 
     app = web.Application()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        auth = AuthHandler(secure_cookies=False)
+        auth = AuthHandler(secure_cookies=False, backends=("navigator_auth.backends.BasicAuth",))
         auth.setup(app)
 
     server = TestServer(app)
@@ -142,7 +137,76 @@ async def live_app():
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             await client.close()
-        conf.AUTHENTICATION_BACKENDS = original_backends
+
+
+SECURE_USERNAME = "test_basicauth_secure"
+
+
+@pytest_asyncio.fixture(scope="module")
+async def secure_app():
+    """A second application built with AUTH_BASIC_SECURITY on and its own test user.
+
+    The settings are restored as soon as the application has started: the backend
+    keeps the values it read, and ``live_app`` (flag off) lives in the same module.
+    The handshake limit is off here; the rate-limit test installs its own limiter.
+    """
+    import navigator_auth.conf as conf
+    from navigator_auth import AuthHandler
+
+    overrides = {
+        "AUTH_BASIC_SECURITY": True,
+        "AUTH_BASIC_HANDSHAKE_RATE": "",
+    }
+    originals = {name: getattr(conf, name) for name in overrides}
+    app = web.Application()
+    client = None
+    try:
+        for name, value in overrides.items():
+            setattr(conf, name, value)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            auth = AuthHandler(secure_cookies=False, backends=("navigator_auth.backends.BasicAuth",))
+            auth.setup(app)
+            client = TestClient(TestServer(app))
+            await client.start_server()
+    except BaseException:
+        if client is not None:
+            await client.close()
+        raise
+    finally:
+        for name, value in originals.items():
+            setattr(conf, name, value)
+
+    try:
+        db_pool = app["authdb"]
+        await db_pool.execute(f"DELETE FROM auth.users WHERE username = '{SECURE_USERNAME}'")
+        await db_pool.execute(f"""
+            INSERT INTO auth.users
+                (username, password, email, first_name, last_name,
+                 is_active, is_superuser, is_new, is_staff)
+            VALUES (
+                '{SECURE_USERNAME}', '{make_password(TEST_PASSWORD)}', 'testbasicsecure@example.com',
+                '{TEST_FIRST_NAME}', '{TEST_LAST_NAME}',
+                true, false, false, true
+            )
+            """)
+        # Same reason as in live_app: the production callbacks reach external services.
+        auth.backends["BasicAuth"]._callbacks = None
+        client.backend = auth.backends["BasicAuth"]
+        yield client
+        await db_pool.execute(f"DELETE FROM auth.users WHERE username = '{SECURE_USERNAME}'")
+    finally:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            await client.close()
+
+
+async def _envelope(client: TestClient, password: str = TEST_PASSWORD) -> str:
+    """Ask the server for a handshake and encrypt the test credentials with it."""
+    resp = await client.post("/auth/basic/handshake")
+    assert resp.status == 200, await resp.text()
+    assert resp.headers["Cache-Control"] == "no-store"
+    return make_envelope(await resp.json(), SECURE_USERNAME, password)
 
 
 # ---------------------------------------------------------------------------
@@ -186,16 +250,19 @@ async def test_successful_login_form(live_app: TestClient):
     assert "token" in data
 
 
-async def test_successful_login_query_params(live_app: TestClient):
-    """GET with query-string credentials returns 200 with token."""
-    resp = await live_app.get(
-        "/api/v1/login",
-        params={"username": TEST_USERNAME, "password": TEST_PASSWORD},
-        headers={"X-Auth-Method": "BasicAuth"},
-    )
-    assert resp.status == 200, f"Expected 200, got {resp.status}: {await resp.text()}"
-    data = await resp.json()
-    assert "token" in data
+async def test_get_plaintext_password_is_refused(live_app: TestClient, caplog):
+    """GET with a plaintext password is refused (400), logged once and without any value."""
+    with caplog.at_level("WARNING", logger="navigator_auth.security"):
+        resp = await live_app.get(
+            "/api/v1/login",
+            params={"username": TEST_USERNAME, "password": TEST_PASSWORD},
+            headers={"X-Auth-Method": "BasicAuth"},
+        )
+    assert resp.status == 400, f"Expected 400, got {resp.status}: {await resp.text()}"
+    assert "token" not in await resp.text()
+    records = [r.getMessage() for r in caplog.records if r.name == "navigator_auth.security"]
+    assert len(records) == 1
+    assert TEST_USERNAME not in records[0] and TEST_PASSWORD not in records[0]
 
 
 async def test_wrong_password(live_app: TestClient):
@@ -1403,3 +1470,211 @@ async def test_cookie_logout_survives_unexpected_user_decoding_error(live_app: T
     assert resp.status == 202, await resp.text()
     assert await conn.get(key) is None
     assert await conn.get(f"session:{data['session_id']}") is None
+
+
+# ---------------------------------------------------------------------------
+# FEAT-135 TASK-320 — plaintext GET cut and encrypted credentials
+# ---------------------------------------------------------------------------
+LOGIN_URL = "/api/v1/login"
+BASIC_HEADERS = {"X-Auth-Method": "BasicAuth"}
+
+
+def _guard_failures(backend: BasicAuth, monkeypatch) -> list:
+    """Record the calls to the failed-login counter of ``backend``."""
+    calls = []
+
+    async def _failure(request, login):
+        calls.append(login)
+
+    monkeypatch.setattr(backend._login_guard, "failure", _failure)
+    return calls
+
+
+async def test_get_with_envelope_logs_in(secure_app: TestClient):
+    """GET with a valid envelope returns the normal login body (AC 4)."""
+    resp = await secure_app.get(
+        LOGIN_URL,
+        params={"credentials": await _envelope(secure_app)},
+        headers=BASIC_HEADERS,
+    )
+    assert resp.status == 200, await resp.text()
+    body = await resp.json()
+    assert body["username"] == SECURE_USERNAME
+    for key in ("token", "user_id", "auth_method", "refresh_token", "expires_in", "token_type"):
+        assert key in body, f"Response missing '{key}': {body}"
+
+
+async def test_get_plaintext_refused_with_flag_off_and_on(live_app: TestClient, secure_app: TestClient):
+    """Both flag values refuse a plaintext GET: 400 with the header, 403 without it (AC 1)."""
+    for client, username in ((live_app, TEST_USERNAME), (secure_app, SECURE_USERNAME)):
+        for headers, status in ((BASIC_HEADERS, 400), ({}, 403)):
+            for params in ({"username": username, "password": TEST_PASSWORD}, {"password": ""}):
+                resp = await client.get(LOGIN_URL, params=params, headers=headers)
+                body = await resp.text()
+                assert resp.status == status, f"{params!r} {headers!r}: {resp.status}: {body}"
+                assert "token" not in body
+
+
+async def test_flag_off_has_no_handshake_and_ignores_envelope(live_app: TestClient):
+    """With the flag off there is no handshake and the envelope field is ignored (AC 8)."""
+    assert "basic_handshake" not in live_app.server.app.router.named_resources()
+    resp = await live_app.post("/auth/basic/handshake")
+    assert resp.status != 200, await resp.text()
+    assert "public_key" not in await resp.text()
+    resp = await live_app.get(LOGIN_URL, params={"credentials": "v1.a.b.c.d"}, headers=BASIC_HEADERS)
+    assert resp.status == 401, await resp.text()
+    resp = await live_app.post(
+        LOGIN_URL,
+        json={"username": TEST_USERNAME, "password": TEST_PASSWORD, "credentials": "ignored"},
+        headers=BASIC_HEADERS,
+    )
+    assert resp.status == 200, await resp.text()
+
+
+async def test_get_without_credentials_is_missing_credentials(live_app: TestClient, secure_app: TestClient):
+    """A GET with neither a password nor an envelope stays 401."""
+    for client in (live_app, secure_app):
+        resp = await client.get(LOGIN_URL, params={"username": TEST_USERNAME}, headers=BASIC_HEADERS)
+        assert resp.status == 401, await resp.text()
+
+
+@pytest.mark.parametrize("kind", ["json", "data"])
+async def test_post_with_envelope_logs_in(secure_app: TestClient, kind):
+    """A POSTed envelope logs in once; its replay is refused (AC 4, AC 5)."""
+    payload = {"credentials": await _envelope(secure_app)}
+    resp = await secure_app.post(LOGIN_URL, headers=BASIC_HEADERS, **{kind: payload})
+    assert resp.status == 200, await resp.text()
+    assert (await resp.json())["username"] == SECURE_USERNAME
+    replay = await secure_app.post(LOGIN_URL, headers=BASIC_HEADERS, **{kind: payload})
+    assert replay.status == 400, await replay.text()
+    assert "token" not in await replay.text()
+
+
+@pytest.mark.parametrize("kind", ["json", "data"])
+async def test_post_plaintext_refused_when_flag_on(secure_app: TestClient, kind):
+    """With the flag on a plaintext POST is refused (AC 8)."""
+    payload = {"username": SECURE_USERNAME, "password": TEST_PASSWORD}
+    resp = await secure_app.post(LOGIN_URL, headers=BASIC_HEADERS, **{kind: payload})
+    assert resp.status == 400, await resp.text()
+    assert "token" not in await resp.text()
+
+
+async def test_envelope_plus_plaintext_password_is_refused(secure_app: TestClient):
+    """An envelope together with a plaintext password is refused (AC 9)."""
+    for kind in ("params", "json", "data"):
+        payload = {"credentials": await _envelope(secure_app), "password": TEST_PASSWORD}
+        method = "GET" if kind == "params" else "POST"
+        resp = await secure_app.request(method, LOGIN_URL, headers=BASIC_HEADERS, **{kind: payload})
+        assert resp.status == 400, f"{kind}: {resp.status}: {await resp.text()}"
+        assert "token" not in await resp.text()
+
+
+async def test_handshake_rate_limit_is_429(secure_app: TestClient, monkeypatch):
+    """The third handshake of one IP in a 2/minute window is 429; a store failure too (AC 17)."""
+    import redis.asyncio as aioredis
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    import navigator_auth.backends.basic as basic_module
+    from navigator_auth.mfa.limiter import StrictRateLimiter
+
+    backend = secure_app.backend
+    limiter = StrictRateLimiter(backend._handshake.pool, "2/minute", f"test_{secrets.token_hex(8)}")
+    monkeypatch.setattr(backend, "_handshake_limiter", limiter)
+    monkeypatch.setattr(backend, "_handshake_window", 60)
+    client_ip = {"value": "192.0.2.1"}
+    monkeypatch.setattr(basic_module, "limiter_client_ip", lambda request, proxies=None: client_ip["value"])
+
+    for _ in range(2):
+        resp = await secure_app.post("/auth/basic/handshake")
+        assert resp.status == 200, await resp.text()
+    resp = await secure_app.post("/auth/basic/handshake")
+    assert resp.status == 429, await resp.text()
+    assert resp.headers["Retry-After"] == "60"
+    assert resp.headers["Cache-Control"] == "no-store"
+
+    client_ip["value"] = "192.0.2.2"
+    resp = await secure_app.post("/auth/basic/handshake")
+    assert resp.status == 200, await resp.text()
+
+    async def _broken(self, *args, **kwargs):
+        raise RedisConnectionError("simulated outage")
+
+    client_ip["value"] = "192.0.2.3"
+    monkeypatch.setattr(aioredis.Redis, "eval", _broken)
+    resp = await secure_app.post("/auth/basic/handshake")
+    assert resp.status == 429, await resp.text()
+
+
+async def test_refusals_do_not_count_as_failed_logins(secure_app: TestClient, monkeypatch):
+    """A refused plaintext or an unopenable envelope never reaches the failure counter (AC 2)."""
+    calls = _guard_failures(secure_app.backend, monkeypatch)
+    resp = await secure_app.get(
+        LOGIN_URL, params={"username": SECURE_USERNAME, "password": "wrong"}, headers=BASIC_HEADERS
+    )
+    assert resp.status == 400, await resp.text()
+    resp = await secure_app.post(
+        LOGIN_URL, json={"username": SECURE_USERNAME, "password": "wrong"}, headers=BASIC_HEADERS
+    )
+    assert resp.status == 400, await resp.text()
+    resp = await secure_app.post(LOGIN_URL, json={"credentials": "v1.a.b.c.d"}, headers=BASIC_HEADERS)
+    assert resp.status == 400, await resp.text()
+    assert calls == []
+
+
+async def test_handshake_store_outage_is_503(secure_app: TestClient, monkeypatch):
+    """A handshake store outage is 503 on the handshake and on an envelope login (AC 10)."""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    envelope = await _envelope(secure_app)
+
+    async def _down(*args, **kwargs):
+        raise RedisConnectionError("simulated outage")
+
+    monkeypatch.setattr(secure_app.backend._handshake, "create", _down)
+    monkeypatch.setattr(secure_app.backend._handshake, "open", _down)
+    resp = await secure_app.post("/auth/basic/handshake")
+    assert resp.status == 503, await resp.text()
+    for headers in (BASIC_HEADERS, {}):
+        resp = await secure_app.post(LOGIN_URL, json={"credentials": envelope}, headers=headers)
+        assert resp.status == 503, await resp.text()
+        resp = await secure_app.get(LOGIN_URL, params={"credentials": envelope}, headers=headers)
+        assert resp.status == 503, await resp.text()
+
+
+async def test_subclasses_do_not_register_handshake(monkeypatch):
+    """Only the backend that owns the password path requires envelopes (AC 11)."""
+    import navigator_auth.conf as conf
+    from navigator_auth.backends.exchange import TokenExchangeAuth
+    from navigator_auth.backends.passkey import PasskeyAuth
+
+    monkeypatch.setattr(conf, "AUTH_BASIC_SECURITY", True)
+    assert BasicAuth.__new__(BasicAuth)._owns_handshake() is True
+    for cls in (PasskeyAuth, TokenExchangeAuth):
+        assert cls.__new__(cls)._owns_handshake() is False
+
+
+async def test_wrong_password_in_envelope_counts_once(secure_app: TestClient, monkeypatch):
+    """A wrong password inside a valid envelope is one failed login (G8)."""
+    calls = _guard_failures(secure_app.backend, monkeypatch)
+    envelope = await _envelope(secure_app, password="WrongPassword!")
+    resp = await secure_app.post(LOGIN_URL, json={"credentials": envelope}, headers=BASIC_HEADERS)
+    assert resp.status == 403, await resp.text()
+    assert calls == [SECURE_USERNAME]
+
+
+async def test_encrypted_login_reaches_second_factor(secure_app: TestClient, monkeypatch):
+    """An envelope login goes through the second factor like a plaintext one (G8)."""
+    import navigator_auth.conf as conf
+    from navigator_auth.exceptions import MFARequired
+
+    async def _challenge(request, user):
+        raise MFARequired(challenge="test-challenge", providers=["totp"], preferred="totp", expires_in=60)
+
+    envelope = await _envelope(secure_app)
+    monkeypatch.setattr(conf, "AUTH_BASIC_2FA_ENABLED", True)
+    monkeypatch.setattr(secure_app.backend, "_second_factor", _challenge)
+    resp = await secure_app.post(LOGIN_URL, json={"credentials": envelope}, headers=BASIC_HEADERS)
+    body = await resp.text()
+    assert resp.status == 401, body
+    assert "test-challenge" in body
+    assert "refresh_token" not in body
