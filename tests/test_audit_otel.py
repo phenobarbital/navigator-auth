@@ -133,7 +133,7 @@ async def test_bounded_delivery(monkeypatch: pytest.MonkeyPatch) -> None:
 
     sink._Exporter = BlockingExporter
     sink.offer("Access denied", 13, {"event.name": "auth.access.decision", "number": 1})
-    await asyncio.to_thread(started.wait, 1)
+    assert await asyncio.to_thread(started.wait, 2)
     for number in range(2048):
         sink.offer("Access denied", 13, {"event.name": "auth.access.decision", "number": number})
     finished = threading.Event()
@@ -230,7 +230,7 @@ async def test_otlp_http_wire(monkeypatch: pytest.MonkeyPatch) -> None:
     delivered = asyncio.Event()
 
     async def receive(request):
-        received.append((request.path, dict(request.headers), await request.read()))
+        received.append((request.path, request.headers.copy(), await request.read()))
         delivered.set()
         return web.Response(status=200)
 
@@ -240,7 +240,7 @@ async def test_otlp_http_wire(monkeypatch: pytest.MonkeyPatch) -> None:
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
-    port = runner.addresses[0][1]
+    port = site._server.sockets[0].getsockname()[1]
     try:
         _clear_otlp_environment(monkeypatch)
         monkeypatch.setattr(conf, "AUDIT_OTEL_TARGET", "otlp")
