@@ -10,7 +10,6 @@ from .exceptions import AuthException, MfaSignal
 from .conf import AUTH_SESSION_OBJECT, AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_KEY
 from .exclusions import is_excluded
 from .backends.noauth import AnonymousUser
-from .libs.json import json_encoder
 from .vault.integration import _attach_vault_to_request
 
 
@@ -711,7 +710,10 @@ async def _authorize_apikey(request: web.Request, content_type: str) -> None:
     try:
         userdata = await backend.authorize(request)
     except AuthException as err:
-        raise backend._refusal(err.status, err.code, err.message) from err
+        # Local import: the backends import this module's package.
+        from .backends.api import APIKeyAuth
+
+        raise APIKeyAuth._refusal(err.status, err.code, err.message) from err
     if not userdata:
         raise web.HTTPUnauthorized(
             reason="Unauthorized: Access Denied to this resource.", headers=headers
