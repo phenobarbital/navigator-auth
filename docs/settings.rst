@@ -134,8 +134,8 @@ TrocToken v2
 ------------
 
 The wire contract, the key ring document, rotation and cutover are described in
-``wiki/users/troctoken-v2.md``. A TrocToken is accepted only in the
-``Authorization: TrocToken <token>`` header.
+``wiki/users/troctoken-v2.md``. A TrocToken is sent in the ``auth`` query
+parameter or in the ``Authorization: TrocToken <token>`` header.
 
 ``TROCTOKEN_KEYRING``
    Secret JSON document with the key ring. Required when the ``TrocToken``
@@ -144,6 +144,10 @@ The wire contract, the key ring document, rotation and cutover are described in
 ``TROCTOKEN_ISSUE_BUDGET``
    Encryptions this process may perform, from ``1`` to ``4294967295``. It needs
    a fresh allocation on every start. Unset disables issuance.
+
+``TROCTOKEN_REDIRECT_URI``
+   Where a TrocToken link login (``/api/v1/login?auth=<token>&redirect_uri=``)
+   lands when ``redirect_uri`` is empty. Default: ``AUTH_REDIRECT_URI``.
 
 ``TROCTOKEN_MAX_AGE``
    Lifetime of a credential in seconds, from ``1`` to ``300``. Default ``300``.

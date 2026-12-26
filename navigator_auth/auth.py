@@ -1119,9 +1119,6 @@ class AuthHandler:
 
     async def _authenticate_login(self, request: web.Request) -> Any:
         """Authenticate with exactly one selected path, or try every backend except TrocToken."""
-        if "auth" in request.query:
-            # Retired transport: refused even when no TrocToken backend is enabled.
-            raise self.ForbiddenAccess(reason="Access Denied")
         if extract_troc_v2(request) is not None:
             return await self._login_token(request)
         if backend := self.get_auth_backend(request):
@@ -1169,7 +1166,7 @@ class AuthHandler:
             self.logger.warning("Login failure audit failed: %s", type(err).__name__)
 
     async def api_login(self, request: web.Request) -> web.Response:
-        """Route explicit Troc attempts terminally. No query credentials or implicit Troc iteration."""
+        """Route explicit Troc attempts (``?auth=`` or header) terminally. No implicit Troc iteration."""
         try:
             response = await self._dispatch_login(request)
         except web.HTTPException as err:
