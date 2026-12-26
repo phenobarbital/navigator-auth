@@ -1820,12 +1820,13 @@ class AuthHandler:
         return False
 
     async def _device_token_revoked(self, request: web.Request, payload: dict) -> bool:
-        """True when a device token belongs to a revoked device.
+        """True when a device token must be refused.
 
         Applies only to a payload with device_id and no jti (UserDevices tokens), so
         other requests cost no query. Looks in {schema}.user_devices and auth.api_keys,
-        whichever exist, for a row of (user_id, device_id) with revoked true. A token
-        with no row is not rejected.
+        whichever exist, for a row of (user_id, device_id): in {schema}.user_devices
+        only a row with revoked true rejects the token, while any auth.api_keys row,
+        revoked or not, rejects it. A token with no row is not rejected.
 
         Raises:
             web.HTTPServiceUnavailable: the database could not be read.
@@ -1842,9 +1843,9 @@ class AuthHandler:
                 for table in dict.fromkeys((f"{AUTH_DB_SCHEMA}.user_devices", "auth.api_keys")):
                     if await conn.fetchval("SELECT to_regclass($1)::text", table) is None:
                         continue
-                    sql = (
-                        f"SELECT 1 FROM {table} WHERE user_id = $1 AND device_id::text = $2 AND revoked = TRUE LIMIT 1"
-                    )
+                    # FEAT-138: the JWT of an API key is no longer a credential, whatever the row's state.
+                    revoked = "" if table == "auth.api_keys" else " AND revoked = TRUE"
+                    sql = f"SELECT 1 FROM {table} WHERE user_id = $1 AND device_id::text = $2{revoked} LIMIT 1"
                     if await conn.fetchval(sql, int(user_id), str(device_id)) is not None:
                         return True
         except Exception as err:  # pylint: disable=W0703
