@@ -190,7 +190,7 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -201,8 +201,9 @@
       "parallelism_notes": "TASK-327 supplies OAuthClient.tenant_id used by build_static_client. TASK-324 supplies oauth_clients and its RETURNING oauth_client_id contract for the CLI insert.",
       "assigned_to": null,
       "started_at": "2026-12-26T16:20:32+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-331-oauth-static-client-cli.md"
+      "completed_at": "2026-12-26T16:45:19+00:00",
+      "file": "sdd/tasks/completed/TASK-331-oauth-static-client-cli.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-332",
