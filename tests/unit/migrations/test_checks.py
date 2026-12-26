@@ -126,20 +126,23 @@ async def test_oauth_clients_complete_passes(fake_conn: object) -> None:
         ("client_uid_not_unique", "oauth_clients.client_uid is not uniquely constrained"),
         ("nullable:client_id", "oauth_clients.client_id is missing or nullable"),
         ("nullable:client_uid", "oauth_clients.client_uid is missing or nullable"),
-        *((f"leftover:{column}", f"clients.{column} remains") for column in (
-            "client_secret",
-            "client_type",
-            "redirect_uris",
-            "default_scopes",
-            "allowed_grant_types",
-            "token_endpoint_auth_method",
-            "registration_source",
-            "enforce_access_gate",
-            "user_id",
-            "expiration_date",
-            "policy_uri",
-            "client_logo_uri",
-        )),
+        *(
+            (f"leftover:{column}", f"clients.{column} remains")
+            for column in (
+                "client_secret",
+                "client_type",
+                "redirect_uris",
+                "default_scopes",
+                "allowed_grant_types",
+                "token_endpoint_auth_method",
+                "registration_source",
+                "enforce_access_gate",
+                "user_id",
+                "expiration_date",
+                "policy_uri",
+                "client_logo_uri",
+            )
+        ),
         ("missing_fk:oauth_clients:clients", "oauth_clients.client_id is missing foreign key to clients"),
         ("missing_fk:oauth_clients:users", "oauth_clients.user_id is missing foreign key to users"),
         (
@@ -178,9 +181,7 @@ async def test_oauth_clients_complete_passes(fake_conn: object) -> None:
         ),
     ],
 )
-async def test_oauth_clients_each_unmet_condition_fails(
-    fake_conn: object, broken: str, expected: str
-) -> None:
+async def test_oauth_clients_each_unmet_condition_fails(fake_conn: object, broken: str, expected: str) -> None:
     """Identify the missing object without mutating the catalog."""
     _configure_complete_oauth_clients(fake_conn, broken)
 

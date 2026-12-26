@@ -102,10 +102,7 @@ async def test_grants_are_scoped_quoted_and_include_owned_sequences(fake_conn) -
     assert grants == [
         f'GRANT USAGE ON SCHEMA "{AUTH_DB_SCHEMA}" TO "app"',
         f'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "{AUTH_DB_SCHEMA}"."oauth_clients" TO "app"',
-        (
-            f'GRANT USAGE, SELECT ON SEQUENCE "{AUTH_DB_SCHEMA}".'
-            '"oauth_clients_oauth_client_id_seq" TO "app"'
-        ),
+        (f'GRANT USAGE, SELECT ON SEQUENCE "{AUTH_DB_SCHEMA}".' '"oauth_clients_oauth_client_id_seq" TO "app"'),
     ]
 
 
