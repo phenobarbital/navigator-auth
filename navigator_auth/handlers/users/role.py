@@ -101,6 +101,8 @@ class UserRoleHandler(OwnerOrSuperuserGuard, ModelHandler):
         try:
             publish(
                 self.request.app,
+                # LifecycleEvent supplies trace_context. CI lints without navigator-eventbus.
+                # pylint: disable-next=unexpected-keyword-arg
                 UserUpdated(
                     trace_context=new_trace(),
                     user_id=target_id,

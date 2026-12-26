@@ -87,6 +87,8 @@ class UserManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
             if fields:
                 publish(
                     self.request.app,
+                    # LifecycleEvent supplies trace_context. CI lints without navigator-eventbus.
+                    # pylint: disable-next=unexpected-keyword-arg
                     UserCreated(trace_context=new_trace(), created_by=actor_id, **fields),
                 )
 
