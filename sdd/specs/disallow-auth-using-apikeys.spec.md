@@ -525,6 +525,9 @@ tests:
 - tests/test_pdp_required_policies.py
 - tests/test_jti_revocation_failures.py
 - tests/test_guardian_filter_resources.py
+- tests/test_oauth2_conformance.py
+- tests/unit/test_first_party_only.py
+- tests/unit/migrations/test_docs_index.py
 - tests/unit/test_allow_apikeys.py
 - tests/unit/handlers/test_apikey_handler_access.py
 - tests/unit/handlers/test_auth_model_policy_pack.py
