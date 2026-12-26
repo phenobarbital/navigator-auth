@@ -9,7 +9,13 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from navigator_auth import conf
-from navigator_auth.exceptions import ConfigError
+from navigator_auth.exceptions import (
+    ConfigError,
+    FailedAuth,
+    IdentityStoreUnavailable,
+    InvalidAuth,
+    UserNotFound,
+)
 from navigator_auth.libs.troc_keys import _b64url_encode
 
 
@@ -218,6 +224,18 @@ class TestTrocMiddlewareCompat:
 
         assert exc.value.reason == "Invalid Token"
         handler.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [UserNotFound, InvalidAuth, FailedAuth, IdentityStoreUnavailable])
+    async def test_resolver_denial_and_outage(self, troc_config, error):
+        from navigator_auth.middlewares.troc import troctoken_middleware
+
+        mw = troctoken_middleware(AsyncMock(side_effect=error("detail")), ("/partner",))
+        request = make_mocked_request("GET", "/partner", headers={"Authorization": f"TrocToken {troc_config}"})
+        expected = web.HTTPServiceUnavailable if error is IdentityStoreUnavailable else web.HTTPUnauthorized
+
+        with pytest.raises(expected):
+            await mw(request, AsyncMock())
 
     @pytest.mark.asyncio
     async def test_missing_credential_is_forbidden(self, troc_config):

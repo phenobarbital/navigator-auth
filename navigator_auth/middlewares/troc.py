@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from aiohttp import web
 
 from navigator_auth import conf
-from navigator_auth.exceptions import ConfigError, IdentityStoreUnavailable
+from navigator_auth.exceptions import ConfigError, FailedAuth, InvalidAuth, UserNotFound
 from navigator_auth.libs.troc_keys import TrocKeyRing
 from navigator_auth.libs.troctoken import TrocTokenCodec
 from .unified import UnifiedAuthMiddleware
@@ -36,9 +36,8 @@ class troctoken_middleware(UnifiedAuthMiddleware):
                 return user
             except web.HTTPException:
                 raise
-            except IdentityStoreUnavailable as err:
-                logging.getLogger(__name__).error("TrocToken identity resolution failed: %s", type(err).__name__)
-                raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
+            except (UserNotFound, InvalidAuth, FailedAuth):
+                raise web.HTTPUnauthorized(reason="Invalid Token") from None
             except Exception as err:  # pylint: disable=W0718
                 logging.getLogger(__name__).error("TrocToken identity resolution failed: %s", type(err).__name__)
                 raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
