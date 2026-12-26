@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-139 - Audit access decisions and failed logins with OpenTelemetry and Grafana
 **Spec**: `sdd/specs/audit-log-otel.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-352
@@ -258,4 +258,18 @@ async def test_grafana_wire(monkeypatch: pytest.MonkeyPatch) -> None:
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-353
+- Feature: audit-log-otel
+- Implementation SHA: 9c4284675fc276eef81902acea7ac423eae5fb32
+- Closed at (UTC): 2026-12-26T18:43:38+00:00
+- Fix commits: 9c4284675fc276eef81902acea7ac423eae5fb32
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| deferred | issue:7febd1495d36 (low, logging under lock); issue:5c46c39bcc6b (minor, proxies ignored) |
+| lint | engine pass clean; black check clean |
+| model_feedback | coder-feedback:c9b1a3976cb3016bd813662b (live context retained by SDK default; fixed and covered by test_live_context_not_retained) |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 2 · Duration: 1103s · Tokens: n/a |

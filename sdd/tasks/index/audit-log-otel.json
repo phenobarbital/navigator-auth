@@ -63,7 +63,7 @@
       "feature": "audit-log-otel",
       "feature_id": "FEAT-139",
       "spec": "sdd/specs/audit-log-otel.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -73,8 +73,9 @@
       "parallelism_notes": "Consumes the otel extra, verified exporter APIs and AUDIT_OTEL_TARGET / AUDIT_GRAFANA_* settings from TASK-352.",
       "assigned_to": null,
       "started_at": "2026-12-26T18:18:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-353-audit-otel-delivery.md"
+      "completed_at": "2026-12-26T18:43:38+00:00",
+      "file": "sdd/tasks/completed/TASK-353-audit-otel-delivery.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-354",
