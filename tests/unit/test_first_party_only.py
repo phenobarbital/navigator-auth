@@ -125,6 +125,8 @@ OPEN = (
     "/api/v1/password-recovery", "/api/v1/forgot-password", "/api/v1/reset-password", "/auth/welcome/",
 )
 DELEGATED = {"user_id": 1, "client_id": "app", "scope": "default admin", "jti": "j"}
+#: Reason phrase of the first-party gate. Other controls also answer 403, so the status alone proves nothing.
+GATE_REASON = "Not available to OAuth2 clients"
 
 #: Concrete value for each named segment of a canonical route.
 SAMPLE = {
@@ -236,6 +238,8 @@ def gateway(monkeypatch):
     data_calls = []
     # The local AUTH_SECRET_KEY may be shorter than an HMAC-SHA256 key should be.
     monkeypatch.setattr("navigator_auth.backends.idp.SECRET_KEY", secrets.token_bytes(32))
+    # Pin the scope baseline to the shipped default, so the local environment cannot refuse the token first.
+    monkeypatch.setattr("navigator_auth.conf.OAUTH_UNDECLARED_HANDLER_SCOPES", ["default"])
 
     def _recorder(name):
         async def _record(*args, **kwargs):
@@ -329,7 +333,7 @@ async def test_delegated_admin_is_refused_on_every_privileged_verb(gateway, meth
     app, data_calls, tokens = gateway()
     async with TestClient(TestServer(app)) as client:
         resp = await _call(client, method, path, tokens["delegated"])
-    assert resp.status == 403, f"{method} {path} ({canonical}) -> {resp.status}"
+    assert (resp.status, resp.reason) == (403, GATE_REASON), f"{method} {path} ({canonical}) -> {resp.status}"
     assert data_calls == [], f"refused {method} {path} reached the data layer: {data_calls}"
 
 
@@ -342,6 +346,8 @@ async def test_privileged_cookie_does_not_upgrade_a_bearer(gateway, bearer, stat
     async with TestClient(TestServer(app)) as client:
         resp = await _call(client, "GET", "/api/v1/permissions", authorization, cookie=True)
     assert resp.status == status, f"{bearer} bearer with a superuser cookie -> {resp.status}"
+    if bearer == "delegated":
+        assert resp.reason == GATE_REASON
     assert data_calls == []
 
 
@@ -363,13 +369,12 @@ async def test_first_party_keeps_its_result_and_its_denials(gateway):
 
 @pytest.mark.parametrize("path", ["/api/v2/user/profile", "/api/v2/user/session"])
 @pytest.mark.asyncio
-async def test_open_routes_accept_delegated_tokens(gateway, path, monkeypatch):
+async def test_open_routes_accept_delegated_tokens(gateway, path):
     """AC 2: OPEN routes are not refused for an OAuth2 client by first_party_only.
 
-    The scope baseline is pinned to the legacy default (``default`` granted), so any
-    refusal here could only come from the first-party gate, which must not apply.
+    The fixture pins the scope baseline to ``default``, so any refusal here could only
+    come from the first-party gate, which must not apply.
     """
-    monkeypatch.setattr("navigator_auth.conf.OAUTH_UNDECLARED_HANDLER_SCOPES", ["default"])
     app, _, tokens = gateway()
     async with TestClient(TestServer(app)) as client:
         resp = await _call(client, "GET", path, tokens["delegated"])
@@ -384,7 +389,7 @@ async def test_token_create_is_first_party_only(gateway):
         anonymous = await _call(client, "POST", "/api/v1/token/create")
         delegated = await _call(client, "POST", "/api/v1/token/create", tokens["delegated"])
     assert anonymous.status == 401
-    assert delegated.status == 403
+    assert (delegated.status, delegated.reason) == (403, GATE_REASON)
     assert data_calls == []
 
 
@@ -398,7 +403,7 @@ async def test_client_manager_refuses_delegated_verbs(gateway, method, path):
     app, data_calls, tokens = gateway(clients=True)
     async with TestClient(TestServer(app)) as client:
         resp = await _call(client, method, path, tokens["delegated"])
-    assert resp.status == 403, f"{method} {path} -> {resp.status}"
+    assert (resp.status, resp.reason) == (403, GATE_REASON), f"{method} {path} -> {resp.status}"
     assert data_calls == []
 
 
