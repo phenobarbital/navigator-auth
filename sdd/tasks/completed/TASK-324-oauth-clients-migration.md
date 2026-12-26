@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-136 — OAuth2 clients in their own table (hard cut from auth.clients)
 **Spec**: `sdd/specs/oauth2-clients-table.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -272,4 +272,16 @@ Use NAVAUTH_MIGRATIONS_TEST_DSN only through the disposable helpers. Arrange a g
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-324
+- Feature: oauth2-clients-table
+- Implementation SHA: 702bcb2d29abba1478380ac3efebd9599e5488e2
+- Closed at (UTC): 2026-12-26T16:32:33+00:00
+- Fix commits: 702bcb2d29abba1478380ac3efebd9599e5488e2
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| host_deferred | tests/unit/migrations/test_oauth_clients_sql.py (7 live tests) :: command=pytest tests/unit/migrations/test_oauth_clients_sql.py -q :: prerequisite=NAVAUTH_MIGRATIONS_TEST_DSN; tests/unit/migrations/test_oauth2_sql.py::test_oauth2_completion_live :: command=pytest tests/unit/migrations/test_oauth2_sql.py -q :: prerequisite=NAVAUTH_MIGRATIONS_TEST_DSN |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 505.873s · Tokens: n/a |
