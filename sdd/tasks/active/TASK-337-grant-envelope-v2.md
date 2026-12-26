@@ -14,7 +14,8 @@
 
 Spec §3 Module 2, Goal 2, AC 3. Codes, refresh tokens and device carriers are stored in Redis with the whole client object, secret included. This task stores only the public client identifier and rejects the old format.
 
-**Discovered-from**: `issue:be2e72bc3e64` (partial: the credential half is Module 3, not decomposed yet; do not close the issue)
+Part of ledger issue be2e72bc3e64, which stays open: its credential half is Module 3, not decomposed yet. This is deliberately not a
+"Discovered-from" link, because `/sdd-done` closes the issues linked that way.
 
 ---
 
