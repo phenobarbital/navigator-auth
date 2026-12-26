@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 import asyncio
 import json
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 from ...conf import REDIS_URL, OAUTH_CODE_TTL, OAUTH_CODE_CLAIM_TTL, OAUTH_ACCESS_TOKEN_TTL
 
@@ -37,6 +37,44 @@ def _now() -> datetime:
 
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _dump_grant(grant: Any) -> str:
+    """Serialize a grant as envelope v2, with the client reduced to client_id."""
+    data = grant.model_dump(mode="json")
+    data["client_id"] = data.pop("client")["client_id"]
+    return json.dumps(data)
+
+
+def _load_grant(model: Any, raw: str, field: str, expected: str) -> Any:
+    """Parse a stored grant.
+
+    Returns:
+        The grant, or None for an envelope version this build does not accept.
+
+    Raises:
+        RuntimeError: The live record is malformed or does not match its key.
+    """
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise RuntimeError("Unreadable grant record")
+    if data.get("envelope_version") != 2:
+        logger.warning("Rejected a grant record with an unsupported envelope version")
+        return None
+    if "client" in data:
+        raise RuntimeError("Unreadable grant record")
+    data["client"] = {"client_id": data.pop("client_id", None)}
+    try:
+        grant = model(**data)
+    except ValueError:
+        # from None: a ValidationError prints the payload it rejected.
+        raise RuntimeError("Unreadable grant record") from None
+    if getattr(grant, field) != expected:
+        raise RuntimeError("Inconsistent grant record")
+    return grant
 
 
 # ---------------------------------------------------------------------------
@@ -68,7 +106,7 @@ class AuthorizationCodeStorage:
         remaining = code.expires_at - _now()
         ttl = max(int(remaining.total_seconds()), 1)
 
-        data = code.model_dump_json()
+        data = _dump_grant(code)
         await self.redis.set(key, data, ex=ttl)
         return True
 
@@ -76,16 +114,13 @@ class AuthorizationCodeStorage:
         """Retrieve a code object by the code string."""
         from .models import OauthAuthorizationCode  # avoid circular import
 
-        key = f"{self.prefix}{code}"
-        data = await self.redis.get(key)
-        if data:
-            try:
-                code_data = json.loads(data)
-                return OauthAuthorizationCode(**code_data)
-            except Exception as e:
-                logger.error("Error decoding auth code from Redis: %s", e)
-                return None
-        return None
+        if ":" in code:
+            # Issued codes are URL-safe strings; this would address a claim: or used: marker.
+            return None
+        data = await self.redis.get(f"{self.prefix}{code}")
+        if not data:
+            return None
+        return _load_grant(OauthAuthorizationCode, data, "code", code)
 
     async def mark_used(self, code: str) -> bool:
         """Consume a code atomically (B5 single-use enforcement).
@@ -115,7 +150,7 @@ class AuthorizationCodeStorage:
         # Re-save with a very short TTL (5 s) to propagate state before deletion;
         # ``xx`` writes only over a live key, never re-creating a deleted code.
         key = f"{self.prefix}{code}"
-        await self.redis.set(key, obj.model_dump_json(), ex=5, xx=True)
+        await self.redis.set(key, _dump_grant(obj), ex=5, xx=True)
         return True
 
     async def delete_code(self, code: str):
@@ -179,7 +214,7 @@ class RefreshTokenStorage:
         abs_remaining = token.absolute_expires_at - _now()
         abs_ttl = max(int(abs_remaining.total_seconds()), ttl, await self.redis.ttl(user_key))
         async with self.redis.pipeline(transaction=True) as pipe:
-            pipe.set(key, token.model_dump_json(), ex=ttl)
+            pipe.set(key, _dump_grant(token), ex=ttl)
             pipe.sadd(user_key, token.refresh_token)
             pipe.expire(user_key, abs_ttl)
             await pipe.execute()
@@ -190,15 +225,10 @@ class RefreshTokenStorage:
         """Retrieve an OauthRefreshToken by value."""
         from .models import OauthRefreshToken  # avoid circular import
 
-        key = f"{self.prefix}{refresh_token}"
-        data = await self.redis.get(key)
-        if data:
-            try:
-                token_data = json.loads(data)
-                return OauthRefreshToken(**token_data)
-            except ValueError as exc:
-                raise RuntimeError("Unreadable refresh token record") from exc
-        return None
+        data = await self.redis.get(f"{self.prefix}{refresh_token}")
+        if not data:
+            return None
+        return _load_grant(OauthRefreshToken, data, "refresh_token", refresh_token)
 
     async def delete_token(self, refresh_token: str):
         """Hard-delete a refresh token from Redis."""
@@ -222,7 +252,7 @@ class RefreshTokenStorage:
 
         key = f"{self.prefix}{refresh_token}"
         # Keep the record alive for 5 minutes so reuse-detection can fire.
-        await self.redis.set(key, obj.model_dump_json(), ex=300)
+        await self.redis.set(key, _dump_grant(obj), ex=300)
         return True
 
     async def revoke_chain(self, refresh_token: str) -> None:

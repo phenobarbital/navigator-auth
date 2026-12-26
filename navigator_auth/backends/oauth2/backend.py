@@ -2507,7 +2507,14 @@ class Oauth2Provider(BaseAuthBackend):
         payload = self._merge_basic_auth(request, payload)
         if isinstance(payload, web.Response):
             return payload
-        response = await self._dispatch_grant(payload, request)
+        try:
+            response = await self._dispatch_grant(payload, request)
+        except (RuntimeError, aioredis.RedisError) as err:
+            # A malformed live grant or a storage outage is retryable, never an invalid_grant.
+            self.logger.error(f"Oauth2: grant storage unavailable: {type(err).__name__}")
+            response = self._error_response(
+                "temporarily_unavailable", "Token issuance temporarily unavailable.", status=503
+            )
         response.headers.update({"Cache-Control": "no-store", "Pragma": "no-cache"})
         return response
 
