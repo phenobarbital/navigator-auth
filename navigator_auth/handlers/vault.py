@@ -22,7 +22,7 @@ from navigator_session.vault import VaultCryptoError, VaultSecretMetadata
 from navigator_auth.vault import VAULT_SESSION_KEY, get_session_vault
 from navigator_auth.vault.reserved import is_reserved_key
 from navigator_auth.responses import JSONResponse, json_error as _json_error
-from navigator_auth.decorators import user_session
+from navigator_auth.decorators import first_party_only, user_session
 
 logger = logging.getLogger("navigator.vault")
 
@@ -44,6 +44,7 @@ def _metadata_dict(metadata: Any, key: str) -> dict:
     return {"key": key, "updated_at": None, "key_version": None}
 
 
+@first_party_only()
 @user_session()
 class VaultView(web.View, CorsViewMixin):
     """

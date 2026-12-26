@@ -12,6 +12,9 @@
 
 ## Context
 
+**Discovered-from**: `issue:f8bb82fa78a6`
+**Discovered-from**: `issue:2d6b89d13d5c`
+
 Spec §3 Module 1, Goal 1, AC 1 and AC 2. An OAuth2 token issued to an application acts with the session roles of the user who granted it. The existing `@first_party_only()` decorator refuses those tokens; this task applies it to the operation list the spec approves.
 
 **Discovered-from**: `issue:1136afe39222`

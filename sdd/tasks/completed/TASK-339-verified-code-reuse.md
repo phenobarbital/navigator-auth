@@ -12,6 +12,8 @@
 
 ## Context
 
+**Discovered-from**: `issue:47c7b212169e`
+
 Spec §3 Module 4, Goal 4, AC 7 to AC 9 and RFC 6749 §4.1.2. This task connects the storage primitives to the token endpoint: consumption leaves a receipt, a proven second exchange revokes the tokens of the first, and an unproven one revokes nothing.
 
 **Discovered-from**: `issue:8bece5210561`

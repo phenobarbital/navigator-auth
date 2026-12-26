@@ -12,6 +12,8 @@
 
 ## Context
 
+**Discovered-from**: `issue:98744e8202c1`
+
 Spec §4 `test_privileged_operation_matrix` and `test_admin_http_matrix`, AC 1 and AC 2. The decorators only count as a control if every registered path, alias and verb is shown to refuse delegation before the handler runs.
 
 ---

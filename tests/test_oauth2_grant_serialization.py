@@ -1,6 +1,7 @@
 """Stored OAuth2 grants reference a client; they never embed one (FEAT-137, AC 3)."""
 
 import json
+from contextlib import nullcontext
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -272,3 +273,39 @@ async def test_client_policy_is_read_live():
     assert response.status == 400
     assert json.loads(response.body)["error"] == "invalid_client"
     provider.refresh_token_storage.get_token.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "grants, expected",
+    [
+        (["authorization_code", "refresh_token"], "invalid_scope"),
+        (["authorization_code"], "unauthorized_client"),
+    ],
+)
+async def test_refresh_obeys_narrowed_live_client_policy(grants, expected, monkeypatch):
+    """Stored grants cannot restore scopes or grant types removed from the live client."""
+    monkeypatch.setattr(backend, "OAUTH_DCR_ALLOWED_SCOPES", ["default", "profile"])
+    monkeypatch.setattr(backend, "OAUTH_SCOPES", ["default", "profile"])
+    provider = backend.Oauth2Provider(user_model=MagicMock(), identity=MagicMock())
+    provider.client_storage = MagicMock()
+    provider.client_storage.get_client = AsyncMock(return_value=_client(
+        client_type="confidential",
+        registration_source="dcr",
+        default_scopes=["default"],
+        allowed_grant_types=grants,
+    ))
+    stored = _refresh()
+    stored.scope = "default profile"
+    provider.refresh_token_storage = AsyncMock(spec=RefreshTokenStorage)
+    provider.refresh_token_storage.get_token.return_value = stored
+    provider._user_generation = MagicMock(return_value=nullcontext((None, stored.generation)))
+    provider._token_session_claims = AsyncMock()
+    response = await provider._handle_refresh_token(
+        {"client_id": "app", "client_secret": SECRET, "refresh_token": "refresh"}, MagicMock(headers={})
+    )
+    assert response.status == 400
+    assert json.loads(response.body)["error"] == expected
+    provider._token_session_claims.assert_not_awaited()
+    provider.refresh_token_storage.save_token.assert_not_awaited()
+    provider.refresh_token_storage.revoke_token.assert_not_awaited()

@@ -495,12 +495,23 @@ class Oauth2Provider(BaseAuthBackend):
         """
         required = (
             (self.code_storage, ("get_receipt", "consume_with_receipt")),
-            (self.access_token_storage, ("save_grant_token", "revoke_code_family")),
+            (self.refresh_token_storage, ("get_token", "save_token", "revoke_token", "revoke_chain")),
+            (self.access_token_storage, ("save_grant_token", "revoke_code_family", "bind_reuse_stores")),
         )
         for storage, names in required:
             missing = [name for name in names if not callable(getattr(storage, name, None))]
             if missing:
                 raise ConfigError(f"{type(storage).__name__} lacks {', '.join(missing)} (code reuse, RFC 6749 4.1.2)")
+
+        self.access_token_storage.bind_reuse_stores(self.code_storage, self.refresh_token_storage)
+        self._reuse_stores = (self.code_storage, self.refresh_token_storage, self.access_token_storage)
+
+    def _check_reuse_stores(self) -> None:
+        """A provider swapping stores after startup must bind them again before issuing grants."""
+        configured = getattr(self, "_reuse_stores", None)
+        current = (self.code_storage, self.refresh_token_storage, self.access_token_storage)
+        if configured and any(new is not old for new, old in zip(current, configured)):
+            raise RuntimeError("OAuth2 code reuse stores changed after startup")
 
     async def on_cleanup(self, app: web.Application):
         """Close every Redis-backed storage opened in ``on_startup``.
@@ -2559,6 +2570,29 @@ class Oauth2Provider(BaseAuthBackend):
                 status=400,
             )
 
+    def _invalid_code(self) -> web.Response:
+        """Keep unknown, expired and consumed codes indistinguishable."""
+        return self._error_response("invalid_grant", "Invalid or expired authorization code.")
+
+    @staticmethod
+    def _redirect_matches(binding, payload: Mapping) -> bool:
+        redirect = payload.get("redirect_uri")
+        return not (redirect or binding.redirect_uri_supplied) or redirect == binding.redirect_uri
+
+    @staticmethod
+    def _pkce_error(binding, payload: Mapping, *, require_pkce: bool) -> Optional[str]:
+        verifier = payload.get("code_verifier")
+        if binding.code_challenge:
+            if not verifier:
+                return "code_verifier required."
+            if not pkce_verify(verifier, binding.code_challenge, binding.code_challenge_method or "S256"):
+                return "PKCE verification failed."
+        elif verifier:
+            return "Unexpected code_verifier."
+        elif require_pkce:
+            return "PKCE required for public clients."
+        return None
+
     async def _handle_authorization_code(self, payload, request, *, device_origin: bool = False):
         """Handle authorization_code grant.
 
@@ -2573,24 +2607,26 @@ class Oauth2Provider(BaseAuthBackend):
         if not code:
             return self._error_response("invalid_request", "Missing code.", status=400)
 
-        redirect_uri = payload.get("redirect_uri")
+        self._check_reuse_stores()
         client_id = payload.get("client_id")
 
         # B5: fetch and validate code.
         auth_code = await self.code_storage.get_code(code)
         if not auth_code:
+            if device_origin:
+                return self._invalid_code()
             return await self._handle_missing_code(code, payload, request)
 
         # B5: reject if already used.
         if auth_code.used:
             # Delete the compromised code.
             await self.code_storage.delete_code(code)
-            return self._error_response("invalid_grant", "Authorization code already used.")
+            return self._invalid_code()
 
         # B5: reject if expired.
         if _now() > auth_code.expires_at:
             await self.code_storage.delete_code(code)
-            return self._error_response("invalid_grant", "Authorization code expired.")
+            return self._invalid_code()
 
         # Validate client_id matches what was stored.
         if auth_code.client.client_id != client_id:
@@ -2604,11 +2640,7 @@ class Oauth2Provider(BaseAuthBackend):
 
         # Device-origin carriers have no redirect URI; normal carriers retain
         # the exact-match check.
-        if (
-            not device_origin
-            and (redirect_uri or auth_code.redirect_uri_supplied)
-            and auth_code.redirect_uri != redirect_uri
-        ):
+        if not device_origin and not self._redirect_matches(auth_code, payload):
             return self._error_response("invalid_grant", "redirect_uri does not match the authorization request.")
 
         # Fetch the live client.
@@ -2632,19 +2664,11 @@ class Oauth2Provider(BaseAuthBackend):
             if rejected is not None:
                 return rejected
 
-        # TASK-025 PKCE: verify if a challenge was stored.
-        if auth_code.code_challenge:
-            code_verifier = payload.get("code_verifier", "")
-            if not code_verifier:
-                return self._error_response("invalid_grant", "code_verifier required.")
-            method = auth_code.code_challenge_method or "S256"
-            if not pkce_verify(code_verifier, auth_code.code_challenge, method):
-                return self._error_response("invalid_grant", "PKCE verification failed.")
-        elif payload.get("code_verifier"):
-            return self._error_response("invalid_grant", "Unexpected code_verifier.")
-        elif self._is_public_client(client) and OAUTH_REQUIRE_PKCE_PUBLIC:
-            # Public client must have used PKCE — reject if no challenge stored.
-            return self._error_response("invalid_grant", "PKCE required for public clients.")
+        pkce_error = self._pkce_error(
+            auth_code, payload, require_pkce=self._is_public_client(client) and OAUTH_REQUIRE_PKCE_PUBLIC
+        )
+        if pkce_error:
+            return self._error_response("invalid_grant", pkce_error)
 
         # FEAT-095 TASK-044 (RFC 8707): a `resource` on the token request must
         # match the one the code was issued for; otherwise fall back to the
@@ -2678,14 +2702,14 @@ class Oauth2Provider(BaseAuthBackend):
                 # transient identity-store outage therefore leaves it retryable.
                 # ``claim_code``/``release_claim`` are optional storage
                 # capabilities: a storage without them (e.g. the in-memory one)
-                # skips the claim and relies on ``mark_used`` alone.
+                # relies on the atomic consume operation.
                 claim = getattr(self.code_storage, "claim_code", None)
                 if claim is not None and not await claim(code):
                     # A held claim does not mean the code was consumed: only a
                     # consumed (or vanished) code is fatal for the client.
                     current = await self.code_storage.get_code(code)
                     if current is None or current.used:
-                        return await self._refuse_reused_code(code, client, payload, generation)
+                        return await self._refuse_reused_code(code, client, payload, generation, user_id, device_origin)
                     # Another redemption of this still-unconsumed code is in
                     # flight (e.g. waiting out an outage): ask the client to retry.
                     return self._error_response(
@@ -2712,25 +2736,24 @@ class Oauth2Provider(BaseAuthBackend):
                     raise
                 # B5: consume the code, leaving a receipt that attributes its tokens.
                 # Device carriers keep their private path and have no lineage.
-                consume = None if device_origin else getattr(self.code_storage, "consume_with_receipt", None)
-                issuance_id = secrets.token_urlsafe(24) if consume is not None else None
+                issuance_id = None if device_origin else secrets.token_urlsafe(24)
                 try:
-                    if consume is not None:
-                        consumed = await consume(code, auth_code, issuance_id)
-                    else:
+                    if device_origin:
                         consumed = await self.code_storage.mark_used(code)
+                    else:
+                        consumed = await self.code_storage.consume_with_receipt(code, auth_code, issuance_id)
                 except BaseException:
                     if release is not None:
                         await release(code)
                     raise
                 if not consumed:
                     # A concurrent exchange already consumed this code (RFC 6749 §4.1.2: single use).
-                    return await self._refuse_reused_code(code, client, payload, generation)
-                if consume is None:
+                    return await self._refuse_reused_code(code, client, payload, generation, user_id, device_origin)
+                if device_origin:
                     await self.code_storage.delete_code(code)
                 # Bind the session only once this request owns the code: the
                 # session is shared per identity, so a redeemer that lost
-                # mark_used must not have rewritten it (issue:42d67472eccd).
+                # the consume race must not have rewritten it (issue:42d67472eccd).
                 try:
                     session_claims = await self._token_session_claims(request, user_id, conn=conn, user=owner)
                 except Exception as exc:  # pylint: disable=W0703
@@ -2872,30 +2895,26 @@ class Oauth2Provider(BaseAuthBackend):
             response["refresh_token"] = refresh_token_str
         return response
 
-    @staticmethod
-    def _replay_is_proven(receipt: OauthCodeReceipt, client, payload: Mapping) -> bool:
+    @classmethod
+    def _replay_is_proven(cls, receipt: OauthCodeReceipt, client, payload: Mapping) -> bool:
         """Whether a second exchange proves the same possession as the first (RFC 6749 §4.1.2)."""
-        if receipt.client_id != client.client_id:
+        if receipt.client_id != client.client_id or not cls._redirect_matches(receipt, payload):
             return False
-        redirect_uri = payload.get("redirect_uri")
-        if (redirect_uri or receipt.redirect_uri_supplied) and redirect_uri != receipt.redirect_uri:
+        public = cls._is_public_client(client)
+        if public and (receipt.code_challenge_method or "S256") != "S256":
             return False
-        verifier = payload.get("code_verifier") or ""
-        method = receipt.code_challenge_method or "S256"
-        if receipt.code_challenge:
-            if not verifier or not pkce_verify(verifier, receipt.code_challenge, method):
-                return False
-        elif verifier:
-            return False
-        # A public client has no other proof, so only S256 may trigger a revocation.
-        return not Oauth2Provider._is_public_client(client) or bool(receipt.code_challenge and method == "S256")
+        return cls._pkce_error(receipt, payload, require_pkce=public) is None
 
-    async def _refuse_reused_code(self, code: str, client, payload: Mapping, generation: int) -> web.Response:
-        """Refuse a consumed code; with proof, revoke its issuance. The caller holds the owner lock."""
-        get_receipt = getattr(self.code_storage, "get_receipt", None)
-        receipt = await get_receipt(code) if get_receipt is not None else None
+    async def _refuse_reused_code(
+        self, code: str, client, payload: Mapping, generation: int, user_id: int, device_origin: bool = False
+    ) -> web.Response:
+        """Re-read proof under the owner's lock. Device carriers never have receipts."""
+        if device_origin:
+            return self._invalid_code()
+        receipt = await self.code_storage.get_receipt(code)
         if (
             receipt is not None
+            and receipt.user_id == user_id
             and receipt.generation == generation
             and self._replay_is_proven(receipt, client, payload)
         ):
@@ -2910,18 +2929,17 @@ class Oauth2Provider(BaseAuthBackend):
                 )
                 raise
             self.logger.warning(f"OAuth2: authorization code reuse, issuance {receipt.issuance_id} revoked")
-        return self._error_response("invalid_grant", "Authorization code already used.")
+        return self._invalid_code()
 
     async def _handle_missing_code(self, code: str, payload: Mapping, request) -> web.Response:
         """Answer an exchange whose code is gone: unknown, expired or already consumed."""
-        invalid = self._error_response("invalid_grant", "Invalid or expired authorization code.")
-        get_receipt = getattr(self.code_storage, "get_receipt", None)
-        receipt = await get_receipt(code) if get_receipt is not None else None
+        invalid = self._invalid_code()
+        receipt = await self.code_storage.get_receipt(code)
         if receipt is None:
             return invalid
         client_id = payload.get("client_id")
         if receipt.client_id != client_id:
-            return self._invalid_client(request, "client_id mismatch.")
+            return invalid
         client = await self.client_storage.get_client(client_id, request=request)
         if not client:
             return self._invalid_client(request, "Unknown client.")
@@ -2934,7 +2952,7 @@ class Oauth2Provider(BaseAuthBackend):
             return invalid
         try:
             async with self._user_generation(request, receipt.user_id) as (_conn, generation):
-                return await self._refuse_reused_code(code, client, payload, generation)
+                return await self._refuse_reused_code(code, client, payload, generation, receipt.user_id)
         except (SecurityStateError, MfaStorageError) as err:
             self.logger.error(f"Oauth2: code reuse handling unavailable: {type(err).__name__}")
             return self._error_response(
@@ -2954,8 +2972,11 @@ class Oauth2Provider(BaseAuthBackend):
     async def _save_grant_token(self, record: OauthAccessTokenRecord) -> None:
         """Use the grant index when the storage supports cascading revocation."""
         storage = self.access_token_storage
-        save = getattr(storage, "save_grant_token", storage.save)
-        await save(record)
+        if record.issuance_id:
+            await storage.save_grant_token(record)
+        else:
+            save = getattr(storage, "save_grant_token", None) or storage.save
+            await save(record)
 
     async def _handle_client_credentials(self, payload, request):
         """Handle client_credentials grant (2LO).
@@ -3048,6 +3069,7 @@ class Oauth2Provider(BaseAuthBackend):
         TASK-024: user_id read from refresh token, not from client.user.
         TASK-026: rotation + reuse detection + absolute expiry + offline_access.
         """
+        self._check_reuse_stores()
         refresh_token = payload.get("refresh_token")
         client_id = payload.get("client_id")
 

@@ -12,10 +12,10 @@ only a client reference in grants, and records a consumed authorization code lon
 secret rotation and the other Module 3 credential-lifecycle work are not shipped in this release. In particular, no
 credential-rotation command, credential lookup, or automatic conversion of stored grants is available here.
 
-**Known gap:** the list below is not every sensitive route. Passkey registration and management, the session vault
-(`/api/v1/user/vault`), ABAC policy management and reload (`/api/v1/abac/`) and the MFA routes are not gated by
-`first_party_only`. A delegated token may reach them, subject only to their own checks. Do not treat this release as
-closing delegated access to those routes.
+**Release status** — Service owners still need to approve the route matrix and API-key access. Security and
+Operations must name a rollout owner, agree the legacy drain window and inventory affected resources. Product and
+Security must confirm receipt retention and reauthorization on duplicate exchange. AC 10 remains open until the
+owner is recorded. Do not start a production cutover on the strength of the test results alone.
 
 ## Public API
 
@@ -49,6 +49,15 @@ route's existing role, owner, ABAC, and scope checks.
 | `/api/v2/user/invitation` | All registered business methods | `403` | Existing authorization applies. |
 | `/api/v2/user/gen_token` | All registered business methods | `403` | Existing authorization applies. |
 | `/api/v1/token/create` | `POST` | `403` | Existing authorization applies. |
+| `/api/v1/auth/passkey/register/{options,verify}` | POST | `403` | Existing session and registration checks apply. |
+| `/api/v1/auth/passkey/credentials`, `/credentials/{id}` under the same prefix | GET collection, PATCH and DELETE item | `403` | Existing ownership and last-factor checks apply. |
+| `/api/v1/user/vault`, `/api/v1/user/vault/{key}` | GET, POST, DELETE | `403` | Session required. Reserved keys remain protected. |
+| `/api/v1/abac/policies/{id}` and metadata | GET, HEAD, PUT, POST, PATCH, DELETE | `403` | Read and write policies still apply. |
+| `/api/v1/abac/reload` | POST | `403` | Requires the reload action. |
+| `/auth/mfa/totp/{enroll,confirm}`, `/auth/mfa/backup-codes`, `/auth/mfa/totp`, `/auth/mfa/status` | POST enrollment, confirmation and backup codes, DELETE TOTP, GET status | `403` | Session and operation-specific proof required. |
+| `/auth/mfa/{user_id}` | DELETE | `403` | Existing admin action, tenant membership and self-target restrictions apply. |
+| `/api/v1/auth/passkey/login/options`, `/auth/mfa/challenge`, `/auth/mfa/verify` | POST | Login flow | Existing challenge and verification rules apply. |
+| `/api/v1/abac/{authorize,is_allowed,check}` | Registered decision queries | Endpoint-specific | Existing policy evaluation applies. |
 | Tenant client manager, where mounted (for example `/api/v1/clients`) | All methods except the public collection `GET` | `403` | Existing authorization applies. |
 | `/api/v2/user/logout`, `/api/v2/user/session`, `/api/v2/user/profile`, `/api/v2/user/in_session` | Route-specific methods | Not classified as privileged | Endpoint-specific validation applies. |
 | `/api/v1/password-recovery`, `/api/v1/forgot-password`, `/api/v1/reset-password`, `/auth/welcome/` | Route-specific methods | Not classified as privileged | Endpoint-specific validation applies. |
@@ -57,22 +66,52 @@ route's existing role, owner, ABAC, and scope checks.
 
 ### Custom stores
 
-Startup requires the authorization-code store to implement `get_receipt` and `consume_with_receipt`, and the access-token
-store to implement `save_grant_token` and `revoke_code_family`. A missing method raises `ConfigError`; it is not an
-optional replay safeguard. A provider subclass that replaces either store after startup must call
-`_require_code_reuse_support()` again before serving exchanges.
+The provider checks the stores together at startup. The code store needs `get_receipt` and `consume_with_receipt`.
+The refresh store needs `get_token`, `save_token`, `revoke_token` and `revoke_chain`. The access store needs
+`save_grant_token`, `revoke_code_family` and synchronous `bind_reuse_stores(codes, refresh)`. The last method must
+reject incompatible layouts with `ConfigError` and bind the actual stores used for atomic revocation. The built-in
+coordinator requires the built-in code and refresh classes with the same Redis configuration and logical database
+as the access store. Set the refresh prefix before issuance and keep it stable through the drain window.
+Providers replacing any store must call `_require_code_reuse_support()` again before taking traffic.
 
 ## Rollout and rollback
 
-Before the cutover, pause authorization-code exchanges, drain outstanding codes, and explicitly revoke or drain legacy
-refresh grants. Tell affected users to authorize again, keep JTI revocation records, verify custom stores, and reopen
-only after each serving tier can read the same live policy and revocation state. Access tokens issued before this release
-carry no issuance ID, so a code replay cannot revoke them: revoke them or wait for them to expire. The operational owner remains an open
-Security and Operations approval: affected resources and named owners must be identified before cutover.
+1. Record the named operator, approving owners, resource inventory, maintenance window and maximum outstanding
+   token lifetime plus clock tolerance. Confirm Redis persistence, available memory, clock alignment and connectivity
+   from every replica. Verify that every resource checks the same generation and JTI denylist.
+2. Pause code issuance, exchange and refresh on **all** writers. Drain outstanding codes and revoke or drain legacy
+   refresh grants. Require reauthorization. Previously unindexed access tokens need explicit invalidation or a wait
+   through their maximum expiry plus skew. Keep all JTI and revocation records.
+3. Deploy compatible readers and writers together. Check readiness for each replica, including store binding.
+   Allow only controlled test traffic until the checks below pass. On failure keep issuance paused. Roll back only
+   to a build that reads v2 and respects every live revocation. Otherwise repair forward.
 
-If rollback is necessary, keep exchanges paused until the rollback build understands grant envelope version 2 and every
-live revocation. Do not discard JTI records or re-enable a revoked grant to restore service; recover incomplete work and
-then reopen deliberately.
+### Health checks and recovery
+
+- With a disposable account, complete consent, exchange and rotation. Verify access on every resource tier. Repeat
+  the original exchange with valid proof before its deadline. Expect `400 invalid_grant`, both access tokens
+  denied and the rotated refresh refused. A separate issuance must still work. Exercise explicit revocation
+  separately. Check a delegated management request returns 403 and a permitted first-party request succeeds.
+- Compare per-endpoint 400, 401, 403 and 503 rates and replay latency with the pre-cutover baseline. Alert on
+  failed index writes, missing bindings or any failed family revocation. Stop reopening traffic if any revoked
+  token is accepted. Record the time, tier, opaque issuance ID and result. Exclude credentials and request bodies.
+- A 503 or uncertain commit leaves revocation unconfirmed. Keep issuance and refresh paused and block affected
+  access at resource servers. Preserve Redis state, restore connectivity and check the owner lock database.
+  While the receipt is live, the originating client can retry the identical proven exchange. Verify all descendants
+  are denied on every tier even if the retry returns 400.
+- If proof or the receipt is unavailable, an index is missing, or denial cannot be confirmed, escalate to Security
+  and Operations for approved user/client grant invalidation and containment of unindexed tokens. Document broader
+  impact and any coverage gap. Require reauthorization and repeat the health checks before reopening.
+
+### Live evidence
+
+On 2026-12-26 all 41 cases in `tests/test_oauth2_code_reuse.py` passed, including eight live cases on disposable
+Redis 7.4.7 and PostgreSQL 16.15. Two providers used real owner locks and Redis transactions. The live fixture
+substituted the identity lookup, session claims, access gate and signer. It covered a concurrent exchange, replay
+after rotation with both refresh prefixes, isolation of unrelated grants and a scan for leaked secrets and raw codes.
+Run `python -m pytest -q -rs tests/test_oauth2_code_reuse.py` with `OAUTH_TEST_REDIS_URL` pointing to an isolated
+database and `NAVAUTH_MIGRATIONS_TEST_DSN` pointing to a disposable server with database creation rights.
+A skipped case leaves the check outstanding. These results do not establish deployment acceptance.
 
 ## Code reuse
 

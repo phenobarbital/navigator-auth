@@ -12,6 +12,8 @@
 
 ## Context
 
+**Discovered-from**: `issue:8a58ddc0a8b9`
+
 Spec §3 Module 2, Goal 2, AC 3. Codes, refresh tokens and device carriers are stored in Redis with the whole client object, secret included. This task stores only the public client identifier and rejects the old format.
 
 Part of ledger issue be2e72bc3e64, which stays open: its credential half is Module 3, not decomposed yet. This is deliberately not a

@@ -54,6 +54,7 @@ async def stores():
     if not url:
         pytest.skip("Set OAUTH_TEST_REDIS_URL to an isolated test Redis")
     items = AuthorizationCodeStorage(url), RefreshTokenStorage(url), AccessTokenStorage(url)
+    items[2].bind_reuse_stores(items[0], items[1])
     yield items
     for item in items:
         await item.redis.aclose()
@@ -452,17 +453,54 @@ async def test_issuance_id_follows_the_code_and_its_rotation(provider):
 
 @pytest.mark.parametrize(
     "store, missing",
-    [("code_storage", "consume_with_receipt"), ("access_token_storage", "revoke_code_family")],
+    [
+        ("code_storage", "consume_with_receipt"),
+        ("code_storage", "get_receipt"),
+        ("refresh_token_storage", "save_token"),
+        ("refresh_token_storage", "get_token"),
+        ("access_token_storage", "revoke_code_family"),
+        ("access_token_storage", "bind_reuse_stores"),
+    ],
 )
 def test_startup_refuses_incomplete_stores(provider, store, missing):
     """_require_code_reuse_support raises ConfigError naming the missing method."""
     provider.code_storage = MagicMock(spec=["get_receipt", "consume_with_receipt"])
-    provider.access_token_storage = MagicMock(spec=["save_grant_token", "revoke_code_family"])
+    provider.refresh_token_storage = MagicMock(spec=RefreshTokenStorage)
+    provider.access_token_storage = MagicMock(spec=AccessTokenStorage)
     provider._require_code_reuse_support()
     delattr(getattr(provider, store), missing)
 
     with pytest.raises(ConfigError, match=missing):
         provider._require_code_reuse_support()
+
+
+def test_redis_coordinator_refuses_incompatible_stores(provider):
+    url = "redis://localhost:6379/1"
+    provider.code_storage = AuthorizationCodeStorage(url)
+    provider.access_token_storage = AccessTokenStorage(url)
+    provider.refresh_token_storage = MagicMock(spec=RefreshTokenStorage)
+    with pytest.raises(ConfigError, match="refresh stores"):
+        provider._require_code_reuse_support()
+    provider.refresh_token_storage = RefreshTokenStorage("redis://localhost:6379/2")
+    with pytest.raises(ConfigError, match="database"):
+        provider._require_code_reuse_support()
+    provider.refresh_token_storage = RefreshTokenStorage(url)
+    provider._require_code_reuse_support()
+    provider.refresh_token_storage = MagicMock(spec=RefreshTokenStorage)
+    with pytest.raises(RuntimeError, match="changed after startup"):
+        provider._check_reuse_stores()
+
+
+@pytest.mark.asyncio
+async def test_consumed_code_is_indistinguishable_from_unknown(provider):
+    responses = []
+    for receipt in (None, _receipt(client_id="other"), _receipt()):
+        await _token_provider(provider, _codes(None, receipt=receipt))
+        response = await provider._handle_authorization_code(_code_payload(), MagicMock())
+        responses.append((response.status, response.body))
+    assert responses[0] == responses[1] == responses[2]
+    assert responses[0][0] == 400
+    assert json.loads(responses[0][1])["error"] == "invalid_grant"
 
 
 # --- Live cases: real Redis stores, real PostgreSQL owner lock (TASK-340, AC 3, AC 7-8) ------------
@@ -600,6 +638,7 @@ async def live_providers(stores):
                     prov.code_storage = codes
                     prov.refresh_token_storage = refresh
                     prov.access_token_storage = access
+                    prov._require_code_reuse_support()
                     prov.device_code_storage = device
                     prov.client_storage = MemoryClientStorage()
                     # Real: _user_generation, advisory_user_lock and current_generation (the owner lock).
@@ -649,9 +688,11 @@ async def test_two_providers_race_one_code(live_providers, stores):
 
 
 @pytest.mark.asyncio
-async def test_replay_after_rotation_revokes_descendants(live_providers, stores):
+@pytest.mark.parametrize("prefix", ["oauth2:refresh:", "tenant:refresh:"])
+async def test_replay_after_rotation_revokes_descendants(live_providers, stores, prefix):
     """Exchange, refresh, replay: both access tokens and the live refresh token stop working."""
     codes, refresh, access = stores
+    refresh.prefix = prefix
     first, second = live_providers
     client = _live_client(f"app-{secrets.token_hex(8)}")
     await _register(live_providers, client)

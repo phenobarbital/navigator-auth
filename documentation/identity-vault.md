@@ -123,7 +123,7 @@ Access rules of the credential endpoint:
 - It serves only the session user's own credential. A bearer token whose
   `user_id` is not the session user's gets `401`.
 - Every access token issued to an **OAuth2 client** is refused (`403`) by
-  `@first_party_only()` before `identity:credential` is checked. That scope
+  `@first_party_only()` even with the legacy `identity:credential` scope. That scope
   does not grant delegated credential access. Login tokens, session cookies
   and API keys need no scope.
 - The provider's `refresh_token` is never in the response. Call the endpoint

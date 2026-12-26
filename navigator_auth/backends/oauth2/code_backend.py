@@ -19,6 +19,7 @@ import json
 import logging
 from typing import Any, Optional
 
+from ...exceptions import ConfigError
 from ...conf import REDIS_URL, OAUTH_CODE_TTL, OAUTH_CODE_CLAIM_TTL, OAUTH_ACCESS_TOKEN_TTL
 
 try:
@@ -31,7 +32,6 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-REFRESH_PREFIX = "oauth2:refresh:"
 #: Seconds the issuance indexes outlive the code receipt, for outstanding cleanup.
 ISSUANCE_INDEX_GRACE = 3600
 
@@ -208,7 +208,8 @@ class AuthorizationCodeStorage:
                 current = _load_grant(OauthAuthorizationCode, raw, "code", code)
                 if current is None or current.used or current != expected:
                     return False
-                remaining = int((current.expires_at - _now()).total_seconds() * 1000)
+                # The original Redis TTL may be shorter than the model deadline.
+                remaining = min(await pipe.pttl(key), int((current.expires_at - _now()).total_seconds() * 1000))
                 if remaining <= 0:
                     return False
                 receipt = OauthCodeReceipt(
@@ -245,6 +246,10 @@ class AuthorizationCodeStorage:
         key = f"{self.prefix}{code}"
         await self.redis.delete(key)
 
+    def _claim_key(self, code: str) -> str:
+        """A claim can outlive consumption, so its key must not retain the code."""
+        return f"{self.prefix}claim:{hashlib.sha256(code.encode('utf-8')).hexdigest()}"
+
     async def claim_code(self, code: str, ttl: Optional[int] = None) -> bool:
         """Atomically claim the right to redeem ``code`` (FEAT-108).
 
@@ -256,11 +261,11 @@ class AuthorizationCodeStorage:
             bool: ``True`` when this caller now holds the claim.
         """
         ttl = OAUTH_CODE_CLAIM_TTL if ttl is None else int(ttl)
-        return bool(await self.redis.set(f"{self.prefix}claim:{code}", "1", nx=True, ex=ttl))
+        return bool(await self.redis.set(self._claim_key(code), "1", nx=True, ex=ttl))
 
     async def release_claim(self, code: str) -> None:
         """Drop the claim so a client can retry after a transient outage (FEAT-108)."""
-        await self.redis.delete(f"{self.prefix}claim:{code}")
+        await self.redis.delete(self._claim_key(code))
 
 
 # ---------------------------------------------------------------------------
@@ -337,14 +342,16 @@ class RefreshTokenStorage:
         if not obj:
             return False
 
-        obj.revoked = True
-        obj.revoked_at = _now()
-        obj.revoked_reason = reason
-
-        key = f"{self.prefix}{refresh_token}"
-        # Keep the record alive for 5 minutes so reuse-detection can fire.
-        await self.redis.set(key, _dump_grant(obj), ex=300)
+        await self.redis.set(f"{self.prefix}{refresh_token}", self.revoked_value(obj, reason), ex=300)
         return True
+
+    @staticmethod
+    def revoked_value(grant, reason: str) -> str:
+        """Serialize the same soft revocation for single-token and atomic family writes."""
+        grant.revoked = True
+        grant.revoked_at = _now()
+        grant.revoked_reason = reason
+        return _dump_grant(grant)
 
     async def revoke_chain(self, refresh_token: str) -> None:
         """Revoke every refresh token in the same family.
@@ -480,6 +487,18 @@ class AccessTokenStorage:
         self.redis = redis.from_url(dsn, decode_responses=True)
         self.prefix = "oauth2:jti:"
         self.revoked_prefix = "oauth2:jti:revoked:"
+        self._refresh_store: Optional[RefreshTokenStorage] = None
+
+    def bind_reuse_stores(self, codes: AuthorizationCodeStorage, refresh: RefreshTokenStorage) -> None:
+        """The built-in transaction only understands the Redis grant and index layout."""
+        if type(refresh) is not RefreshTokenStorage or type(codes) is not AuthorizationCodeStorage:
+            raise ConfigError("Code reuse requires the built-in Redis code and refresh stores")
+        pool = self.redis.connection_pool
+        for store in (codes, refresh):
+            other = store.redis.connection_pool
+            if other.connection_class != pool.connection_class or other.connection_kwargs != pool.connection_kwargs:
+                raise ConfigError("Code reuse requires one Redis connection configuration and database")
+        self._refresh_store = refresh
 
     async def save(self, record) -> bool:
         """Persist an OauthAccessTokenRecord keyed by jti."""
@@ -521,8 +540,11 @@ class AccessTokenStorage:
         """Under the owner lock verify all bindings, revoke only indexed descendants and raise on incomplete writes."""
         from .models import OauthRefreshToken  # avoid circular import
 
+        refresh = self._refresh_store
+        if refresh is None:
+            raise RuntimeError("Code reuse stores have not been bound")
         base, refresh_index, jti_index = _issuance_keys(issuance_id)
-        async with self.redis.pipeline(transaction=True) as pipe:
+        async with refresh.redis.pipeline(transaction=True) as pipe:
             for _ in range(3):
                 try:
                     await pipe.watch(base, refresh_index, jti_index)
@@ -532,7 +554,7 @@ class AccessTokenStorage:
                     now = _now()
                     live = []
                     for value in await pipe.smembers(refresh_index):
-                        key = f"{REFRESH_PREFIX}{value}"
+                        key = f"{refresh.prefix}{value}"
                         await pipe.watch(key)
                         stored = await pipe.get(key)
                         if not stored:
@@ -549,8 +571,7 @@ class AccessTokenStorage:
                     jtis = await pipe.zrangebyscore(jti_index, now.timestamp(), "+inf", withscores=True)
                     pipe.multi()
                     for key, grant in live:
-                        grant.revoked, grant.revoked_at, grant.revoked_reason = True, now, "reuse_detected"
-                        pipe.set(key, _dump_grant(grant), ex=300)
+                        pipe.set(key, refresh.revoked_value(grant, "reuse_detected"), ex=300)
                     for jti, expiry in jtis:
                         pipe.set(f"{self.revoked_prefix}{jti}", "1", ex=int(expiry - now.timestamp()) + 1)
                     await pipe.execute()

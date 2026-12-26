@@ -4,7 +4,7 @@ import inspect
 import re
 import secrets
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import hdrs, web
@@ -12,7 +12,13 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from asyncdb.models import Model
 from navigator_session import AUTH_SESSION_OBJECT, SESSION_KEY
 
-from navigator_auth import AuthHandler
+from navigator_auth import AuthHandler, conf
+from navigator_auth.abac.pdp import PDP
+from navigator_auth.abac.policies.adapter import PolicyAdapter
+from navigator_auth.abac.storages.yaml_storage import YAMLStorage
+from navigator_auth.backends.passkey import PasskeyAuth
+from tests.fixtures.passkey import RP_CONFIG
+from tests.test_clients_endpoint import PACK, TEST_POLICY
 from navigator_auth.conf import AUTH_EXCLUDE_LIST_KEY, AUTH_MECHANISM_KEY
 from navigator_auth.decorators import first_party_only
 from navigator_auth.handlers import setup_handlers
@@ -115,12 +121,17 @@ pytestmark = pytest.mark.filterwarnings(
 )
 
 PRIVILEGED = (
+    "/api/v1/user/vault", "/api/v1/auth/passkey/register/", "/api/v1/auth/passkey/credentials",
+    "/api/v1/abac/policies/", "/api/v1/abac/reload",
+    "/auth/mfa/totp", "/auth/mfa/backup-codes", "/auth/mfa/status", "/auth/mfa/{user_id}",
     "/api/v1/permissions", "/api/v1/groups", "/api/v1/user_groups", "/api/v1/usergroups", "/api/v1/group_permissions",
     "/api/v1/users", "/api/v1/user_accounts", "/api/v1/user_identity", "/api/v1/user/identities",
     "/api/v1/partner/tokens", "/api/v1/oauth2/clients/", "/api/v1/security/",
     "/api/v2/user/set_password", "/api/v2/user/password_reset", "/api/v2/user/invitation", "/api/v2/user/gen_token",
 )
 OPEN = (
+    "/auth/mfa/verify", "/auth/mfa/challenge", "/api/v1/auth/passkey/login/options", "/auth/passkey/check_credentials",
+    "/api/v1/abac/authorize", "/api/v1/abac/is_allowed", "/api/v1/abac/check",
     "/api/v2/user/logout", "/api/v2/user/session", "/api/v2/user/profile", "/api/v2/user/in_session",
     "/api/v1/password-recovery", "/api/v1/forgot-password", "/api/v1/reset-password", "/auth/welcome/",
 )
@@ -131,6 +142,8 @@ GATE_REASON = "Not available to OAuth2 clients"
 #: Concrete value for each named segment of a canonical route.
 SAMPLE = {
     "id": "1",
+    "user_id": "2",
+    "key": "sample",
     "meta": "",
     "userid": "1",
     "provider": "github",
@@ -156,11 +169,31 @@ def _verbs(handler) -> list:
     return [verb for verb in SERVED_VERBS if callable(getattr(handler, verb.lower(), None))]
 
 
+def _optional_routes(app):
+    """Mount actual passkey and PDP routes without opening external services."""
+    with patch.object(conf, "PASSKEY_RELYING_PARTIES", RP_CONFIG):
+        PasskeyAuth(user_model=MagicMock(), identity=MagicMock()).configure(app)
+    rules = YAMLStorage._parse_file(PACK)
+    rules.append(dict(TEST_POLICY, resources=["uri:/api/v1/**", "uri:/auth/**"]))
+    policies, warnings = PolicyAdapter.adapt_batch(rules)
+    assert not warnings
+    storage = MagicMock(load_policies=AsyncMock(return_value=[]), close=AsyncMock())
+    with patch("navigator_auth.abac.pdp.AuditLog"):
+        pdp = PDP(storage=storage, policies=policies)
+    pdp._auditlog = MagicMock(log=AsyncMock())
+    pdp.setup(app)
+
+
 def _routes():
-    """Yield (method, canonical path, handler) for every route setup_handlers registers."""
+    """Include every setup_handlers, passkey and PDP route plus AuthHandler's vault routes."""
     app = web.Application()
-    setup_handlers(app, app.router)
-    for route in app.router.routes():
+    with patch.object(conf, "AUTH_BASIC_2FA_ENABLED", True):
+        setup_handlers(app, app.router)
+    _optional_routes(app)
+    auth_app = web.Application()
+    AuthHandler(enable_authdb=False, backends=("navigator_auth.backends.NoAuth",), authz_backends=()).setup(auth_app)
+    vault = [r for r in auth_app.router.routes() if r.resource.canonical.startswith("/api/v1/user/vault")]
+    for route in [*app.router.routes(), *vault]:
         canonical = route.resource.canonical
         if route.method == "*":
             # A "*" route is an aiohttp view: expand it into the verbs its class implements.
@@ -252,7 +285,7 @@ def gateway(monkeypatch):
         monkeypatch.setattr(Model, name, _recorder(name))
     monkeypatch.setattr("navigator.views.abstract.ConnectionHandler", _NoConnection)
 
-    def _build(clients: bool = False):
+    def _build(clients: bool = False, optional: bool = False):
         app = web.Application()
         auth = AuthHandler(
             secure_cookies=True,
@@ -260,7 +293,14 @@ def gateway(monkeypatch):
             backends=("navigator_auth.backends.NoAuth",),
             authz_backends=(),
         )
-        auth.setup(app)  # registers setup_handlers() and the middleware
+        with patch.object(conf, "AUTH_BASIC_2FA_ENABLED", optional):
+            auth.setup(app)
+        if optional:
+            _optional_routes(app)
+            async def install_test_pool(app):
+                app["authdb"] = SimpleNamespace(acquire=AsyncMock(return_value=_NoConnection()))
+
+            app.on_startup.append(install_test_pool)
         monkeypatch.setattr(auth, "_token_is_revoked", AsyncMock(return_value=False))
         monkeypatch.setattr(auth, "_device_token_revoked", AsyncMock(return_value=False))
         monkeypatch.setattr(auth, "_oauth_generation_ok", AsyncMock(return_value=True))
@@ -295,6 +335,7 @@ def gateway(monkeypatch):
             "navigator_auth.auth.get_session",
             "navigator_auth.decorators.get_session",
             "navigator_auth.handlers.guards.get_session",
+            "navigator_auth.handlers.model.get_session",
             "navigator_auth.handlers.users.session.get_session",
             "navigator_auth.abac.guardian.get_session",
             "navigator.views.abstract.get_session",
@@ -330,7 +371,8 @@ async def _call(client, method, path, authorization=None, cookie=False):
 @pytest.mark.asyncio
 async def test_delegated_admin_is_refused_on_every_privileged_verb(gateway, method, path, canonical):
     """403 for a delegated owner/admin, with no handler side effect."""
-    app, data_calls, tokens = gateway()
+    optional = path.startswith(("/auth/mfa/", "/api/v1/auth/passkey/", "/api/v1/abac/"))
+    app, data_calls, tokens = gateway(optional=optional)
     async with TestClient(TestServer(app)) as client:
         resp = await _call(client, method, path, tokens["delegated"])
     assert (resp.status, resp.reason) == (403, GATE_REASON), f"{method} {path} ({canonical}) -> {resp.status}"
@@ -353,18 +395,16 @@ async def test_privileged_cookie_does_not_upgrade_a_bearer(gateway, bearer, stat
 
 @pytest.mark.asyncio
 async def test_first_party_keeps_its_result_and_its_denials(gateway):
-    """A login token or cookie reaches the role/ABAC decision, whatever it is."""
-    app, data_calls, tokens = gateway()
+    """Run the shipped permissions policy for both callers on the same protected route."""
+    app, data_calls, tokens = gateway(optional=True)
     async with TestClient(TestServer(app)) as client:
-        # A login token passes the first-party gate and reaches the handler. The profile
-        # body needs authdb, which this app does not configure, so only the gate is asserted.
-        allowed = await _call(client, "GET", "/api/v2/user/profile", tokens["root"])
-        assert allowed.status not in (401, 403), f"{allowed.status} {await allowed.text()}"
-        # An ordinary login is refused by the role decision, not by the OAuth2 gate.
         denied = await _call(client, "GET", "/api/v1/permissions", tokens["alice"])
-    assert denied.status == 403
-    assert "OAuth2" not in (denied.reason or "")
-    assert data_calls == [], "the refused login reached the data layer"
+        assert denied.status == 403
+        assert denied.reason != GATE_REASON
+        assert data_calls == []
+        allowed = await _call(client, "GET", "/api/v1/permissions", tokens["root"])
+        assert allowed.status == 204, await allowed.text()
+        assert data_calls == [("all", {})]
 
 
 @pytest.mark.parametrize("path", ["/api/v2/user/profile", "/api/v2/user/session"])

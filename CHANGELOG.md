@@ -4,7 +4,7 @@
   to tokens issued to OAuth2 clients, including the linked-identity credential endpoint: `identity:credential` no
   longer grants it. Grants store only a client reference (envelope v2), so older refresh grants are refused and users
   must authorize again. A proven authorization-code replay revokes that issuance's tokens. See
-  `wiki/oauth2/compliance-hardening.md`, including the routes that are not yet covered.
+  `wiki/oauth2/compliance-hardening.md`, including the passkey, vault, MFA management and ABAC policy routes.
 
 - **Security — failed password logins are counted and locked.** After `AUTH_LOGIN_MAX_ATTEMPTS` (20) failed
   logins for one user within `AUTH_LOGIN_ATTEMPTS_WINDOW` (900 s), one warning is logged on
@@ -105,9 +105,9 @@
 
 - **Security fix — `GET /api/v1/user/identities/{provider}/credential` checks the bearer token.** Any OAuth2
   client holding a user's access token, whatever its scope, could read that user's linked provider credential.
-  An OAuth2 client's token now needs the new `identity:credential` scope (`403` otherwise), and a token whose
+  Before FEAT-137, an OAuth2 client's token needed the `identity:credential` scope (`403` otherwise), and a token whose
   user is not the session user gets `401`. **Breaking:** the response no longer includes `refresh_token`; the
-  endpoint renews the credential itself. Deployments that set `OAUTH_SCOPES` must add the scope to grant it.
+  endpoint renews the credential itself. FEAT-137 removes this scope from the default registry.
   Login tokens, session cookies and API keys need no scope. Version 0.30.2.
   
 - **Security fix — a TrocToken now expires.** The partner token (`?auth=`) was accepted for as long

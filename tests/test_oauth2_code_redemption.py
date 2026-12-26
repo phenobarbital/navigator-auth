@@ -9,6 +9,7 @@ session only after it consumed the code, so a losing redeemer never touches it.
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import time
 from datetime import datetime, timedelta
@@ -231,7 +232,7 @@ class TestClaimTtl:
         with patch.object(code_backend, "OAUTH_CODE_CLAIM_TTL", 90):
             assert await storage.claim_code(CODE) is True
 
-        assert redis.set_calls == [(f"oauth2:code:claim:{CODE}", True, 90)]
+        assert redis.set_calls == [(f"oauth2:code:claim:{hashlib.sha256(CODE.encode()).hexdigest()}", True, 90)]
 
     @pytest.mark.asyncio
     async def test_an_explicit_ttl_wins(self):
@@ -240,7 +241,7 @@ class TestClaimTtl:
 
         assert await storage.claim_code(CODE, ttl=5) is True
 
-        assert redis.set_calls == [(f"oauth2:code:claim:{CODE}", True, 5)]
+        assert redis.set_calls == [(f"oauth2:code:claim:{hashlib.sha256(CODE.encode()).hexdigest()}", True, 5)]
 
     @pytest.mark.asyncio
     async def test_a_held_claim_cannot_be_taken_twice(self):
@@ -291,8 +292,11 @@ class _OrderedCodes:
     async def release_claim(self, code):
         self.log.append("release")
 
-    async def mark_used(self, code):
-        self.log.append("mark_used")
+    async def get_receipt(self, code):
+        return None
+
+    async def consume_with_receipt(self, code, expected, issuance_id):
+        self.log.append("consume")
         return self.wins
 
     async def delete_code(self, code):
@@ -351,19 +355,19 @@ class TestSessionAfterConsume:
         response = await provider._handle_authorization_code(_payload(), MagicMock())
 
         assert response.status == 200
-        assert log == ["claim", "resolve", "mark_used", "delete", "session"]
+        assert log == ["claim", "resolve", "consume", "session"]
         provider._resolve_resource_owner.assert_awaited_once()  # no second lookup
 
     @pytest.mark.asyncio
-    async def test_a_redeemer_that_loses_mark_used_never_touches_the_session(self):
+    async def test_a_redeemer_that_loses_consume_never_touches_the_session(self):
         log = []
         provider = await _redeeming_provider(log, wins=False)
 
         response = await provider._handle_authorization_code(_payload(), MagicMock())
 
         assert response.status == 400
-        assert json.loads(response.body)["error_description"] == "Authorization code already used."
-        assert log == ["claim", "resolve", "mark_used"]
+        assert json.loads(response.body)["error_description"] == "Invalid or expired authorization code."
+        assert log == ["claim", "resolve", "consume"]
         provider._create_user_session.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -383,7 +387,7 @@ class TestSessionAfterConsume:
 
         assert response.status == 200
         assert json.loads(response.body)["access_token"] == "tok"
-        assert log == ["claim", "resolve", "mark_used", "delete", "session"]
+        assert log == ["claim", "resolve", "consume", "session"]
         token_data = provider._idp.create_token.call_args.args[0]
         assert "session_id" not in token_data
 

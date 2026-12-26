@@ -12,6 +12,8 @@
 
 ## Context
 
+**Discovered-from**: `issue:5d772401129d`
+
 Spec §3 Module 4, Goal 4, AC 7 to AC 9. A consumed code is deleted today, so a second exchange cannot be traced to the tokens of the first. This task adds the storage primitives: a receipt, an index of the issued tokens, and a revocation limited to one issuance.
 
 **Discovered-from**: `issue:8bece5210561`
