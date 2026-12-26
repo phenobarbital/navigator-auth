@@ -1151,8 +1151,7 @@ class AuthHandler:
     async def api_login(self, request: web.Request) -> web.Response:
         """Audit one terminal login failure while preserving its HTTP result."""
         unknown_method = (
-            bool(request.headers.get("X-Auth-Method"))
-            and request.headers.get("X-Auth-Method") not in self.backends
+            bool(request.headers.get("X-Auth-Method")) and request.headers.get("X-Auth-Method") not in self.backends
         )
         stage = "authentication"
 
