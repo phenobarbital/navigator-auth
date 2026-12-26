@@ -3,7 +3,7 @@ import re
 import asyncpg
 import pytest
 
-from navigator_auth.migrations.catalog import render_sql, set_dir
+from navigator_auth.migrations.catalog import set_dir
 from navigator_auth.migrations.runner import upgrade
 
 from ._live import provision_base_tables, runtime_role, throwaway_database
@@ -86,7 +86,7 @@ async def test_oauth2_completion_live() -> None:
             await provision_base_tables(admin_conn)
             await admin_conn.execute('INSERT INTO "auth"."clients" (client, client_name) VALUES (NULL, NULL)')
             async with runtime_role(admin_conn) as (role, _password):
-                blocked = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role)
+                blocked = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
                 assert [result.file.filename for result in blocked.failed] == ["001_oauth2_schema.sql"]
                 assert not await admin_conn.fetchval(
                     'SELECT EXISTS (SELECT 1 FROM "auth"."schema_migrations" '
@@ -97,12 +97,29 @@ async def test_oauth2_completion_live() -> None:
                     "UPDATE \"auth\".\"clients\" SET client = 'live-client', client_name = 'Live Client' "
                     "WHERE client IS NULL OR client_name IS NULL"
                 )
-                repaired = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role)
-                assert [result.file.filename for result in repaired.applied] == ["001_oauth2_schema.sql"]
+                repaired = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
+                assert [result.file.filename for result in repaired.applied] == [
+                    "001_oauth2_schema.sql",
+                    "002_oauth_clients.sql",
+                ]
                 assert not repaired.failed
 
-                rendered_sql = render_sql(SQL_PATH.read_text(encoding="utf-8"))
-                await admin_conn.execute(rendered_sql)
-                await admin_conn.execute(rendered_sql)
+                columns = await admin_conn.fetch(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'auth' AND table_name = 'clients'"
+                )
+                names = {column["column_name"] for column in columns}
+                assert {
+                    "client_id",
+                    "client_uid",
+                    "client",
+                    "client_name",
+                    "is_active",
+                    "created_at",
+                    "updated_at",
+                } <= names
+                assert not set(CLIENT_COLUMNS).difference(
+                    {"client", "client_name", "is_active", "created_at", "updated_at", "client_uid"}
+                ).intersection(names)
         finally:
             await admin_conn.close()
