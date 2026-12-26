@@ -144,8 +144,26 @@ class SubjectSpec:
             exclude_users=set(data.get('exclude_users', []))
         )
 
-    def matches_user(self, username: str, user_groups: Set[str], user_roles: Set[str] = None) -> bool:
-        """Check if user matches this subject specification."""
+    def matches_user(
+        self,
+        username: str,
+        user_groups: Set[str],
+        user_roles: Set[str] = None,
+        authenticated: bool = True,
+    ) -> bool:
+        """Check if user matches this subject specification.
+
+        Args:
+            username: Name of the subject.
+            user_groups: Groups of the subject.
+            user_roles: Roles of the subject.
+            authenticated: Whether the subject is authenticated. The ``"*"`` group
+                matches only when True; callers pass True for a deny policy so a
+                blanket deny still covers anonymous subjects.
+
+        Returns:
+            True when the subject matches.
+        """
         user_roles = user_roles or set()
 
         # Check exclusions first (deny takes precedence)
@@ -156,7 +174,7 @@ class SubjectSpec:
 
         # Check inclusions
         # Wildcard group means any authenticated user
-        if '*' in self.groups:
+        if '*' in self.groups and authenticated:
             return True
         if username in self.users:
             return True

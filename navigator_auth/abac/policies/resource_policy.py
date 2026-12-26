@@ -1,6 +1,6 @@
 from typing import List, Optional, Union, Dict, Set, Tuple
 from navigator_auth.abac.policies.abstract import AbstractPolicy, PolicyEffect, PolicyResponse
-from navigator_auth.abac.context import EvalContext
+from navigator_auth.abac.context import EvalContext, subject_is_authenticated
 from navigator_auth.abac.policies.environment import Environment
 from navigator_auth.abac.policies.resources import ResourcePattern, ResourceType, SubjectSpec
 
@@ -112,7 +112,9 @@ class ResourcePolicy(AbstractPolicy):
             username = ctx.userinfo.get('username', '')
             user_groups = set(ctx.userinfo.get('groups', []))
             user_roles = set(ctx.userinfo.get('roles', []))
-            return self._subjects.matches_user(username, user_groups, user_roles)
+            # "*" means any authenticated user; a deny policy still covers everyone.
+            authenticated = self.effect == PolicyEffect.DENY or subject_is_authenticated(ctx)
+            return self._subjects.matches_user(username, user_groups, user_roles, authenticated=authenticated)
         except (KeyError, TypeError, AttributeError):
             return False
 

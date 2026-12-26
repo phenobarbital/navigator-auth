@@ -173,6 +173,47 @@ def effective_userinfo(request: Any, userinfo: Any) -> Any:
     return base
 
 
+def _identity_field(holder: Any, name: str) -> Any:
+    """Read ``name`` from a mapping or an object; ``None`` when it is missing."""
+    if holder is None:
+        return None
+    if isinstance(holder, Mapping):
+        return holder.get(name)
+    return getattr(holder, name, None)
+
+
+def subject_is_authenticated(ctx: Any) -> bool:
+    """Tell whether ``ctx`` carries a real, authenticated identity.
+
+    This is the signal the policy engine uses for the ``"*"`` group ("any
+    authenticated user") of an allow policy.
+
+    Args:
+        ctx: An ``EvalContext``, or any object exposing ``userinfo`` / ``user``.
+
+    Returns:
+        False when the context or its user is explicitly flagged
+        ``is_authenticated=False``, or when neither ``userinfo`` nor ``user``
+        names an identity (a non-empty ``username`` or ``user_id`` other than
+        ``"anonymous"``). True otherwise. Never raises.
+    """
+    try:
+        user = getattr(ctx, "user", None)
+        userinfo = getattr(ctx, "userinfo", None)
+        if getattr(ctx, "is_authenticated", None) is False:
+            return False
+        if _identity_field(user, "is_authenticated") is False:
+            return False
+        for holder in (userinfo, user):
+            for name in ("username", "user_id"):
+                value = _identity_field(holder, name)
+                if value is not None and value != "" and value != "anonymous":
+                    return True
+    except Exception:  # noqa: BLE001 — fail closed on a malformed context
+        return False
+    return False
+
+
 class EvalContext(dict, MutableMapping):
     """EvalContext.
 
@@ -210,10 +251,11 @@ class EvalContext(dict, MutableMapping):
         try:
             self.store["is_authenticated"] = request.is_authenticated
         except AttributeError:
-            if user is not None:
-                self.store["is_authenticated"] = True
-            else:
-                self.store["is_authenticated"] = False
+            # A session userinfo alone is an identity too (PDP.filter_files passes no user).
+            self.store["is_authenticated"] = user is not None or bool(userinfo)
+        # A user explicitly flagged as not authenticated is never authenticated.
+        if _identity_field(user, "is_authenticated") is False:
+            self.store["is_authenticated"] = False
         self.store["user"] = user
         if user is None:
             self.store["user_keys"] = []

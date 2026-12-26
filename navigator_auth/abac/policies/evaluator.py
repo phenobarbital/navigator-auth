@@ -26,7 +26,7 @@ except ImportError:
     _RS_PEP_AVAILABLE = False
 
 from navigator_auth.conf import ABAC_DEFAULT_EFFECT
-from navigator_auth.abac.context import EvalContext
+from navigator_auth.abac.context import EvalContext, subject_is_authenticated
 from navigator_auth.abac.policies.environment import Environment
 from navigator_auth.abac.policies import PolicyEffect
 from navigator_auth.abac.policies.resources import ResourceType
@@ -36,8 +36,8 @@ from navigator_auth.abac.policies.adapter import PolicyAdapter
 logger = logging.getLogger(__name__)
 
 # (user_id, groups, resource_type, resource_name, action, env, org_id,
-#  client_id, scopes, client_uid) — see PolicyEvaluator._make_cache_key.
-CacheKey = Tuple[str, frozenset, str, str, str, str, int, int, frozenset, str]
+#  client_id, scopes, client_uid, authenticated) — see PolicyEvaluator._make_cache_key.
+CacheKey = Tuple[str, frozenset, str, str, str, str, int, int, frozenset, str, bool]
 
 
 def _coerce_default_effect(value: Any) -> str:
@@ -416,6 +416,8 @@ class PolicyEvaluator:
             "username": username,
             "groups": list(ctx.userinfo.get("groups", [])) if ctx.userinfo else [],
             "roles": list(ctx.userinfo.get("roles", [])) if ctx.userinfo else [],
+            # The "*" group of an allow policy only matches an authenticated subject.
+            "authenticated": subject_is_authenticated(ctx),
         }
 
     def _build_env_dict(self, env: Environment) -> dict:
@@ -449,6 +451,7 @@ class PolicyEvaluator:
         client_id: int = 1,
         scope_key: "frozenset[str]" = frozenset(),
         client_uid: str = None,
+        authenticated: bool = True,
     ) -> CacheKey:
         """Generate cache key for evaluation.
 
@@ -459,6 +462,9 @@ class PolicyEvaluator:
         (the public OAuth client_uid string) are SEPARATE components from the FEAT-092
         tenant ``org_id``/``client_id`` integers.  Same user with different token scopes
         must produce distinct cache keys (regression: §11.4).
+
+        ``authenticated`` is part of the key: the "*" group decides differently for
+        an authenticated and an unauthenticated subject with the same username.
         """
         rtype_val = resource_type.value if hasattr(resource_type, 'value') else resource_type
         env_str = json.dumps(env_dict, sort_keys=True) if env_dict else ""
@@ -476,6 +482,7 @@ class PolicyEvaluator:
             client_id,
             frozenset(scope_key or ()),
             client_uid or "",
+            bool(authenticated),
         )
 
     def _check_cache(self, cache_key: CacheKey) -> Optional[EvaluationResult]:
@@ -576,6 +583,7 @@ class PolicyEvaluator:
                 user_id, user_groups, resource_type, resource_name, action,
                 env_dict=env_dict, org_id=org_id, client_id=client_id,
                 scope_key=scope_key, client_uid=oauth_client_uid,
+                authenticated=subject_is_authenticated(ctx),
             )
             cached_result = self._check_cache(cache_key)
             if cached_result:

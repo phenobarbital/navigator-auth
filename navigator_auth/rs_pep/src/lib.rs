@@ -80,6 +80,10 @@ struct UserContext {
     groups: Vec<String>,
     #[serde(default)]
     roles: Vec<String>,
+    /// True when the caller vouches for a real, authenticated identity.
+    /// Absent means false: the `"*"` group of an allow policy never matches.
+    #[serde(default)]
+    authenticated: bool,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -204,8 +208,12 @@ fn matches_subject(policy: &PolicyDef, user: &UserContext) -> bool {
         return false;
     }
 
-    // Check inclusions
-    if spec.groups.iter().any(|g| g == "*") {
+    // Check inclusions.
+    // "*" means "any authenticated user": an allow policy needs a subject the
+    // caller marked as authenticated. A deny policy keeps matching everyone,
+    // so an anonymous subject can never slip past a blanket deny.
+    let is_allow = policy.effect.eq_ignore_ascii_case("allow");
+    if spec.groups.iter().any(|g| g == "*") && (user.authenticated || !is_allow) {
         return true;
     }
     if spec.users.contains(&user.username) {
@@ -418,7 +426,8 @@ fn evaluate_resource(
 /// Args:
 ///     policies_json: JSON string of policy definitions.
 ///     resources: List of resource strings (e.g. ["tool:jira_create", "tool:github_pr"]).
-///     user_context: Dict with username, groups, roles.
+///     user_context: Dict with username, groups, roles and authenticated (bool;
+///         absent means false, so the "*" group of an allow policy does not match).
 ///     environment: Dict with hour, dow, is_business_hours, is_weekend, day_segment.
 ///
 /// Returns:
@@ -451,6 +460,10 @@ fn filter_resources_batch(
             .get_item("roles")?
             .map(|v| v.extract::<Vec<String>>().unwrap_or_default())
             .unwrap_or_default(),
+        authenticated: user_context
+            .get_item("authenticated")?
+            .map(|v| v.extract::<bool>().unwrap_or(false))
+            .unwrap_or(false),
     };
 
     // Parse environment
@@ -571,6 +584,10 @@ fn evaluate_single(
             .get_item("roles")?
             .map(|v| v.extract::<Vec<String>>().unwrap_or_default())
             .unwrap_or_default(),
+        authenticated: user_context
+            .get_item("authenticated")?
+            .map(|v| v.extract::<bool>().unwrap_or(false))
+            .unwrap_or(false),
     };
 
     // Parse environment
@@ -773,6 +790,7 @@ mod tests {
             username: "testuser".into(),
             groups: vec!["engineering".into()],
             roles: vec![],
+            authenticated: true,
         };
 
         let env = EnvironmentContext {
@@ -820,6 +838,7 @@ mod tests {
             username: "testuser".into(),
             groups: vec!["engineering".into()],
             roles: vec![],
+            authenticated: true,
         };
         let env = EnvironmentContext {
             hour: 10,
@@ -938,6 +957,7 @@ mod tests {
             username: "alice".into(),
             groups: vec!["engineering".into()],
             roles: vec![],
+            authenticated: true,
         };
         let env = EnvironmentContext {
             hour: 10,
@@ -954,5 +974,75 @@ mod tests {
         // Tenant 7 should not see the tenant-5 deny — only the global allow applies.
         let r7 = evaluate_resource(&policies, "tool:jira_create", "tool:execute", &user, &env, None, None, "deny", 7, 1);
         assert!(r7.allowed, "tenant 7 must be allowed jira (only sees global allow)");
+    }
+
+    // -----------------------------------------------------------------------
+    // Wildcard group requires an authenticated subject
+    // -----------------------------------------------------------------------
+
+    fn wildcard_policy(name: &str, effect: &str) -> PolicyDef {
+        PolicyDef {
+            name: name.into(),
+            effect: effect.into(),
+            resources: vec!["uri:*".into()],
+            actions: vec!["uri:read".into()],
+            subjects: SubjectSpec {
+                groups: ["*".to_string()].into_iter().collect(),
+                ..Default::default()
+            },
+            conditions: ConditionSpec::default(),
+            priority: 1,
+            enforcing: false,
+            org_id: 1,
+            client_id: 1,
+        }
+    }
+
+    fn subject(username: &str, authenticated: bool) -> UserContext {
+        UserContext {
+            username: username.into(),
+            groups: vec![],
+            roles: vec![],
+            authenticated,
+        }
+    }
+
+    fn morning() -> EnvironmentContext {
+        EnvironmentContext {
+            hour: 10,
+            dow: 2,
+            is_business_hours: true,
+            is_weekend: false,
+            day_segment: "morning".into(),
+        }
+    }
+
+    #[test]
+    fn test_wildcard_allow_requires_authenticated_subject() {
+        let policies = vec![wildcard_policy("allow_uri_authenticated", "allow")];
+        let env = morning();
+
+        let anon = evaluate_resource(&policies, "uri:/api/v1/x", "uri:read", &subject("anonymous", false), &env, None, None, "deny", 1, 1);
+        assert!(!anon.allowed, "an unauthenticated subject must not match the wildcard allow");
+        assert_eq!(anon.matched_policy, None);
+
+        let user = evaluate_resource(&policies, "uri:/api/v1/x", "uri:read", &subject("alice", true), &env, None, None, "deny", 1, 1);
+        assert!(user.allowed);
+        assert_eq!(user.matched_policy, Some("allow_uri_authenticated".into()));
+    }
+
+    #[test]
+    fn test_wildcard_deny_matches_unauthenticated_subject() {
+        // default_effect=allow: only the blanket deny stands between an anonymous subject and access.
+        let policies = vec![wildcard_policy("deny_all", "deny")];
+        let result = evaluate_resource(&policies, "uri:/api/v1/x", "uri:read", &subject("anonymous", false), &morning(), None, None, "allow", 1, 1);
+        assert!(!result.allowed, "a wildcard deny must still cover unauthenticated subjects");
+        assert_eq!(result.matched_policy, Some("deny_all".into()));
+    }
+
+    #[test]
+    fn test_user_context_authenticated_defaults_to_false() {
+        let user: UserContext = serde_json::from_str(r#"{"username": "alice"}"#).unwrap();
+        assert!(!user.authenticated);
     }
 }
