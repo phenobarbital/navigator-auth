@@ -32,7 +32,7 @@ from navigator_auth.handlers import setup_handlers
 from navigator_auth.handlers.users.session import UserSession
 from navigator_auth.libs.cipher import Cipher
 from navigator_auth.libs.token_replay import JTI_MAX_LENGTH, JTI_TTL_MARGIN, claim_jti, get_jti
-from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_encode
+from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_decode, _b64url_encode
 from navigator_auth.libs.troctoken import TrocTokenCodec
 from navigator_auth.middlewares import troc as troc_middleware
 from navigator_auth.middlewares.strategies import TrocTokenStrategy
@@ -474,6 +474,80 @@ async def test_replay_is_scoped_across_key_rotation(backend, monkeypatch):
     )
     with pytest.raises(InvalidAuth):
         await backend.authenticate(rotated)
+
+
+def _replica(backend, monkeypatch, document: str) -> TrocToken:
+    """A freshly started instance holding ``document``; it shares only the replay store."""
+    from navigator_auth import conf
+
+    monkeypatch.setattr(conf, "TROCTOKEN_KEYRING", document)
+    replica = copy.copy(backend)
+    replica.codec = TrocTokenCodec(TrocKeyRing.from_config(), 300)
+    return replica
+
+
+def _present(token: str) -> web.Request:
+    return make_mocked_request("POST", "/api/v1/login", headers={"Authorization": f"TrocToken {token}"})
+
+
+def _planned_document(*, cutoff: int, accept_until: int) -> str:
+    """The rotated snapshot with the retiring window of ``test-login-1`` set to the given instants."""
+    document = json.loads(_keyring_document(rotated=True))
+    document["keys"][0].update({"issue_cutoff": cutoff, "accept_until": accept_until})
+    return json.dumps(document)
+
+
+def _emergency_document() -> str:
+    """The snapshot after an emergency: both compromised keys are gone, with no overlap."""
+    document = json.loads(_keyring_document(rotated=True))
+    new_login = document["keys"][2]
+    new_access = {**document["keys"][1], "kid": "test-access-2", "key": _b64url_encode(bytes(range(96, 128)))}
+    return json.dumps({**document, "keys": [new_login, new_access]})
+
+
+@pytest.mark.asyncio
+async def test_planned_rotation_drill(backend, monkeypatch):
+    """Bounded overlap, active-only issue and cold restart across a planned rotation."""
+    old = _replica(backend, monkeypatch, _keyring_document())
+    in_flight, unused = _seal(old), _seal(old)
+    now = int(time.time())
+    new = _replica(backend, monkeypatch, _planned_document(cutoff=now, accept_until=now + 300))
+
+    assert await new.authenticate(_present(in_flight))
+    issued, _ = new.codec.issue_troc_login(42)
+    header = json.loads(_b64url_decode(issued.split(".")[0]))
+    assert header["kid"] == "test-login-2"
+    with pytest.raises(InvalidAuth):  # the old snapshot has never seen the new key
+        await old.authenticate(_present(issued))
+    with pytest.raises(InvalidAuth):  # minted by the retiring key after its cutoff
+        await new.authenticate(_present(_seal(new, iat=now + 120, exp=now + 420)))
+
+    restarted = _replica(backend, monkeypatch, _planned_document(cutoff=now, accept_until=now + 300))
+    with pytest.raises(InvalidAuth):  # spent before the restart, stays spent
+        await restarted.authenticate(_present(in_flight))
+
+    closed = _replica(backend, monkeypatch, _planned_document(cutoff=now - 400, accept_until=now - 100))
+    with pytest.raises(InvalidAuth):  # the window is over, even for a ticket never used
+        await closed.authenticate(_present(unused))
+    assert await closed.authenticate(_present(issued))
+
+
+@pytest.mark.asyncio
+async def test_emergency_rotation_drill(backend, monkeypatch):
+    """Immediate withdrawal of login and access keys; a stale replica must be fenced."""
+    old = _replica(backend, monkeypatch, _keyring_document())
+    login, access = _seal(old), _seal(old, purpose="access")
+    new = _replica(backend, monkeypatch, _emergency_document())
+
+    with pytest.raises(InvalidAuth):
+        await new.authenticate(_present(login))
+    with pytest.raises(InvalidAuth):
+        new.codec.open(access, purpose="access")
+    issued, _ = new.codec.issue_troc_login(42)
+    assert await new.authenticate(_present(issued))
+    # A replica left on the old snapshot still honors the withdrawn keys: fencing it is mandatory.
+    assert old.codec.open(access, purpose="access")["sub"] == "42"
+    assert await old.authenticate(_present(login))
 
 
 @pytest.mark.asyncio

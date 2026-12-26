@@ -200,6 +200,8 @@ The path is a placeholder for a route your deployment protects; navigator-auth d
 - [ ] Exclude stale workers, old snapshots and in-flight responses before reopening. This is a coordinated restart, not an instant cache flush.
 - [ ] Test this procedure in staging before it is needed.
 
+`test_planned_rotation_drill` and `test_emergency_rotation_drill` in `tests/test_troctoken_jti.py` check both procedures at key-ring level against a real replay store. They also show that a replica left on the old snapshot still honors withdrawn keys. They do not replace the staging drill, which covers the traffic fence, the restart and revocation.
+
 ### Derivative revocation
 
 Withdrawing a key does not end sessions or credentials already issued. Operators must complete both steps.
@@ -220,6 +222,8 @@ Do not reopen traffic until every gate passes:
 - [ ] Every revocation is accounted for.
 - [ ] Partner readiness is confirmed out of band.
 - [ ] Performance is reported: p50 and p95 for 10,000 valid 256-byte and 1 KiB payloads on documented hardware. The target is p95 below 1 ms for local opening, excluding I/O. Report full login separately.
+  - Local opening: `python scripts/troctoken_bench.py codec`. Reference run on an Intel Xeon E-2276M (12 CPUs, Python 3.11.15): 256 bytes p50 33 µs, p95 46 µs; 1 KiB p50 42 µs, p95 59 µs.
+  - Full login: `TROCTOKEN_BENCH_COOKIE=<superuser-session-cookie> python scripts/troctoken_bench.py login --url <staging-url> --userid <test-user-id>`. Run it against staging; each sample spends one unit of the issuance budget and opens a session.
 - [ ] The release owner records containment, credential replacement, revocation verification, partner readiness and a rollback drill. Evidence references go in the restricted incident system only.
 
 If a gate fails, keep the affected traffic closed.
