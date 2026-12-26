@@ -1,0 +1,245 @@
+---
+title: TrocToken v2
+summary: Wire contract, key provisioning, rotation and cutover for TrocToken 1.0.0.
+---
+
+# TrocToken v2
+
+## Purpose
+
+TrocToken v2 is the only partner credential accepted by navigator-auth 1.0.0. It has two uses:
+
+- **Login tickets.** A superuser calls `POST /api/v2/user/gen_token/{userid}` to get a single-use ticket for one active local user. The ticket is sent once to `POST /api/v1/login` and opens a normal session.
+- **Access tokens.** A partner issuer holding an `access` key creates a token for one authorized user. Protected routes accept it until it expires or its key is withdrawn. Access tokens are reusable and are never accepted at login.
+
+Each credential is an AES-256-GCM JWE bound to one issuer, one subject and one purpose. Holders of a symmetric key can issue credentials, so provision keys only to trusted issuers and validators.
+
+Every TrocToken v1 credential is refused: RNCryptor hex tokens, tokens issued with `GET`, and tokens sent in `?auth=` or `X-Token`. The refusal does not depend on whether the token is well formed, recent or unused. There is no dual reader, no grace period and no fallback to the previous format. Existing non-TrocToken authentication flows are unchanged.
+
+## Breaking changes
+
+Partners and operators must migrate before the first v2 deployment. Each row lists what was removed and what replaces it.
+
+| Removed in 1.0.0 | What happens now | Replacement |
+|---|---|---|
+| `GET` and `HEAD /api/v2/user/gen_token/{userid}` | Not routed. | `POST` on the same path. It returns JSON with `token` and `expires_at`, and no URI. |
+| Token links and `redirect_uri` on login | A TrocToken login with `redirect_uri` in the query gets `403`. No redirect is built. | `POST /api/v1/login` with the ticket in the `Authorization` header. The response is JSON. |
+| `?auth=` query parameter on login | `403` even when no TrocToken backend is enabled. | `Authorization: TrocToken <token>` header. |
+| `?auth=` query parameter on protected routes | A request that carries a TrocToken credential and `?auth=` gets `403`. | `Authorization: TrocToken <token>` header. |
+| `X-Token` header | A TrocToken request that also sends `X-Token` gets `403`. | `Authorization: TrocToken <token>` header. |
+| RNCryptor hex credentials and the CFB cipher branch | Rejected with `401`. | Compact JWE with `enc=A256GCM`. |
+| `CYPHER_TYPE` | Removed. There is no cipher setting. | None. The profile is closed to A256GCM. |
+| `PARTNER_KEY` | Retired. It grants no authority and is read only to refuse a new secret equal to it. | `TROCTOKEN_KEYRING` for TrocToken, `AUTH_TOKEN_SECRET` for partner JWTs. |
+| `TROCTOKEN_REQUIRE_JTI` | Removed. `jti` is always required. | None. |
+| `TROCTOKEN_REDIRECT_URI` | Removed. | None. |
+| `AUTH_TOKEN_SECRET` fallback | No fallback. Partner JWT consumers fail closed when the setting is missing or shares a value with another secret. | Set `AUTH_TOKEN_SECRET` to its own value. |
+| Device credentials encrypted with `AUTH_TOKEN_SECRET` | Device API keys and device credentials fail closed when `AUTH_DEVICE_API_KEY` is missing, not 32 ASCII bytes, or shares a value with another secret. | Set `AUTH_DEVICE_API_KEY` to its own 32 ASCII bytes. |
+| Cipher injection into `TrocTokenStrategy` and `troctoken_middleware` | The strategy takes a `TrocTokenCodec`. The middleware builds its codec from `TROCTOKEN_KEYRING`. | Pass no cipher. Configure the keyring. |
+| `user_fn` receives decrypted text | `user_fn(claims, request)` receives the projected claims dict (`iss`, `aud`, `purpose`, `sub`, `iat`, `exp`, `jti` and any allowed display fields). It must return the active user whose `user_id` equals `sub`. | Update the resolver to read `claims["sub"]`. |
+
+## Public API
+
+- [`TrocTokenCodec`](ref:navigator_auth.libs.troctoken) — issues login tickets and opens credentials.
+- [`TrocToken`](ref:navigator_auth.backends.troc) — login backend and access middleware.
+- [`troctoken_middleware`](ref:navigator_auth.middlewares.troc) — standalone access validator.
+
+## Configuration & Parameters
+
+### Settings
+
+| Setting | Effect |
+|---|---|
+| `TROCTOKEN_KEYRING` | Secret JSON document with the key ring, described below. Parsed once at startup. Required when the TrocToken backend is enabled. The standalone middleware reads it when it is constructed. |
+| `TROCTOKEN_ISSUE_BUDGET` | Per-process issuance allocation, a positive integer from `1` to `4294967295`. Unset means issuance is disabled. When TrocToken is enabled, an invalid value fails startup. |
+| `TROCTOKEN_MAX_AGE` | Lifetime of a credential in seconds, from `1` to `300`. Default `300`. When TrocToken is enabled, a value outside that range fails startup. |
+| `TROCTOKEN_ALLOWED_CLAIMS` | Comma-separated display claims that may reach the session. Default `firstName,lastName,timestamp`. Only these three can ever be projected, so any other name has no effect. A value already in the user record is never replaced. |
+| `AUTH_TOKEN_SECRET` | Signs partner JWTs. Required, with no fallback, and independent of every other secret. |
+| `AUTH_DEVICE_API_KEY` | Encrypts device API keys. Exactly 32 ASCII bytes, shared with no other setting. |
+
+### Key ring document (`TROCTOKEN_KEYRING`)
+
+The document has exactly three members: `audience` (nonempty string), `local_issuer` (nonempty string, reserved for Navigator and restricted to `login`) and `keys` (1 to 64 records). Unknown members and duplicate JSON members are refused. Each record has:
+
+| Field | Rule |
+|---|---|
+| `kid` | ASCII `[A-Za-z0-9_-]{1,64}`, unique in the deployment and never recycled. |
+| `issuer` | The one issuer this key belongs to. |
+| `purpose` | `login` or `access`. |
+| `state` | `active`, or `retiring` with `issue_cutoff` and `accept_until` (integer UTC seconds, `issue_cutoff < accept_until <= issue_cutoff + 330`). |
+| `key` | Canonical unpadded base64url of exactly 32 bytes. Equal bytes under two `kid` values, or equal to a configured secret, are refused. |
+| `subjects` | A list of positive local user IDs. Required for every external issuer. Optional for the local issuer. |
+
+There must be exactly one `active` key for each issuer and purpose pair. A retiring key has no effect after `accept_until`. A key with no entry is denied.
+
+Example (synthetic values from `tests/test_troctoken_iat.py`, not real keys):
+
+```json
+{
+  "audience": "navigator-auth-test",
+  "local_issuer": "navigator-test",
+  "keys": [
+    {
+      "kid": "test-login-1",
+      "issuer": "navigator-test",
+      "purpose": "login",
+      "state": "active",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+    },
+    {
+      "kid": "test-access-1",
+      "issuer": "partner-test",
+      "purpose": "access",
+      "state": "active",
+      "key": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+      "subjects": [42]
+    }
+  ]
+}
+```
+
+## Wire contract
+
+The format is the [JWE Compact Serialization](https://www.rfc-editor.org/rfc/rfc7516.html#section-7.1) with [direct encryption](https://www.rfc-editor.org/rfc/rfc7518.html#section-4.5) and [A256GCM](https://www.rfc-editor.org/rfc/rfc7518.html#section-5.3). The profile is closed, with no negotiation, compression or remote key lookup.
+
+1. **Framing.** The ASCII input is at most 4096 characters and has exactly five dot-separated segments, `protected..iv.ciphertext.tag`. The encrypted-key segment is empty. Every other segment is canonical unpadded base64url. The IV is 12 bytes and the tag is 16 bytes. The ciphertext is not empty. Invalid UTF-8, duplicate JSON members and non-finite numbers are refused.
+2. **Protected header.** Exactly `alg` = `dir`, `enc` = `A256GCM`, `typ` = `troctoken-v2` and `kid`. The AAD is the ASCII bytes of the original protected segment. The `kid` selects one configured key. Authentication happens before any claim is trusted or any store is reached.
+3. **Claims.** The plaintext is a JSON object with `iss`, `aud`, `purpose`, `sub`, `iat`, `exp` and `jti`:
+   - `iss`, `aud` and `purpose` must match the trusted key record and the configured audience.
+   - `sub` is a canonical positive decimal user ID string in the signed 64-bit range.
+   - `iat` and `exp` are integers. Booleans are refused.
+   - `iat <= now + 30`, `iat < exp <= iat + TROCTOKEN_MAX_AGE` and `now < exp`. No skew is tolerated after expiry.
+   - `jti` is 16 random bytes, canonical unpadded base64url.
+   - A retiring key refuses any ticket with `iat` beyond its `issue_cutoff` plus 30 seconds.
+4. **Nonce.** Each encryption uses a fresh random 96-bit IV. The issuance budget keeps each key below the NIST SP 800-38D limit of 2^32 invocations.
+5. **Replay.** The local issuer spends a login `jti` once, in Redis, before any session is created. The replay key covers the profile version, issuer, purpose and `jti`, but not `kid`, so rotation does not reset replay protection.
+
+### Synthetic vector
+
+This login ticket is the synthetic vector `LOGIN_VECTOR` from `tests/test_troctoken_iat.py`. Its key is the synthetic `LOGIN_KEY` shown in the key ring example above. The claims are `iss` `navigator-test`, `aud` `navigator-auth-test`, `purpose` `login`, `sub` `42`, `iat` `1800000000` and `exp` `1800000300`. It opens only with the `login` purpose, and only at a clock between `iat - 30` and `exp`. The test suite freezes the clock at `1800000010`.
+
+```text
+eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwidHlwIjoidHJvY3Rva2VuLXYyIiwia2lkIjoidGVzdC1sb2dpbi0xIn0..-eYFs-SjUbtKebRf.imIRThUHmFg9MHryzOHAOR9Xmsmn7Vy_b9XqLes3p5i1ql50ZXGAlL7FYYtoJxz56fbTgv4AETwv_a5QiBeChl7FzJD6HsJBx6faXCiDxNrk4nzUuIgAgE-bz4_4mwL902j1_aj_UMSEUYXtO7CJ4ulvXvaRCyXN3tth5lT4ev8mGobhT1_k5tUVuEEze4B3D6I.wQ_BiPQAVTCNeQuBqzvNxg
+```
+
+Decoded protected header: `{"alg":"dir","enc":"A256GCM","typ":"troctoken-v2","kid":"test-login-1"}`.
+
+## Usage Examples
+
+### 1. Issue a login ticket (superuser)
+
+The caller must hold an authenticated superuser session. Replace the placeholder with that session's cookie. The subject is the path segment `42`, a synthetic user ID.
+
+```bash
+curl -s -X POST "https://navigator.example.com/api/v2/user/gen_token/42" \
+  -H "Cookie: <superuser-session-cookie>"
+```
+
+Response (`200`, `Cache-Control: no-store`):
+
+```json
+{"token": "<compact-jwe-login-ticket>", "expires_at": 1800000300}
+```
+
+The caller never chooses the issuer, purpose or key. Hand the ticket to the partner's login flow promptly. It is valid for `TROCTOKEN_MAX_AGE` seconds at most and works once.
+
+### 2. Exchange the ticket for a session
+
+```bash
+curl -s -X POST "https://navigator.example.com/api/v1/login" \
+  -H "Authorization: TrocToken <compact-jwe-login-ticket>" \
+  -H "X-Auth-Method: TrocToken"
+```
+
+`X-Auth-Method` is optional. If present, its value must be `TrocToken`. The response is the usual successful login JSON. It includes `token` and the expiry fields used by every login backend, and it is sent with `Cache-Control: no-store`. A ticket can be spent only once.
+
+### 3. Access a protected route with an access token
+
+```bash
+curl -s "https://navigator.example.com/api/v1/protected/resource" \
+  -H "Authorization: TrocToken <compact-jwe-access-token>"
+```
+
+The path is a placeholder for a route your deployment protects; navigator-auth does not serve it. The `Authorization` header is the only transport for the credential. Access tokens can be reused until they expire or their key is withdrawn. A login ticket sent to a protected route is refused.
+
+### Status codes
+
+| Status | When |
+|---|---|
+| `401` | A presented TrocToken credential is malformed, has the wrong framing or header, has an unknown or retired `kid`, has the wrong purpose, fails authentication, has an unauthorized or inactive subject, is expired, or was already used. The response does not say which check failed. |
+| `403` | The transport is forbidden: `?auth=`, `X-Token`, `redirect_uri`, a conflicting or duplicate selector, or a `GET` login with a TrocToken credential. Also: a non-superuser or inactive target on `gen_token`, and a protected standalone route with no credentials (`Missing credentials`). |
+| `503` | The identity store, the replay store or the key service is unavailable, or issuance is unavailable (no active key, budget exhausted, or no codec). The response carries no credentials. |
+
+## Operations
+
+### Provisioning checklist
+
+- [ ] Generate each key independently with a CSPRNG, as 32 bytes, for each environment, issuer, purpose and generation. Never derive, truncate, pad or import a legacy secret.
+- [ ] Give every `kid` a unique value in the deployment. Do not reuse retired IDs.
+- [ ] Refuse key bytes that are reused under a different `kid`, or that equal `AUTH_TOKEN_SECRET`, `AUTH_DEVICE_API_KEY`, `SECRET_KEY`, the recovery secret or a legacy secret. Record each generation in the provisioning inventory.
+- [ ] Set `AUTH_TOKEN_SECRET` and `AUTH_DEVICE_API_KEY` as separate values. Both must differ from every key in `TROCTOKEN_KEYRING`.
+- [ ] Give every external issuer a non-empty `subjects` list of local user IDs.
+- [ ] Allocate `TROCTOKEN_ISSUE_BUDGET` for each process from the deployment inventory and record it. Every start needs a fresh allocation, including restarts.
+- [ ] Inject `TROCTOKEN_KEYRING` from the secret manager. Do not store it in a repository, log, error or configuration dump.
+- [ ] Distribute partner keys only to authenticated partners, out of band.
+
+### Planned v2 rotation
+
+- [ ] Quiesce the affected cohort and drain issuance.
+- [ ] Mark the previous healthy key as `retiring` and set `issue_cutoff` (the last permitted issue time) and `accept_until` (`issue_cutoff + 300 + 30` at most). Its tickets stop at `accept_until`.
+- [ ] Add the new key as `active`. Each issuer and purpose keeps exactly one active key.
+- [ ] Switch the immutable snapshot on every instance and restart them together. Block traffic while the snapshots differ.
+- [ ] Reissue credentials with the new active key only.
+- [ ] Keep consumed `jti` values. Do not clear replay state during the switch.
+- [ ] After `accept_until`, remove the retiring entry.
+
+### Emergency v2 rotation
+
+- [ ] Fence the affected cohort first.
+- [ ] Remove the compromised `kid` and its bytes at once, with no overlap.
+- [ ] Revoke derivative credentials (see the next checklist).
+- [ ] Exclude stale workers, old snapshots and in-flight responses before reopening. This is a coordinated restart, not an instant cache flush.
+- [ ] Test this procedure in staging before it is needed.
+
+### Derivative revocation
+
+Withdrawing a key does not end sessions or credentials already issued. Operators must complete both steps.
+
+- [ ] Call `POST /api/v1/users/sessions/revoke` for every affected user. It revokes sessions, indexed JWTs, refresh bindings, OAuth grants and device credentials, and it may send notifications. See [Invalidate user sessions](session-invalidation.md).
+- [ ] Repeat the call until it returns `200`. A `503` means at least one user was only partly revoked.
+- [ ] Reissue partner JWTs and device credentials that used a shared secret.
+- [ ] Check that cookies, indexed JWTs and refresh credentials fail on every replica.
+- [ ] Handle unindexed credentials, independent verifiers and trusted-device grants separately.
+- [ ] Keep affected surfaces closed until the evidence is complete.
+
+### Release gates
+
+Do not reopen traffic until every gate passes:
+
+- [ ] Every worker and integration reports the approved release and secret generation.
+- [ ] Positive v2 checks pass, and negative checks show that v1 credentials are refused.
+- [ ] Every revocation is accounted for.
+- [ ] Partner readiness is confirmed out of band.
+- [ ] Performance is reported: p50 and p95 for 10,000 valid 256-byte and 1 KiB payloads on documented hardware. The target is p95 below 1 ms for local opening, excluding I/O. Report full login separately.
+- [ ] The release owner records containment, credential replacement, revocation verification, partner readiness and a rollback drill. Evidence references go in the restricted incident system only.
+
+If a gate fails, keep the affected traffic closed.
+
+### Safe rollback
+
+- [ ] Roll back only to a known safe v2 build that runs with the current keys.
+- [ ] Or keep the feature disabled by leaving the TrocToken backend off.
+- [ ] Never downgrade to v1.
+- [ ] Never restore revoked key material or credentials from backup.
+
+## Gotchas
+
+- **A fresh budget per process start.** `TROCTOKEN_ISSUE_BUDGET` is held in memory and is not persisted. A restart does not restore spent units, so each start needs a new allocation from the provisioning system. An unset budget disables issuance. Every call that reaches encryption uses one unit, even if it fails afterwards.
+- **No fork after start.** An issuer forked after startup refuses to issue. Start the process, then let it serve.
+- **Key withdrawal does not end sessions.** Removing or retiring a key stops new credentials from that key, but existing sessions and derived credentials keep working. Use the revocation workflow above.
+- **Replay state survives rotation.** A ticket spent before a key switch cannot be used again after it, because replay is keyed by issuer, purpose and `jti`, not by `kid`.
+- **Retiring keys end at a fixed time.** Enforcement uses the stored `accept_until` on every read. Stale replicas that still hold the old entry must be fenced.
+- **Display claims only.** Only `firstName`, `lastName` and `timestamp` reach the session, and only when allowed. A claim never grants a role or permission.
+
+## Related
+
+- [Invalidate user sessions](session-invalidation.md) — revokes sessions and derived credentials.
