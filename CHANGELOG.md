@@ -1,5 +1,11 @@
 # Unreleased
 
+- **Breaking — OAuth2 client tokens lose identity and administrative routes (FEAT-137).** Those routes answer `403`
+  to tokens issued to OAuth2 clients, including the linked-identity credential endpoint: `identity:credential` no
+  longer grants it. Grants store only a client reference (envelope v2), so older refresh grants are refused and users
+  must authorize again. A proven authorization-code replay revokes that issuance's tokens. See
+  `wiki/oauth2/compliance-hardening.md`, including the routes that are not yet covered.
+
 - **Security — failed password logins are counted and locked.** After `AUTH_LOGIN_MAX_ATTEMPTS` (20) failed
   logins for one user within `AUTH_LOGIN_ATTEMPTS_WINDOW` (900 s), one warning is logged on
   `navigator_auth.security`; when they come from the same client IP, that client gets `429` with `Retry-After`

@@ -7,10 +7,15 @@ summary: What delegated tokens cannot do, how stored grants change, and what hap
 
 ## Purpose
 
-This release prevents OAuth2 client access tokens from using privileged identity and administrative routes, stores only a
-client reference in grants, and records a consumed authorization code long enough to act on a proven replay. Client
+This release prevents OAuth2 client access tokens from using the identity and administrative routes listed below, stores
+only a client reference in grants, and records a consumed authorization code long enough to act on a proven replay. Client
 secret rotation and the other Module 3 credential-lifecycle work are not shipped in this release. In particular, no
 credential-rotation command, credential lookup, or automatic conversion of stored grants is available here.
+
+**Known gap:** the list below is not every sensitive route. Passkey registration and management, the session vault
+(`/api/v1/user/vault`), ABAC policy management and reload (`/api/v1/abac/`) and the MFA routes are not gated by
+`first_party_only`. A delegated token may reach them, subject only to their own checks. Do not treat this release as
+closing delegated access to those routes.
 
 ## Public API
 
@@ -61,7 +66,8 @@ optional replay safeguard. A provider subclass that replaces either store after 
 
 Before the cutover, pause authorization-code exchanges, drain outstanding codes, and explicitly revoke or drain legacy
 refresh grants. Tell affected users to authorize again, keep JTI revocation records, verify custom stores, and reopen
-only after each serving tier can read the same live policy and revocation state. The operational owner remains an open
+only after each serving tier can read the same live policy and revocation state. Access tokens issued before this release
+carry no issuance ID, so a code replay cannot revoke them: revoke them or wait for them to expire. The operational owner remains an open
 Security and Operations approval: affected resources and named owners must be identified before cutover.
 
 If rollback is necessary, keep exchanges paused until the rollback build understands grant envelope version 2 and every

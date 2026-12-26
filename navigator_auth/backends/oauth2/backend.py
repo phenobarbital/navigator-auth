@@ -2899,7 +2899,16 @@ class Oauth2Provider(BaseAuthBackend):
             and receipt.generation == generation
             and self._replay_is_proven(receipt, client, payload)
         ):
-            await self.access_token_storage.revoke_code_family(receipt.user_id, receipt.client_id, receipt.issuance_id)
+            try:
+                await self.access_token_storage.revoke_code_family(
+                    receipt.user_id, receipt.client_id, receipt.issuance_id
+                )
+            except Exception:
+                self.logger.error(
+                    "OAuth2: revoking reused-code issuance %s failed; its tokens may still be active",
+                    receipt.issuance_id,
+                )
+                raise
             self.logger.warning(f"OAuth2: authorization code reuse, issuance {receipt.issuance_id} revoked")
         return self._error_response("invalid_grant", "Authorization code already used.")
 

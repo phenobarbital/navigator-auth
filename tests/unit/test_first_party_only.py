@@ -395,7 +395,14 @@ async def test_token_create_is_first_party_only(gateway):
 
 @pytest.mark.parametrize(
     "method, path",
-    [("PUT", CLIENTS), ("POST", f"{CLIENTS}/1"), ("PATCH", f"{CLIENTS}/1"), ("HEAD", CLIENTS)],
+    [
+        ("PUT", CLIENTS),
+        ("POST", f"{CLIENTS}/1"),
+        ("PATCH", f"{CLIENTS}/1"),
+        ("HEAD", CLIENTS),
+        ("GET", f"{CLIENTS}/1"),
+        ("GET", f"{CLIENTS}/:meta"),
+    ],
 )
 @pytest.mark.asyncio
 async def test_client_manager_refuses_delegated_verbs(gateway, method, path):

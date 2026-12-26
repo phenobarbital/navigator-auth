@@ -237,7 +237,7 @@ class IdentityCredentialHandler(BaseIdentityView):
     when it is expired/expiring. Session Vault caching avoids the
     database round-trip on repeated calls.
 
-    An OAuth2 client's access token needs the ``identity:credential`` scope.
+    OAuth2 client access tokens are refused by ``@first_party_only()``.
     The provider's refresh token is never returned: renewal happens here.
     """
 
