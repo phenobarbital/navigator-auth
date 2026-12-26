@@ -23,7 +23,7 @@ import secrets
 from aiohttp import web
 from asyncdb.exceptions import NoDataFound
 from .models import OAuthClient
-from navigator_auth.models import Client as ClientModel
+from navigator_auth.models import OAuth2ClientModel as ClientModel
 
 try:
     import redis.asyncio as redis
