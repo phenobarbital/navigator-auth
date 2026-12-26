@@ -13,8 +13,8 @@ docs:
 
 **Feature ID**: FEAT-139
 **Date**: 2026-12-26
-**Author**: approved
-**Status**: draft
+**Author**: Jesus Lara
+**Status**: approved
 **Target version**: 0.31.0 (proposed)
 
 ## 1. Motivation & Business Requirements
