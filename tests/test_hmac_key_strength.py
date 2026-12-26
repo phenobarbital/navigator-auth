@@ -201,11 +201,39 @@ def _ring(monkeypatch, document: dict, budget: str | int | None = "10") -> TrocK
         {},
         {"audience": "test", "local_issuer": "local", "keys": []},
         _document(audience=""),
-        _document(keys=[{"kid": "bad id", "issuer": "test-nav", "purpose": "login", "state": "active", "key": _key(1)}]),
-        _document(keys=[{"kid": "login-1", "issuer": "test-nav", "purpose": "access", "state": "active", "key": _key(1)}]),
-        _document(keys=[{"kid": "login-1", "issuer": "test-nav", "purpose": "login", "state": "active", "key": _key(1), "accept_until": 2}]),
+        _document(
+            keys=[{"kid": "bad id", "issuer": "test-nav", "purpose": "login", "state": "active", "key": _key(1)}]
+        ),
+        _document(
+            keys=[{"kid": "login-1", "issuer": "test-nav", "purpose": "access", "state": "active", "key": _key(1)}]
+        ),
+        _document(
+            keys=[
+                {
+                    "kid": "login-1",
+                    "issuer": "test-nav",
+                    "purpose": "login",
+                    "state": "active",
+                    "key": _key(1),
+                    "accept_until": 2,
+                }
+            ]
+        ),
         _document(keys=[{"kid": "acc-1", "issuer": "partner", "purpose": "access", "state": "active", "key": _key(2)}]),
-        _document(keys=[{"kid": "acc-1", "issuer": "partner", "purpose": "access", "state": "retiring", "key": _key(2), "subjects": [0], "issue_cutoff": 1000, "accept_until": 1331}]),
+        _document(
+            keys=[
+                {
+                    "kid": "acc-1",
+                    "issuer": "partner",
+                    "purpose": "access",
+                    "state": "retiring",
+                    "key": _key(2),
+                    "subjects": [0],
+                    "issue_cutoff": 1000,
+                    "accept_until": 1331,
+                }
+            ]
+        ),
     ],
 )
 def test_troc_keyring_rejects_invalid_documents(monkeypatch, caplog, document):

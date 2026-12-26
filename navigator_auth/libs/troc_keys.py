@@ -102,9 +102,7 @@ class TrocKeyRing:
             (
                 record
                 for record in self._records.values()
-                if record.issuer == self._local_issuer
-                and record.purpose == LOGIN
-                and record.accept_until is None
+                if record.issuer == self._local_issuer and record.purpose == LOGIN and record.accept_until is None
             ),
             None,
         )
@@ -117,8 +115,10 @@ class TrocKeyRing:
     def resolve(self, kid: str, purpose: str, now: int) -> tuple[str, bytes, frozenset[int] | None]:
         """Return trusted issuer, key and subject policy for one accepted entry or raise InvalidAuth."""
         record = self._records.get(kid)
-        if record is None or record.purpose != purpose or (
-            record.accept_until is not None and now >= record.accept_until
+        if (
+            record is None
+            or record.purpose != purpose
+            or (record.accept_until is not None and now >= record.accept_until)
         ):
             raise InvalidAuth("Invalid Token")
         return record.issuer, record.key, record.subjects
@@ -174,7 +174,10 @@ def _parse_subjects(value: Any, *, required: bool) -> frozenset[int] | None:
         return None
     if not isinstance(value, list) or not value:
         raise ValueError("invalid subjects")
-    if any(isinstance(subject, bool) or not isinstance(subject, int) or not 1 <= subject <= _MAX_USER_ID for subject in value):
+    if any(
+        isinstance(subject, bool) or not isinstance(subject, int) or not 1 <= subject <= _MAX_USER_ID
+        for subject in value
+    ):
         raise ValueError("invalid subjects")
     return frozenset(value)
 
