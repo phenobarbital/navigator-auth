@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-134 — TrocToken v2 — AES-256-GCM and mandatory key replacement
 **Spec**: `sdd/specs/troctoken-v2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -365,10 +365,16 @@ The replaced tests above plus the two `FILL IN` groups. Use synthetic values suc
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-309
+- Feature: troctoken-v2
+- Implementation SHA: 569c7e3ed24c2b5369d39b6e006298cc165c1080
+- Closed at (UTC): 2026-12-26T16:06:27+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_troctoken_jti.py and tests/test_session_invalidation.py Redis tests :: command=pytest tests/test_troctoken_jti.py tests/test_session_invalidation.py -q :: prerequisite=reachable Redis server |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 520.8s · Tokens: n/a |
