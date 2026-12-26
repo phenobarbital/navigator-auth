@@ -15,8 +15,8 @@ A correct password resets the client's counter. Unknown usernames are counted li
 - `/api/v1/login` with `BasicAuth` (with or without the `X-Auth-Method` header; one request is one failure).
 - The OAuth2 login form (`Oauth2Provider.auth_login`).
 
-Both use the same counters. External providers (Azure, Google, ADFS, ...) check the password themselves
-and are not counted.
+Both use the same counters. External providers (Azure, Google, ADFS, ...) log in by redirect only: they never
+receive a password from `/api/v1/login` and are not counted.
 
 ## Response when locked
 

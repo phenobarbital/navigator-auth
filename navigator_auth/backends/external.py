@@ -253,30 +253,8 @@ class ExternalAuth(BaseAuthBackend):
         self._callbacks = fns
 
     async def get_payload(self, request):
-        ctype = request.content_type
-        if request.method == "POST":
-            if ctype in (
-                "multipart/mixed",
-                "multipart/form-data",
-                "application/x-www-form-urlencoded",
-            ):
-                data = await request.post()
-                if len(data) > 0:
-                    user = data.get(self.user_attribute, None)
-                    password = data.get(self.pwd_atrribute, None)
-                    return [user, password]
-                else:
-                    return [None, None]
-            elif ctype == "application/json":
-                try:
-                    data = await request.json()
-                    user = data[self.user_attribute]
-                    password = data[self.pwd_atrribute]
-                    return [user, password]
-                except Exception:
-                    return [None, None]
-        else:
-            return [None, None]
+        """Return no credentials: a redirect backend never reads a username or a password."""
+        return [None, None]
 
     def get_domain(self, request: web.Request) -> str:
         uri = urlparse(str(request.url))

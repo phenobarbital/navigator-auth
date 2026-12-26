@@ -35,6 +35,13 @@
   must authorize again. A proven authorization-code replay revokes that issuance's tokens. See
   `wiki/oauth2/compliance-hardening.md`, including the passkey, vault, MFA management and ABAC policy routes.
 
+- **Breaking — redirect backends no longer take a password at `/api/v1/login`.** Azure, Google, ADFS, Okta, GitHub,
+  SAML and every other OAuth2 or OIDC backend log in by redirect only. A request that carries a password (or the
+  encrypted `credentials` field) skips them when it has no `X-Auth-Method`, so it reaches BasicAuth whatever the
+  backend order, and answers `400` when `X-Auth-Method` names one of them. The Azure username and password grant
+  (ROPC) is removed. A refused password no longer falls through to `NoAuth`: the answer is `403`, not an
+  anonymous session.
+
 - **Breaking — API keys no longer log in (FEAT-138).** A key authorizes one request on a route that opted in with
   `@allow_apikeys()` or `AllowAPIKeysMixin`; every other route answers `403`. Login with a key is refused, no session
   or bearer token is issued, the device JWT stored with a key is rejected, and keys expire (90–730 days, default 180;
