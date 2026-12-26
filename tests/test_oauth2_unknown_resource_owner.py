@@ -274,7 +274,9 @@ class TestCodeStorageClaim:
         storage.redis.set = AsyncMock(return_value=True)
 
         assert await storage.claim_code("code-1") is True
-        storage.redis.set.assert_awaited_once_with(f"oauth2:code:claim:{hashlib.sha256(b'code-1').hexdigest()}", "1", nx=True, ex=30)
+        storage.redis.set.assert_awaited_once_with(
+            f"oauth2:code:claim:{hashlib.sha256(b'code-1').hexdigest()}", "1", nx=True, ex=30
+        )
 
     @pytest.mark.asyncio
     async def test_release_claim_deletes_claim_key(self):

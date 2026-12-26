@@ -289,12 +289,14 @@ async def test_refresh_obeys_narrowed_live_client_policy(grants, expected, monke
     monkeypatch.setattr(backend, "OAUTH_SCOPES", ["default", "profile"])
     provider = backend.Oauth2Provider(user_model=MagicMock(), identity=MagicMock())
     provider.client_storage = MagicMock()
-    provider.client_storage.get_client = AsyncMock(return_value=_client(
-        client_type="confidential",
-        registration_source="dcr",
-        default_scopes=["default"],
-        allowed_grant_types=grants,
-    ))
+    provider.client_storage.get_client = AsyncMock(
+        return_value=_client(
+            client_type="confidential",
+            registration_source="dcr",
+            default_scopes=["default"],
+            allowed_grant_types=grants,
+        )
+    )
     stored = _refresh()
     stored.scope = "default profile"
     provider.refresh_token_storage = AsyncMock(spec=RefreshTokenStorage)
