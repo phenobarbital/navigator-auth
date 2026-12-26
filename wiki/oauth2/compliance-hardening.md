@@ -43,6 +43,8 @@ route's existing role, owner, ABAC, and scope checks.
 | `/api/v2/user/password_reset` | All registered business methods | `403` | Existing authorization applies. |
 | `/api/v2/user/invitation` | All registered business methods | `403` | Existing authorization applies. |
 | `/api/v2/user/gen_token` | All registered business methods | `403` | Existing authorization applies. |
+| `/api/v1/token/create` | `POST` | `403` | Existing authorization applies. |
+| Tenant client manager, where mounted (for example `/api/v1/clients`) | All methods except the public collection `GET` | `403` | Existing authorization applies. |
 | `/api/v2/user/logout`, `/api/v2/user/session`, `/api/v2/user/profile`, `/api/v2/user/in_session` | Route-specific methods | Not classified as privileged | Endpoint-specific validation applies. |
 | `/api/v1/password-recovery`, `/api/v1/forgot-password`, `/api/v1/reset-password`, `/auth/welcome/` | Route-specific methods | Not classified as privileged | Endpoint-specific validation applies. |
 
@@ -80,8 +82,9 @@ so the user must complete a new authorization.
 ## Gotchas
 
 The anonymous `GET /api/v1/clients` collection remains public and redacted; it does not grant delegated access to client
-management methods. Receipt and revocation processing use Redis as one authority: a single Redis node is an availability
-risk, and an unavailable store must produce the retryable failure rather than a partial successful exchange. The provider
+management methods. Receipt and revocation processing use Redis transactions over several keys, so all of them must live
+on one Redis node; Redis Cluster is not supported. An unavailable store produces a retryable failure, never a partial
+successful exchange. The provider
 loads current client policy during OAuth flows, but every protected resource must continue to apply its own live policy
 and revocation checks.
 
