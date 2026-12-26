@@ -13,6 +13,8 @@ from ..exceptions import (
     AuthException,
     FailedAuth,
     InvalidAuth,
+    MfaSignal,
+    TooManyAttempts,
     UserNotFound,
 )
 from ..conf import (
@@ -177,7 +179,8 @@ class TrocToken(BaseAuthBackend):
     async def authenticate(self, request):
         """Resolve and authorize a login subject before consumption and session issue."""
         token = await self.get_payload(request)
-        if not token:
+        # A login ticket is spent only by a POST to the login endpoint.
+        if not token or request.method != hdrs.METH_POST or request.path != _LOGIN_PATH:
             raise InvalidAuth("Invalid Token")
         data, userid = await self.get_token(token, purpose=LOGIN)
         user = await self._authorized_user(request, userid)
@@ -223,11 +226,12 @@ class TrocToken(BaseAuthBackend):
             except Exception as err:
                 self.logger.error(f"TrocToken: callback failed: {type(err).__name__}")
             return {"token": token, **userdata}
-        except web.HTTPServiceUnavailable:
+        except (MfaSignal, TooManyAttempts, web.HTTPException):
             raise
         except Exception as err:  # pylint: disable=W0703
+            # The ticket is already spent: a failing session or token store is an outage.
             self.logger.error(f"TrocToken: authentication failed: {type(err).__name__}")
-            return False
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from None
 
     async def check_credentials(self, request: web.Request, userid: int, data: dict):
         """Require the active matching user from storage."""

@@ -290,10 +290,22 @@ class TestLogin:
     async def test_failure_after_consumption_leaves_ticket_spent(self, backend):
         request = _request(backend, jti=_jti())
         backend.remember.side_effect = RuntimeError("session backend failed")
-        assert await backend.authenticate(request) is False
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await backend.authenticate(request)
         backend.remember.side_effect = None
         with pytest.raises(InvalidAuth):
             await backend.authenticate(request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path"), [("GET", "/static/deco"), ("POST", "/resource"), ("GET", "/api/v1/login")])
+async def test_login_ticket_is_spent_only_at_login(backend, method, path):
+    """A route outside the login endpoint neither accepts nor consumes a login ticket."""
+    jti = _jti()
+    with pytest.raises((InvalidAuth, web.HTTPForbidden)):
+        await backend.authenticate(_request(backend, method=method, path=path, jti=jti))
+    backend.remember.assert_not_awaited()
+    assert (await backend.authenticate(_request(backend, jti=jti)))["token"] == "jwt"
 
 
 @pytest.mark.asyncio
