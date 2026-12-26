@@ -37,15 +37,18 @@ password never travels unencrypted in a POST.
 
 1. **G1 — Hard cut of plaintext GET.** A GET login that carries the password attribute in the query string is
    refused, always, with no flag and no deprecation window.
-2. **G2 — Key negotiation.** The backend exposes a handshake that gives the client a single-use public key; client
-   and server derive a shared key (ECDH) that encrypts username and password at the origin.
-3. **G3 — Encrypted GET.** A GET login is accepted only when it carries the encrypted credential envelope.
-4. **G4 — Encrypted POST under a flag.** With `AUTH_BASIC_SECURITY=true` a POST login must carry the envelope; a
-   plaintext password is refused. With the flag off (default) plaintext POST works as it does today and the
-   envelope is also accepted.
-5. **G5 — Frontend contract.** The client side of the negotiation is specified byte-for-byte and delivered as a
-   documented reference implementation (WebCrypto), because the login frontend lives outside this repository.
-6. **G6 — No regression** in what happens after credentials are read: login-attempt guard, second factor, session
+2. **G2 — Key negotiation.** With `AUTH_BASIC_SECURITY=true` the backend exposes a handshake that gives the client
+   a single-use public key; client and server derive a shared key (ECDH) that encrypts username and password at
+   the origin. With the flag off there is no handshake and no envelope.
+3. **G3 — Encrypted GET.** A GET login authenticates only with the encrypted envelope, hence only with the flag on.
+4. **G4 — Encrypted POST under the flag.** With the flag on, a POST login must carry the envelope and a plaintext
+   password is refused for every client, with no exception list. With the flag off (default) POST works as today.
+5. **G5 — JavaScript client in this repository.** A dependency-free ES module (JSDoc-typed, usable from
+   TypeScript) implements handshake, envelope and login for browsers and Node.
+6. **G6 — Postman replacement.** A documented pre-request script replaces the current plaintext BasicAuth
+   pre-request script used in Postman collections.
+7. **G7 — Handshake rate limit.** The handshake endpoint is limited per client IP.
+8. **G8 — No regression** in what happens after credentials are read: login-attempt guard, second factor, session
    opening, refresh binding and the other backends are untouched.
 
 ### Non-Goals (explicitly out of scope)
@@ -56,15 +59,17 @@ password never travels unencrypted in a POST.
 - Removing the `GET /api/v1/login` route: other backends use GET (redirect flows, `?auth=` token login).
 - Changing `PasskeyAuth`, `TokenExchangeAuth` or `ExternalAuth` subclasses: they override `get_payload` or read
   credentials only on POST.
-- Deferred: OAuth2 login form (`assets/templates/oauth/login.html`) and OAuth2 password handling — a decision to
-  extend `AUTH_BASIC_SECURITY` to the authorization server (§8 Q1).
-- Deferred: password-recovery / set-password endpoints — same decision (§8 Q1).
+- Deferred: OAuth2 login form (`assets/templates/oauth/login.html`) and OAuth2 password handling — a later spec
+  that extends `AUTH_BASIC_SECURITY` to the authorization server (§8 Q1, resolved: out of this spec).
+- Deferred: password-recovery / set-password endpoints — same later spec.
+- Deferred: an exception list (IPs or clients allowed to send a plaintext password with the flag on) — rejected
+  in §8 Q5; non-browser clients implement the envelope or use API keys / token backends.
+- Deferred: a separate TypeScript source and build chain — a consumer that cannot use the JSDoc-typed ES module.
 - Deferred: configurable handshake TTL (`AUTH_BASIC_SECURITY_TTL`) — an operator reporting that 120 s is too short
   or too long.
 - Deferred: handshake signed with the IdP signing key — a client that can verify and pin it.
 - Deferred: PAKE (OPAQUE / SRP), which would stop the server from ever seeing the password — a requirement to
   change how passwords are stored and verified.
-- Deferred: dedicated rate limit for the handshake endpoint — evidence of abuse (§8 Q4).
 
 ---
 
@@ -80,10 +85,15 @@ password never travels unencrypted in a POST.
 
 One new library module, `navigator_auth/libs/credential_envelope.py`, owns the cryptography and the single-use
 handshake store. `BasicAuth` gains one public route and new rules in `get_payload`. Nothing after `get_payload`
-changes: `authenticate()` still receives `[user, password]`.
+changes: `authenticate()` still receives `[user, password]`. A JavaScript ES module and a Postman pre-request
+script implement the client side.
 
-**Handshake** — `POST /auth/basic/handshake` (public, no body, registered only by the backend that owns the
-password path, i.e. `type(self).authenticate is BasicAuth.authenticate`). The server generates an ephemeral P-256
+**Handshake** — `POST /auth/basic/handshake` (public, no body). It is registered only when
+`AUTH_BASIC_SECURITY` is true at `configure()` time, and only by the backend that owns the password path
+(`type(self).authenticate is BasicAuth.authenticate`); with the flag off the path answers 404. Each call is
+limited per client IP by `AUTH_BASIC_HANDSHAKE_RATE` (default `"30/minute"`; empty disables): over the limit, or
+when the limiter store fails, the answer is 429 with `Retry-After` equal to the window in seconds. The server
+generates an ephemeral P-256
 key pair, stores the private key in Redis (`REDIS_AUTH_URL`) under `auth:basic:handshake:{kid}` with a TTL of
 120 s, and answers `200` with `Cache-Control: no-store`:
 
@@ -120,12 +130,13 @@ field on POST.
 | Request | `AUTH_BASIC_SECURITY` | Result |
 |---|---|---|
 | GET with the password attribute in the query (with or without envelope) | any | refused, 400; one warning on the `navigator_auth.security` logger without any value |
-| GET with `credentials` only | any | envelope opened → `[user, password]` |
+| GET with `credentials` only | true | envelope opened → `[user, password]` |
+| GET with `credentials` only | false | field ignored → `[None, None]` (401 "Missing Credentials"): GET never authenticates |
 | GET with neither | any | `[None, None]` (unchanged: 401 "Missing Credentials") |
-| POST with `credentials` and no plaintext password | any | envelope opened → `[user, password]` |
-| POST with `credentials` and a plaintext password | any | refused, 400 |
-| POST with plaintext password only | false | unchanged |
-| POST with plaintext password only | true | refused, 400 ("encrypted credentials required") |
+| POST with `credentials` and no plaintext password | true | envelope opened → `[user, password]` |
+| POST with `credentials` and a plaintext password | true | refused, 400 |
+| POST with plaintext password only | true | refused, 400 ("encrypted credentials required"), for every client |
+| POST (any body) | false | unchanged; a `credentials` field is ignored |
 
 **Opening an envelope** (`CredentialHandshake.open`): validate shape and length → atomically read-and-delete the
 handshake key (single use: the key is consumed even when decryption then fails) → ECDH + HKDF + AES-GCM → parse
@@ -142,7 +153,8 @@ touched (no username is known, or the password was never checked).
 
 ### Component Diagram
 ```
-client ── POST /auth/basic/handshake ──→ BasicAuth.handshake ──→ CredentialHandshake.create ──→ Redis (SET EX 120)
+basic_login.js / Postman script
+client ── POST /auth/basic/handshake ──→ BasicAuth.handshake ──→ StrictRateLimiter.check ──→ CredentialHandshake.create ──→ Redis (SET EX 120)
 client ── GET|POST /api/v1/login (credentials=v1.…) ──→ AuthHandler.api_login
                                                          └─→ BasicAuth.authenticate
                                                               └─→ BasicAuth.get_payload ──→ CredentialHandshake.open ──→ Redis (read+delete)
@@ -156,7 +168,9 @@ client ── GET|POST /api/v1/login (credentials=v1.…) ──→ AuthHandler.
 | `BasicAuth.configure` | modified | registers the handshake route and adds it to the exclude list |
 | `BasicAuth.on_startup` / `on_cleanup` | modified | creates and closes the `CredentialHandshake` next to the login guard |
 | `BasicAuth.get_payload` | modified | rules table above |
-| `navigator_auth.conf` | modified | one new boolean |
+| `navigator_auth.conf` | modified | one boolean, one rate string |
+| `StrictRateLimiter` (`navigator_auth/mfa/limiter.py`) | reused | fail-closed fixed window, per client IP |
+| `limiter_client_ip` | reused | resolves the client IP honouring trusted proxies |
 | `AuthHandler.api_login` / `_backend_auth` | unchanged | existing exception mapping is reused |
 | `LoginAttemptGuard` | pattern reused | Redis pool ownership from `REDIS_AUTH_URL` |
 
@@ -167,8 +181,9 @@ No Pydantic model: the handshake response is a four-key dict and the envelope is
 
 ### New Public Interfaces
 
-See the Interface Skeletons in §3. New HTTP surface: `POST /auth/basic/handshake`; new accepted field
-`credentials` on `/api/v1/login`. Removed: plaintext `GET /api/v1/login?username=&password=` for BasicAuth
+See the Interface Skeletons in §3. New HTTP surface (flag on): `POST /auth/basic/handshake`; new accepted field
+`credentials` on `/api/v1/login`. New client artifacts: `navigator_auth/assets/js/basic_login.js` and
+`examples/postman/basic_login_prerequest.js`. Removed: plaintext `GET /api/v1/login?username=&password=` for BasicAuth
 (**breaking**).
 
 ---
@@ -179,30 +194,37 @@ See the Interface Skeletons in §3. New HTTP surface: `POST /auth/basic/handshak
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: Security flag | R6 | `config.getboolean` — verified: `navigator_auth/conf.py:741` | G4 | one config key | ~3 |
+| M1: Security settings | R6 | `config.getboolean` — verified: `navigator_auth/conf.py:741` | G4, G7 | two config keys | ~6 |
 | M2: Credential handshake and envelope | R7 | `cryptography` (ECDH, HKDF, AESGCM) — `pyproject.toml:60`; pool ownership pattern of `LoginAttemptGuard` — verified: `navigator_auth/libs/login_attempts.py:104`; `InvalidAuth` — verified: `navigator_auth/exceptions.py:78`. Nothing covers key agreement or authenticated encryption of a login payload: Does NOT Exist `navigator_auth.libs.credential_envelope` (query: `grep -rn "AESGCM\|ECDH\|HKDF\|class .*Handshake\|class .*Envelope" navigator_auth/`) | G2, G3, G4, AC 3–7 | 1 class, 3 methods, 4 constants | ~110 |
-| M3: BasicAuth enforcement | R7 | `BasicAuth.get_payload` — verified: `navigator_auth/backends/basic.py:150`; route + exclude-list pattern — verified: `navigator_auth/backends/basic.py:60`; password-owner check — verified: `navigator_auth/backends/basic.py:80`. Nothing refuses a plaintext GET or exposes a handshake: Does NOT Exist `BasicAuth.handshake` (query: `grep -rn "def handshake" navigator_auth/`) | G1, G3, G4, G5, G6, AC 1–2, 8–11 | 1 handler, rules in 1 method, wiring in 3 methods | ~70 |
+| M3: BasicAuth enforcement | R7 | `BasicAuth.get_payload` — verified: `navigator_auth/backends/basic.py:150`; route + exclude-list pattern — verified: `navigator_auth/backends/basic.py:60`; password-owner check — verified: `navigator_auth/backends/basic.py:80`; `StrictRateLimiter` — verified: `navigator_auth/mfa/limiter.py:25`; `limiter_client_ip` — verified: `navigator_auth/authorizations/_client_ip.py:135`. Nothing refuses a plaintext GET or exposes a handshake: Does NOT Exist `BasicAuth.handshake` (query: `grep -rn "def handshake" navigator_auth/`) | G1, G3, G4, G7, G8, AC 1–2, 8–11, 17 | 1 handler, 1 predicate, rules in 1 method, wiring in 3 methods | ~85 |
+| M4: JavaScript login client | R7 | WebCrypto (`crypto.subtle`) and `fetch` of the browser / Node runtime; wire format of M2. No JavaScript login client exists: Does NOT Exist `navigator_auth/assets/js/` (query: `git ls-files "*.js" "*.ts" "*.mjs"` returns only `.claude/workflows/sdd-insight.js`) | G5, AC 18–19 | 1 ES module, 3 exported functions | ~110 |
+| M5: Postman pre-request script and client documentation | R7 | Postman sandbox `pm.sendRequest` / `pm.collectionVariables`; envelope logic of M4. No Postman script exists: Does NOT Exist `examples/postman/` (query: `ls examples/` shows only Python servers and `README.md`) | G6, AC 13, 20–21 | 1 script, 1 wiki page | ~90 |
 
-Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 2 · deferred 6 · est. new LOC 183
+Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 4 · deferred 7 · est. new LOC 401
 
 #### Delegation-eligible modules
 
 | Module | Eligible? | Decided patterns / exact contracts | Why not (if no) |
 |---|---|---|---|
-| M1: Security flag | yes | name, type and default fixed below | — |
+| M1: Security settings | yes | names, types and defaults fixed below | — |
 | M2: Credential handshake and envelope | yes | wire format, KDF parameters, Redis key, TTL, error mapping fixed in §2 | — |
-| M3: BasicAuth enforcement | yes | rules table in §2, route path, exclude-list call, exception statuses | — |
+| M3: BasicAuth enforcement | yes | rules table in §2, route path, exclude-list call, limiter call, exception statuses | — |
+| M4: JavaScript login client | yes | exported names, parameters, wire format and error behaviour fixed below | — |
+| M5: Postman pre-request script and client documentation | no | variables, flow and page outline are fixed below | the Postman sandbox must be checked for `crypto.subtle` ECDH/HKDF/AES-GCM and async scripts before the script is written (§8 Q6) |
 
-### Module 1: Security flag
+### Module 1: Security settings
 - **Path**: `navigator_auth/conf.py`
-- **Responsibility**: declare `AUTH_BASIC_SECURITY` (default `False`).
+- **Responsibility**: declare `AUTH_BASIC_SECURITY` (default `False`) and `AUTH_BASIC_HANDSHAKE_RATE` (default `"30/minute"`).
 - **Depends on**: nothing.
 - **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
   ```python
   # navigator_auth/conf.py  (modifies; placed after the line verified at navigator_auth/conf.py:741)
-  ## Encrypted credentials for BasicAuth: when true, POST /api/v1/login must carry the
-  ## "credentials" envelope and a plaintext password is refused. GET never accepts plaintext.
+  ## Encrypted credentials for BasicAuth. When true: POST /auth/basic/handshake exists, and
+  ## /api/v1/login requires the "credentials" envelope (a plaintext password is refused).
+  ## GET never accepts a plaintext password, whatever this flag says.
   AUTH_BASIC_SECURITY = config.getboolean("AUTH_BASIC_SECURITY", fallback=False)
+  # Handshakes allowed per client IP, "<count>/<second|minute|hour|day>"; empty disables the limit.
+  AUTH_BASIC_HANDSHAKE_RATE = config.get("AUTH_BASIC_HANDSHAKE_RATE", fallback="30/minute")
   ```
 
 ### Module 2: Credential handshake and envelope
@@ -228,6 +250,8 @@ Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           pool: Redis connection pool. When omitted, one is created from
               REDIS_AUTH_URL and closed by close() (as LoginAttemptGuard does).
       """
+
+      pool: aioredis.ConnectionPool                #: public: BasicAuth shares it with the handshake rate limiter
 
       def __init__(self, pool: Optional[aioredis.ConnectionPool] = None) -> None: ...
 
@@ -266,25 +290,31 @@ Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ```
 
 ### Module 3: BasicAuth enforcement
-- **Path**: `navigator_auth/backends/basic.py`, `tests/test_basic_auth.py`, `wiki/users/basic-encrypted-login.md` (new)
-- **Responsibility**: expose the handshake route, apply the §2 rules table in `get_payload`, own the
-  `CredentialHandshake` lifecycle, and document the client contract with a reference WebCrypto implementation.
-- **Depends on**: Module 1 (reads `auth_conf.AUTH_BASIC_SECURITY`), Module 2 (imports `CredentialHandshake`,
-  `ENVELOPE_FIELD`).
+- **Path**: `navigator_auth/backends/basic.py`, `tests/test_basic_auth.py`
+- **Responsibility**: expose the rate-limited handshake route when the flag is on, apply the §2 rules table in
+  `get_payload`, own the `CredentialHandshake` and limiter lifecycle.
+- **Depends on**: Module 1 (reads `auth_conf.AUTH_BASIC_SECURITY`, `AUTH_BASIC_HANDSHAKE_RATE`), Module 2 (imports
+  `CredentialHandshake`, `ENVELOPE_FIELD`).
 - **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
   ```python
   # navigator_auth/backends/basic.py  (modifies)
   from ..libs.credential_envelope import CredentialHandshake, ENVELOPE_FIELD   # new import, after basic.py:29
+  from ..mfa.limiter import StrictRateLimiter                 # verified: navigator_auth/mfa/limiter.py:25
+  from ..authorizations._client_ip import limiter_client_ip, parse_proxies   # verified: navigator_auth/authorizations/_client_ip.py:135, :42
 
   class BasicAuth(BaseAuthBackend):                       # verified: navigator_auth/backends/basic.py:49
+      def _owns_handshake(self) -> bool:
+          """True when AUTH_BASIC_SECURITY is on and this backend executes the BasicAuth
+          password path (same shape as _owns_mfa, basic.py:113)."""
+
       def configure(self, app):                           # verified: navigator_auth/backends/basic.py:58
-          """Also register POST /auth/{_service_name}/handshake (name "{_service_name}_handshake")
-          and append it to app[AUTH_EXCLUDE_LIST_KEY], only when
-          type(self).authenticate is BasicAuth.authenticate."""
+          """Also, when _owns_handshake(): register POST /auth/{_service_name}/handshake
+          (name "{_service_name}_handshake") and append it to app[AUTH_EXCLUDE_LIST_KEY]."""
 
       async def on_startup(self, app: web.Application):   # verified: navigator_auth/backends/basic.py:73
-          """Also create self._handshake = CredentialHandshake() inside the existing
-          password-owner branch (basic.py:80)."""
+          """Also, when _owns_handshake(): create self._handshake = CredentialHandshake() and
+          self._handshake_limiter = StrictRateLimiter(self._handshake.pool,
+          auth_conf.AUTH_BASIC_HANDSHAKE_RATE, "basic_handshake")."""
 
       async def on_cleanup(self, app: web.Application):   # verified: navigator_auth/backends/basic.py:92
           """Also close self._handshake, logging only the exception type on error."""
@@ -293,6 +323,8 @@ Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           """Return CredentialHandshake.create() as JSON, 200, Cache-Control: no-store.
 
           Raises:
+              web.HTTPTooManyRequests: the per-IP limit is exceeded or the limiter store
+                  failed (StrictRateLimiter.check returned False); carries Retry-After.
               web.HTTPServiceUnavailable: the handshake store is unavailable.
           """
 
@@ -300,22 +332,103 @@ Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           """Return [user, password] following the rules table of spec §2.
 
           Raises:
-              InvalidAuth: status 400 for a plaintext password on GET (always), a plaintext
-                  password next to an envelope, a plaintext password on POST when
-                  AUTH_BASIC_SECURITY is true, or an envelope that cannot be opened.
+              InvalidAuth: status 400 for a plaintext password on GET (always); and, with
+                  AUTH_BASIC_SECURITY on, for a plaintext password on POST (alone or next to
+                  an envelope) or an envelope that cannot be opened.
               web.HTTPServiceUnavailable: the handshake store is unavailable.
           """
   ```
+
+### Module 4: JavaScript login client
+- **Path**: `navigator_auth/assets/js/basic_login.js` (new), `tests/test_basic_login_js.py` (new)
+- **Responsibility**: one dependency-free ES module that performs handshake, envelope encryption and login. Runs
+  unchanged in browsers (secure context) and Node ≥ 20 (`globalThis.crypto.subtle`, `fetch`). Typed with JSDoc so
+  TypeScript consumers get types without a build step. It never logs or stores the password.
+- **Depends on**: Module 2 (wire format; the interop test opens the JS envelope with `CredentialHandshake.open`).
+- **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
+  ```javascript
+  // navigator_auth/assets/js/basic_login.js  (new)
+
+  /**
+   * @typedef {{kid: string, alg: string, public_key: string, expires_in: number}} Handshake
+   * @typedef {{fetch?: typeof fetch, method?: "POST"|"GET", usernameField?: string, passwordField?: string}} LoginOptions
+   */
+
+  /**
+   * Request a single-use key: POST {baseUrl}/auth/basic/handshake.
+   * @param {string} baseUrl
+   * @param {LoginOptions} [options]
+   * @returns {Promise<Handshake>}
+   * @throws {Error} with .status = HTTP status (404: AUTH_BASIC_SECURITY is off on the server; 429; 503).
+   */
+  export async function requestHandshake(baseUrl, options) {}
+
+  /**
+   * Build the "v1.<kid>.<epk>.<iv>.<ciphertext>" envelope of spec §2. Pure: no network.
+   * @param {Handshake} handshake
+   * @param {string} username
+   * @param {string} password
+   * @param {LoginOptions} [options]  usernameField / passwordField default to "username" / "password".
+   * @returns {Promise<string>}
+   */
+  export async function encryptCredentials(handshake, username, password, options) {}
+
+  /**
+   * Handshake + envelope + login on {baseUrl}/api/v1/login with header "X-Auth-Method: BasicAuth".
+   * POST sends JSON {"credentials": envelope}; GET sends ?credentials=envelope.
+   * There is no plaintext fallback: when the handshake answers 404 the promise rejects.
+   * @param {string} baseUrl
+   * @param {string} username
+   * @param {string} password
+   * @param {LoginOptions} [options]
+   * @returns {Promise<object>} the login response body (token, refresh_token, expires_in, expires_at, ...).
+   * @throws {Error} with .status and .body for any non-200 answer (the MFA challenge included).
+   */
+  export async function basicLogin(baseUrl, username, password, options) {}
+  ```
+
+### Module 5: Postman pre-request script and client documentation
+- **Path**: `examples/postman/basic_login_prerequest.js` (new), `wiki/users/basic-encrypted-login.md` (new)
+- **Responsibility**: (a) a self-contained Postman pre-request script that replaces the current plaintext one;
+  (b) the wiki page that documents the server contract, the ES module and the Postman script (the script is
+  reproduced in full in the page, ready to paste).
+- **Depends on**: Module 3 (endpoint, statuses), Module 4 (same envelope algorithm; the page documents its API).
+- **Script contract** *(Postman scripts cannot import modules: the envelope code is inlined)*:
+  ```javascript
+  // examples/postman/basic_login_prerequest.js  (new) — paste into the collection's "Pre-request Script"
+  //
+  // Collection variables read:    DOMAIN, USERNAME, PASSWORD, BASIC_SECURITY ("true" | "false", default "true")
+  // Collection variables written: Token, tokenExpiry (ISO-8601 instant built from the response's expires_at)
+  //
+  // Flow:
+  //   1. If Token exists and now < tokenExpiry: do nothing.
+  //   2. BASIC_SECURITY true:  POST {DOMAIN}/auth/basic/handshake → build the envelope with crypto.subtle →
+  //                            POST {DOMAIN}/api/v1/login  {"credentials": envelope}, x-auth-method: BasicAuth
+  //      BASIC_SECURITY false: POST {DOMAIN}/api/v1/login  {"username", "password"} (servers with the flag off)
+  //   3. On 200: set Token = response.token, tokenExpiry = new Date(response.expires_at * 1000).toISOString().
+  //   4. On any other status: console.error with the status only.
+  //
+  // Must not: log USERNAME, PASSWORD, the envelope or the token; fall back to plaintext when the handshake fails.
+  ```
+  Two defects of the script being replaced are corrected: it prints the password with `console.log`, and it
+  stores `expires_in` (a number of seconds) in `tokenExpiry` and then compares it as a date, so the token is
+  never considered valid.
+- **Wiki page outline**: Purpose · Server configuration (`AUTH_BASIC_SECURITY`, `AUTH_BASIC_HANDSHAKE_RATE`) ·
+  Handshake endpoint · Envelope format · Rules by method and flag · Errors (400 / 401 / 404 / 429 / 503) ·
+  JavaScript module (API, browser and Node examples, TypeScript note) · Postman (variables, the full script,
+  minimum Postman version) · Migration from plaintext GET · Security limits (TLS).
 
 ---
 
 ## Worktree Strategy
 
 - **Isolation**: one feature worktree for this spec; the `sdd-coder` engine gives each task its own sub-worktree.
-- **Module dependency graph**: M3 → M1 (reads `auth_conf.AUTH_BASIC_SECURITY`); M3 → M2 (imports
-  `CredentialHandshake`, `ENVELOPE_FIELD`). M1 and M2 have no edge between them and run concurrently.
-- **Shared files**: none — `conf.py` (M1), `libs/credential_envelope.py` + its test (M2), `backends/basic.py` +
-  `tests/test_basic_auth.py` + the wiki page (M3).
+- **Module dependency graph**: M3 → M1 (reads `auth_conf.AUTH_BASIC_SECURITY`, `AUTH_BASIC_HANDSHAKE_RATE`);
+  M3 → M2 (imports `CredentialHandshake`, `ENVELOPE_FIELD`); M4 → M2 (its interop test imports
+  `CredentialHandshake`); M5 → M3 and M5 → M4 (documents the endpoint and the module API, inlines the same
+  algorithm). M1 and M2 have no edge between them and run concurrently; M3 and M4 run concurrently once M2 is done.
+- **Shared files**: none — `conf.py` (M1); `libs/credential_envelope.py` + its test (M2); `backends/basic.py` +
+  `tests/test_basic_auth.py` (M3); `assets/js/basic_login.js` + its test (M4); the Postman script + the wiki page (M5).
 - **Exclusive resources**: none (no extension rebuild, no lockfile change, no migration).
 - **Cross-feature dependencies**: none. The open branch `fix/oauth2-compliance-review` modifies `conf.py`; if it
   merges first, re-verify the M1 anchor line number (the anchor text is unique).
@@ -336,13 +449,19 @@ Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_handshake_record_has_ttl` | M2 | Redis TTL of the stored key is in `(0, 120]` |
 | `test_get_plaintext_password_is_refused` | M3 | replaces `test_successful_login_query_params`; 400 with `X-Auth-Method`, no token in the body |
 | `test_get_plaintext_refused_with_flag_off_and_on` | M3 | the GET cut does not depend on the flag |
-| `test_get_with_envelope_logs_in` | M3 | handshake → envelope → GET → 200 with token |
-| `test_post_with_envelope_logs_in` | M3 | JSON and form variants, flag off and on |
-| `test_post_plaintext_refused_when_flag_on` | M3 | 400; same request returns 200 with the flag off |
-| `test_envelope_plus_plaintext_password_is_refused` | M3 | GET and POST |
+| `test_flag_off_has_no_handshake_and_ignores_envelope` | M3 | handshake path is 404; GET with `credentials` is 401; plaintext POST still logs in |
+| `test_get_with_envelope_logs_in` | M3 | flag on: handshake → envelope → GET → 200 with token |
+| `test_post_with_envelope_logs_in` | M3 | flag on: JSON and form variants |
+| `test_post_plaintext_refused_when_flag_on` | M3 | 400 |
+| `test_envelope_plus_plaintext_password_is_refused` | M3 | flag on: GET and POST |
+| `test_handshake_rate_limit_is_429` | M3 | request `count + 1` from one IP answers 429 with `Retry-After`; another IP is not affected; a limiter store error also answers 429 |
 | `test_refusals_do_not_count_as_failed_logins` | M3 | `LoginAttemptGuard.failure` is not called for refused or undecryptable requests |
 | `test_handshake_store_outage_is_503` | M3 | handshake endpoint and login with envelope both answer 503 |
 | `test_subclasses_do_not_register_handshake` | M3 | `PasskeyAuth` / `TokenExchangeAuth` add no handshake route |
+| `test_js_envelope_opens_in_python` | M4 | `node` runs `encryptCredentials` against a real `CredentialHandshake.create()`; `open()` returns the same username and password (non-ASCII included). Skipped when `node` is not on `PATH` |
+| `test_js_custom_field_names` | M4 | `usernameField` / `passwordField` options produce the attribute names the backend expects |
+| `test_js_login_has_no_plaintext_fallback` | M4 | with a stub `fetch` answering 404 to the handshake, `basicLogin` rejects and never calls `/api/v1/login` |
+| `test_postman_script_envelope_opens_in_python` | M5 | the script runs under `node` with a stub `pm` object; the envelope it sends opens with `CredentialHandshake.open`; `Token` and an ISO `tokenExpiry` are set; nothing secret reaches `console` |
 
 ### Integration Tests
 | Test | Description |
@@ -355,6 +474,7 @@ Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 tests:
 - tests/test_credential_envelope.py
 - tests/test_basic_auth.py
+- tests/test_basic_login_js.py
 - tests/test_login_attempts.py
 markers: none
 
@@ -362,8 +482,11 @@ markers: none
 
 A test helper `make_envelope(handshake: dict, username: str, password: str) -> str` in
 `tests/test_credential_envelope.py` plays the client with `cryptography`; `tests/test_basic_auth.py` imports it.
-The live-app tests reuse the existing `live_app` fixture (`tests/test_basic_auth.py:75`) and toggle the flag with
-`monkeypatch.setattr(auth_conf, "AUTH_BASIC_SECURITY", True)`.
+The flag is read in `configure()`, so it must be set before the application is built: flag-off tests use the
+existing `live_app` fixture (`tests/test_basic_auth.py:75`); flag-on tests use a second module-scoped fixture
+`secure_app` in the same file that sets `auth_conf.AUTH_BASIC_SECURITY = True` (restored on teardown) before
+building the app. `tests/test_basic_login_js.py` holds the M4 and M5 node-driven tests and uses
+`pytest.mark.skipif(shutil.which("node") is None, ...)`.
 
 ---
 
@@ -373,25 +496,38 @@ The live-app tests reuse the existing `live_app` fixture (`tests/test_basic_auth
       no token, with `AUTH_BASIC_SECURITY` on and off. Without the header the request ends in 403.
 - [ ] AC 2 — That refusal writes one warning on `navigator_auth.security` that contains neither the username nor
       the password, and does not change the login-attempt counters.
-- [ ] AC 3 — `POST /auth/basic/handshake` is reachable without authentication, answers the four fields of §2 with
+- [ ] AC 3 — With the flag on, `POST /auth/basic/handshake` is reachable without authentication, answers the four fields of §2 with
       `Cache-Control: no-store`, and stores a key with a TTL of at most 120 s.
-- [ ] AC 4 — A GET or POST login with a valid envelope returns the same body as today's plaintext POST login.
+- [ ] AC 4 — With the flag on, a GET or POST login with a valid envelope returns the same body as today's plaintext POST login.
 - [ ] AC 5 — An envelope works once: a replay, an expired `kid` and an unknown `kid` answer 400.
 - [ ] AC 6 — A modified `kid`, `epk`, `iv` or ciphertext answers 400, and the `kid` cannot be used afterwards.
 - [ ] AC 7 — All envelope failures share one message; none reveals which check failed.
-- [ ] AC 8 — With `AUTH_BASIC_SECURITY=true`, a POST with a plaintext password answers 400; with the flag off it
-      logs in as before.
-- [ ] AC 9 — A request with both an envelope and a plaintext password answers 400.
+- [ ] AC 8 — With `AUTH_BASIC_SECURITY=true`, a POST with a plaintext password answers 400 for every client. With
+      the flag off it logs in as before, the handshake path answers 404 and a `credentials` field is ignored
+      (a GET that carries only `credentials` answers 401).
+- [ ] AC 9 — With the flag on, a request with both an envelope and a plaintext password answers 400.
 - [ ] AC 10 — A Redis outage answers 503 on the handshake and on an envelope login; it never falls back to
       plaintext.
 - [ ] AC 11 — `PasskeyAuth`, `TokenExchangeAuth` and the external backends behave as before; only the backend that
       owns the password path registers the handshake route.
 - [ ] AC 12 — No password, envelope plaintext or private key appears in any log line.
-- [ ] AC 13 — `wiki/users/basic-encrypted-login.md` documents the handshake, the envelope format, the rules table,
-      the TLS limit and a WebCrypto reference client that interoperates with the backend (`parrot sdd techwiki check`).
+- [ ] AC 13 — `wiki/users/basic-encrypted-login.md` follows the outline of §3 Module 5 (`parrot sdd techwiki check`).
 - [ ] AC 14 — The removal of plaintext GET is recorded as a breaking change in the changelog and the version is
       raised to 0.31.0.
 - [ ] AC 15 — The Validation Contract passes.
+- [ ] AC 17 — The handshake answers 429 with `Retry-After` after `AUTH_BASIC_HANDSHAKE_RATE` requests from one
+      client IP within the window, and when the limiter store fails; an empty setting disables the limit.
+- [ ] AC 18 — `navigator_auth/assets/js/basic_login.js` has no dependency, exports exactly `requestHandshake`,
+      `encryptCredentials` and `basicLogin`, and an envelope it produces under Node opens with
+      `CredentialHandshake.open`.
+- [ ] AC 19 — The module is present in the built wheel, has no plaintext fallback and never writes the password,
+      the envelope or the token to the console.
+- [ ] AC 20 — `examples/postman/basic_login_prerequest.js` replaces the plaintext pre-request script: same
+      collection variables (`DOMAIN`, `USERNAME`, `PASSWORD`, `Token`, `tokenExpiry`) plus `BASIC_SECURITY`; it logs in
+      against a server with the flag on, stores a `tokenExpiry` that the validity check reads correctly, and
+      prints no credential.
+- [ ] AC 21 — The wiki page contains the full Postman script, the steps to install it in a collection and the
+      minimum Postman version it was verified on.
 - [ ] AC 16 — No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External
       Dependencies (the §3 Necessity Ladder holds).
 
@@ -408,6 +544,9 @@ from navigator_auth.conf import AUTH_EXCLUDE_LIST_KEY        # navigator_auth/ba
 from navigator_auth.exceptions import InvalidAuth            # navigator_auth/exceptions.py:78
 from navigator_auth.libs.login_attempts import LoginAttemptGuard, SECURITY_LOGGER  # navigator_auth/libs/login_attempts.py:57, :32
 from navigator_auth.responses import JSONResponse            # navigator_auth/backends/basic.py:27
+from navigator_auth.mfa.limiter import StrictRateLimiter     # navigator_auth/mfa/limiter.py:25
+from navigator_auth.authorizations._client_ip import limiter_client_ip, parse_proxies  # navigator_auth/authorizations/_client_ip.py:135, :42 (imported the same way at navigator_auth/libs/login_attempts.py:27)
+from navigator_auth.backends.oauth2.dcr import parse_rate_limit  # navigator_auth/backends/oauth2/dcr.py:104
 import redis.asyncio as aioredis                             # navigator_auth/libs/login_attempts.py:23
 # cryptography 51.0.1 installed; declared "cryptography>=41.0" at pyproject.toml:60. Checked in the project venv:
 from cryptography.hazmat.primitives.asymmetric import ec     # ec.EllipticCurvePublicKey.from_encoded_point exists
@@ -443,6 +582,21 @@ class LoginAttemptGuard:                                     # line 57
     # self._owns_pool = pool is None and self.enabled        line 104
     async def close(self) -> None:                           # line 223
 
+# navigator_auth/mfa/limiter.py
+class StrictRateLimiter:                                     # line 25 — fail-closed fixed window
+    def __init__(self, pool: aioredis.ConnectionPool, spec: str, prefix: str):   # line 28
+    async def check(self, key: str) -> bool:                 # line 34 — False when over the limit OR on RedisError
+    # Redis key: "auth:mfa:rate:{prefix}:{sha256(key)}" (RATE_KEY_PREFIX is MFA-named; reused as is)
+
+# navigator_auth/backends/oauth2/dcr.py
+def parse_rate_limit(spec: str) -> tuple:                    # line 104 — (count, window_seconds); (0, 0) = off
+
+# navigator_auth/authorizations/_client_ip.py
+def parse_proxies(entries: list[str]) -> set[IPAddress]:     # line 42
+def limiter_client_ip(request, proxies=None) -> str:         # line 135
+
+# navigator_auth/libs/expiry.py — login responses carry "expires_in" (int seconds) and "expires_at" (int epoch), lines 34-35
+
 # navigator_auth/auth.py
 class AuthHandler:
     async def _backend_auth(self, request, backend):         # line 572
@@ -464,16 +618,22 @@ Note for M3: `authenticate()` wraps any exception of `get_payload` in `AuthExcep
 | `BasicAuth.handshake` | aiohttp router + exclude list | `router.add_route("POST", …)`, `app[AUTH_EXCLUDE_LIST_KEY].append(…)` | `navigator_auth/backends/basic.py:60` |
 | `CredentialHandshake` lifecycle | `BasicAuth.on_startup` / `on_cleanup` | attribute `self._handshake` | `navigator_auth/backends/basic.py:80`, `:100` |
 | envelope rules | `BasicAuth.get_payload` | in-method branches | `navigator_auth/backends/basic.py:150` |
-| flag | `navigator_auth.conf` | `auth_conf.AUTH_BASIC_SECURITY` | `navigator_auth/conf.py:741` |
+| settings | `navigator_auth.conf` | `auth_conf.AUTH_BASIC_SECURITY`, `auth_conf.AUTH_BASIC_HANDSHAKE_RATE` | `navigator_auth/conf.py:741` |
+| handshake limit | `StrictRateLimiter.check(limiter_client_ip(request, proxies))` | call in `BasicAuth.handshake` | `navigator_auth/mfa/limiter.py:34` |
+| JS module packaging | setuptools `include-package-data` | file under `navigator_auth/assets/` | `pyproject.toml:86` (unverified — check the built wheel, AC 19) |
 
 ### Does NOT Exist (Anti-Hallucination)
 - ~~`navigator_auth.libs.credential_envelope`~~ — created by M2.
-- ~~`BasicAuth.handshake`~~, ~~`BasicAuth._handshake`~~ — created by M3.
-- ~~`AUTH_BASIC_SECURITY`~~, ~~`AUTH_BASIC_SECURITY_TTL`~~ — the first is created by M1; the second is deferred and must not be added.
+- ~~`BasicAuth.handshake`~~, ~~`BasicAuth._handshake`~~, ~~`BasicAuth._owns_handshake`~~ — created by M3.
+- ~~`AUTH_BASIC_SECURITY`~~, ~~`AUTH_BASIC_HANDSHAKE_RATE`~~ — created by M1. ~~`AUTH_BASIC_SECURITY_TTL`~~ is deferred and must not be added.
+- ~~`navigator_auth/assets/js/`~~ — created by M4; `navigator_auth/assets/` holds only `templates/` today.
+- ~~`examples/postman/`~~ — created by M5. `examples*` is excluded from the wheel (`pyproject.toml:87`), which is intended.
+- ~~`package.json`, a bundler, a TypeScript compiler or a JS test runner~~ — none exists and none is added; JS is exercised from pytest through `node`.
+- ~~a retry-after value from `StrictRateLimiter`~~ — `check()` returns only a bool; `Retry-After` is the window from `parse_rate_limit`.
 - ~~any use of `AESGCM`, `ECDH` or `HKDF` in `navigator_auth/`~~ — none today.
 - ~~`navigator_auth.libs.cipher.Cipher` for this feature~~ — it exists (AES-CBC / RNCryptor with a static key) but offers no key agreement and no AEAD; do not use it.
 - ~~`SigningKeyRegistry` for the handshake~~ — it holds JWT signing keys (`navigator_auth/backends/idp/keys.py:154`); handshake keys are ephemeral and separate.
-- ~~a JavaScript login client in this repository for `/api/v1/login`~~ — `assets/templates/oauth/login.html` is the OAuth2 form, out of scope.
+- ~~changes to `assets/templates/oauth/login.html`~~ — it is the OAuth2 form, out of scope.
 - ~~`pytest-timeout`~~ — not installed; do not pass `--timeout`.
 
 ### Edit Sites (Blueprint Anchors)
@@ -491,6 +651,10 @@ Verified against: `0104913`
 | `navigator_auth/backends/basic.py` | MODIFY | `    async def get_payload(self, request):` | `basic.py:150` | 1 |
 | `navigator_auth/backends/basic.py` | MODIFY | `            user, pwd = await self.get_payload(request)` | `basic.py:341` | 1 |
 | `tests/test_basic_auth.py` | MODIFY | `async def test_successful_login_query_params(live_app: TestClient):` | `test_basic_auth.py:189` | 1 |
+| `navigator_auth/backends/basic.py` | MODIFY | `    def _owns_mfa(self) -> bool:` | `basic.py:113` | 1 |
+| `navigator_auth/assets/js/basic_login.js` | CREATE | — | — | — |
+| `tests/test_basic_login_js.py` | CREATE | — | — | — |
+| `examples/postman/basic_login_prerequest.js` | CREATE | — | — | — |
 | `wiki/users/basic-encrypted-login.md` | CREATE | — | — | — |
 
 ---
@@ -513,8 +677,19 @@ Verified against: `0104913`
   Changelog entry and minor version bump (AC 14).
 - **Private keys in Redis.** They live at most 120 s and are deleted on use; Redis already holds sessions and
   refresh bindings, so this adds no new trust in the store.
-- **Handshake cost.** Each call is one P-256 key generation and one Redis write, unauthenticated. Records expire in
-  120 s; a dedicated rate limit is deferred (§8 Q4).
+- **Handshake cost.** Each call is one P-256 key generation and one Redis write, unauthenticated. It is bounded by
+  the per-IP limit and the 120 s expiry. Clients behind one NAT share the limit: the default is `30/minute` and is
+  configurable.
+- **The flag is read at `configure()` time** for route registration; changing it needs a restart.
+- **Turning the flag on breaks every BasicAuth client that sends a plaintext password**, scripts and services
+  included (§8 Q5). The wiki page states it.
+- **Postman sandbox (unverified).** The script needs `crypto.subtle` with ECDH P-256, HKDF and AES-GCM, and
+  promise-based code inside a pre-request script. This was not confirmed at spec time (§8 Q6); the M5 task checks
+  it first and records the minimum Postman version in the wiki page.
+- **Two copies of the envelope algorithm** (ES module and Postman script, which cannot import). Both are covered
+  by an interop test against the Python implementation.
+- **No downgrade.** Neither client falls back to plaintext when the handshake fails; the Postman script sends
+  plaintext only when `BASIC_SECURITY` is explicitly `"false"`.
 - **`authenticate()` wraps `get_payload` errors as 400.** See the note in §6: 503 must propagate.
 - **Envelope failures must be indistinguishable** (AC 7) and must not be logged with their content.
 - **WebCrypto interop.** `exportKey("raw")` of a P-256 key gives the 65-byte uncompressed point; AES-GCM output has
@@ -539,15 +714,20 @@ Verified against: `0104913`
 ## 8. Open Questions
 
 - [x] Deprecation window for plaintext GET? — *Resolved in the request*: none, hard cut.
-- [ ] Q1 — Should `AUTH_BASIC_SECURITY` also cover the OAuth2 login form (`oauth/login.html`) and the
-      password-recovery / set-password endpoints? This spec leaves them unchanged. — *Owner: Jesus Lara*
-- [ ] Q2 — Encrypted GET is accepted with the flag off (the handshake route is always registered for BasicAuth).
-      Should the handshake and the envelope exist only when the flag is on? — *Owner: Jesus Lara*
-- [ ] Q3 — Which frontend repository implements the client? This spec delivers the contract and a reference
-      WebCrypto client in the wiki page; the production client is outside this repository. — *Owner: Jesus Lara*
-- [ ] Q4 — Is a per-IP rate limit on `POST /auth/basic/handshake` required before release? — *Owner: Jesus Lara*
-- [ ] Q5 — With the flag on, non-browser API clients (scripts, services) must implement the envelope to use
-      BasicAuth. Is that intended, or do they move to API keys / token backends? — *Owner: Jesus Lara*
+- [x] Q1 — Should `AUTH_BASIC_SECURITY` also cover the OAuth2 login form and the password-recovery /
+      set-password endpoints? — *Resolved 2026-12-26, Jesus Lara*: no, only BasicAuth on `/api/v1/login`; the rest
+      goes to a later spec.
+- [x] Q2 — Do the handshake and the encrypted GET exist with the flag off? — *Resolved 2026-12-26, Jesus Lara*:
+      no, only with the flag on. With the flag off there is no handshake route and GET never authenticates.
+- [x] Q3 — Where is the client implemented? — *Resolved 2026-12-26, Jesus Lara*: a JS module in this repository
+      (M4), plus a documented Postman pre-request script that replaces the current plaintext one (M5).
+- [x] Q4 — Per-IP rate limit on the handshake? — *Resolved 2026-12-26, Jesus Lara*: yes, in this spec (M1, M3).
+- [x] Q5 — With the flag on, must non-browser clients implement the envelope? — *Resolved 2026-12-26, Jesus Lara*:
+      yes, no exceptions.
+- [ ] Q6 — Does the Postman sandbox in use provide `crypto.subtle` (ECDH P-256, HKDF, AES-GCM) and promise-based
+      pre-request scripts? If it does not, M5 needs a different approach (for example a bundled pure-JS P-256
+      implementation). Checked by the M5 task before writing the script. — *Owner: Jesus Lara*
+- [ ] Q7 — Default of `AUTH_BASIC_HANDSHAKE_RATE`: `30/minute` per client IP is a proposal. — *Owner: Jesus Lara*
 
 ---
 
@@ -566,11 +746,11 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 
 - **Policy**: `required`
 - **Pages**:
-  - `wiki/users/basic-encrypted-login.md` — create: handshake endpoint, envelope format, rules table by method and
-    flag, error statuses, TLS limit, migration note for plaintext GET, reference WebCrypto client.
+  - `wiki/users/basic-encrypted-login.md` — create: outline in §3 Module 5 (server contract, JavaScript module, Postman script).
 - **API modules** (informational — docstring completeness expectation):
   - `navigator_auth.libs.credential_envelope`
   - `navigator_auth.backends.basic`
+  - `navigator_auth/assets/js/basic_login.js` (JSDoc)
 
 ---
 
@@ -579,3 +759,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-26 | Jesus Lara | Initial draft |
+| 0.2 | 2026-12-26 | Jesus Lara | Q1–Q5 resolved: envelope and handshake only with the flag on, per-IP handshake rate limit, JS client module (M4), Postman pre-request script and client documentation (M5) |
