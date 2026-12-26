@@ -7,13 +7,21 @@ import textwrap
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 
 from navigator_auth.abac import audit as audit_module
 from navigator_auth.abac.audit import AuditContext, AuditLog
+from navigator_auth.abac.context import EvalContext
+from navigator_auth.abac.pdp import PDP
+from navigator_auth.abac.policies import PolicyEffect
+from navigator_auth.abac.policies.resources import ResourceType
+from navigator_auth.conf import AUTH_SESSION_OBJECT
 from navigator_auth.exceptions import ConfigError
+from navigator_auth.handlers.guards import OwnerOrSuperuserGuard
 
 _OTEL_ENV = (
     "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
@@ -967,3 +975,108 @@ async def test_base_install(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # End of projection cases
+
+
+class _ProducerEvaluator:
+    """Return deterministic decisions for real PDP producer methods."""
+
+    def check_access(self, *_args, **_kwargs):
+        return SimpleNamespace(
+            allowed=True,
+            effect=PolicyEffect.ALLOW,
+            reason="safe reason",
+            matched_policy="producer-policy",
+        )
+
+    def filter_resources(self, *_args, **_kwargs):
+        return SimpleNamespace(allowed=["1"], denied=["2"])
+
+
+@pytest.mark.asyncio
+async def test_decision_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise PDP and guard producers through one capturing sink."""
+    sinks = _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True)
+    writes = []
+
+    def init_driver(audit):
+        audit._driver = _Driver()
+        writes.append(audit._driver)
+
+    monkeypatch.setattr(AuditLog, "_init_driver", init_driver)
+    pdp = PDP(storage=MagicMock(), evaluator=_ProducerEvaluator())
+    request = make_mocked_request("POST", "/api/v1/items/42", app=web.Application())
+    request.app["abac"] = pdp
+    session = {AUTH_SESSION_OBJECT: {"user_id": 42, "org_id": 2, "client_id": 7}}
+
+    await pdp.authorize(request, session=session)
+    context = sinks[0].events[-1][2]
+    assert context["auth.source"] == "authorize"
+    assert context["auth.tenant"] == "2:7"
+    assert context["auth.action"] == "uri:write"
+    assert context["auth.resource.type"] == "uri"
+    assert "auth.resource.id" not in context
+
+    ctx = EvalContext(request, None, session[AUTH_SESSION_OBJECT], session)
+    await pdp.evaluate_resource(request, ctx, ResourceType.DATASET, "42", "dataset:read", user=None)
+    context = sinks[0].events[-1][2]
+    assert context["auth.source"] == "resource"
+    assert context["auth.resource.type"] == "dataset"
+    assert context["auth.resource.id"] == "42"
+    assert "user.id" not in context
+
+    await pdp.filter_obj(request, ["1", "2"], "dataset", session=session)
+    context = sinks[0].events[-1][2]
+    assert context["auth.source"] == "filter"
+    assert context["auth.action"] == "dataset:read"
+    assert context["auth.resource.type"] == "dataset"
+    assert "auth.resource.id" not in context
+
+    guard_request = make_mocked_request("GET", "/api/v1/items/42", app=request.app)
+    guard = OwnerOrSuperuserGuard()
+    guard.request = guard_request
+    guard._session_info = AsyncMock(return_value=(session, session[AUTH_SESSION_OBJECT], None))
+    await guard.audit_decision("dataset:read", False, 999, "owner=secret reason")
+    context = sinks[0].events[-1][2]
+    assert context["auth.source"] == "guard"
+    assert context["auth.tenant"] == "2:7"
+    assert context["user.id"] == "42"
+    assert "secret" not in str(context)
+    assert len(sinks[0].events) == 4
+    assert len(writes[0].writes) == 4
+
+    fallback_app = web.Application()
+    fallback_guard = OwnerOrSuperuserGuard()
+    fallback_guard.request = make_mocked_request("GET", "/api/v1/items/42", app=fallback_app)
+    fallback_guard._session_info = AsyncMock(return_value=(session, session[AUTH_SESSION_OBJECT], None))
+    await fallback_guard.audit_decision("dataset:read", True, 999, "safe")
+    await fallback_guard.audit_decision("dataset:read", True, 999, "safe")
+    assert len(sinks) == 2
+    assert len(sinks[1].events) == 2
+
+
+@pytest.mark.asyncio
+async def test_dual_write_and_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep primary writes independent and drain on aiohttp cleanup."""
+    sinks = _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True)
+    drivers = []
+
+    def init_driver(audit):
+        audit._driver = _Driver()
+        drivers.append(audit._driver)
+
+    monkeypatch.setattr(AuditLog, "_init_driver", init_driver)
+    storage = AsyncMock()
+    storage.close.side_effect = RuntimeError("storage unavailable")
+    pdp = PDP(storage=storage, evaluator=_ProducerEvaluator())
+    app = web.Application()
+    pdp.setup(app)
+    pdp._auditlog.aclose = AsyncMock()
+
+    with pytest.raises(RuntimeError, match="storage unavailable"):
+        await pdp.on_shutdown(app)
+    assert pdp.on_cleanup in app.on_cleanup
+    await pdp.on_cleanup(app)
+
+    pdp._auditlog.aclose.assert_awaited_once_with()
+    assert len(sinks) == 1
+    assert drivers == [pdp._auditlog._driver]

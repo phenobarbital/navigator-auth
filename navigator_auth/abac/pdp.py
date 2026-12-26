@@ -33,7 +33,7 @@ from .policyhandler import PolicyHandler, PolicyReloadView
 from .storages.abstract import AbstractStorage
 from .storages.yaml_storage import YAMLStorage
 from .required_policies import require_policy, required_policies
-from .audit import AuditLog
+from .audit import AuditContext, AuditLog
 from .middleware import abac_middleware
 from ..middlewares.protected_paths import install_protected_paths
 
@@ -78,6 +78,47 @@ def _client_info(request: web.Request) -> dict:
         "path": getattr(request, "path_qs", getattr(request, "path", None)),
         "referer": headers.get("Referer"),
     }
+
+
+def _audit_context(request: web.Request, source: str, **values: Any) -> AuditContext:
+    """Build bounded request metadata without allowing extraction to escape."""
+    context: AuditContext = {"source": source}
+    try:
+        context.update({key: value for key, value in values.items() if value is not None})
+        context["method"] = getattr(request, "method", None)
+        context["peer_ip"] = getattr(request, "remote", None)
+        match_info = getattr(request, "match_info", None)
+        route = getattr(match_info, "route", None)
+        resource = getattr(route, "resource", None)
+        route_template = getattr(resource, "canonical", None)
+        if route_template is None:
+            route_template = getattr(resource, "raw_match", None)
+        if route_template is not None:
+            context["route"] = route_template
+    except Exception:  # noqa: BLE001 - telemetry context is best effort
+        return {"source": source}
+    return context
+
+
+def _audit_resource_id(value: Any) -> Any:
+    """Keep only numeric or UUID-shaped identifiers for non-URI resources."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if 0 <= value < 2**63 else None
+    if not isinstance(value, str) or not value.isascii():
+        return None
+    if value.isdigit() and len(value) <= 128:
+        return value
+    parts = value.split("-")
+    lengths = (8, 4, 4, 4, 12)
+    hexadecimal = "0123456789abcdefABCDEF"
+    if len(parts) == len(lengths) and all(
+        len(part) == length and part and all(char in hexadecimal for char in part)
+        for part, length in zip(parts, lengths)
+    ):
+        return value
+    return None
 
 
 async def find_deny_policy(ctx, policies):
@@ -619,6 +660,7 @@ class PDP:
         self.app.on_startup.append(self.on_startup)
         # cleanup operations over storage backend
         self.app.on_shutdown.append(self.on_shutdown)
+        self.app.on_cleanup.append(self.on_cleanup)
 
         # the backend add a middleware to the app
         mdl = self.app.middlewares
@@ -703,7 +745,19 @@ class PDP:
         )
 
         self._debug_authorization(request, user, action, request.path, result)
-        await self.auditlog(response, user)
+        try:
+            context = _audit_context(
+                request,
+                "authorize",
+                org_id=ctx.org_id,
+                client_id=ctx.client_id,
+                action=action,
+                policy=response.rule,
+                resource_type=ResourceType.URI.value,
+            )
+        except Exception:  # noqa: BLE001 - telemetry context is best effort
+            context = {"source": "authorize"}
+        await self.auditlog(response, user, context=context)
 
         if not result.allowed:
             if result.matched_policy:
@@ -749,12 +803,23 @@ class PDP:
         )
 
     ## Audit Log
-    async def auditlog(self, answer, user):
+    async def on_cleanup(self, app: web.Application) -> None:
+        """Close the PDP audit sink after requests drain."""
+        await self._auditlog.aclose()
+
+    async def auditlog(
+        self,
+        answer: PolicyResponse,
+        user: Any,
+        *,
+        context: AuditContext | None = None,
+    ) -> None:
+        """Preserve the audited actor, effect and the existing failure boundary."""
         try:
             self.logger.notice(f"Policy: {answer}")
-            await self._auditlog.log(answer, PolicyEffect(answer.effect).name, user)
-        except Exception as exc:
-            self.logger.warning("Error saving policy Log: %s", exc)
+            await self._auditlog.log(answer, PolicyEffect(answer.effect).name, user, context=context)
+        except Exception:
+            self.logger.warning("Error saving policy Log")
 
     async def allowed_groups(
         self,
@@ -863,7 +928,22 @@ class PDP:
         )
         audited = ctx.user if user is _CTX_USER else user
         self._debug_authorization(request, audited, action, f"{resource_type}:{resource_name}", result)
-        await self.auditlog(response, audited)
+        try:
+            resource_value = resource_type.value if isinstance(resource_type, ResourceType) else resource_type
+            resource_id = None if resource_value == ResourceType.URI.value else _audit_resource_id(resource_name)
+            context = _audit_context(
+                request,
+                "resource",
+                org_id=ctx.org_id,
+                client_id=ctx.client_id,
+                action=action,
+                policy=response.rule,
+                resource_type=resource_value,
+                resource_id=resource_id,
+            )
+        except Exception:  # noqa: BLE001 - telemetry context is best effort
+            context = {"source": "resource"}
+        await self.auditlog(response, audited, context=context)
         return response, evaluator
 
     async def is_allowed(
@@ -965,7 +1045,19 @@ class PDP:
             rule="evaluator",
             actions=[f"{_type}:read"],
         )
-        await self.auditlog(response, user)
+        try:
+            context = _audit_context(
+                request,
+                "filter",
+                org_id=ctx.org_id,
+                client_id=ctx.client_id,
+                action=f"{_type}:read",
+                policy=response.rule,
+                resource_type=_type,
+            )
+        except Exception:  # noqa: BLE001 - telemetry context is best effort
+            context = {"source": "filter"}
+        await self.auditlog(response, user, context=context)
 
         if not result.allowed:
             raise AccessDenied(f"Access Denied: no allowed objects of type '{_type}'")
