@@ -6,13 +6,14 @@ description: Single API Token Authentication
 
 from aiohttp import hdrs
 from collections.abc import Callable, Awaitable
+from typing import Optional
+from uuid import UUID
 import orjson
 from aiohttp import web
-from navigator_session import get_session
 from ..libs.cipher import Cipher
+from ..libs.json import json_encoder
 from ..exceptions import AuthException, InvalidAuth, FailedAuth, AuthExpired, UserNotFound
 from ..conf import (
-    AUTH_MECHANISM_KEY,
     AUTH_MECHANISM_APIKEY,
     AUTH_USERID_ATTRIBUTE,
     AUTH_TOKEN_SECRET,
@@ -28,6 +29,16 @@ from .abstract import BaseAuthBackend, user_is_active
 #: RFC 9728 ``WWW-Authenticate: Bearer resource_metadata=...`` challenge, so
 #: session/cookie 401s are not given a bearer challenge they cannot act on.
 BEARER_CHALLENGE_KEY: str = "_oauth2_bearer_challenge"
+
+
+#: Request key with what is known about the presented key: user_id, device_id, name. Read by the usage record.
+APIKEY_ROW: str = "_apikey_row"
+
+
+def _coded(err: AuthException, code: str) -> AuthException:
+    """Attach a machine-readable code to an exception instance."""
+    err.code = code
+    return err
 
 
 class APIKeyUser(AuthUser):
@@ -135,56 +146,107 @@ class APIKeyAuth(BaseAuthBackend):
                 payload = orjson.loads(self.cipher.decode(token))
             except (TypeError, ValueError):
                 raise InvalidAuth("Invalid Token", status=401)
-        # getting user information
-        return await self.check_token_info(request, payload)
+        row = await self.check_token_info(request, payload)
+        if mech == "bearer" and row and not payload.get("jti"):
+            raise _coded(InvalidAuth("Device tokens are no longer accepted", status=401), "device_token_disabled")
+        return False if mech == "bearer" else row
+
+    @staticmethod
+    def _refusal(status: int, code: str, message: str) -> web.HTTPException:
+        """Build the JSON refusal of a presented credential."""
+        errors = {401: web.HTTPUnauthorized, 403: web.HTTPForbidden, 503: web.HTTPServiceUnavailable}
+        return errors.get(status, web.HTTPUnauthorized)(
+            text=json_encoder({"reason": message, "code": code}),
+            content_type="application/json",
+            headers={"X-AUTH": message},
+        )
+
+    def _decode_key(self, token: str) -> Optional[dict]:
+        """Return {"user_id", "device_id"} from an API key, or None when it is not one."""
+        try:
+            payload = orjson.loads(self.cipher.decode(token))
+            return {"user_id": int(payload["user_id"]), "device_id": str(UUID(str(payload["device_id"])))}
+        except Exception:  # pylint: disable=W0703  # attacker-supplied text: any failure means "not a key"
+            return None
+
+    async def _load_key_row(self, request: web.Request, payload: dict) -> Optional[dict]:
+        """Return the live (not revoked) row of a key, or None. Raises when the database cannot be read."""
+        sql = """
+         SELECT user_id, name, device_id, duration_days, expires_at, (expires_at <= now()) AS expired
+         FROM auth.api_keys WHERE user_id = $1 AND device_id = $2 AND revoked = FALSE
+        """
+        async with await request.app["authdb"].acquire() as conn:
+            row = await conn.fetch_one(sql, payload["user_id"], payload["device_id"])
+        return dict(row) if row else None
+
+    async def authorize(self, request: web.Request) -> Optional[dict]:
+        """Validate the API key of one request. Writes nothing to the session store.
+
+        Args:
+            request: The request that may present an API key.
+
+        Returns:
+            None when the request carries no API key; otherwise the userdata of the key owner.
+
+        Raises:
+            InvalidAuth: 401 ``apikey_invalid`` — undecodable, unknown or revoked key.
+            AuthExpired: 401 ``apikey_expired``.
+            FailedAuth: 403 ``user_disabled`` — user missing or not active.
+            web.HTTPServiceUnavailable: the key or its user could not be read.
+        """
+        mech, token = await self.get_payload(request)
+        if mech != "api" or not token:
+            return None
+        payload = self._decode_key(token)
+        if payload is None:
+            raise _coded(InvalidAuth("API Key: Invalid Token", status=401), "apikey_invalid")
+        request[APIKEY_ROW] = {**payload, "name": None}
+        try:
+            row = await self._load_key_row(request, payload)
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"API Key Auth: key lookup failed: {type(err).__name__}")
+            raise self._refusal(503, "unavailable", "Authentication temporarily unavailable") from err
+        if row is None:
+            raise _coded(InvalidAuth("API Key: Invalid Token", status=401), "apikey_invalid")
+        request[APIKEY_ROW]["name"] = row["name"]
+        if row["expired"]:
+            raise _coded(AuthExpired("API Key expired", status=401), "apikey_expired")
+        try:
+            user = await self.validate_user(userid=row["user_id"])
+        except UserNotFound:
+            user = None
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"API Key Auth: user lookup failed: {type(err).__name__}")
+            raise self._refusal(503, "unavailable", "Authentication temporarily unavailable") from err
+        if not user or not user_is_active(user):
+            raise _coded(FailedAuth("User account is disabled", status=403), "user_disabled")
+        userdata = self.get_userdata(user)
+        device_id = str(row["device_id"])
+        userdata[AUTH_SESSION_OBJECT] = {
+            **userdata[AUTH_SESSION_OBJECT],
+            "user_id": row["user_id"],
+            "device_id": device_id,
+            "duration_days": row["duration_days"],
+            "expires_at": row["expires_at"],
+            "apikey_name": row["name"],
+        }
+        userdata[AUTH_USERID_ATTRIBUTE] = row["user_id"]
+        userdata[self.session_key_property] = device_id
+        userdata["auth_method"] = "apikey"
+        return userdata
 
     async def authenticate(self, request):
-        """Authenticate, refresh or return the user credentials."""
+        """Login entry point: an API key is never exchanged for a session or a token (FEAT-138)."""
         try:
             mech, token = await self.get_payload(request)
         except Exception as err:
             raise AuthException(str(err), status=400) from err
         if not token or not mech:
             return None
-        else:
-            data = await self.get_token_info(request, mech, token)
-            if not data:
-                # Not an API key (e.g. an OAuth2 JWT without device_id): decline so the
-                # next backend can try it, exactly as check_credentials does.
-                return None
-            try:
-                device_id = str(data["device_id"])
-                user_id = data["user_id"]
-            except KeyError as err:
-                raise InvalidAuth(f"Missing attributes for API Key: {err!s}", status=401) from err
-            try:
-                user = await self.validate_user(userid=user_id)
-            except UserNotFound:
-                raise
-            except Exception as err:  # pylint: disable=W0703
-                self.logger.exception(err)
-                raise AuthException("Error on User Validation", status=401) from err
-            if not user_is_active(user):
-                raise FailedAuth("User account is disabled", status=403)
-            userdata = self.get_userdata(user)
-            # merging both session objects
-            userdata[AUTH_SESSION_OBJECT] = {
-                **userdata[AUTH_SESSION_OBJECT],
-                **data,
-            }
-            try:
-                userdata[AUTH_USERID_ATTRIBUTE] = user_id
-                userdata[self.session_key_property] = device_id
-                userdata[self.username_attribute] = data.get("name", user_id)
-                userdata["auth_method"] = "apikey"
-                userdata["token"] = token
-                usr = await self.create_user(userdata)
-                # saving user-data into request:
-                await self.remember(request, device_id, userdata, usr)
-                return {"token": token, **userdata}
-            except Exception as err:  # pylint: disable=W0703
-                self.logger.exception(f"API Key Auth: Authentication Error: {err}")
-                return False
+        if mech == "api":
+            raise _coded(InvalidAuth("API Keys cannot be used to log in", status=403), "apikey_login_disabled")
+        await self.get_token_info(request, mech, token)  # raises for a device JWT
+        return None  # any other bearer: the next backend may try it
 
     async def check_token_info(self, request, payload):
         if not payload:
@@ -196,57 +258,24 @@ class APIKeyAuth(BaseAuthBackend):
         except KeyError:
             return False
             ##
-        sql = """
-         SELECT user_id, name, device_id, token FROM auth.api_keys
-         WHERE user_id=$1 AND device_id=$2
-         AND revoked = FALSE
-        """
-        app = request.app
-        pool = app["authdb"]
         try:
-            result = None
-            async with await pool.acquire() as conn:
-                result, error = await conn.queryrow(sql, user_id, device_id)
-                if error or not result:
-                    return False
-                else:
-                    return result
+            return await self._load_key_row(request, {"user_id": user_id, "device_id": device_id}) or False
         except Exception as err:  # pylint: disable=W0703
-            self.logger.exception(err)
+            self.logger.error(f"API Key Auth: key lookup failed: {type(err).__name__}")
             return False
 
     async def check_credentials(self, request: web.Request):
-        """Check if Current credentials are valid."""
+        """Refuse a device JWT or an invalid bearer; decline (False) every other request."""
         mech, token = await self.get_payload(request)
-        if not token or not mech:
+        if not token or mech != "bearer":
             return False
         try:
-            data = await self.get_token_info(request, mech, token)
-            if not data:
-                return False
-            userid = data.get(AUTH_USERID_ATTRIBUTE, None)
-            user = await self.validate_user(userid=userid)
-        except AuthExpired:
+            await self.get_token_info(request, mech, token)
+        except AuthException:
             raise
-        except UserNotFound:
-            return False
         except Exception as err:
-            raise AuthException(err, status=500) from err
-        if not user_is_active(user):
-            raise FailedAuth("User account is disabled", status=403)
-        userdata = self.get_userdata(user)
-        try:
-            # merging both session objects
-            userdata[AUTH_SESSION_OBJECT] = {
-                **userdata[AUTH_SESSION_OBJECT],
-                **data,
-            }
-            userdata[AUTH_USERID_ATTRIBUTE] = userid
-            userdata[self.session_key_property] = str(data["device_id"])
-            return userdata
-        except Exception as err:  # pylint: disable=W0703
-            self.logger.exception(err)
-            return False
+            raise AuthException(str(err), status=500) from err
+        return False
 
     @web.middleware
     async def auth_middleware(
@@ -267,20 +296,16 @@ class APIKeyAuth(BaseAuthBackend):
                 return await handler(request)
         except KeyError:
             pass
+        mech, token = await self.get_payload(request)
+        if mech == "api" and token:
+            return await self._apikey_request(request, handler, token)
         try:
-            if userdata := await self.check_credentials(request):
-                try:
-                    userid = userdata.get("user_id")
-                    request[self.session_key_property] = userdata.get(self.session_key_property, userid)
-                    session = await get_session(request, userdata, new=True, ignore_cookie=True)
-                    request.user = await self.get_session_user(session)
-                    request["authenticated"] = True
-                    request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_APIKEY
-                except Exception as ex:  # pylint: disable=W0703
-                    self.logger.error(f"Missing User Object from Session: {ex}")
+            await self.check_credentials(request)
         except web.HTTPError:
             raise
         except (FailedAuth, InvalidAuth) as err:
+            if err.code == "device_token_disabled":
+                raise self._refusal(401, err.code, err.message) from err
             raise self.Unauthorized(reason=f"API Key: {err.message!s}", exception=err) from err
         except AuthExpired as err:
             raise self.Unauthorized(reason=f"API Key Expired: {err.message!s}", exception=err) from err
@@ -290,4 +315,24 @@ class APIKeyAuth(BaseAuthBackend):
         except Exception as err:
             self.logger.exception(f"Error on API Key Middleware: {err}")
             raise self.auth_error(reason="API Auth Error", exception=err) from err
+        return await handler(self.sanitize(request))
+
+    async def _apikey_request(
+        self,
+        request: web.Request,
+        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+        token: str,
+    ) -> web.StreamResponse:
+        """Serve one request that presents an API key: opt-in, authorization, request-scoped identity."""
+        request[APIKEY_ROW] = {"name": None, **(self._decode_key(token) or {})}
+        if not getattr(request.match_info.handler, "__allow_apikeys__", False):
+            raise self._refusal(403, "apikey_not_allowed", "API Key: not allowed on this resource")
+        try:
+            userdata = await self.authorize(request)
+            user = await self.create_user(dict(userdata[AUTH_SESSION_OBJECT]))
+        except AuthException as err:
+            raise self._refusal(err.status, err.code or "apikey_invalid", err.message) from err
+        self._set_user_request(request, user, AUTH_MECHANISM_APIKEY)
+        request["userdata"] = userdata
+        request[self.session_key_property] = userdata[self.session_key_property]
         return await handler(self.sanitize(request))
