@@ -404,3 +404,25 @@ async def test_create_on_one_key_not_allowed(method):
     with _patch_sessions(_session()), pytest.raises(web.HTTPMethodNotAllowed) as error:
         await getattr(handler, method)()
     assert error.value.status == 405
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_id", ["2147483648", "9" * 5000, 2147483648, -1])
+async def test_user_id_outside_integer_column_rejected(user_id):
+    """A user_id the column cannot hold answers 400 and reaches no query."""
+    connection = FakeConnection()
+    pdp, _ = _permissive_pdp()
+    handler = _handler(connection, method="PUT", body={"name": "k", "user_id": user_id}, pdp=pdp)
+    with _patch_sessions(_superuser()), pytest.raises(web.HTTPBadRequest):
+        await handler.put()
+    assert connection.calls == []
+
+
+@pytest.mark.asyncio
+async def test_largest_user_id_accepted():
+    """The largest INTEGER value is still a valid user_id."""
+    connection = FakeConnection()
+    pdp, _ = _permissive_pdp()
+    handler = _handler(connection, method="PUT", body={"name": "k", "user_id": "2147483647"}, pdp=pdp)
+    with _patch_sessions(_superuser()):
+        assert (await handler.put()).status == 201

@@ -24,6 +24,10 @@ _COLUMNS = (
 )
 
 
+#: Largest value of the INTEGER ``user_id`` column.
+_MAX_INTEGER = 2**31 - 1
+
+
 class APIKey(Model):
     """Row of ``auth.api_keys``; fills ``api_key`` and a non-JWT placeholder in ``token``."""
 
@@ -80,9 +84,12 @@ class APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
 
     def _integer(self, value: Any, field: str) -> int:
         """Return a JSON integer or digit string; reject booleans and other values."""
-        if isinstance(value, bool) or not str(value).isdecimal():
-            self.error(response={"error": f"{field} must be a positive integer"}, status=400)
-        return int(value)
+        # Length first: int() itself raises on a very long digit string.
+        if isinstance(value, str) and value.isdecimal() and len(value) <= len(str(_MAX_INTEGER)):
+            value = int(value)
+        if type(value) is not int or not 0 <= value <= _MAX_INTEGER:
+            self.error(response={"error": f"{field} must be a positive integer no greater than {_MAX_INTEGER}"}, status=400)
+        return value
 
     async def _fetch(self, method: str, sql: str, *args: Any) -> Any:
         """Run one statement; map every database failure to a sanitized 503."""
