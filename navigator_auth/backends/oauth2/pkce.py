@@ -12,7 +12,6 @@ import hmac
 
 from ...libs.b64url import b64url_encode
 
-
 def _s256(verifier: str) -> str:
     """Compute the S256 code challenge from a verifier string.
 
