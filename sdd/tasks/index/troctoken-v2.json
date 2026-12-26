@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-26T14:10:15+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-26T17:07:41+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -214,7 +214,7 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -224,8 +224,9 @@
       "parallelism_notes": "Documents the final settings and the 1.0.0 version from TASK-316 (navigator_auth/conf.py, navigator_auth/version.py) and, through it, every earlier symbol.",
       "assigned_to": null,
       "started_at": "2026-12-26T15:56:26+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-317-troctoken-v2-guide.md"
+      "completed_at": "2026-12-26T17:07:41+00:00",
+      "file": "sdd/tasks/completed/TASK-317-troctoken-v2-guide.md",
+      "verification": "verified"
     }
   ]
 }
