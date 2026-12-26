@@ -298,9 +298,17 @@ tests:
 - tests/test_oauth2_scope_enforcement.py
 - tests/test_oauth2_client_auth_policy.py
 - tests/test_oauth2_grant_serialization.py
-- tests/test_oauth2_client_secrets.py
-- tests/unit/migrations/test_oauth2_secret_upgrade.py
 - tests/test_oauth2_code_reuse.py
+- tests/test_oauth2_unknown_resource_owner.py
+- tests/test_oauth2_provider_cleanup.py
+- tests/test_auth_crud_write_envelope.py
+- tests/test_password_reset_status_codes.py
+- tests/test_session_invalidation.py
+- tests/test_clients_endpoint.py
+- tests/unit/handlers/test_client_manager.py
+- tests/unit/handlers/test_user_role_handler.py
+- tests/unit/handlers/test_invitation_resend.py
+- tests/unit/identity/test_identity_handlers.py
 - tests/test_oauth2_code_redemption.py
 - tests/test_oauth2_compliance_review.py
 - tests/test_oauth2_3lo_example.py
@@ -324,6 +332,9 @@ tests:
 markers: none
 
 ### Test Data / Fixtures
+
+When Module 3 is decomposed (after FEAT-136, see §6), add its two files back to the Validation Contract:
+`tests/test_oauth2_client_secrets.py` and `tests/unit/migrations/test_oauth2_secret_upgrade.py`.
 
 Use synthetic canaries, a tenant with two confidential clients and a public client, two users with distinct roles,
 an opted-in DCR fixture, and temporary isolated PostgreSQL and Redis instances. Capture sanitized CLI, logs,
