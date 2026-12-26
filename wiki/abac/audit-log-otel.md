@@ -189,10 +189,21 @@ reference, not proof that a deployed Loki instance received a record.
 
 ### Reproducible alert exercises
 
-No Grafana/Loki stack was available for this documentation change, so neither
-exercise below has been observed. Record deployment version, sanitized counts,
-alert transition, and recovery only after running it in an authorized isolated
-environment.
+Both exercises were observed on 2026-12-26 in an isolated local stack: Grafana
+12.3.0, Loki 3.5.8 and Collector contrib 0.148.0, with synthetic events sent by
+the real login handler and `AuditLog` over OTLP.
+
+| Step | Access denials (`2:7`, actor `42`) | Login failures (production) |
+|---|---|---|
+| Ten events, two evaluations | 10, Normal | 10, Normal; staging 1, Normal |
+| Eleventh event | 11, Alerting; `3:7` stayed Normal | 11, Alerting; staging stayed Normal |
+| First ten events expired | 1, Normal | 1, Normal |
+| All events expired | No series, Normal (NoData) | No series, Normal (NoData) |
+
+Panel 3 matched the login query at each step. The three MFA challenges produced
+no event, and the two completed sessions (one direct, one after MFA) stayed at 2.
+This does not cover a production deployment or Grafana Cloud. Repeat the
+exercises after changing the rules, the selectors or the ingestion path.
 
 1. For access denials in one environment, send ten `authorize` denials for
    actor `42` in tenant `2:7`, one in `3:7`, one allow, one anonymous denial,
