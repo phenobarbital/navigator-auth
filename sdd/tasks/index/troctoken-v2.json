@@ -107,7 +107,7 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -117,8 +117,9 @@
       "parallelism_notes": "Imports TrocTokenCodec from TASK-311 (navigator_auth/libs/troctoken.py); also modifies tests/test_troctoken_iat.py after it.",
       "assigned_to": null,
       "started_at": "2026-12-26T15:56:26+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-312-troc-backend-v2.md"
+      "completed_at": "2026-12-26T16:37:04+00:00",
+      "file": "sdd/tasks/completed/TASK-312-troc-backend-v2.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-313",
