@@ -5,6 +5,7 @@ from asyncdb.exceptions import NoDataFound
 from asyncdb.exceptions import DriverError
 from datamodel.exceptions import ValidationError
 from navigator_session import get_session, AUTH_SESSION_OBJECT
+from ..decorators import first_party_only
 from ..models import UserAccount, UserIdentity, VwUserIdentity
 from ..conf import AUTH_USER_IDENTITY_MODEL
 
@@ -14,6 +15,7 @@ from .guards import OwnerOrSuperuserGuard
 from .redaction import redact_rows, redact_schema, safe_fields, scrub_payload
 
 
+@first_party_only()
 class UserAccountHandler(OwnerOrSuperuserGuard, ModelHandler):
     """Owner-or-superuser CRUD over ``auth.user_accounts`` (FEAT-105).
 
@@ -360,6 +362,7 @@ class UserAccountHandler(OwnerOrSuperuserGuard, ModelHandler):
         return self.json_response(redact_rows(rows, self.public_columns))
 
 
+@first_party_only()
 class UserIdentityHandler(OwnerOrSuperuserGuard, ModelHandler):
     """Owner-or-superuser CRUD over ``auth.user_identities`` (FEAT-105).
 

@@ -1,5 +1,6 @@
 """Tests for the administrative session invalidation (FEAT-127)."""
 
+import inspect
 import json
 import secrets
 import warnings
@@ -270,8 +271,8 @@ def _handler(app, *, user=None, session=None, payload=None):
 
 
 async def _post(handler):
-    """Call the original ``post`` without the ``@user_session`` wrapper."""
-    return await SessionInvalidationHandler.post.__wrapped__(handler)
+    """Call the original ``post`` without any decorator wrapper."""
+    return await inspect.unwrap(SessionInvalidationHandler.post)(handler)
 
 
 def _json_body(response):

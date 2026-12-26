@@ -5,6 +5,7 @@ from datetime import datetime
 import jwt
 from asyncdb.models import Model, Column
 from ..conf import AUTH_DB_SCHEMA, AUTH_TOKEN_ISSUER, AUTH_JWT_ALGORITHM, AUTH_TOKEN_SECRET
+from ..decorators import first_party_only
 from ..exceptions import ConfigError
 from .model import ModelHandler
 from .guards import OwnerOrSuperuserGuard
@@ -30,6 +31,7 @@ class PartnerKey(Model):
         connection = None
 
 
+@first_party_only()
 class PartnerKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
     """Superuser-only CRUD over ``auth.partner_keys`` (FEAT-105, G8).
 
