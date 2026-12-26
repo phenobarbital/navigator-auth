@@ -293,7 +293,11 @@ def _audit_context(request: Any, source: str, **values: Any) -> AuditContext:
 
 
 def login_outcomes(
-    enabled: bool, backend: str, otel_enabled: bool, failures: bool | None, successes: bool | None,
+    enabled: bool,
+    backend: str,
+    otel_enabled: bool,
+    failures: bool | None,
+    successes: bool | None,
 ) -> tuple[bool, bool]:
     """Resolve whether failed and completed logins are audited."""
     active = enabled and (backend == OTEL_BACKEND or otel_enabled)
@@ -464,7 +468,11 @@ class AuditLog:
         exclusive = ENABLE_AUDIT_LOG and AUDIT_BACKEND == OTEL_BACKEND
         active = ENABLE_AUDIT_LOG and (exclusive or AUDIT_OTEL_ENABLED)
         self._login_failures, self._login_successes = login_outcomes(
-            ENABLE_AUDIT_LOG, AUDIT_BACKEND, AUDIT_OTEL_ENABLED, AUDIT_LOGIN_FAILURES, AUDIT_LOGIN_SUCCESSES,
+            ENABLE_AUDIT_LOG,
+            AUDIT_BACKEND,
+            AUDIT_OTEL_ENABLED,
+            AUDIT_LOGIN_FAILURES,
+            AUDIT_LOGIN_SUCCESSES,
         )
 
         if exclusive:
@@ -598,7 +606,8 @@ class AuditLog:
         if self._otel is not None:
             self._offer_decision(answer, status, user, tenant, context)
         await asyncio.wait_for(
-            self._log_primary(answer, status, user, tenant=tenant), _DECISION_PRIMARY_TIMEOUT,
+            self._log_primary(answer, status, user, tenant=tenant),
+            _DECISION_PRIMARY_TIMEOUT,
         )
 
     def _offer_decision(self, answer, status, user, tenant, context) -> None:
@@ -884,7 +893,8 @@ class AuditLog:
         try:
             writer = self if self._family in ("log", "otel") else self._login_writer()
             await asyncio.wait_for(
-                writer._log_primary(record, status, user, tenant=None), _LOGIN_WRITE_TIMEOUT,
+                writer._log_primary(record, status, user, tenant=None),
+                _LOGIN_WRITE_TIMEOUT,
             )
         except asyncio.TimeoutError:
             _diagnose("login_primary_timeout")

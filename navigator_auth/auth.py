@@ -251,7 +251,11 @@ class AuthHandler:
         await self._load_subnet_service_tags()
 
         login_failures, login_successes = login_outcomes(
-            ENABLE_AUDIT_LOG, AUDIT_BACKEND, AUDIT_OTEL_ENABLED, AUDIT_LOGIN_FAILURES, AUDIT_LOGIN_SUCCESSES,
+            ENABLE_AUDIT_LOG,
+            AUDIT_BACKEND,
+            AUDIT_OTEL_ENABLED,
+            AUDIT_LOGIN_FAILURES,
+            AUDIT_LOGIN_SUCCESSES,
         )
         if login_failures or login_successes:
             auditlog = getattr(app.get("abac"), "_auditlog", None)
