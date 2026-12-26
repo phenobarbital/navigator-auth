@@ -172,7 +172,7 @@
       "feature_id": "FEAT-137",
       "feature": "oauth2-compliance-hardening",
       "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -182,8 +182,9 @@
       "parallelism_notes": "Exercises the provider flow of TASK-339 (backends/oauth2/backend.py) and extends tests/test_oauth2_code_reuse.py, which TASK-339 also modifies.",
       "assigned_to": null,
       "started_at": "2026-12-26T15:51:51+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-340-code-reuse-live-evidence.md"
+      "completed_at": "2026-12-26T16:27:12+00:00",
+      "file": "sdd/tasks/completed/TASK-340-code-reuse-live-evidence.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-341",
