@@ -808,7 +808,11 @@ class PDP:
         await self._auditlog.aclose()
 
     async def auditlog(
-        self, answer: PolicyResponse, user: Any, *, context: AuditContext | None = None,
+        self,
+        answer: PolicyResponse,
+        user: Any,
+        *,
+        context: AuditContext | None = None,
     ) -> None:
         """Preserve the audited actor, effect and the existing failure boundary."""
         try:
