@@ -20,6 +20,33 @@ logger = logging.getLogger("navigator.migrations")
 RELEASED_SCHEMA = "auth"
 
 OAUTH2_FILE = ("oauth2", "001_oauth2_schema.sql")
+OAUTH_CLIENTS_FILE = ("oauth2", "002_oauth_clients.sql")
+OAUTH_CLIENTS_DROPPED_COLUMNS: tuple[str, ...] = (
+    "client_secret",
+    "client_type",
+    "redirect_uris",
+    "default_scopes",
+    "allowed_grant_types",
+    "token_endpoint_auth_method",
+    "registration_source",
+    "enforce_access_gate",
+    "user_id",
+    "expiration_date",
+    "policy_uri",
+    "client_logo_uri",
+)
+OAUTH_CLIENTS_FOREIGN_KEYS: tuple[tuple[str, str, str], ...] = (
+    ("oauth_clients", "client_id", "clients"),
+    ("oauth_clients", "user_id", AUTH_USERS_TABLE),
+    ("oauth_refresh_tokens", "client_id", "oauth_clients"),
+    ("oauth_access_tokens", "client_id", "oauth_clients"),
+    ("oauth_device_codes", "client_id", "oauth_clients"),
+    ("client_access", "client_id", "oauth_clients"),
+)
+OAUTH_CLIENTS_INDEXES: tuple[str, ...] = (
+    "idx_oauth_clients_client",
+    "idx_oauth_clients_registration_source",
+)
 OAUTH2_TABLES: tuple[str, ...] = (
     "oauth_refresh_tokens",
     "oauth_grants",
@@ -205,6 +232,48 @@ async def _oauth2_unmet(conn: Any) -> list[str]:
     return unmet
 
 
+async def _oauth_clients_unmet(conn: Any) -> list[str]:
+    """Return every unmet condition of oauth2/002.
+
+    Unmet when: oauth_clients is missing; oauth_clients.client_uid has no
+    single-column unique index; oauth_clients.client_id or .client_uid is
+    nullable; a column of OAUTH_CLIENTS_DROPPED_COLUMNS still exists on clients;
+    a foreign key of OAUTH_CLIENTS_FOREIGN_KEYS is missing; one of the four token
+    tables still has a foreign key from client_id to clients; an index of
+    OAUTH_CLIENTS_INDEXES is missing. Read-only: catalog queries through
+    column_not_null / has_unique_on / has_foreign_key / relation_exists.
+    """
+    unmet: list[str] = []
+
+    if not await relation_exists(conn, AUTH_DB_SCHEMA, "oauth_clients"):
+        unmet.append("oauth_clients is missing")
+
+    if not await has_unique_on(conn, AUTH_DB_SCHEMA, "oauth_clients", "client_uid"):
+        unmet.append("oauth_clients.client_uid is not uniquely constrained")
+
+    for column in ("client_id", "client_uid"):
+        state = await column_not_null(conn, AUTH_DB_SCHEMA, "oauth_clients", column)
+        if state is not True:
+            unmet.append(f"oauth_clients.{column} is missing or nullable")
+
+    for column in OAUTH_CLIENTS_DROPPED_COLUMNS:
+        if await column_not_null(conn, AUTH_DB_SCHEMA, "clients", column) is not None:
+            unmet.append(f"clients.{column} remains")
+
+    for table, column, ref_table in OAUTH_CLIENTS_FOREIGN_KEYS:
+        if not await has_foreign_key(conn, AUTH_DB_SCHEMA, table, column, ref_table):
+            unmet.append(f"{table}.{column} is missing foreign key to {ref_table}")
+
+    for table, column, _ in OAUTH_CLIENTS_FOREIGN_KEYS[-4:]:
+        if await has_foreign_key(conn, AUTH_DB_SCHEMA, table, column, "clients"):
+            unmet.append(f"{table}.{column} still has foreign key to clients")
+
+    for index in OAUTH_CLIENTS_INDEXES:
+        if not await relation_exists(conn, AUTH_DB_SCHEMA, index):
+            unmet.append(f"index {index} is missing")
+    return unmet
+
+
 async def _identity_006_unmet(conn: Any) -> list[str]:
     """Return an error when ``auth.user_identities.uid`` remains."""
     uid_state = await column_not_null(conn, RELEASED_SCHEMA, "user_identities", "uid")
@@ -261,6 +330,8 @@ async def check_postconditions(conn: Any, file: MigrationFile) -> None:
         unmet = await _identity_008_unmet(conn)
     elif key == OAUTH2_FILE:
         unmet = await _oauth2_unmet(conn)
+    elif key == OAUTH_CLIENTS_FILE:
+        unmet = await _oauth_clients_unmet(conn)
     elif key == ("mfa", "001_mfa_tables.sql"):
         unmet = await _tables_unmet(conn, AUTH_DB_SCHEMA, MFA_TABLES[:-1])
     elif key == ("mfa", "002_mfa_secrets.sql"):
