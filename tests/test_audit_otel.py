@@ -1,11 +1,18 @@
 """Exercise audit transport and its producers with synthetic data only."""
 
 import asyncio
+import os
+import sys
+import textwrap
 import threading
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
 
+from navigator_auth.abac import audit as audit_module
+from navigator_auth.abac.audit import AuditContext, AuditLog
 from navigator_auth.exceptions import ConfigError
 
 _OTEL_ENV = (
@@ -411,3 +418,467 @@ async def test_grafana_real_exporter(
     assert "synthetic-token" not in caplog.text
     assert sink._headers["Authorization"].split()[1] not in caplog.text
     assert sink.stats()["failed_batches"] == (1 if status == 401 else 0)
+
+
+# End of transport cases
+
+
+class _FakeSink:
+    """Record what the projection hands to the transport."""
+
+    def __init__(self) -> None:
+        self.events = []
+        self.rejected = 0
+        self.closed = []
+
+    def offer(self, body, severity, attributes):
+        from navigator_auth.abac.otel import _OtelAuditSink
+
+        assert _OtelAuditSink._valid_event(body, severity, attributes)
+        self.events.append((body, severity, attributes))
+
+    def _reject(self):
+        self.rejected += 1
+
+    def stats(self):
+        return {"enqueued": len(self.events), "rejected": self.rejected, "dropped_full": 0,
+                "failed_batches": 0, "shutdown_timeouts": 0}
+
+    def close(self, timeout=5.0):
+        self.closed.append((timeout, threading.current_thread() is threading.main_thread()))
+
+
+class _Driver:
+    """Fake asyncdb driver recording writes and injecting faults."""
+
+    def __init__(self, fault=None, delay: float = 0) -> None:
+        self.writes = []
+        self.fault = fault
+        self.delay = delay
+        self.cancelled = False
+
+    async def connection(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def execute(self, sql, *values):
+        self.writes.append(values)
+        try:
+            await asyncio.sleep(self.delay)
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        if self.fault is not None:
+            raise self.fault
+
+
+def _configure(monkeypatch: pytest.MonkeyPatch, **settings):
+    """Set the audit switches and isolate process-wide state and network access."""
+    values = {
+        "ENABLE_AUDIT_LOG": True,
+        "AUDIT_BACKEND": "log",
+        "ENVIRONMENT": "production",
+        "AUDIT_OTEL_ENABLED": False,
+        "AUDIT_OTEL_INCLUDE_CLIENT_IP": False,
+        "AUDIT_LOGIN_FAILURES": None,
+        "AUDIT_LOGIN_SUCCESSES": None,
+        "AUDIT_DSN": "synthetic://audit",
+        **settings,
+    }
+    for name, value in values.items():
+        monkeypatch.setattr(audit_module, name, value)
+    monkeypatch.setattr(audit_module, "_GUARD_SINKS", {})
+    monkeypatch.setattr(audit_module, "_DIAGNOSTICS", {})
+    monkeypatch.setattr(audit_module.socket, "gethostbyname", lambda _name: "127.0.0.1")
+    sinks = []
+
+    def new_sink():
+        sinks.append(_FakeSink())
+        return sinks[-1]
+
+    monkeypatch.setattr(AuditLog, "_new_sink", staticmethod(new_sink))
+    monkeypatch.setattr(AuditLog, "_init_driver", lambda self: setattr(self, "_driver", _Driver()))
+    monkeypatch.setattr(AuditLog, "_init_influx", lambda self: setattr(self, "_driver", _Driver()))
+    return sinks
+
+
+def _answer(**overrides):
+    values = {"response": "secret-reason user=alice", "rule": "policy-1", "actions": ["uri:read"]}
+    return SimpleNamespace(**{**values, **overrides})
+
+
+@pytest.mark.asyncio
+async def test_mode_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify mode matrix."""
+    from navigator_auth import conf
+
+    zeros = dict.fromkeys(audit_module._OTEL_COUNTERS, 0)
+    for raw, expected in ((None, None), ("", None), ("false", False), ("0", False), ("true", True), ("1", True)):
+        with monkeypatch.context() as patch:
+            patch.delenv("AUDIT_LOGIN_FAILURES", raising=False)
+            if raw is not None:
+                patch.setenv("AUDIT_LOGIN_FAILURES", raw)
+            assert conf._optional_flag("AUDIT_LOGIN_FAILURES") is expected
+
+    # Disabled export never validates an incomplete Cloud profile; enabled export does.
+    with monkeypatch.context() as patch:
+        patch.setattr(conf, "AUDIT_OTEL_TARGET", "grafana_cloud")
+        patch.setattr(conf, "AUDIT_GRAFANA_OTLP_ENDPOINT", None)
+        patch.setattr(audit_module, "ENABLE_AUDIT_LOG", True)
+        patch.setattr(audit_module, "AUDIT_BACKEND", "log")
+        patch.setattr(audit_module, "AUDIT_OTEL_ENABLED", False)
+        patch.setattr(audit_module.socket, "gethostbyname", lambda _name: "127.0.0.1")
+        assert AuditLog()._otel is None
+        patch.setattr(audit_module, "AUDIT_OTEL_ENABLED", True)
+        with pytest.raises(ConfigError, match="AUDIT_GRAFANA_OTLP_ENDPOINT"):
+            AuditLog()
+
+    # Master switch off: logger fallback, no sink and no login events.
+    for backend in ("pg", "otel"):
+        sinks = _configure(monkeypatch, ENABLE_AUDIT_LOG=False, AUDIT_BACKEND=backend, AUDIT_OTEL_ENABLED=True,
+                           AUDIT_LOGIN_FAILURES=True, AUDIT_LOGIN_SUCCESSES=True)
+        audit = AuditLog()
+        assert (audit._family, sinks) == ("log", [])
+        assert audit.otel_stats() == zeros
+        assert not audit._login_failures and not audit._login_successes
+        await audit.aclose()
+
+    for backend, environment, family in (
+        ("log", "production", "log"),
+        ("pg", "production", "sql"),
+        ("brand_new_driver", "production", "sql"),
+        ("mongo", "production", "document"),
+        ("influx", "production", "timeseries"),
+        ("influx", "development", "log"),
+        ("influx", "testing", "log"),
+    ):
+        for enabled in (False, True):
+            sinks = _configure(monkeypatch, AUDIT_BACKEND=backend, ENVIRONMENT=environment,
+                               AUDIT_OTEL_ENABLED=enabled)
+            audit = AuditLog()
+            assert audit._family == family
+            assert len(sinks) == int(enabled)
+            assert audit._login_failures is enabled and audit._login_successes is enabled
+            with pytest.raises(ValueError):
+                await audit.query(tenant=None)
+            if family != "sql":
+                assert await audit.query(tenant="acme") == []
+
+    def forbidden(*_args):
+        raise AssertionError("exclusive otel must not resolve a host or open a driver")
+
+    for enabled in (False, True):
+        sinks = _configure(monkeypatch, AUDIT_BACKEND="otel", AUDIT_OTEL_ENABLED=enabled, AUDIT_DSN=None)
+        monkeypatch.setattr(audit_module.socket, "gethostbyname", forbidden)
+        monkeypatch.setattr(AuditLog, "_init_driver", forbidden)
+        audit = AuditLog()
+        assert (audit._family, audit._driver, len(sinks)) == ("otel", None, 1)
+        await audit.log(_answer(), "ALLOW", None)
+        assert len(sinks[0].events) == 1
+        assert await audit.query(tenant="acme") == []
+        await audit.aclose()
+        await audit.aclose()
+        assert sinks[0].closed == [(5.0, False), (5.0, False)]
+
+
+@pytest.mark.asyncio
+async def test_safe_projection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify safe projection."""
+    from opentelemetry import context as otel_context, trace
+
+    sinks = _configure(monkeypatch, AUDIT_OTEL_ENABLED=True, AUDIT_OTEL_INCLUDE_CLIENT_IP=True)
+    audit = AuditLog()
+    sink = sinks[0]
+    user = SimpleNamespace(id=42, username="alice@example.com")
+
+    async def project(context=None, *, subject=user, status="DENY", tenant=None, answer=None):
+        await audit.log(answer or _answer(), status, subject, tenant=tenant, context=context)
+        return sink.events[-1]
+
+    assert await project() == ("Access denied", 13, {
+        "event.name": "auth.access.decision", "auth.decision": "DENY", "auth.source": "direct",
+        "user.id": "42", "auth.action": "uri:read", "auth.policy": "policy-1",
+    })
+    full: AuditContext = {
+        "source": "resource", "org_id": 2, "client_id": 7, "action": "tool:execute", "policy": "p:2",
+        "resource_type": "tool", "resource_id": "123e4567-e89b-12d3-a456-426614174000",
+        "method": "POST", "route": "/api/v1/tools/{id}", "peer_ip": "10.0.0.1",
+    }
+    body, severity, attributes = await project(full, status="ALLOW", tenant="ignored")
+    assert (body, severity) == ("Access allowed", 9)
+    assert attributes == {
+        "event.name": "auth.access.decision", "auth.decision": "ALLOW", "auth.source": "resource",
+        "auth.tenant": "2:7", "auth.org_id": 2, "auth.client_id": 7, "user.id": "42",
+        "auth.action": "tool:execute", "auth.policy": "p:2", "auth.resource.type": "tool",
+        "auth.resource.id": "123e4567-e89b-12d3-a456-426614174000", "http.request.method": "POST",
+        "http.route": "/api/v1/tools/{id}", "client.address": "10.0.0.1",
+    }
+    # A partial pair is omitted and the direct tenant applies.
+    attributes = (await project({"org_id": 2}, tenant="acme"))[2]
+    assert attributes["auth.tenant"] == "acme" and "auth.org_id" not in attributes
+
+    # Object and mapping identifiers; booleans, names and absent actors are never substituted.
+    assert (await project(subject={"user_id": "77"}))[2]["user.id"] == "77"
+    assert (await project(subject=SimpleNamespace(user_id=8)))[2]["user.id"] == "8"
+    for subject in (None, "alice", {"id": True}, SimpleNamespace(id="abc", username="alice")):
+        assert "user.id" not in (await project({"source": "direct", "actor_id": 5}, subject=subject))[2]
+    assert (await project({"source": "guard", "actor_id": "5"}, subject="alice"))[2]["user.id"] == "5"
+
+    hostile = {
+        "source": "admin", "org_id": True, "client_id": "7", "action": "uri:read\nsecret",
+        "policy": "free text secret", "resource_type": object(), "resource_id": "https://secret.test/a",
+        "method": "secret", "route": "/a?token=secret", "peer_ip": "fe80::1%secret",
+        "headers": {"X-Forwarded-For": "secret"}, "claims": "secret",
+    }
+    assert (await project(hostile, tenant="bad tenant secret"))[2] == {
+        "event.name": "auth.access.decision", "auth.decision": "DENY", "auth.source": "direct",
+        "user.id": "42",
+    }
+    attributes = (await project("not-a-mapping", answer=_answer(rule=object(), actions=["a", "b"])))[2]
+    assert "auth.policy" not in attributes and "auth.action" not in attributes
+    assert "secret" not in str(sink.events)
+
+    monkeypatch.setattr(audit_module, "AUDIT_OTEL_INCLUDE_CLIENT_IP", False)
+    assert "client.address" not in (await project(full))[2]
+
+    count = len(sink.events)
+    seen = []
+    monkeypatch.setattr(audit, "_log_to_logger", lambda *args, **_kwargs: seen.append(args[1]))
+    for status in ("MAYBE", None, ["DENY"]):
+        await audit.log(_answer(), status, user)
+    assert (len(sink.events), sink.rejected, seen) == (count, 3, ["MAYBE", None, ["DENY"]])
+
+    # Trace correlation is captured by the transport; absent spans stay empty.
+    real = _otlp_sink(monkeypatch)
+    delivered = []
+
+    class CapturingExporter:
+        def __init__(self, **_kwargs):
+            pass
+
+        def export(self, batch):
+            delivered.extend(batch)
+            return real._LogRecordExportResult.SUCCESS
+
+        def shutdown(self, **_kwargs):
+            return None
+
+    real._Exporter = CapturingExporter
+    audit._otel = real
+    span = trace.NonRecordingSpan(trace.SpanContext(trace_id=5, span_id=6, is_remote=False))
+    token = otel_context.attach(trace.set_span_in_context(span))
+    try:
+        await audit.log(_answer(), "DENY", user)
+    finally:
+        otel_context.detach(token)
+    await audit.log(_answer(), "DENY", user)
+    await audit.aclose()
+    assert [record.log_record.trace_id for record in delivered] == [5, 0]
+
+
+@pytest.mark.asyncio
+async def test_sink_independence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify sink independence."""
+
+    def broken(*_args):
+        raise RuntimeError("synthetic-secret")
+
+    with monkeypatch.context() as patch:
+        sinks = _configure(patch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True)
+        audit = AuditLog()
+        patch.setattr(sinks[0], "offer", broken)
+        await audit.log(_answer(), "DENY", None, tenant="acme")
+        patch.setattr(audit_module, "_decision_attributes", broken)
+        await audit.log(_answer(), "DENY", None)
+        assert len(audit._driver.writes) == 2
+
+    sinks = _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True)
+    audit = AuditLog()
+    failure = OSError("primary down")
+    audit._driver.fault = failure
+    with pytest.raises(OSError) as caught:
+        await audit.log(_answer(), "DENY", None)
+    assert caught.value is failure
+    assert (len(sinks[0].events), len(audit._driver.writes)) == (1, 1)
+
+    # Guard loggers share one lazy sink and one exit drain, and never close it.
+    sinks = _configure(monkeypatch, AUDIT_OTEL_ENABLED=True)
+    hooks = []
+    monkeypatch.setattr(audit_module.atexit, "register", lambda *args: hooks.append(args))
+    first, second = AuditLog._for_guard(), AuditLog._for_guard()
+    assert first._otel is second._otel is sinks[0]
+    assert (len(sinks), len(hooks)) == (1, 1)
+    await first.aclose()
+    assert sinks[0].closed == []
+    hooks[0][0](*hooks[0][1:])
+    assert [timeout for timeout, _ in sinks[0].closed] == [5.0]
+
+    sinks = _configure(monkeypatch)
+    guard = AuditLog._for_guard()
+    assert (guard._otel, sinks) == (None, [])
+
+
+@pytest.mark.asyncio
+async def test_login_failure_projection(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify login failure projection."""
+    valid = {"method": "POST", "status_code": 401, "kind": "rejected", "peer_ip": "10.0.0.1"}
+    for master, enabled, flag, offers, writes in (
+        (True, False, None, 0, 0),
+        (True, True, None, 1, 1),
+        (True, True, False, 0, 0),
+        (True, False, True, 0, 1),
+        (False, True, True, 0, 0),
+    ):
+        sinks = _configure(monkeypatch, ENABLE_AUDIT_LOG=master, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=enabled,
+                           AUDIT_LOGIN_FAILURES=flag)
+        audit = AuditLog()
+        if audit._driver is None:
+            audit._driver = _Driver()
+        await audit.log_login_failure(**valid)
+        assert sum(len(sink.events) for sink in sinks) == offers
+        assert len(audit._driver.writes) == writes
+
+    sinks = _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True, AUDIT_OTEL_INCLUDE_CLIENT_IP=True)
+    audit = AuditLog()
+    await audit.log_login_failure(**valid)
+    assert sinks[0].events == [("Login failed", 13, {
+        "event.name": "auth.login.failed", "auth.source": "login", "auth.failure.kind": "rejected",
+        "http.request.method": "POST", "http.route": "/api/v1/login", "http.response.status_code": 401,
+        "client.address": "10.0.0.1",
+    })]
+    columns = audit_module._build_record(SimpleNamespace(response=""), "", "", "")
+    record = dict(zip(columns, audit._driver.writes[0]))
+    assert record["status"] == "DENY" and record["rule"] == "auth.login.failed"
+    assert record["message"] == "Login failed POST /api/v1/login 401 rejected"
+    assert (record["username"], record["user_id"], record["tenant"]) == ("anonymous", None, None)
+
+    for kind in ("rejected", "invalid_request", "rate_limited", "mfa_refused", "service_error"):
+        await audit.log_login_failure(method="GET", status_code=500, kind=kind)
+        assert sinks[0].events[-1][1] == (17 if kind == "service_error" else 13)
+
+    count = len(audit._driver.writes)
+    for bad in (
+        {"method": "PUT"}, {"method": None}, {"kind": "secret"}, {"kind": []}, {"status_code": True},
+        {"status_code": "401"}, {"status_code": 399}, {"status_code": 600}, {"status_code": 401.0},
+    ):
+        await audit.log_login_failure(**{**valid, **bad})
+    assert len(audit._driver.writes) == count and sinks[0].rejected == 9
+    assert "secret" not in str(sinks[0].events)
+
+    # Driver and offer faults are isolated and their text never logged.
+    def broken(*_args):
+        raise RuntimeError("synthetic-secret")
+
+    audit._driver.fault = ValueError("synthetic-secret")
+    await audit.log_login_failure(**valid)
+    monkeypatch.setattr(sinks[0], "offer", broken)
+    await audit.log_login_failure(**valid)
+    assert len(audit._driver.writes) == count + 2
+    assert "synthetic-secret" not in caplog.text
+
+    audit._driver = _Driver(delay=5)
+    before = asyncio.get_running_loop().time()
+    await audit.log_login_failure(**valid)
+    assert 0.2 < asyncio.get_running_loop().time() - before < 1
+    assert audit._driver.cancelled and len(audit._driver.writes) == 1
+
+    audit._driver = _Driver(delay=5)
+    task = asyncio.create_task(audit.log_login_failure(**valid))
+    await _wait_until(lambda: audit._driver.writes)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_login_success_projection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify login success projection."""
+    for successes in (True, False):
+        sinks = _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True,
+                           AUDIT_LOGIN_SUCCESSES=successes, AUDIT_LOGIN_FAILURES=not successes)
+        audit = AuditLog()
+        await audit.log_login_success(method="POST", route="/api/v1/login")
+        assert (len(sinks[0].events), len(audit._driver.writes)) == (int(successes), int(successes))
+
+    sinks = _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True)
+    audit = AuditLog()
+    for method, route in (("GET", "/api/v1/login"), ("POST", "/auth/mfa/verify")):
+        await audit.log_login_success(method=method, route=route, peer_ip="10.0.0.1")
+        assert sinks[0].events[-1] == ("Login succeeded", 9, {
+            "event.name": "auth.login.succeeded", "auth.source": "login", "http.request.method": method,
+            "http.route": route, "http.response.status_code": 200,
+        })
+    columns = audit_module._build_record(SimpleNamespace(response=""), "", "", "")
+    record = dict(zip(columns, audit._driver.writes[-1]))
+    assert (record["status"], record["rule"]) == ("ALLOW", "auth.login.succeeded")
+    assert record["message"] == "Login succeeded POST /auth/mfa/verify 200"
+    assert (record["username"], record["user_id"], record["tenant"]) == ("authenticated", None, None)
+
+    for method, route in (("GET", "/auth/mfa/verify"), ("POST", "/api/v1/login?u=a"), ("PUT", "/api/v1/login"),
+                          ("POST", None), (["POST"], "/api/v1/login")):
+        await audit.log_login_success(method=method, route=route)
+    assert (len(audit._driver.writes), sinks[0].rejected) == (2, 5)
+
+
+@pytest.mark.asyncio
+async def test_base_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify base install."""
+    script = textwrap.dedent("""
+        import asyncio
+        import sys
+        from importlib.abc import MetaPathFinder
+
+        class Block(MetaPathFinder):
+            def find_spec(self, name, path=None, target=None):
+                if name.split(".")[0] == "opentelemetry":
+                    raise ImportError("blocked")
+                return None
+
+        sys.meta_path.insert(0, Block())
+
+        from navigator_auth.abac import audit
+        from navigator_auth.exceptions import ConfigError
+
+        audit.ENABLE_AUDIT_LOG = True
+        audit.AUDIT_BACKEND = "log"
+        audit.AUDIT_OTEL_ENABLED = False
+        audit.socket.gethostbyname = lambda _name: "127.0.0.1"
+
+        async def main():
+            log = audit.AuditLog()
+            answer = type("Answer", (), {"response": "ok", "rule": "r"})()
+            await log.log(answer, "ALLOW", "user")
+            assert await log.query(tenant="acme") == []
+            assert set(log.otel_stats().values()) == {0}
+            await log.aclose()
+            assert "navigator_auth.abac.otel" not in sys.modules
+            audit.AUDIT_OTEL_ENABLED = True
+            try:
+                audit.AuditLog()
+            except ConfigError as exc:
+                assert "extra" in str(exc)
+            else:
+                raise AssertionError("missing extra must fail")
+            print("base-install-ok")
+
+        asyncio.run(main())
+    """)
+    root = str(Path(__file__).resolve().parents[1])
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [root, os.environ.get("PYTHONPATH")])))
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", script, cwd=root,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    output, _ = await asyncio.wait_for(process.communicate(), 60)
+    assert process.returncode == 0, output.decode(errors="replace")[-2000:]
+    assert b"base-install-ok" in output
+
+
+# End of projection cases

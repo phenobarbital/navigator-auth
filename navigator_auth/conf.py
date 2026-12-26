@@ -768,6 +768,22 @@ AUTH_MAIL_FROM = config.get("AUTH_MAIL_FROM")
 ## Audit Backend
 # this is the backend for saving Authentication information
 ENABLE_AUDIT_LOG = config.getboolean("ENABLE_AUDIT_LOG", fallback=True)
+
+
+def _optional_flag(name: str) -> bool | None:
+    """Read a tri-state switch: ``None`` when unset, otherwise its boolean value."""
+    value = config.get(name)
+    if value is None or value == "":
+        return None
+    return bool(config.getboolean(name, fallback=False))
+
+
+# Export every audit event over OTLP alongside the configured backend.
+AUDIT_OTEL_ENABLED: bool = config.getboolean("AUDIT_OTEL_ENABLED", fallback=False)
+AUDIT_OTEL_INCLUDE_CLIENT_IP: bool = config.getboolean("AUDIT_OTEL_INCLUDE_CLIENT_IP", fallback=False)
+# Login outcome switches. Unset follows the effective OTLP activation.
+AUDIT_LOGIN_FAILURES: bool | None = _optional_flag("AUDIT_LOGIN_FAILURES")
+AUDIT_LOGIN_SUCCESSES: bool | None = _optional_flag("AUDIT_LOGIN_SUCCESSES")
 # OTLP audit destination. Raw and inert: validated only when an enabled sink is built.
 AUDIT_OTEL_TARGET: str = config.get("AUDIT_OTEL_TARGET", fallback="otlp")
 AUDIT_GRAFANA_OTLP_ENDPOINT: str | None = config.get("AUDIT_GRAFANA_OTLP_ENDPOINT")
@@ -777,6 +793,7 @@ AUDIT_GRAFANA_API_TOKEN: str | None = config.get("AUDIT_GRAFANA_API_TOKEN")
 #   "log"    — Python logger only (no external dependency).
 #   "influx" — InfluxDB (time-series point write).
 #   "mongo"  — MongoDB (document insert).
+#   "otel"   — OTLP export only (no primary write; needs the "otel" extra).
 #   any asyncdb SQL driver name — "pg", "postgres", "mysql", "mysqlclient",
 #       "mariadb", "mssql", "sqlite", "duckdb", "oracle", ... (requires AUDIT_DSN).
 AUDIT_BACKEND = config.get("AUDIT_BACKEND", fallback="influx")
