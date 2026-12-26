@@ -151,7 +151,7 @@
       "feature_id": "FEAT-137",
       "feature": "oauth2-compliance-hardening",
       "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -161,8 +161,9 @@
       "parallelism_notes": "Calls consume_with_receipt, get_receipt and revoke_code_family from TASK-338 (backends/oauth2/code_backend.py); both edit tests/test_oauth2_code_reuse.py.",
       "assigned_to": null,
       "started_at": "2026-12-26T15:51:51+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-339-verified-code-reuse.md"
+      "completed_at": "2026-12-26T16:21:23+00:00",
+      "file": "sdd/tasks/completed/TASK-339-verified-code-reuse.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-340",

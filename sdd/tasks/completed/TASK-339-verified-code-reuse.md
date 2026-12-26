@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-137 — OAuth2 delegation, credential lifecycle and code reuse
 **Spec**: `sdd/specs/oauth2-compliance-hardening.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-338
@@ -401,10 +401,16 @@ See the Tests block. The live race is in TASK-340.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-339
+- Feature: oauth2-compliance-hardening
+- Implementation SHA: 071fefc7c13e254672eb8417b11925597fbc03ea
+- Closed at (UTC): 2026-12-26T16:21:23+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_oauth2_code_reuse.py (3 skipped) :: command=OAUTH_TEST_REDIS_URL=<isolated redis> pytest tests/test_oauth2_code_reuse.py -q :: prerequisite=isolated Redis via OAUTH_TEST_REDIS_URL; tests/test_oauth2_3lo_example.py (6 failed) :: command=pytest tests/test_oauth2_3lo_example.py -q :: prerequisite=Redis localhost:6379 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 274s · Tokens: 130166 total |
