@@ -438,7 +438,7 @@ class PEP(BaseHandler):
                     },
                     status=200,
                 )
-            except (AccessDenied, PreconditionFailed) as exc:
+            except (web.HTTPForbidden, web.HTTPPreconditionRequired) as exc:
                 return self.json_response(
                     response={
                         "allowed": False,

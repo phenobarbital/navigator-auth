@@ -9,7 +9,8 @@ Covers:
 import pytest
 from unittest.mock import MagicMock, AsyncMock, patch
 from aiohttp.test_utils import make_mocked_request
-from navigator_auth.abac.guardian import Guardian
+from navigator_auth.abac.errors import AccessDenied, PreconditionFailed
+from navigator_auth.abac.guardian import Guardian, PEP
 from navigator_auth.abac.policies.resources import ResourceType
 from navigator_auth.abac.policies.evaluator import FilteredResources
 from navigator_auth.conf import (
@@ -173,3 +174,23 @@ async def test_guardian_uses_apikey_user():
         session, resolved = await guardian.get_user(_request("token"))
         assert session is None
         assert resolved is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("denial", [AccessDenied, PreconditionFailed])
+async def test_check_endpoint_answers_a_denial(denial):
+    """A denial of the policy fallback is a 200 ``allowed: false``, not an internal error."""
+    handler = PEP.__new__(PEP)
+    handler.data = AsyncMock(return_value={"user": "u", "resource": "uri:/x", "action": "read"})
+    handler.json_response = lambda response, status: (status, response)
+    guardian = MagicMock()
+    guardian.is_allowed = AsyncMock(side_effect=denial(reason="no"))
+    handler.get_guardian = MagicMock(return_value=guardian)
+    request = _make_request(authenticated=False)
+    request.app = {"abac": FakePDP()}
+
+    status, body = await handler.check(request)
+
+    assert status == 200
+    assert body["allowed"] is False
+    assert body["effect"] == "DENY"
