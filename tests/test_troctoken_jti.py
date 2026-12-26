@@ -367,16 +367,19 @@ async def test_issuer_route_is_post_only():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case,userid", [
-    ("non_superuser", "42"),
-    ("no_session", "42"),
-    ("unknown", "42"),
-    ("inactive", "42"),
-    ("mismatched", "42"),
-    ("zero", "0"),
-    ("leading_zero", "042"),
-    ("non_numeric", "abc"),
-])
+@pytest.mark.parametrize(
+    "case,userid",
+    [
+        ("non_superuser", "42"),
+        ("no_session", "42"),
+        ("unknown", "42"),
+        ("inactive", "42"),
+        ("mismatched", "42"),
+        ("zero", "0"),
+        ("leading_zero", "042"),
+        ("non_numeric", "abc"),
+    ],
+)
 async def test_issuer_rejects_untrusted_subjects(backend, case, userid):
     """Every denial is a no-store 403 and never spends an issuance reservation."""
     session = _issuer_session(superuser=case != "non_superuser")
