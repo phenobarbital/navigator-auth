@@ -1,4 +1,5 @@
 """Verify the managed cutover on disposable databases."""
+
 import re
 
 import asyncpg
@@ -57,15 +58,11 @@ def test_002_has_no_literal_schema_and_no_cascade() -> None:
     assert "dependent_table || '_oauth_client_fkey'" in sql
 
 
-async def _apply_001_only(
-    conn: asyncpg.Connection, role: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def _apply_001_only(conn: asyncpg.Connection, role: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Apply 001 through the runner while 002 is temporarily undiscoverable."""
     runner_globals = upgrade.__globals__
     discover = runner_globals["discover"]
-    first_file = tuple(
-        file for file in discover(["oauth2"]) if file.filename == "001_oauth2_schema.sql"
-    )
+    first_file = tuple(file for file in discover(["oauth2"]) if file.filename == "001_oauth2_schema.sql")
     monkeypatch.setitem(runner_globals, "discover", lambda _sets=None: first_file)
     report = await upgrade(conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
     assert [result.file.filename for result in report.applied] == ["001_oauth2_schema.sql"]
@@ -73,9 +70,7 @@ async def _apply_001_only(
     monkeypatch.setitem(runner_globals, "discover", discover)
 
 
-async def _upgrade_from_001(
-    conn: asyncpg.Connection, role: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def _upgrade_from_001(conn: asyncpg.Connection, role: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Seed a real 001 database, then apply the complete OAuth2 catalog."""
     await _apply_001_only(conn, role, monkeypatch)
     report = await upgrade(conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
@@ -97,9 +92,7 @@ async def test_002_live_final_shape(monkeypatch: pytest.MonkeyPatch) -> None:
                     ("001_oauth2_schema.sql", "applied"),
                     ("002_oauth_clients.sql", "pending"),
                 ]
-                report = await upgrade(
-                    admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True
-                )
+                report = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
                 assert [result.file.filename for result in report.applied] == ["002_oauth_clients.sql"]
                 assert not report.failed
 
@@ -114,8 +107,7 @@ async def test_002_live_final_shape(monkeypatch: pytest.MonkeyPatch) -> None:
                 assert by_name["client_id"] == "NO"
                 assert by_name["client_name"] == "NO"
                 indexes = await admin_conn.fetch(
-                    "SELECT indexname FROM pg_indexes WHERE schemaname = $1 "
-                    "AND tablename = 'oauth_clients'",
+                    "SELECT indexname FROM pg_indexes WHERE schemaname = $1 " "AND tablename = 'oauth_clients'",
                     AUTH_DB_SCHEMA,
                 )
                 assert {"idx_oauth_clients_client", "idx_oauth_clients_registration_source"} <= {
@@ -181,8 +173,7 @@ async def test_002_live_purges_and_deletes_dcr_rows(monkeypatch: pytest.MonkeyPa
                     user_id,
                 )
                 await admin_conn.execute(
-                    "INSERT INTO auth.oauth_access_tokens (jti, client_id) "
-                    "VALUES (gen_random_uuid(), $1)",
+                    "INSERT INTO auth.oauth_access_tokens (jti, client_id) " "VALUES (gen_random_uuid(), $1)",
                     static_id,
                 )
                 await admin_conn.execute(
@@ -202,17 +193,9 @@ async def test_002_live_purges_and_deletes_dcr_rows(monkeypatch: pytest.MonkeyPa
 
                 await _upgrade_from_001(admin_conn, role, monkeypatch)
                 assert (
-                    await admin_conn.fetchval(
-                        "SELECT COUNT(*) FROM auth.clients WHERE client_id = $1", static_id
-                    )
-                    == 1
+                    await admin_conn.fetchval("SELECT COUNT(*) FROM auth.clients WHERE client_id = $1", static_id) == 1
                 )
-                assert (
-                    await admin_conn.fetchval(
-                        "SELECT COUNT(*) FROM auth.clients WHERE client_id = $1", dcr_id
-                    )
-                    == 0
-                )
+                assert await admin_conn.fetchval("SELECT COUNT(*) FROM auth.clients WHERE client_id = $1", dcr_id) == 0
                 for table in (*SOURCE_TABLES, "oauth_grants"):
                     assert await admin_conn.fetchval(f"SELECT COUNT(*) FROM auth.{table}") == 0
         finally:
@@ -236,12 +219,8 @@ async def test_002_live_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
                     "AND contype = 'f' AND conname LIKE '%_oauth_client_fkey'",
                     qualified(AUTH_DB_SCHEMA, "oauth_refresh_tokens"),
                 )
-                assert [row["conname"] for row in constraints] == [
-                    "oauth_refresh_tokens_oauth_client_fkey"
-                ]
-                report = await upgrade(
-                    admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True
-                )
+                assert [row["conname"] for row in constraints] == ["oauth_refresh_tokens_oauth_client_fkey"]
+                report = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
                 assert not report.applied
                 assert not report.failed
         finally:
@@ -264,9 +243,7 @@ async def test_002_live_fails_when_a_view_depends_on_a_column(monkeypatch: pytes
                 await admin_conn.execute(
                     "CREATE VIEW auth.oauth_client_source AS SELECT registration_source FROM auth.clients"
                 )
-                failed = await upgrade(
-                    admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True
-                )
+                failed = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
                 assert [result.file.filename for result in failed.failed] == ["002_oauth_clients.sql"]
                 assert await admin_conn.fetchval(
                     "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
@@ -283,9 +260,7 @@ async def test_002_live_fails_when_a_view_depends_on_a_column(monkeypatch: pytes
                 )
 
                 await admin_conn.execute("DROP VIEW auth.oauth_client_source")
-                repaired = await upgrade(
-                    admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True
-                )
+                repaired = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
                 assert [result.file.filename for result in repaired.applied] == ["002_oauth_clients.sql"]
                 assert not repaired.failed
         finally:
@@ -299,9 +274,7 @@ async def test_002_stays_pending_when_001_fails() -> None:
         admin_conn = await asyncpg.connect(dsn)
         try:
             await provision_base_tables(admin_conn)
-            await admin_conn.execute(
-                "INSERT INTO auth.clients (client, client_name) VALUES (NULL, NULL)"
-            )
+            await admin_conn.execute("INSERT INTO auth.clients (client, client_name) VALUES (NULL, NULL)")
             async with runtime_role(admin_conn) as (role, _password):
                 report = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role)
                 assert [result.file.filename for result in report.failed] == [

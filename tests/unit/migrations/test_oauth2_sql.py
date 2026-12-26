@@ -118,8 +118,10 @@ async def test_oauth2_completion_live() -> None:
                     "created_at",
                     "updated_at",
                 } <= names
-                assert not set(CLIENT_COLUMNS).difference(
-                    {"client", "client_name", "is_active", "created_at", "updated_at", "client_uid"}
-                ).intersection(names)
+                assert (
+                    not set(CLIENT_COLUMNS)
+                    .difference({"client", "client_name", "is_active", "created_at", "updated_at", "client_uid"})
+                    .intersection(names)
+                )
         finally:
             await admin_conn.close()
