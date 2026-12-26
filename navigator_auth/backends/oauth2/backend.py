@@ -2743,7 +2743,12 @@ class Oauth2Provider(BaseAuthBackend):
 
                 try:
                     response = await self._issue_code_tokens(
-                        client, auth_code, session_claims, resource, device_origin=device_origin, issuance_id=issuance_id
+                        client,
+                        auth_code,
+                        session_claims,
+                        resource,
+                        device_origin=device_origin,
+                        issuance_id=issuance_id,
                     )
                 except Exception as err:  # pylint: disable=W0703
                     # The code is consumed: release no token, keep the receipt, drop partial descendants.
@@ -2817,9 +2822,7 @@ class Oauth2Provider(BaseAuthBackend):
                 and (auth_code.code_challenge_method or "S256") == "S256"
             )
         else:
-            issue_refresh = "offline_access" in scope.split() and self._client_allows_grant(
-                client, "refresh_token"
-            )
+            issue_refresh = "offline_access" in scope.split() and self._client_allows_grant(client, "refresh_token")
         if issue_refresh:
             refresh_token_str = secrets.token_urlsafe(48)
             now = _now()
@@ -2891,7 +2894,11 @@ class Oauth2Provider(BaseAuthBackend):
         """Refuse a consumed code; with proof, revoke its issuance. The caller holds the owner lock."""
         get_receipt = getattr(self.code_storage, "get_receipt", None)
         receipt = await get_receipt(code) if get_receipt is not None else None
-        if receipt is not None and receipt.generation == generation and self._replay_is_proven(receipt, client, payload):
+        if (
+            receipt is not None
+            and receipt.generation == generation
+            and self._replay_is_proven(receipt, client, payload)
+        ):
             await self.access_token_storage.revoke_code_family(receipt.user_id, receipt.client_id, receipt.issuance_id)
             self.logger.warning(f"OAuth2: authorization code reuse, issuance {receipt.issuance_id} revoked")
         return self._error_response("invalid_grant", "Authorization code already used.")
