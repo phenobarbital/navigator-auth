@@ -404,6 +404,8 @@ DJANGO_USER_MAPPING = {
 # Retired TrocToken v1 secret. It authorizes nothing: it is read only so that a
 # new secret equal to it can be refused.
 PARTNER_KEY = config.get("PARTNER_KEY")
+# Where a TrocToken link login lands when its ``redirect_uri`` is empty.
+TROCTOKEN_REDIRECT_URI = config.get("TROCTOKEN_REDIRECT_URI", fallback=AUTH_REDIRECT_URI)
 # Lifetime, in seconds, of a TrocToken v2: 1 to 300. A larger value fails startup.
 TROCTOKEN_MAX_AGE = config.getint("TROCTOKEN_MAX_AGE", fallback=300)
 # TrocToken v2 key ring: a secret JSON document injected by the secret manager.

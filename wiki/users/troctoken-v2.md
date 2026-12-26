@@ -9,12 +9,14 @@ summary: Wire contract, key provisioning, rotation and cutover for TrocToken 1.0
 
 TrocToken v2 is the only partner credential accepted by navigator-auth 1.0.0. It has two uses:
 
-- **Login tickets.** A superuser calls `POST /api/v2/user/gen_token/{userid}` to get a single-use ticket for one active local user. The ticket is sent once to `POST /api/v1/login` and opens a normal session.
+- **Login tickets.** A superuser calls `POST /api/v2/user/gen_token/{userid}` to get a single-use ticket for one active local user. The ticket is sent once to `/api/v1/login` and opens a normal session.
 - **Access tokens.** A partner issuer holding an `access` key creates a token for one authorized user. Protected routes accept it until it expires or its key is withdrawn. Access tokens are reusable and are never accepted at login.
 
 Each credential is an AES-256-GCM JWE bound to one issuer, one subject and one purpose. Holders of a symmetric key can issue credentials, so provision keys only to trusted issuers and validators.
 
-Every TrocToken v1 credential is refused: RNCryptor hex tokens, tokens issued with `GET`, and tokens sent in `?auth=` or `X-Token`. The refusal does not depend on whether the token is well formed, recent or unused. There is no dual reader, no grace period and no fallback to the previous format. Existing non-TrocToken authentication flows are unchanged.
+The token travels in the `auth` query parameter, as before: `GET /api/v1/login?auth=<ticket>` at login and `?auth=<token>` on a protected route. One `Authorization: TrocToken <token>` header is accepted as well. A request uses one of the two, never both.
+
+Every TrocToken v1 credential is refused: RNCryptor hex tokens, tokens issued with `GET`, and tokens sent in `X-Token`. The refusal does not depend on whether the token is well formed, recent or unused. There is no dual reader, no grace period and no fallback to the previous format. Existing non-TrocToken authentication flows are unchanged.
 
 ## Breaking changes
 
@@ -23,15 +25,12 @@ Partners and operators must migrate before the first v2 deployment. Each row lis
 | Removed in 1.0.0 | What happens now | Replacement |
 |---|---|---|
 | `GET` and `HEAD /api/v2/user/gen_token/{userid}` | Not routed. | `POST` on the same path. It returns JSON with `token` and `expires_at`, and no URI. |
-| Token links and `redirect_uri` on login | A TrocToken login with `redirect_uri` in the query gets `403`. No redirect is built. | `POST /api/v1/login` with the ticket in the `Authorization` header. The response is JSON. |
-| `?auth=` query parameter on login | `403` even when no TrocToken backend is enabled. | `Authorization: TrocToken <token>` header. |
-| `?auth=` query parameter on protected routes | A request that carries a TrocToken credential and `?auth=` gets `403`. | `Authorization: TrocToken <token>` header. |
-| `X-Token` header | A TrocToken request that also sends `X-Token` gets `403`. | `Authorization: TrocToken <token>` header. |
+| `redirect_uri` with the token in the header | `403`. | `redirect_uri` belongs to the link form: `/api/v1/login?auth=<ticket>&redirect_uri=<target>`. |
+| `X-Token` header | A TrocToken request that also sends `X-Token` gets `403`. | `?auth=<token>` or the `Authorization: TrocToken <token>` header. |
 | RNCryptor hex credentials and the CFB cipher branch | Rejected with `401`. | Compact JWE with `enc=A256GCM`. |
 | `CYPHER_TYPE` | Removed. There is no cipher setting. | None. The profile is closed to A256GCM. |
 | `PARTNER_KEY` | Retired. It grants no authority and is read only to refuse a new secret equal to it. | `TROCTOKEN_KEYRING` for TrocToken, `AUTH_TOKEN_SECRET` for partner JWTs. |
 | `TROCTOKEN_REQUIRE_JTI` | Removed. `jti` is always required. | None. |
-| `TROCTOKEN_REDIRECT_URI` | Removed. | None. |
 | `AUTH_TOKEN_SECRET` fallback | No fallback. Partner JWT consumers fail closed when the setting is missing or shares a value with another secret. | Set `AUTH_TOKEN_SECRET` to its own value. |
 | Device credentials encrypted with `AUTH_TOKEN_SECRET` | Device API keys and device credentials fail closed when `AUTH_DEVICE_API_KEY` is missing, not 32 ASCII bytes, or shares a value with another secret. | Set `AUTH_DEVICE_API_KEY` to its own 32 ASCII bytes. |
 | Cipher injection into `TrocTokenStrategy` and `troctoken_middleware` | The strategy takes a `TrocTokenCodec`. The middleware builds its codec from `TROCTOKEN_KEYRING`. | Pass no cipher. Configure the keyring. |
@@ -145,28 +144,35 @@ The caller never chooses the issuer, purpose or key. Hand the ticket to the part
 ### 2. Exchange the ticket for a session
 
 ```bash
+curl -s "https://navigator.example.com/api/v1/login?auth=<compact-jwe-login-ticket>"
+```
+
+`GET` and `POST` both work with `?auth=`. With `&redirect_uri=<target>` the answer is a redirect to the target, with the session `token` and its `type` in the query, instead of JSON. The target must pass the trusted-redirect gate (`AUTH_TRUSTED_DOMAINS`); an untrusted one falls back to `AUTH_REDIRECT_URI`, and an empty one uses `TROCTOKEN_REDIRECT_URI`.
+
+The same ticket can instead be sent in a header, by `POST` only:
+
+```bash
 curl -s -X POST "https://navigator.example.com/api/v1/login" \
   -H "Authorization: TrocToken <compact-jwe-login-ticket>" \
   -H "X-Auth-Method: TrocToken"
 ```
 
-`X-Auth-Method` is optional. If present, its value must be `TrocToken`. The response is the usual successful login JSON. It includes `token` and the expiry fields used by every login backend, and it is sent with `Cache-Control: no-store`. A ticket can be spent only once.
+`X-Auth-Method` is optional. If present, its value must be `TrocToken`. A URL that carries a ticket can end up in access logs and browser history: the ticket works once and for `TROCTOKEN_MAX_AGE` seconds at most, and log pipelines should redact `auth`. The response is the usual successful login JSON. It includes `token` and the expiry fields used by every login backend, and it is sent with `Cache-Control: no-store`. A ticket can be spent only once.
 
 ### 3. Access a protected route with an access token
 
 ```bash
-curl -s "https://navigator.example.com/api/v1/protected/resource" \
-  -H "Authorization: TrocToken <compact-jwe-access-token>"
+curl -s "https://navigator.example.com/api/v1/protected/resource?auth=<compact-jwe-access-token>"
 ```
 
-The path is a placeholder for a route your deployment protects; navigator-auth does not serve it. The `Authorization` header is the only transport for the credential. Access tokens can be reused until they expire or their key is withdrawn. A login ticket sent to a protected route is refused.
+The path is a placeholder for a route your deployment protects; navigator-auth does not serve it. The `Authorization: TrocToken <token>` header is accepted too. `?auth=` is read only when the request has no `Authorization` header, and it is removed from the query before the request reaches the handler. Access tokens can be reused until they expire or their key is withdrawn. A login ticket sent to a protected route is refused.
 
 ### Status codes
 
 | Status | When |
 |---|---|
 | `401` | A presented TrocToken credential is malformed, has the wrong framing or header, has an unknown or retired `kid`, has the wrong purpose, fails authentication, has an unauthorized or inactive subject, is expired, or was already used. The response does not say which check failed. |
-| `403` | The transport is forbidden: `?auth=`, `X-Token`, `redirect_uri`, a conflicting or duplicate selector, or a `GET` login with a TrocToken credential. Also: a non-superuser or inactive target on `gen_token`, and a protected standalone route with no credentials (`Missing credentials`). |
+| `403` | The transport is forbidden: `X-Token`, `redirect_uri` with the token in the header, the token in both `?auth=` and the header, a repeated or empty `auth` parameter, a conflicting or duplicate selector, a `GET` login with the token in the header, or `?auth=` at login with no TrocToken backend enabled. Also: a non-superuser or inactive target on `gen_token`, and a protected standalone route with no credentials (`Missing credentials`). |
 | `503` | The identity store, the replay store or the key service is unavailable, or issuance is unavailable (no active key, budget exhausted, or no codec). The response carries no credentials. |
 
 ## Operations

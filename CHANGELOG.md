@@ -6,14 +6,15 @@
   and a key ring (`TROCTOKEN_KEYRING`). There is no dual reader, grace period or downgrade. See
   `wiki/users/troctoken-v2.md` before upgrading.
 
-- **Breaking — transports.** Send the token in `Authorization: TrocToken <token>`. `?auth=`, `X-Token` and
-  `redirect_uri` on a TrocToken login answer `403`. `/api/v2/user/gen_token/{userid}` is `POST` only, for a
-  superuser, and returns `token` and `expires_at`.
+- **TrocToken transports.** The token still travels in `?auth=`: `GET /api/v1/login?auth=<token>`, with an
+  optional `redirect_uri`, and `?auth=<token>` on protected routes. `Authorization: TrocToken <token>` is
+  accepted as well, one of the two per request. **Breaking:** `X-Token` answers `403`.
+  `/api/v2/user/gen_token/{userid}` is `POST` only, for a superuser, and returns `token` and `expires_at`.
 
 - **Breaking — settings.** `AUTH_TOKEN_SECRET` no longer falls back to `PARTNER_KEY`, which is retired. Device
   API keys need their own `AUTH_DEVICE_API_KEY` (32 ASCII bytes). Ticket issuance needs
   `TROCTOKEN_ISSUE_BUDGET`. `TROCTOKEN_MAX_AGE` is now `1`-`300` (default `300`); a larger value fails
-  startup. `CYPHER_TYPE`, `TROCTOKEN_REQUIRE_JTI` and `TROCTOKEN_REDIRECT_URI` are removed.
+  startup. `CYPHER_TYPE` and `TROCTOKEN_REQUIRE_JTI` are removed.
 
 - **Breaking** — OAuth2 registrations move to `auth.oauth_clients`.
   Install 1.0.0, run `navauth self upgrade`, then restart. Migration 002 removes
