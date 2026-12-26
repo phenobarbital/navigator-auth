@@ -146,6 +146,8 @@ class PlainTokenStrategy(TokenStrategy):
 class TrocTokenStrategy(TokenStrategy):
     """Enforce access-only v2 on configured routes."""
 
+    query_params: frozenset = frozenset({"auth"})
+
     def __init__(self, codec: TrocTokenCodec) -> None:
         """Require a validated codec without an alternate decryptor hook."""
         if not isinstance(codec, TrocTokenCodec):

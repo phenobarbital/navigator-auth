@@ -215,7 +215,7 @@ class TestTrocTokenStrategy:
         with pytest.raises(ConfigError):
             TrocTokenStrategy(object())
 
-    def test_extracts_only_troc_header(self, troc_strategy):
+    def test_extracts_troc_header_or_auth_query(self, troc_strategy):
         token, scheme = troc_strategy.extract(
             make_mocked_request("GET", "/api", headers={"Authorization": "TrocToken value"})
         )
@@ -225,8 +225,12 @@ class TestTrocTokenStrategy:
             None,
             None,
         )
-        assert troc_strategy.extract(make_mocked_request("GET", "/api?auth=value")) == (None, None)
-        assert troc_strategy.query_params == frozenset()
+        assert troc_strategy.extract(make_mocked_request("GET", "/api?auth=value")) == ("value", "TrocToken")
+        # Another scheme owns the request: the query is not read.
+        assert troc_strategy.extract(
+            make_mocked_request("GET", "/api?auth=value", headers={"Authorization": "Bearer value"})
+        ) == (None, None)
+        assert troc_strategy.query_params == frozenset({"auth"})
 
     def test_rejects_mixed_credentials(self, troc_strategy):
         request = make_mocked_request(
@@ -236,6 +240,14 @@ class TestTrocTokenStrategy:
         )
         with pytest.raises(web.HTTPForbidden):
             troc_strategy.extract(request)
+        for request in (
+            make_mocked_request("GET", "/api?auth=value", headers={"Authorization": "TrocToken value"}),
+            make_mocked_request("GET", "/api?auth=value&auth=other"),
+            make_mocked_request("GET", "/api?auth="),
+            make_mocked_request("GET", "/api?auth=value", headers={"X-Token": "legacy"}),
+        ):
+            with pytest.raises(web.HTTPForbidden):
+                troc_strategy.extract(request)
 
     @pytest.mark.asyncio
     async def test_validates_access_token_to_projected_claims(self, troc_strategy):

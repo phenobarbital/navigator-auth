@@ -17,6 +17,12 @@ docs:
 **Status**: approved
 **Target version**: navigator-auth 1.0.0 (breaking change from 0.30.9)
 
+> **Amendment (2026-12-26, PR #705).** The first version of this spec retired the `?auth=` query transport and
+> the `redirect_uri` link login together with the v1 format. That was never requested: only the wire format and
+> the keys change. A v2 token travels in `?auth=`, as in v1, and `redirect_uri` on a query login redirects as
+> before; the `Authorization: TrocToken` header is an additional transport. `TROCTOKEN_REDIRECT_URI` is kept.
+> `gen_token` stays POST only and returns no URI. The sections below are corrected accordingly.
+
 ## 1. Motivation & Business Requirements
 
 ### Problem Statement
@@ -29,7 +35,7 @@ Navigator currently issues RNCryptor hex and validates synchronously on the even
 
 - G1. Ship a major release with one v2 wire contract and a hard cut across all issuers, login paths and both middleware paths.
 - G2. Use AES-256-GCM with fresh independent keys, authenticated key identifiers, bounded planned rotation and immediate emergency withdrawal.
-- G3. Bind each credential to an issuer, authorized subject, recipient and purpose. Enforce one login per ticket and remove URL credentials.
+- G3. Bind each credential to an issuer, authorized subject, recipient and purpose. Enforce one login per ticket and keep the `?auth=` query transport of v1 (see Amendment).
 - G4. Separate the legacy shared-secret consumers and require containment, revocation evidence and safe recovery before reopening.
 - G5. Give operators and partners a testable protocol, performance evidence and an offline cutover procedure.
 
@@ -37,7 +43,7 @@ Navigator currently issues RNCryptor hex and validates synchronously on the even
 
 - No dual reader, grace period for v1, rewrapping, exchange of old credentials, configuration escape hatch or rollback to legacy acceptance. No claim about the root cause of compromise.
 - No redesign of other protocols or of the generic Cython cipher. Keep existing API-key encoding separate from the new TrocToken protocol.
-- Deferred: opaque browser-link exchange. This release removes TrocToken links. Restoring a browser flow requires its own approved design.
+- Deferred: opaque browser-link exchange. TrocToken links (`?auth=` with `redirect_uri`) keep working as in v1; replacing them with an opaque exchange requires its own approved design.
 - Deferred: asymmetric issuer signatures. Only trusted issuers and trusted validators may hold symmetric keys. A verifier that must never mint credentials cannot receive one.
 
 ---
@@ -46,13 +52,13 @@ Navigator currently issues RNCryptor hex and validates synchronously on the even
 
 ### Overview
 
-The cut is a change of trust, wire format and transport. Deny v1 even when it is well formed, recent and previously unused. A v2 reader never invokes `Cipher`, PBKDF2, JWT decoding, a second key or another backend after a failed TrocToken attempt. Retain the Python backend name and existing non-TrocToken authentication flows.
+The cut is a change of trust and wire format. The transport is unchanged: `?auth=` in the query, with the `Authorization: TrocToken` header as an addition. Deny v1 even when it is well formed, recent and previously unused. A v2 reader never invokes `Cipher`, PBKDF2, JWT decoding, a second key or another backend after a failed TrocToken attempt. Retain the Python backend name and existing non-TrocToken authentication flows.
 
 ### Component Diagram
 
 ```text
 Independent secret provisioning → immutable process key ring → v2 codec
-Admin POST → local login issuer → compact JWE → login POST → identity check
+Admin POST → local login issuer → compact JWE → login (`?auth=` or header) → identity check
   → Redis single-use claim → existing session + indexed JWT + refresh binding
 Partner issuer → access JWE → backend middleware or standalone strategy → authorized user
 Incident controller → fence traffic → withdraw keys + revoke derivatives → verify → reopen
@@ -63,8 +69,8 @@ Incident controller → fence traffic → withdraw keys + revoke derivatives →
 | Surface | Required v2 behavior |
 |---|---|
 | `POST /api/v2/user/gen_token/{userid}` | Replace GET and HEAD issuance. Require the existing authenticated superuser session and applicable CSRF protections. Resolve an active user from storage. Issue only a local login ticket. Return JSON with `token` and integer `expires_at`, no URI. Never accept issuer, purpose or key choices from the caller. |
-| `POST /api/v1/login` | One `Authorization: TrocToken <compact-JWE>` over TLS. Optional matching `X-Auth-Method: TrocToken`. Select this path before backend iteration. Reject a conflicting selector, duplicate headers, GET, `X-Token` substitution or `redirect_uri` on a TrocToken attempt. Retire `?auth=` on login with 403 even with no backend enabled. Never construct a token redirect. Return the existing successful login JSON. |
-| Backend middleware and standalone middleware | Require the same scheme with purpose `access` on Troc-protected requests. Reusable only until expiry or key withdrawal. Reject login tickets. Keep established route exclusions and explicitly leave the login endpoint to the login handler. No query or X-Token extraction. Unrelated requests retain their routing and independent authentication requirements. |
+| `GET` or `POST /api/v1/login` | The ticket in `?auth=<compact-JWE>` (GET or POST), or in one `Authorization: TrocToken <compact-JWE>` header (POST only), over TLS; never both. Optional matching `X-Auth-Method: TrocToken`. Select this path before backend iteration. Reject a conflicting selector, duplicate headers, a repeated or empty `auth` parameter, a header credential on GET, `X-Token` substitution, or `redirect_uri` with a header credential. `?auth=` with no backend enabled answers 403, never 500. With `redirect_uri` on a query login, answer the v1 token redirect through the trusted-redirect gate; an empty target uses `TROCTOKEN_REDIRECT_URI`. Otherwise return the existing successful login JSON. |
+| Backend middleware and standalone middleware | Require the same credential (`?auth=` or the header) with purpose `access` on Troc-protected requests. Reusable only until expiry or key withdrawal. Reject login tickets. Keep established route exclusions and explicitly leave the login endpoint to the login handler. Read `?auth=` only when the request has no `Authorization` header, and strip it before the handler. No X-Token extraction. Unrelated requests retain their routing and independent authentication requirements. |
 | Failures | Malformed, expired, wrong-purpose, unauthorized subject, unknown/retired key and replay produce the same 401 for a presented Troc credential. Forbidden transport or conflicting selectors produce 403. Missing credentials on a protected standalone route remain 403. Unavailable identity, replay or required key service produces 503 with no credentials. Keep MFA signals and throttling terminal. Apply `Cache-Control: no-store` to issuance and login responses, including failures. |
 | Observability | Record bounded result codes, operation and locally recognized key IDs only. Never log raw headers, secrets, URLs containing credentials, plaintext, untrusted identifiers or library exception text. Redact at ingress and in telemetry. No secrets in configuration diagnostics or object representations. |
 
@@ -122,7 +128,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 |---|---|---|---|
 | M1 | no | Strict snapshot, consumer-local checks, ConfigError | Secret provisioning and lifecycle review |
 | M2 | no | Fixed `dir` / `A256GCM`, InvalidAuth | Protocol and interoperability review |
-| M3 | no | POST dispatch, deny on failure, Redis before session | Auth and MFA ordering |
+| M3 | no | Login dispatch (`?auth=` or header), deny on failure, Redis before session | Auth and MFA ordering |
 | M4 | no | Access only across two middleware paths | Identity authorization review |
 | M5 | yes | POST route, existing superuser guard, §2 JSON/403/503, §10 checklist | — |
 
@@ -180,7 +186,7 @@ class TrocTokenCodec:
 
 - **Path**: `navigator_auth/auth.py`, `navigator_auth/backends/troc.py`, `tests/test_troctoken_iat.py`, `tests/test_troctoken_claims.py`, `tests/test_troctoken_jti.py`, `tests/test_mfa_auth_login_integration.py`
 - **Depends on**: M2
-- **Responsibility**: Own the backend's shared transport helper. Keep an initialized codec on the enabled backend only. Define the shared extractor in `navigator_auth/backends/troc.py` and check for import cycles before binding the middleware. Preserve session indexing, MFA signals, callback and error semantics except as specified. Remove legacy credential decoding and redirect logic. Update existing security tests to exercise POST.
+- **Responsibility**: Own the backend's shared transport helper. Keep an initialized codec on the enabled backend only. Define the shared extractor in `navigator_auth/backends/troc.py` and check for import cycles before binding the middleware. Preserve session indexing, MFA signals, callback and error semantics except as specified. Remove legacy credential decoding. Keep the `?auth=` transport and the `redirect_uri` redirect. Update existing security tests to exercise both transports.
 
 **Interface Skeleton**
 
@@ -190,13 +196,13 @@ codec: TrocTokenCodec  # TrocToken instance attribute initialized at startup, ve
 def extract_troc_v2(request: web.Request) -> str | None:
     """Parse one TrocToken header. Decline unrelated traffic and reject ambiguous Troc inputs with 403."""
 async def api_login(self, request: web.Request) -> web.Response:  # verified: navigator_auth/auth.py:1075
-    """Route explicit Troc attempts terminally. No query credentials or implicit Troc iteration."""
+    """Route explicit Troc attempts (``?auth=`` or header) terminally. No implicit Troc iteration."""
 async def _login_token(self, request: web.Request):  # verified: navigator_auth/auth.py:553
     """Map rejection to 401 and preserve MFA, throttling and 503 without leaking causes."""
 async def on_startup(self, app: web.Application):  # verified: navigator_auth/backends/troc.py:77
     """Load v2 codec and replay pool or fail startup. Never initialize a legacy reader."""
 async def get_payload(self, request: web.Request):  # verified: navigator_auth/backends/troc.py:94
-    """Extract v2 header only and enforce login transport on login requests."""
+    """Extract the v2 token (``?auth=`` or header) and enforce login transport on login requests."""
 async def get_token(self, token: str, *, purpose: str) -> tuple[dict, int]:  # verified: navigator_auth/backends/troc.py:106
     """Return validated claims and subject ID or raise InvalidAuth without plaintext."""
 def _merge_claims(self, userinfo: dict, claims: dict) -> dict:  # verified: navigator_auth/backends/troc.py:135
@@ -303,7 +309,7 @@ Use synthetic issuers, disjoint IDs, a frozen clock, isolated Redis and throwawa
 - [ ] AC3. No default, alias or implicit sharing across JWT, device and Troc keys. Invalid enabled configuration fails closed. Planned and emergency rotation drills pass with stale replicas fenced.
 - [ ] AC4. One login succeeds under concurrent replay. Missing JTI, invalid time and unauthorized subjects fail. Redis failure returns 503 without credentials.
 - [ ] AC5. Login and access are mutually exclusive. Both middlewares enforce trusted issuer scope and active subject identity. Store permissions prevail.
-- [ ] AC6. No Troc credential or resulting bearer in URLs, redirects, logs, metrics or exceptions. Admin issuance and login enforce §2. Unrelated backends and MFA tests pass.
+- [ ] AC6. No Troc credential or resulting bearer in logs, metrics or exceptions. A credential appears in a URL only as `?auth=`, and a bearer only in the `redirect_uri` redirect. Admin issuance and login enforce §2. Unrelated backends and MFA tests pass.
 - [ ] AC7. §4 tests pass. Report p50/p95 for 10,000 valid 256-byte and 1 KiB payloads on documented hardware. Target p95 under 1 ms for local v2 opening including key routing and claim checks, excluding I/O. Report full login separately. Keep measurements out of timing-sensitive CI assertions.
 - [ ] AC8. Package reports 1.0.0. §10 guide exists and the §3/§6 file and dependency boundary holds. Partner migration uses synthetic examples only.
 - [ ] AC9. Release owner records successful containment, credential replacement, revocation verification, partner readiness and safe rollback drill before reopening. A failed gate keeps affected traffic closed. Store evidence references only in the restricted incident system.
@@ -374,7 +380,7 @@ Keep validation synchronous and bounded. Await identity, replay and session I/O.
 
 - Shared symmetric authority allows a key holder to issue. Restrict key distribution, enforce issuer scope, audit issuance and isolate generations. Key rotation cannot restore confidentiality of already copied messages.
 - Planned overlap requires an absolute retirement deadline. Withdrawing a key does not recall sessions. Operators must complete both actions.
-- Header-only POST, subject IDs, device key replacement and disabling link redirects break integrations. Coordinate the major release with partners. Never reopen old acceptance to accommodate a missed upgrade.
+- Subject IDs and device key replacement break integrations. The `?auth=` transport and link redirects are kept. Coordinate the major release with partners. Never reopen old acceptance to accommodate a missed upgrade.
 - The compact profile requires independent interoperability review. See [RFC 7516](https://www.rfc-editor.org/rfc/rfc7516.html), [RFC 7518](https://www.rfc-editor.org/rfc/rfc7518.html), [AEAD API](https://cryptography.io/en/latest/hazmat/primitives/aead/) and [OWASP key management](https://cheatsheetseries.owasp.org/cheatsheets/Key_Management_Cheat_Sheet.html).
 
 ### External Dependencies
@@ -404,7 +410,7 @@ Status: skipped (direct request with explicit design notes, no accepted SDD expl
 
 - **Policy**: required
 - **Pages**
-  - `wiki/users/troctoken-v2.md` — create the partner wire contract, synthetic interop fixture, POST example, removed settings and transports, secret provisioning, rotation, emergency shutdown, derivative revocation, release gates and safe rollback checklist. Include no operational incident details.
+  - `wiki/users/troctoken-v2.md` — create the partner wire contract, synthetic interop fixture, `?auth=` and header examples, removed settings, secret provisioning, rotation, emergency shutdown, derivative revocation, release gates and safe rollback checklist. Include no operational incident details.
 - **API modules**: `navigator_auth.backends.troc`, `navigator_auth.libs.troctoken`, `navigator_auth.middlewares.troc`.
 
 ## Revision History
