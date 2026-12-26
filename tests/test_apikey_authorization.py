@@ -1,20 +1,24 @@
 """FEAT-138 — API keys authorize single requests and never open a session."""
 
 import asyncio
+import contextlib
 import json
+import warnings
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import make_mocked_request
+import pytest_asyncio
+from aiohttp import DummyCookieJar, web
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from navigator_auth.backends import abstract
 from navigator_auth.backends.api import APIKEY_ROW, BEARER_CHALLENGE_KEY, APIKeyAuth
 from navigator_auth.conf import AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
 from navigator_auth.decorators import allow_apikeys
 from navigator_auth.exceptions import AuthExpired, FailedAuth, InvalidAuth, UserNotFound
+from navigator_auth.handlers.apikeys import APIKeyHandler
 from navigator_auth.libs.cipher import Cipher
 
 pytestmark = pytest.mark.filterwarnings("ignore::aiohttp.web_exceptions.NotAppKeyWarning")
@@ -428,3 +432,260 @@ async def test_remote_host_lookup(monkeypatch):
     monkeypatch.setattr(loop, "getnameinfo", never_resolves)
     assert await backend._remote_host("198.51.100.3") == ""
     assert await backend._remote_host(None) == ""
+
+
+# ---------------------------------------------------------------------------
+# Integration: the middlewares, the login route and the endpoint together
+# ---------------------------------------------------------------------------
+
+#: auth.api_keys columns in the order the endpoint passes them to its INSERT.
+_KEY_COLUMNS = (
+    "device_id",
+    "user_id",
+    "name",
+    "issuer",
+    "token",
+    "api_key",
+    "created_at",
+    "updated_at",
+    "created_by",
+    "revoked",
+    "duration_days",
+    "expires_at",
+)
+#: The RETURNING list of the endpoint: every column except the credentials.
+_RETURNED_COLUMNS = tuple(column for column in _KEY_COLUMNS if column not in ("token", "api_key"))
+_OWNER_USER_ID = 7
+_OWNER_RECORD = {
+    "user_id": _OWNER_USER_ID,
+    "username": "jdoe",
+    "first_name": "John",
+    "last_name": "Doe",
+    "email": "jdoe@example.com",
+    "is_active": True,
+    "is_superuser": False,
+}
+
+
+class _FakeConnection:
+    """Async context manager returned by ``FakeKeyStore.acquire`` (yields the store)."""
+
+    def __init__(self, store: "FakeKeyStore") -> None:
+        self._store = store
+
+    async def __aenter__(self) -> "FakeKeyStore":
+        return self._store
+
+    async def __aexit__(self, *exc_info: object) -> bool:
+        return False
+
+
+class FakeKeyStore:
+    """In-memory auth.api_keys behind the asyncdb calls the feature makes."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict] = {}
+
+    async def acquire(self) -> _FakeConnection:
+        """Return an async context manager yielding the store, as ``await pool.acquire()`` does."""
+        return _FakeConnection(self)
+
+    async def execute(self, sql: str, *args: object) -> None:
+        """Accept DDL and statements that have no effect on the fake."""
+        return None
+
+    async def fetchval(self, sql: str, *args: object) -> None:
+        """No optional table exists, so every ``to_regclass`` probe is NULL."""
+        return None
+
+    async def fetch_all(self, sql: str, *args: object) -> list[dict]:
+        """Return the keys of one owner, as the listing query does."""
+        if "FROM auth.api_keys" in sql and "WHERE user_id = $1" in sql:
+            return [self._public(row) for row in self.rows.values() if row["user_id"] == args[0]]
+        return []
+
+    async def fetch_one(self, sql: str, *args: object) -> dict | None:
+        """Dispatch the single-row statements of ``APIKeyAuth`` and ``APIKeyHandler``."""
+        if sql.startswith("INSERT INTO auth.api_keys"):
+            row = dict(zip(_KEY_COLUMNS, args))
+            self.rows[str(row["device_id"])] = row
+            return self._public(row)
+        if sql.startswith("UPDATE auth.api_keys SET revoked = TRUE"):
+            device_id, owner = args
+            row = self.rows.get(str(device_id))
+            if row is None or row["user_id"] != owner:
+                return None
+            row["revoked"] = True
+            return self._public(row)
+        if "revoked = FALSE" in sql:
+            # The lookup of APIKeyAuth._load_key_row: a live row of (user_id, device_id) only.
+            user_id, device_id = args
+            row = self.rows.get(str(device_id))
+            if row is None or row["revoked"] or row["user_id"] != user_id:
+                return None
+            return {
+                "user_id": row["user_id"],
+                "name": row["name"],
+                "device_id": row["device_id"],
+                "duration_days": row["duration_days"],
+                "expires_at": row["expires_at"],
+                "expired": row["expires_at"] <= datetime.now(timezone.utc),
+            }
+        if "WHERE device_id = $1" in sql:
+            row = self.rows.get(str(args[0]))
+            return self._public(row) if row else None
+        return None
+
+    @staticmethod
+    def _public(row: dict) -> dict:
+        """Return the RETURNING columns of a row."""
+        return {column: row[column] for column in _RETURNED_COLUMNS}
+
+
+class _OwnerSession(dict):
+    """Session of the key owner: the guard reads ``session["session"]``."""
+
+    def decode(self, key: str) -> None:
+        """No rehydrated user object is needed by the endpoint."""
+        return None
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def apikey_app():
+    """AuthHandler with APIKeyAuth, one marked route, one unmarked route and the fake store.
+
+    ``secure_cookies=False`` lets a request without credentials reach its handler; the endpoint calls
+    are authorized by the owner session that the guard returns. ``app["authdb"]`` is the fake store and
+    is set before startup. The key secret is ``SECRET`` on both sides of the codec.
+    """
+    from navigator_auth import AuthHandler
+
+    store = FakeKeyStore()
+
+    async def marked(request: web.Request) -> web.Response:
+        return web.json_response({"user": request.user.username, "mechanism": request.get(AUTH_MECHANISM_KEY)})
+
+    async def plain(request: web.Request) -> web.Response:
+        return web.json_response({"served": True})
+
+    app = web.Application()
+    app["authdb"] = store
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        auth = AuthHandler(secure_cookies=False, enable_authdb=False, backends=("navigator_auth.backends.APIKeyAuth",))
+        auth.setup(app)
+    app.router.add_get("/apikey/marked", allow_apikeys(marked))
+    app.router.add_get("/apikey/plain", plain)
+    app.router.add_view(r"/api/v1/api_keys/{id:.*}", APIKeyHandler)
+    app.router.add_view(r"/api/v1/api_keys{meta:\:?.*}", APIKeyHandler)
+
+    client = TestClient(TestServer(app), cookie_jar=DummyCookieJar())
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        await client.start_server()
+    backend = auth.backends["APIKeyAuth"]
+    backend.cipher = Cipher(SECRET, type="AES")
+    backend.validate_user = AsyncMock(return_value=_OWNER_RECORD)
+    owner = _OwnerSession({AUTH_SESSION_OBJECT: {"user_id": _OWNER_USER_ID, "username": "jdoe", "groups": ["developers"]}})
+    try:
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch("navigator_auth.handlers.guards.get_session", new=AsyncMock(return_value=owner)))
+            stack.enter_context(patch("navigator_auth.handlers.model.get_session", new=AsyncMock(return_value=owner)))
+            stack.enter_context(patch("navigator_auth.decorators.get_session", new=AsyncMock(return_value=owner)))
+            stack.enter_context(patch("navigator_auth.handlers.apikeys.AUTH_TOKEN_SECRET", SECRET))
+            yield client, auth, store
+    finally:
+        await client.close()
+
+
+async def _create_key(client: TestClient, name: str) -> dict:
+    """Create a key for the owner through the endpoint; the response carries ``api_key`` once."""
+    resp = await client.post("/api/v1/api_keys", json={"name": name})
+    assert resp.status == 201, await resp.text()
+    return await resp.json()
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_login_with_apikey_is_refused(apikey_app):
+    """Each presentation of a key to the login route is refused by APIKeyAuth, which mints nothing."""
+    client, auth, _ = apikey_app
+    key = (await _create_key(client, "login"))["api_key"]
+    backend = auth.backends["APIKeyAuth"]
+    original = backend.authenticate
+    refusals: list[str] = []
+
+    async def recording(request: web.Request):
+        try:
+            return await original(request)
+        except InvalidAuth as err:
+            refusals.append(err.code)
+            raise
+
+    cases = [
+        ({"X-API-KEY": key}, "/api/v1/login", "Access Denied"),
+        ({}, f"/api/v1/login?apikey={key}", "Access Denied"),
+        ({"X-Auth-Method": "APIKeyAuth", "X-API-KEY": key}, "/api/v1/login", "API Keys cannot be used to log in"),
+    ]
+    with (
+        patch.object(backend, "authenticate", recording),
+        patch.object(auth, "finalize_login", AsyncMock()) as finalize,
+    ):
+        for headers, path, reason in cases:
+            refusals.clear()
+            resp = await client.post(path, headers=headers)
+            assert resp.status == 403
+            assert (await resp.json())["reason"] == reason
+            assert refusals == ["apikey_login_disabled"]
+            assert "Set-Cookie" not in resp.headers
+            assert not resp.cookies
+    finalize.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_apikey_request_writes_no_session(apikey_app):
+    """A key opens one marked request with no session created, loaded or cookied."""
+    client, auth, _ = apikey_app
+    key = (await _create_key(client, "marked"))["api_key"]
+    storage = auth.session.storage
+    new_session = AsyncMock(side_effect=AssertionError("session created"))
+    load_session = AsyncMock(side_effect=AssertionError("session loaded"))
+    with patch.object(storage, "new_session", new_session), patch.object(storage, "load_session", load_session):
+        resp = await client.get("/apikey/marked", headers={"X-API-KEY": key})
+    assert resp.status == 200
+    assert await resp.json() == {"user": "jdoe", "mechanism": AUTH_MECHANISM_APIKEY}
+    assert storage.cookie_name not in resp.cookies
+    new_session.assert_not_awaited()
+    load_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_revoked_key_refused_on_next_request(apikey_app):
+    """A key revoked through the endpoint answers 401 apikey_invalid on the next request."""
+    client, _, store = apikey_app
+    created = await _create_key(client, "revoke")
+    key = created["api_key"]
+    resp = await client.get("/apikey/marked", headers={"X-API-KEY": key})
+    assert resp.status == 200
+
+    resp = await client.delete(f"/api/v1/api_keys/{created['device_id']}")
+    assert resp.status == 200
+    assert (await resp.json())["revoked"] is True
+    assert store.rows[created["device_id"]]["revoked"] is True
+
+    resp = await client.get("/apikey/marked", headers={"X-API-KEY": key})
+    assert resp.status == 401
+    body = await resp.json()
+    assert body == {"reason": "API Key: Invalid Token", "code": "apikey_invalid"}
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_apikey_cannot_manage_keys(apikey_app):
+    """A valid key on the key endpoint is refused as not allowed; no key row is written."""
+    client, _, store = apikey_app
+    key = (await _create_key(client, "manager"))["api_key"]
+    rows_before = len(store.rows)
+    for method, kwargs in (("GET", {}), ("POST", {"json": {"name": "by-key"}})):
+        resp = await client.request(method, "/api/v1/api_keys", headers={"X-API-KEY": key}, **kwargs)
+        assert resp.status == 403
+        assert (await resp.json())["code"] == "apikey_not_allowed"
+    assert len(store.rows) == rows_before
