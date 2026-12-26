@@ -190,9 +190,7 @@ def _seal_troc(purpose="access", *, iat=None, exp=None):
         ).encode()
     )
     iv = os.urandom(12)
-    sealed = AESGCM(key).encrypt(
-        iv, json.dumps(claims, separators=(",", ":")).encode(), protected.encode()
-    )
+    sealed = AESGCM(key).encrypt(iv, json.dumps(claims, separators=(",", ":")).encode(), protected.encode())
     return ".".join(
         (
             protected,
@@ -223,9 +221,10 @@ class TestTrocTokenStrategy:
         )
         assert (token, scheme) == ("value", "TrocToken")
 
-        assert troc_strategy.extract(
-            make_mocked_request("GET", "/api", headers={"Authorization": "Bearer value"})
-        ) == (None, None)
+        assert troc_strategy.extract(make_mocked_request("GET", "/api", headers={"Authorization": "Bearer value"})) == (
+            None,
+            None,
+        )
         assert troc_strategy.extract(make_mocked_request("GET", "/api?auth=value")) == (None, None)
         assert troc_strategy.query_params == frozenset()
 

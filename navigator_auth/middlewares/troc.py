@@ -1,4 +1,5 @@
 """Standalone TrocToken v2 middleware (access credentials only)."""
+
 import logging
 from collections.abc import Callable, Mapping
 
@@ -27,11 +28,7 @@ class troctoken_middleware(UnifiedAuthMiddleware):
                 if not user:
                     raise web.HTTPUnauthorized(reason="Invalid Token")
 
-                user_id = (
-                    user.get("user_id")
-                    if isinstance(user, Mapping)
-                    else getattr(user, "user_id", None)
-                )
+                user_id = user.get("user_id") if isinstance(user, Mapping) else getattr(user, "user_id", None)
                 from navigator_auth.backends.abstract import user_is_active  # pylint: disable=import-outside-toplevel
 
                 if str(user_id) != claims["sub"] or not user_is_active(user):
@@ -40,19 +37,11 @@ class troctoken_middleware(UnifiedAuthMiddleware):
             except web.HTTPException:
                 raise
             except IdentityStoreUnavailable as err:
-                logging.getLogger(__name__).error(
-                    "TrocToken identity resolution failed: %s", type(err).__name__
-                )
-                raise web.HTTPServiceUnavailable(
-                    reason="Authentication temporarily unavailable"
-                ) from err
+                logging.getLogger(__name__).error("TrocToken identity resolution failed: %s", type(err).__name__)
+                raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
             except Exception as err:  # pylint: disable=W0718
-                logging.getLogger(__name__).error(
-                    "TrocToken identity resolution failed: %s", type(err).__name__
-                )
-                raise web.HTTPServiceUnavailable(
-                    reason="Authentication temporarily unavailable"
-                ) from err
+                logging.getLogger(__name__).error("TrocToken identity resolution failed: %s", type(err).__name__)
+                raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
 
         codec = TrocTokenCodec(TrocKeyRing.from_config(), conf.TROCTOKEN_MAX_AGE)
         super().__init__(
