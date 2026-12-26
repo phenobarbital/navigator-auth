@@ -93,8 +93,7 @@ def _seal(backend, *, purpose="login", jti=None, kid=None, key=None, subject="42
         **overrides,
     }
     protected = _b64url_encode(
-        json.dumps({"alg": "dir", "enc": "A256GCM", "typ": "troctoken-v2", "kid": kid}, separators=(",", ":"))
-        .encode()
+        json.dumps({"alg": "dir", "enc": "A256GCM", "typ": "troctoken-v2", "kid": kid}, separators=(",", ":")).encode()
     )
     iv = os.urandom(12)
     sealed = AESGCM(key).encrypt(iv, json.dumps(claims, separators=(",", ":")).encode(), protected.encode())
@@ -330,9 +329,7 @@ async def test_replay_is_scoped_across_key_rotation(backend, monkeypatch):
     rotated = make_mocked_request(
         "POST",
         "/api/v1/login",
-        headers={
-            "Authorization": f"TrocToken {_seal(backend, jti=jti, kid='test-login-2', key=ROTATED_LOGIN_KEY)}"
-        },
+        headers={"Authorization": f"TrocToken {_seal(backend, jti=jti, kid='test-login-2', key=ROTATED_LOGIN_KEY)}"},
     )
     with pytest.raises(InvalidAuth):
         await backend.authenticate(rotated)
@@ -344,16 +341,12 @@ async def test_login_transport_rejects_ambiguous_credentials(backend):
     cases = [
         make_mocked_request("GET", "/api/v1/login", headers={"Authorization": f"TrocToken {token}"}),
         make_mocked_request("POST", "/resource?auth=legacy", headers={"Authorization": f"TrocToken {token}"}),
-        make_mocked_request(
-            "POST", "/resource", headers={"Authorization": f"TrocToken {token}", "X-Token": "legacy"}
-        ),
+        make_mocked_request("POST", "/resource", headers={"Authorization": f"TrocToken {token}", "X-Token": "legacy"}),
         make_mocked_request("POST", "/api/v1/login?redirect_uri=/", headers={"Authorization": f"TrocToken {token}"}),
         make_mocked_request(
             "POST",
             "/resource",
-            headers=CIMultiDict(
-                [("Authorization", f"TrocToken {token}"), ("Authorization", f"TrocToken {token}")]
-            ),
+            headers=CIMultiDict([("Authorization", f"TrocToken {token}"), ("Authorization", f"TrocToken {token}")]),
         ),
         make_mocked_request(
             "POST",

@@ -164,9 +164,7 @@ class TrocToken(BaseAuthBackend):
 
     async def _consume_token(self, data: dict) -> None:
         """Require and atomically spend a scoped login JTI."""
-        scope = json.dumps(
-            ["troctoken-v2", data["iss"], data["purpose"], data["jti"]], separators=(",", ":")
-        )
+        scope = json.dumps(["troctoken-v2", data["iss"], data["purpose"], data["jti"]], separators=(",", ":"))
         try:
             first_use = await claim_jti(self._pool, scope, float(data["iat"]), TROCTOKEN_MAX_AGE)
         except Exception as err:

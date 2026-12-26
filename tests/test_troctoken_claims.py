@@ -77,8 +77,7 @@ def _seal(claims: dict, purpose: str) -> str:
         **claims,
     }
     protected = _b64url_encode(
-        json.dumps({"alg": "dir", "enc": "A256GCM", "typ": "troctoken-v2", "kid": kid}, separators=(",", ":"))
-        .encode()
+        json.dumps({"alg": "dir", "enc": "A256GCM", "typ": "troctoken-v2", "kid": kid}, separators=(",", ":")).encode()
     )
     iv = os.urandom(12)
     sealed = AESGCM(key).encrypt(iv, json.dumps(payload, separators=(",", ":")).encode(), protected.encode())
