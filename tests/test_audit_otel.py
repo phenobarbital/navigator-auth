@@ -863,7 +863,12 @@ async def test_login_failure_projection(monkeypatch: pytest.MonkeyPatch, caplog:
     before = asyncio.get_running_loop().time()
     await audit.log_login_failure(**valid)
     assert 0.2 < asyncio.get_running_loop().time() - before < 1
-    assert audit._driver.cancelled and len(audit._driver.writes) == 1
+    # The request stops waiting; the write keeps running until shutdown.
+    assert not audit._driver.cancelled and len(audit._driver.writes) == 1
+    assert len(audit._login_pending) == 1
+    for write in set(audit._login_pending):
+        write.cancel()
+    await asyncio.wait(set(audit._login_pending))
 
     audit._driver = _Driver(delay=5)
     task = asyncio.create_task(audit.log_login_failure(**valid))
@@ -871,6 +876,9 @@ async def test_login_failure_projection(monkeypatch: pytest.MonkeyPatch, caplog:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+    for write in set(audit._login_pending):
+        write.cancel()
+    await asyncio.wait(set(audit._login_pending))
 
 
 @pytest.mark.asyncio
@@ -1147,14 +1155,22 @@ class _ExclusiveDriver:
 async def test_concurrent_login_writes_are_kept(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
     """Concurrent login writes all persist, apart from the decision driver, and errors are reported."""
     _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True)
-    monkeypatch.setattr(AuditLog, "_init_driver", lambda self: setattr(self, "_driver", _ExclusiveDriver()))
+    drivers = []
+
+    def init_driver(owner):
+        owner._driver = _ExclusiveDriver()
+        drivers.append(owner._driver)
+
+    monkeypatch.setattr(AuditLog, "_init_driver", init_driver)
     audit = AuditLog()
     await asyncio.gather(*(audit.log_login_failure(method="POST", status_code=401, kind="rejected") for _ in range(20)))
     writer = audit._login_writer()
-    assert writer._driver is not audit._driver
-    assert (writer._driver.writes, audit._driver.generation) == (20, 0)
+    login_drivers = drivers[1:]
+    assert writer._driver is not audit._driver and audit._driver.generation == 0
+    assert (sum(d.writes for d in login_drivers), len(login_drivers)) == (20, audit_module._DRIVERS)
 
-    writer._driver.error = "synthetic-secret"
+    for driver in login_drivers:
+        driver.error = "synthetic-secret"
     await audit.log_login_failure(method="POST", status_code=401, kind="rejected")
     assert "login_primary_failed" in caplog.text
     assert "synthetic-secret" not in caplog.text
@@ -1194,3 +1210,127 @@ async def test_blocking_influx_connect_stays_off_loop(monkeypatch: pytest.Monkey
 def test_otlp_headers_are_url_decoded() -> None:
     """Header values follow the OTLP encoding rules and tolerate a trailing comma."""
     assert otel_module._headers("Authorization=Basic%20abc123,", "H") == {"Authorization": "Basic abc123"}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_decision_writes_are_kept(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+    """Concurrent decisions use a bounded set of drivers, lose nothing and report insert errors."""
+    _configure(monkeypatch, AUDIT_BACKEND="pg")
+    drivers = []
+
+    def init_driver(owner):
+        owner._driver = _ExclusiveDriver()
+        drivers.append(owner._driver)
+
+    monkeypatch.setattr(AuditLog, "_init_driver", init_driver)
+    audit = AuditLog()
+    answer = SimpleNamespace(response="ok", rule="r")
+    await asyncio.gather(*(audit.log(answer, "ALLOW", "alice") for _ in range(20)))
+    assert (sum(d.writes for d in drivers), len(drivers)) == (20, audit_module._DRIVERS)
+
+    for driver in drivers:
+        driver.error = "synthetic-secret"
+    await audit.log(answer, "ALLOW", "alice")
+    assert "audit insert failed" in caplog.text and "synthetic-secret" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_stuck_decision_write_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hung primary raises to the caller and frees its driver."""
+    _configure(monkeypatch, AUDIT_BACKEND="pg")
+    monkeypatch.setattr(audit_module, "_DECISION_PRIMARY_TIMEOUT", 0.05)
+    audit = AuditLog()
+    audit._driver = _Driver(delay=5)
+    for _ in range(audit_module._DRIVERS + 1):
+        with pytest.raises(asyncio.TimeoutError):
+            await audit.log(SimpleNamespace(response="ok", rule="r"), "ALLOW", "alice")
+
+
+@pytest.mark.asyncio
+async def test_slow_login_write_outlives_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slow write is persisted after the request returns, and shutdown waits for it."""
+    _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True)
+    monkeypatch.setattr(audit_module, "_LOGIN_PRIMARY_TIMEOUT", 0.02)
+    audit = AuditLog()
+    audit._login_primary = audit
+    done = []
+
+    async def slow(*_args, **_kwargs):
+        await asyncio.sleep(0.15)
+        done.append(True)
+
+    monkeypatch.setattr(audit, "_log_primary", slow)
+    await audit.log_login_failure(method="POST", status_code=401, kind="rejected")
+    assert not done
+    await audit.aclose()
+    assert done == [True]
+
+
+@pytest.mark.asyncio
+async def test_influx_decision_connect_stays_off_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A blocking influx connect on a decision write does not stall the event loop."""
+    _configure(monkeypatch, AUDIT_BACKEND="influx", ENVIRONMENT="production")
+
+    class _Blocking:
+        async def connection(self):
+            time.sleep(0.4)
+            raise ConnectionError("down")
+
+    monkeypatch.setattr(AuditLog, "_init_influx", lambda self: setattr(self, "_driver", _Blocking()))
+    audit = AuditLog()
+    loop = asyncio.get_running_loop()
+    ticks = []
+
+    async def heartbeat():
+        while True:
+            ticks.append(loop.time())
+            await asyncio.sleep(0.02)
+
+    beat = asyncio.create_task(heartbeat())
+    await asyncio.sleep(0)
+    with pytest.raises(ConnectionError):
+        await audit.log(SimpleNamespace(response="ok", rule="r"), "ALLOW", "alice")
+    beat.cancel()
+    await audit.aclose()
+    assert max(b - a for a, b in zip(ticks, ticks[1:])) < 0.2
+
+
+def test_export_session_honors_proxy_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Proxy and CA bundle settings apply although netrc stays disabled."""
+    import requests
+
+    for name in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:3128")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/etc/test-ca.pem")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    seen = {}
+
+    class _Session(requests.Session):
+        def send(self, request, **kwargs):
+            seen.update(kwargs)
+            return SimpleNamespace(status_code=200)
+
+    sink = otel_module._OtelAuditSink.__new__(otel_module._OtelAuditSink)
+    sink._Session, sink._is_cloud = _Session, False
+    session = sink._make_session()
+    session.send(requests.Request("POST", "https://collector.test/v1/logs").prepare(), verify=True, proxies={})
+    assert session.trust_env is False
+    assert seen["proxies"]["https"] == "http://proxy.test:3128"
+    assert seen["verify"] == "/etc/test-ca.pem"
+
+
+@pytest.mark.asyncio
+async def test_pdp_drain_runs_before_other_cleanups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The audit drain is registered ahead of cleanups that may raise."""
+    _configure(monkeypatch)
+    app = web.Application()
+
+    async def failing(_app):
+        raise RuntimeError("backend cleanup failed")
+
+    app.on_cleanup.append(failing)
+    pdp = PDP(storage=AsyncMock(), evaluator=_ProducerEvaluator())
+    pdp.setup(app)
+    assert list(app.on_cleanup).index(pdp.on_cleanup) < list(app.on_cleanup).index(failing)

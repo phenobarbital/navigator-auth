@@ -118,7 +118,7 @@ from .middlewares.version import version_middleware
 from .middlewares.protected_paths import install_protected_paths
 from .abac.middleware import abac_middleware
 from .abac.context import bearer_context_from_claims
-from .abac.audit import AuditLog
+from .abac.audit import AuditLog, login_outcomes
 
 url = logging.getLogger("urllib3.connectionpool")
 url.setLevel(logging.WARNING)
@@ -250,10 +250,10 @@ class AuthHandler:
         # AUTHORIZATION_BACKENDS.
         await self._load_subnet_service_tags()
 
-        effective_otel = AUDIT_BACKEND == "otel" or AUDIT_OTEL_ENABLED
-        login_failures = effective_otel if AUDIT_LOGIN_FAILURES is None else AUDIT_LOGIN_FAILURES
-        login_successes = effective_otel if AUDIT_LOGIN_SUCCESSES is None else AUDIT_LOGIN_SUCCESSES
-        if ENABLE_AUDIT_LOG and (login_failures or login_successes):
+        login_failures, login_successes = login_outcomes(
+            ENABLE_AUDIT_LOG, AUDIT_BACKEND, AUDIT_OTEL_ENABLED, AUDIT_LOGIN_FAILURES, AUDIT_LOGIN_SUCCESSES,
+        )
+        if login_failures or login_successes:
             auditlog = getattr(app.get("abac"), "_auditlog", None)
             if auditlog is None:
                 auditlog = AuditLog()
@@ -1222,14 +1222,6 @@ class AuthHandler:
         stage = "finalization"
         try:
             response = await self.finalize_login(request, userdata)
-        except MFARequired as err:
-            return JSONResponse(err.payload(), status=err.status, headers={"Cache-Control": "no-store"})
-        except MFARefused as err:
-            response = JSONResponse(err.payload(), status=err.status, headers={"Cache-Control": "no-store"})
-            await observe_failure(err.status, mfa_refused=True)
-            return response
-        except MfaSignal as err:
-            return JSONResponse(err.payload(), status=err.status, headers={"Cache-Control": "no-store"})
         except web.HTTPException as err:
             await observe_failure(err.status)
             raise

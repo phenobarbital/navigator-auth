@@ -46,6 +46,7 @@ import socket
 import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from datetime import datetime, timezone
 from enum import Enum
 from ipaddress import ip_address
@@ -229,6 +230,10 @@ _FAILURE_SEVERITIES = {
 _LOGIN_ROUTE = "/api/v1/login"
 _LOGIN_SUCCESS_ROUTES = frozenset({("GET", _LOGIN_ROUTE), ("POST", _LOGIN_ROUTE), ("POST", "/auth/mfa/verify")})
 _LOGIN_PRIMARY_TIMEOUT = 0.25
+_LOGIN_WRITE_TIMEOUT = 10.0  # a login write that outlives its request
+_LOGIN_BACKLOG = 1000  # unfinished login writes kept per owner
+_DECISION_PRIMARY_TIMEOUT = 5.0
+_DRIVERS = 4  # concurrent primary writes per owner, one driver each
 _CLOSE_TIMEOUT = 5.0
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _NUMERIC = re.compile(r"[0-9]{1,128}")
@@ -262,12 +267,49 @@ class _LoginRecord(SimpleNamespace):
 
 def _diagnose(category: str) -> None:
     """Warn at most once a minute per category, without event or exception data."""
-    now = time.monotonic()
-    previous = _DIAGNOSTICS.get(category)
-    if previous is not None and now - previous < 60:
+    if not _due(_DIAGNOSTICS, category):
         return
-    _DIAGNOSTICS[category] = now
     logger.warning(f"Audit delivery problem: {category}")
+
+
+def _audit_context(request: Any, source: str, **values: Any) -> AuditContext:
+    """Build bounded request metadata without allowing extraction to escape."""
+    context: AuditContext = {"source": source}
+    try:
+        context.update({key: value for key, value in values.items() if value is not None})
+        context["method"] = getattr(request, "method", None)
+        context["peer_ip"] = getattr(request, "remote", None)
+        match_info = getattr(request, "match_info", None)
+        route = getattr(match_info, "route", None)
+        resource = getattr(route, "resource", None)
+        route_template = getattr(resource, "canonical", None)
+        if route_template is None:
+            route_template = getattr(resource, "raw_match", None)
+        if route_template is not None:
+            context["route"] = route_template
+    except Exception:  # noqa: BLE001 - telemetry context is best effort
+        return {"source": source}
+    return context
+
+
+def login_outcomes(
+    enabled: bool, backend: str, otel_enabled: bool, failures: bool | None, successes: bool | None,
+) -> tuple[bool, bool]:
+    """Resolve whether failed and completed logins are audited."""
+    active = enabled and (backend == OTEL_BACKEND or otel_enabled)
+    failures = active if failures is None else failures
+    successes = active if successes is None else successes
+    return bool(enabled and failures), bool(enabled and successes)
+
+
+def _due(seen: dict[str, float], key: str) -> bool:
+    """Allow one diagnostic per key each minute."""
+    now = time.monotonic()
+    previous = seen.get(key)
+    if previous is not None and now - previous < 60:
+        return False
+    seen[key] = now
+    return True
 
 
 def _field(obj: Any, name: str) -> Any:
@@ -408,8 +450,9 @@ class AuditLog:
     _login_failures: bool = False
     _login_successes: bool = False
     _login_primary = None
-    _login_lock = None
-    _login_executor = None
+    _login_pending = None
+    _slots = None
+    _executor = None
 
     def __init__(self) -> None:
         """Resolve the mode and validate enabled telemetry without connecting."""
@@ -420,10 +463,9 @@ class AuditLog:
         """Apply the mode matrix, taking the OTLP sink from ``sink_factory`` when active."""
         exclusive = ENABLE_AUDIT_LOG and AUDIT_BACKEND == OTEL_BACKEND
         active = ENABLE_AUDIT_LOG and (exclusive or AUDIT_OTEL_ENABLED)
-        failures = active if AUDIT_LOGIN_FAILURES is None else AUDIT_LOGIN_FAILURES
-        successes = active if AUDIT_LOGIN_SUCCESSES is None else AUDIT_LOGIN_SUCCESSES
-        self._login_failures = bool(ENABLE_AUDIT_LOG and failures)
-        self._login_successes = bool(ENABLE_AUDIT_LOG and successes)
+        self._login_failures, self._login_successes = login_outcomes(
+            ENABLE_AUDIT_LOG, AUDIT_BACKEND, AUDIT_OTEL_ENABLED, AUDIT_LOGIN_FAILURES, AUDIT_LOGIN_SUCCESSES,
+        )
 
         if exclusive:
             # No host lookup, DSN or driver: there is no primary write.
@@ -555,7 +597,9 @@ class AuditLog:
         """
         if self._otel is not None:
             self._offer_decision(answer, status, user, tenant, context)
-        await self._log_primary(answer, status, user, tenant=tenant)
+        await asyncio.wait_for(
+            self._log_primary(answer, status, user, tenant=tenant), _DECISION_PRIMARY_TIMEOUT,
+        )
 
     def _offer_decision(self, answer, status, user, tenant, context) -> None:
         """Queue the allowlisted copy of a decision. Never raises into the primary write."""
@@ -576,12 +620,73 @@ class AuditLog:
         if self._family == "log":
             self._log_to_logger(answer, status, user, tenant=tenant)
             return
+        write = {"timeseries": self._log_to_influx, "document": self._log_to_document}.get(
+            self._family, self._log_to_db
+        )
+        primary, driver = await self._lease_driver()
+        call = partial(write, answer, status, user, tenant=tenant, driver=driver)
+        if self._family != "timeseries":
+            try:
+                await call()
+            finally:
+                self._return_driver(primary, driver)
+            return
+
+        # The influx driver connects with a blocking HTTP call: keep it off the event loop.
+        def blocking() -> None:
+            asyncio.run(asyncio.wait_for(call(), _DECISION_PRIMARY_TIMEOUT))
+
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(max_workers=_DRIVERS, thread_name_prefix="audit-influx")
+        try:
+            future = asyncio.get_running_loop().run_in_executor(self._executor, blocking)
+        except BaseException:
+            self._return_driver(primary, driver)
+            raise
+        # The thread owns the driver until it finishes, even if the caller stops waiting.
+        future.add_done_callback(partial(self._finish_blocking, primary, driver))
+        await asyncio.shield(future)
+
+    async def _lease_driver(self) -> tuple[bool, Any]:
+        """Hand out a driver no other write is using.
+
+        asyncdb ``connection()`` drops the connection its driver already holds, so
+        concurrent writes must never share a driver. Drivers are created once and reused.
+        """
+        if self._slots is None:
+            self._slots, self._spare, self._primary_leased = asyncio.Semaphore(_DRIVERS), [], False
+        await self._slots.acquire()
+        if not self._primary_leased:
+            self._primary_leased = True
+            return True, self._driver
+        if self._spare:
+            return False, self._spare.pop()
+        try:
+            clone = copy.copy(self)
+            clone._init_primary()
+        except BaseException:
+            self._slots.release()
+            raise
+        return False, clone._driver
+
+    def _return_driver(self, primary: bool, driver: Any) -> None:
+        if primary:
+            self._primary_leased = False
+        else:
+            self._spare.append(driver)
+        self._slots.release()
+
+    def _finish_blocking(self, primary: bool, driver: Any, future: Any) -> None:
+        self._return_driver(primary, driver)
+        if not future.cancelled():
+            future.exception()  # retrieved here when the caller is already gone
+
+    def _init_primary(self) -> None:
+        """Create the driver of the configured family."""
         if self._family == "timeseries":
-            await self._log_to_influx(answer, status, user, tenant=tenant)
-        elif self._family == "document":
-            await self._log_to_document(answer, status, user, tenant=tenant)
-        else:  # sql
-            await self._log_to_db(answer, status, user, tenant=tenant)
+            self._init_influx()
+        else:
+            self._init_driver()
 
     def _log_to_logger(self, answer, status, user, *, tenant: str = None):
         username = user.username if hasattr(user, "username") else user
@@ -590,10 +695,10 @@ class AuditLog:
             f"Access {status} by: {answer.response} to user {username}{scope}"
         )
 
-    async def _log_to_influx(self, answer, status, user, *, tenant: str = None):
+    async def _log_to_influx(self, answer, status, user, *, tenant: str = None, driver: Any = None):
         from asyncdb.exceptions import DriverError
 
-        async with await self._driver.connection() as conn:
+        async with await (driver or self._driver).connection() as conn:
             try:
                 data = {
                     "measurement": "audit",
@@ -617,12 +722,12 @@ class AuditLog:
                     raise
                 logger.error(f"InfluxDB: Error saving Audit Log: {ex}")
 
-    async def _log_to_document(self, answer, status, user, *, tenant: str = None):
+    async def _log_to_document(self, answer, status, user, *, tenant: str = None, driver: Any = None):
         """Insert the audit record as a document (e.g. MongoDB)."""
         from asyncdb.exceptions import DriverError
 
         record = _build_record(answer, status, user, self.host, tenant=tenant)
-        async with await self._driver.connection() as conn:
+        async with await (driver or self._driver).connection() as conn:
             try:
                 await conn.insert(AUDIT_TABLE, record)
             except (TypeError, AttributeError, ValueError, DriverError) as ex:
@@ -630,17 +735,17 @@ class AuditLog:
                     raise
                 logger.error(f"{self._backend}: Error saving Audit Log: {ex}")
 
-    async def _log_to_db(self, answer, status, user, *, tenant: str = None):
+    async def _log_to_db(self, answer, status, user, *, tenant: str = None, driver: Any = None):
         from asyncdb.exceptions import DriverError
 
         record = _build_record(answer, status, user, self.host, tenant=tenant)
         sql, values = build_insert(AUDIT_TABLE, record, self._paramstyle)
-        async with await self._driver.connection() as conn:
+        async with await (driver or self._driver).connection() as conn:
             try:
                 result = await conn.execute(sql, *values)
                 # asyncdb returns [result, error] instead of raising.
-                if isinstance(answer, _LoginRecord) and isinstance(result, (list, tuple)) and result[-1]:
-                    raise DriverError("login audit insert failed")
+                if isinstance(result, (list, tuple)) and len(result) == 2 and result[1]:
+                    raise DriverError("audit insert failed")
             except (TypeError, AttributeError, ValueError, DriverError) as ex:
                 if isinstance(answer, _LoginRecord):
                     raise
@@ -759,58 +864,41 @@ class AuditLog:
             _diagnose("login_export_failed")
 
     async def _write_login(self, record: _LoginRecord, status: str, subject: str) -> None:
-        """Write the redacted login record to the primary within a bounded time."""
+        """Write the redacted login record, holding the request a bounded time."""
+        if self._login_pending is None:
+            self._login_pending = set()
+        if len(self._login_pending) >= _LOGIN_BACKLOG:
+            _diagnose("login_primary_overflow")
+            return
         user = SimpleNamespace(username=subject, id=None)
+        task = asyncio.create_task(self._persist_login(record, status, user))
+        self._login_pending.add(task)
+        task.add_done_callback(self._login_pending.discard)
+        # The request waits a bounded time; the write itself keeps running.
+        done, _ = await asyncio.wait({task}, timeout=_LOGIN_PRIMARY_TIMEOUT)
+        if not done:
+            _diagnose("login_primary_slow")
+
+    async def _persist_login(self, record: _LoginRecord, status: str, user: Any) -> None:
+        """Write one login record, reporting failures without their text."""
         try:
+            writer = self if self._family in ("log", "otel") else self._login_writer()
             await asyncio.wait_for(
-                self._dispatch_login(record, status, user),
-                _LOGIN_PRIMARY_TIMEOUT,
+                writer._log_primary(record, status, user, tenant=None), _LOGIN_WRITE_TIMEOUT,
             )
         except asyncio.TimeoutError:
             _diagnose("login_primary_timeout")
-        except Exception:  # noqa: BLE001 - CancelledError is not an Exception and propagates
+        except Exception:  # noqa: BLE001 - audit must not change the login result
             _diagnose("login_primary_failed")
 
     def _login_writer(self) -> "AuditLog":
-        """Return the login-only writer, whose driver is apart from the decision writes.
-
-        asyncdb ``connection()`` drops the connection its driver already holds, so login
-        bursts must not share a driver with access decisions.
-        """
+        """Return the login-only writer: its drivers are apart from the decision writes."""
         if self._login_primary is None:
             writer = copy.copy(self)
-            if self._family == "timeseries":
-                writer._init_influx()
-            elif self._family in ("document", "sql"):
-                writer._init_driver()
+            writer._slots = writer._executor = writer._login_pending = None
+            writer._init_primary()
             self._login_primary = writer
         return self._login_primary
-
-    async def _dispatch_login(self, record: _LoginRecord, status: str, user: Any) -> None:
-        """Run one login write, one at a time per owner."""
-        if self._family in ("log", "otel"):
-            await self._log_primary(record, status, user, tenant=None)
-            return
-        writer = self._login_writer()
-        if self._family == "timeseries":
-            # The influx driver connects with a blocking HTTP call: keep it off the event loop.
-            if self._login_executor is None:
-                self._login_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="audit-login")
-
-            def write() -> None:
-                asyncio.run(
-                    asyncio.wait_for(
-                        writer._log_primary(record, status, user, tenant=None),
-                        _LOGIN_PRIMARY_TIMEOUT,
-                    )
-                )
-
-            await asyncio.get_running_loop().run_in_executor(self._login_executor, write)
-            return
-        if self._login_lock is None:
-            self._login_lock = asyncio.Lock()
-        async with self._login_lock:
-            await writer._log_primary(record, status, user, tenant=None)
 
     # ------------------------------------------------------------------
     # Telemetry lifecycle
@@ -824,9 +912,17 @@ class AuditLog:
 
     async def aclose(self) -> None:
         """Drain only owned telemetry off-loop. Leave storage and borrowed sinks alone."""
-        if self._login_executor is not None:
-            self._login_executor.shutdown(wait=False, cancel_futures=True)
-            self._login_executor = None
+        if self._login_pending:
+            _, late = await asyncio.wait(set(self._login_pending), timeout=_CLOSE_TIMEOUT)
+            if late:
+                for task in late:
+                    task.cancel()
+                await asyncio.wait(late)
+                _diagnose("shutdown_timeout")
+        for owner in (self, self._login_primary):
+            if owner is not None and owner._executor is not None:
+                owner._executor.shutdown(wait=False, cancel_futures=True)
+                owner._executor = None
         if self._otel is None or not self._owns_sink:
             return
         try:

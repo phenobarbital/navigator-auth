@@ -17,7 +17,7 @@ from typing import Any, Iterable, Mapping, Optional
 
 from navigator_session import get_session
 
-from ..abac.audit import AuditContext, AuditLog
+from ..abac.audit import AuditContext, AuditLog, _audit_context
 from ..abac.context import _resolve_tenant
 from ..abac.policies import PolicyEffect
 from ..abac.policies.abstract import PolicyResponse
@@ -35,26 +35,6 @@ _GRANT_ROLE_ACTION = "users:grant_role"
 def protected_groups() -> frozenset[str]:
     """Return the effective protected group set."""
     return frozenset(AUTH_PROTECTED_GROUPS) | {SUPERUSER_GROUP}
-
-
-def _audit_context(request: Any, source: str, **values: Any) -> AuditContext:
-    """Build bounded request metadata without allowing extraction to escape."""
-    context: AuditContext = {"source": source}
-    try:
-        context.update({key: value for key, value in values.items() if value is not None})
-        context["method"] = getattr(request, "method", None)
-        context["peer_ip"] = getattr(request, "remote", None)
-        match_info = getattr(request, "match_info", None)
-        route = getattr(match_info, "route", None)
-        resource = getattr(route, "resource", None)
-        route_template = getattr(resource, "canonical", None)
-        if route_template is None:
-            route_template = getattr(resource, "raw_match", None)
-        if route_template is not None:
-            context["route"] = route_template
-    except Exception:  # noqa: BLE001 - telemetry context is best effort
-        return {"source": source}
-    return context
 
 
 class OwnerOrSuperuserGuard:

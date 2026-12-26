@@ -8,6 +8,7 @@ appear in any captured output.
 """
 
 import asyncio
+import queue
 import re
 import warnings
 from types import SimpleNamespace
@@ -19,6 +20,9 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request  # no
 from aiohttp.web_urldispatcher import UrlMappingMatchInfo
 
 import navigator_auth.auth as auth_module
+from navigator_auth.handlers import mfa as mfa_handlers
+from navigator_auth.mfa.services import MFA_APP_KEY, MfaServicesSlot
+from tests.test_mfa_verify import client as _mfa_fixture
 from navigator_auth import AuthHandler
 from navigator_auth import conf
 from navigator_auth.abac.audit import AuditLog
@@ -26,7 +30,6 @@ from navigator_auth.exceptions import AuthException, InvalidAuth, MFARefused, MF
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore::aiohttp.web_exceptions.NotAppKeyWarning"),
-    pytest.mark.filterwarnings("ignore::DeprecationWarning"),
     pytest.mark.filterwarnings("ignore::jwt.warnings.InsecureKeyLengthWarning"),
 ]
 
@@ -163,6 +166,8 @@ async def _request(app, method: str, path: str = LOGIN_PATH, headers: dict | Non
 def _mfa_request(app, method: str = "POST"):
     """Build a request routed as the second-factor verify endpoint."""
     info = UrlMappingMatchInfo({}, SimpleNamespace(name="mfa_verify"))
+    info.add_app(app)  # ``request.app`` is resolved through the match info
+    info.current_app = app
     return _routed(make_mocked_request(method, MFA_PATH, headers={}, app=app), info)
 
 
@@ -438,6 +443,8 @@ async def test_login_outcomes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert outcome.status == 403
     assert loop.time() - started < 0.9
     assert stalled.attempts == 1 and stalled.statements == []
+    await auth._auditlog.aclose()  # the write outlives the request and is not lost
+    assert len(stalled.statements) == 1
 
     # A failing primary is isolated from the response.
     app, auth = _auth(monkeypatch, {"A": Fake(InvalidAuth())})
@@ -525,9 +532,13 @@ async def test_login_completed_once(monkeypatch: pytest.MonkeyPatch) -> None:
         assert [row["rule"] for row in rows] == [OK]
         assert rows[0]["message"] == f"Login succeeded {method} {LOGIN_PATH} 200"
 
-    # MFA completion goes through the real finalizer, routed as the verify endpoint.
+    # MFA completion goes through MfaHandler.verify and the real finalizer.
     before = len(driver.rows())
-    response = await auth.finalize_login(_mfa_request(app), {"user_id": 1, "username": "alice"})
+    app[MFA_APP_KEY] = MfaServicesSlot(mfa_client().mfa_services)
+    app["auth"] = auth
+    body = {"challenge": "challenge", "provider": "email", "code": "correct"}
+    monkeypatch.setattr(mfa_handlers, "_json_body", AsyncMock(return_value=body))
+    response = await mfa_handlers.MfaHandler().verify(_mfa_request(app))
     assert response.status == 200
     rows = driver.rows()[before:]
     assert [row["rule"] for row in rows] == [OK]
@@ -559,6 +570,61 @@ async def test_login_completed_once(monkeypatch: pytest.MonkeyPatch) -> None:
     auth.backends = {"A": Fake(CHALLENGE)}
     assert (await _outcome(auth, await _request(app, "POST"))).status == 401
     assert driver.rows() == []
+
+
+def mfa_client():
+    """The in-memory MFA collaborators of the verify handler tests."""
+    return _mfa_fixture.__wrapped__()
+
+
+def _full_sink():
+    """A real sink whose queue is already full, so every offer is dropped."""
+    from navigator_auth.abac.otel import _OtelAuditSink
+
+    sink = _OtelAuditSink()
+    sink._queue = queue.Queue(maxsize=1)
+    sink._queue.put_nowait(object())
+    return sink
+
+
+class _BrokenSink:
+    def offer(self, *_args):
+        raise RuntimeError("sink down")
+
+    def _reject(self):
+        raise RuntimeError("sink down")
+
+
+@pytest.mark.asyncio
+async def test_login_response_unchanged_by_sink_faults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A raising or full OTLP sink leaves status, headers, body, cookies and the raised error intact."""
+    pytest.importorskip("opentelemetry.sdk")
+    monkeypatch.setattr(conf, "AUDIT_OTEL_TARGET", "otlp")
+    cases = (
+        lambda: Fake(InvalidAuth()),
+        lambda: Fake(TooManyAttempts("locked", retry_after=30)),
+        lambda: Fake({"user_id": 1, "username": "alice"}),
+    )
+
+    async def answer(backend, audit):
+        app, auth = _auth(monkeypatch, {"A": backend})
+        auth._auditlog = audit
+        outcome = await _outcome(auth, await _request(app, "GET"))
+        cookies = {name: morsel.value for name, morsel in outcome.cookies.items()}
+        return outcome.status, dict(outcome.headers), outcome.body, cookies
+
+    for case in cases:
+        baseline = await answer(case(), None)
+        for sink in (_BrokenSink(), _full_sink()):
+            driver = CaptureDriver()
+            assert await answer(case(), _audit(driver, otel=sink)) == baseline
+            assert len(driver.rows()) == 1  # the primary write still happens
+
+    # An HTTP error raised by a backend reaches the caller as the same object.
+    failure = web.HTTPServiceUnavailable()
+    app, auth = _auth(monkeypatch, {"A": Fake(failure)})
+    auth._auditlog = _audit(CaptureDriver(), otel=_BrokenSink())
+    assert await _outcome(auth, await _request(app, "GET")) is failure
 
 
 @pytest.mark.asyncio

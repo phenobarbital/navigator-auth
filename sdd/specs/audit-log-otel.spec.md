@@ -225,6 +225,9 @@ the shared finalizer, the second-factor verification route or the OAuth2 form.
   sanitized, rate-limited diagnostic. Preserve caller cancellation, the exact returned response
   or re-raised exception, cookies and headers. One attempt per destination is a local invariant,
   independent of remote retries or delivery failures.
+  *Amended 2026-12-26 at the maintainer's request (issue:09e305284900):* the 250 ms bound applies
+  to the request's wait only. The primary write continues for up to 10 s, with at most 1000
+  unfinished writes per owner, and shutdown drains them for up to 5 s.
 
 ### Completed logins
 

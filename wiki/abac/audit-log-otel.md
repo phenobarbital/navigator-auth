@@ -51,9 +51,9 @@ Otherwise the exporter appends `/v1/logs` once to
 protocol is `http/protobuf`; signal-specific protocol, headers, CA certificate,
 and timeout settings take precedence over their common OTLP counterparts.
 Keep certificate verification enabled and use the OTLP certificate settings for
-a custom CA. The audit HTTP session deliberately ignores `HTTP_PROXY`,
-`HTTPS_PROXY`, `NO_PROXY`, `REQUESTS_CA_BUNDLE`, and netrc (`trust_env=False`)
-for both targets.
+a custom CA. The audit HTTP session honors `HTTP_PROXY`, `HTTPS_PROXY`,
+`NO_PROXY` and `REQUESTS_CA_BUNDLE` (the OTLP certificate settings win), and
+never reads netrc, for both targets.
 
 For direct Grafana Cloud, set `AUDIT_OTEL_TARGET=grafana_cloud` and provide a
 stack HTTPS base URL ending in `/otlp`, a decimal OpenTelemetry instance ID, and
@@ -215,11 +215,14 @@ off, ingestion may be broken, or the selected environment may be wrong. Queue
 overflow drops the incoming record, exporter retries can duplicate records, and
 process loss can discard queued records.
 
-Primary login records use their own driver, apart from access decisions, and are
-written one at a time (Influx on a dedicated thread). Each request waits at most
-250 ms: under a burst or a slow database, records that cannot be written in time
-are dropped with a `login_primary_timeout` warning. A redirect from the OTLP
-endpoint is never followed and counts as a failed batch.
+Primary writes never share an asyncdb driver while in flight: each audit log keeps
+up to four drivers for access decisions and four for login records, and runs
+Influx writes off the event loop. A decision write is abandoned after 5 seconds
+and reported as "Error saving policy Log". A login request waits at most 250 ms
+(`login_primary_slow`); the write continues for up to 10 seconds, with at most
+1000 unfinished writes (`login_primary_overflow`), and shutdown waits up to
+5 seconds for them. A redirect from the OTLP endpoint is never followed and
+counts as a failed batch.
 
 The OTLP queue is bounded and asynchronous. PDP cleanup calls `aclose()` after
 requests drain; standalone owners must await `aclose()` themselves. OTLP does
@@ -231,7 +234,7 @@ independently verified.
 
 ## Related
 
-- [Backend guide](https://github.com/phenobarbital/navigator-auth/blob/3eefc1294466145e81ecb26af18171bd14f82fd6/documentation/audit-log.md) — backend families, tenant-scoped SQL reads, and routing.
-- [Dashboard](https://github.com/phenobarbital/navigator-auth/blob/0e1b619fce00f490bcb3a90a34200293d5307713/examples/grafana/audit-log.dashboard.json)
-- [Rule group](https://github.com/phenobarbital/navigator-auth/blob/0e1b619fce00f490bcb3a90a34200293d5307713/examples/grafana/audit-log.alerts.json)
-- [Setup and test guide](https://github.com/phenobarbital/navigator-auth/blob/3eefc1294466145e81ecb26af18171bd14f82fd6/examples/grafana/README.md)
+- [Backend guide](https://github.com/phenobarbital/navigator-auth/blob/dev/documentation/audit-log.md) — backend families, tenant-scoped SQL reads, and routing.
+- [Dashboard](https://github.com/phenobarbital/navigator-auth/blob/dev/examples/grafana/audit-log.dashboard.json)
+- [Rule group](https://github.com/phenobarbital/navigator-auth/blob/dev/examples/grafana/audit-log.alerts.json)
+- [Setup and test guide](https://github.com/phenobarbital/navigator-auth/blob/dev/examples/grafana/README.md)

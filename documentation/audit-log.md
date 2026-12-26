@@ -80,6 +80,11 @@ baggage and the live context are not retained. Client IP is omitted unless
 address is emitted. Operators must enforce tenant access in their logging
 backend; metadata is not an authorization boundary.
 
+Primary writes use up to four drivers per audit log, apart for decisions and
+logins, so concurrent writes cannot close each other's connection. A decision
+write is bounded to 5 seconds. A login request waits 250 ms for its record; the
+write then continues in the background.
+
 The exporter queues records locally before the primary write. Delivery is
 best-effort: a full queue drops the incoming record, remote retries can create
 duplicates, and process failure can lose queued records. Inspect

@@ -33,7 +33,7 @@ from .policyhandler import PolicyHandler, PolicyReloadView
 from .storages.abstract import AbstractStorage
 from .storages.yaml_storage import YAMLStorage
 from .required_policies import require_policy, required_policies
-from .audit import AuditContext, AuditLog
+from .audit import AuditContext, AuditLog, _audit_context
 from .middleware import abac_middleware
 from ..middlewares.protected_paths import install_protected_paths
 
@@ -78,47 +78,6 @@ def _client_info(request: web.Request) -> dict:
         "path": getattr(request, "path_qs", getattr(request, "path", None)),
         "referer": headers.get("Referer"),
     }
-
-
-def _audit_context(request: web.Request, source: str, **values: Any) -> AuditContext:
-    """Build bounded request metadata without allowing extraction to escape."""
-    context: AuditContext = {"source": source}
-    try:
-        context.update({key: value for key, value in values.items() if value is not None})
-        context["method"] = getattr(request, "method", None)
-        context["peer_ip"] = getattr(request, "remote", None)
-        match_info = getattr(request, "match_info", None)
-        route = getattr(match_info, "route", None)
-        resource = getattr(route, "resource", None)
-        route_template = getattr(resource, "canonical", None)
-        if route_template is None:
-            route_template = getattr(resource, "raw_match", None)
-        if route_template is not None:
-            context["route"] = route_template
-    except Exception:  # noqa: BLE001 - telemetry context is best effort
-        return {"source": source}
-    return context
-
-
-def _audit_resource_id(value: Any) -> Any:
-    """Keep only numeric or UUID-shaped identifiers for non-URI resources."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value if 0 <= value < 2**63 else None
-    if not isinstance(value, str) or not value.isascii():
-        return None
-    if value.isdigit() and len(value) <= 128:
-        return value
-    parts = value.split("-")
-    lengths = (8, 4, 4, 4, 12)
-    hexadecimal = "0123456789abcdefABCDEF"
-    if len(parts) == len(lengths) and all(
-        len(part) == length and part and all(char in hexadecimal for char in part)
-        for part, length in zip(parts, lengths)
-    ):
-        return value
-    return None
 
 
 async def find_deny_policy(ctx, policies):
@@ -660,7 +619,8 @@ class PDP:
         self.app.on_startup.append(self.on_startup)
         # cleanup operations over storage backend
         self.app.on_shutdown.append(self.on_shutdown)
-        self.app.on_cleanup.append(self.on_cleanup)
+        # First, so a failing cleanup registered earlier cannot skip the audit drain.
+        self.app.on_cleanup.insert(0, self.on_cleanup)
 
         # the backend add a middleware to the app
         mdl = self.app.middlewares
@@ -930,7 +890,7 @@ class PDP:
         self._debug_authorization(request, audited, action, f"{resource_type}:{resource_name}", result)
         try:
             resource_value = resource_type.value if isinstance(resource_type, ResourceType) else resource_type
-            resource_id = None if resource_value == ResourceType.URI.value else _audit_resource_id(resource_name)
+            resource_id = None if resource_value == ResourceType.URI.value else resource_name
             context = _audit_context(
                 request,
                 "resource",

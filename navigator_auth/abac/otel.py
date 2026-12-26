@@ -9,6 +9,7 @@ import time
 from urllib.parse import unquote, urlsplit
 
 from navigator_auth import conf
+from navigator_auth.abac.audit import _due
 from navigator_auth.exceptions import ConfigError
 
 _CAPACITY = 2048
@@ -235,11 +236,8 @@ class _OtelAuditSink:
 
     def _warn(self, category: str, *, exception: BaseException | None = None) -> None:
         """Emit one bounded diagnostic per category without request data."""
-        now = time.monotonic()
-        previous = self._warnings.get(category)
-        if previous is not None and now - previous < 60:
+        if not _due(self._warnings, category):
             return
-        self._warnings[category] = now
         if exception is None:
             self.logger.warning("OTLP audit delivery %s", category)
         else:
@@ -314,16 +312,19 @@ class _OtelAuditSink:
                 self._queue.put_nowait(record)
             except queue.Full:
                 self._increment("dropped_full")
-                self._warn("queue_full")
-                return
-            self._increment("enqueued")
-            if self._thread is None or not self._thread.is_alive():
+                full = True
+            else:
+                full = False
+                self._increment("enqueued")
+            if not full and (self._thread is None or not self._thread.is_alive()):
                 self._thread = threading.Thread(
                     target=self._run,
                     name="navigator-auth-otlp-audit",
                     daemon=True,
                 )
                 self._thread.start()
+        if full:
+            self._warn("queue_full")
 
     def stats(self) -> dict[str, int]:
         """Return a thread-safe copy of the five counters in §2."""
@@ -353,19 +354,28 @@ class _OtelAuditSink:
         thread.join(max(0.0, deadline - time.monotonic()))
         if thread.is_alive():
             with self._lock:
-                if not self._shutdown_timeout_recorded:
+                first = not self._shutdown_timeout_recorded
+                if first:
                     self._shutdown_timeout_recorded = True
                     self._increment("shutdown_timeouts")
-                    self._warn("shutdown_timeout")
+            if first:
+                self._warn("shutdown_timeout")
 
     def _make_session(self):
-        """Create a per-worker session that never reads proxy or netrc settings."""
+        """Create a per-worker session that honors proxy settings but never reads netrc."""
+        from requests.utils import get_environ_proxies
+
         session = self._Session()
         session.trust_env = False
         basic_header = self._headers["Authorization"] if self._is_cloud else None
         original_send = session.send
 
         def send(request, **kwargs):
+            # trust_env stays off for netrc's sake, so apply proxy and CA settings here.
+            kwargs["proxies"] = kwargs.get("proxies") or get_environ_proxies(request.url)
+            bundle = os.environ.get("REQUESTS_CA_BUNDLE")
+            if bundle and kwargs.get("verify", True) is True:
+                kwargs["verify"] = bundle
             if basic_header is not None:
                 _restrict(request)
             kwargs["allow_redirects"] = False
@@ -396,7 +406,7 @@ class _OtelAuditSink:
     def _record_failed_batch(self, exception: BaseException | None = None) -> None:
         with self._lock:
             self._increment("failed_batches")
-            self._warn("export_failed", exception=exception)
+        self._warn("export_failed", exception=exception)
 
     def _run(self) -> None:
         """Create, use and close the dedicated exporter on its worker thread."""
@@ -448,7 +458,6 @@ class _OtelAuditSink:
                 try:
                     exporter.shutdown(timeout_millis=0)
                 except Exception as exc:  # shutdown is worker-owned best effort
-                    with self._lock:
-                        self._warn("shutdown_failed", exception=exc)
+                    self._warn("shutdown_failed", exception=exc)
             with self._lock:
                 self._exporter = None
