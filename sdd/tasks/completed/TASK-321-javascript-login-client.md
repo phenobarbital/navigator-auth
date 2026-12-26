@@ -397,5 +397,5 @@ When you pick up this task:
 |---|---|
 | validation_refs | 1 |
 | fix_commits | 0 |
-| host_deferred | AC19 built wheel contains assets/js/basic_login.js :: command=python -m build --wheel :: prerequisite=built wheel not produced by the worker |
+| host_verified | AC 19 passed at `0d68d24`. A clean `python -m build --wheel --installer uv` produced `navigator_auth-0.31.0-cp311-cp311-linux_x86_64.whl` with one byte-identical copy of `navigator_auth/assets/js/basic_login.js` (5,080 bytes). All 12 tests in `tests/test_basic_login_js.py` passed. |
 | seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 345s · Tokens: n/a |

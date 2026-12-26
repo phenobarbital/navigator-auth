@@ -302,10 +302,13 @@ if (!vars.get("Token") || !(Date.now() < expiry)) {
 }
 ```
 
-Version note: the script was checked against the published `postman-sandbox` package, versions 6.0.0 and 6.9.0,
-under Node 24 (see `sdd/tasks/completed/TASK-322-postman-prerequest-script.md`). Those checks cover `crypto.subtle`
-(ECDH P-256, HKDF, AES-GCM) and top-level `await`. The Postman desktop app has not been tested, so no minimum desktop
-app version is stated here.
+**Postman Desktop 12.42.3** on Linux is the earliest desktop version tested. In the Lightweight API Client,
+the script ran as a request-level pre-request script with collection variables set by the test. A local server
+opened the encrypted credentials, and the script stored the expected token and ISO-8601 expiry. A second run
+with the same variables reused the token. Earlier desktop versions remain untested.
+
+Separate checks under Node 24 used `postman-sandbox` 6.0.0 and 6.9.0 to verify `crypto.subtle` (ECDH P-256,
+HKDF, AES-GCM) and top-level `await` (see `sdd/tasks/completed/TASK-322-postman-prerequest-script.md`).
 
 ### Migration from plaintext GET
 

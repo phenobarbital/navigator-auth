@@ -204,5 +204,5 @@ When you pick up this task:
 |---|---|
 | validation_refs | 1 |
 | fix_commits | 1 |
-| host_deferred | AC21 minimum Postman desktop version :: command=run examples/postman/basic_login_prerequest.js in the Postman app :: prerequisite=Postman desktop app |
+| host_verified | AC 21 passed with the script from `0d68d24` in Postman Desktop 12.42.3 on Linux (Lightweight API Client, PostmanRuntime 7.57.0). The request-level test initialized collection variables with synthetic data. A local fixture verified the credentials with `CredentialHandshake.open`, the token and the ISO expiry. Two consecutive executions triggered one login. |
 | seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: n/a · Tokens: n/a |
