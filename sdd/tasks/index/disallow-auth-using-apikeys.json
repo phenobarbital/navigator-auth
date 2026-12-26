@@ -88,7 +88,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -96,8 +96,9 @@
       "parallelism_notes": "Independent: changes one query predicate in navigator_auth/auth.py; no other task modifies auth.py or tests/test_jti_revocation_failures.py.",
       "assigned_to": null,
       "started_at": "2026-12-26T17:58:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-344-reject-device-jwt-main-middleware.md"
+      "completed_at": "2026-12-26T18:08:39+00:00",
+      "file": "sdd/tasks/completed/TASK-344-reject-device-jwt-main-middleware.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-345",
