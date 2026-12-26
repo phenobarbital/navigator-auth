@@ -1,0 +1,223 @@
+{
+  "feature": "troctoken-v2",
+  "feature_id": "FEAT-134",
+  "spec": "sdd/specs/troctoken-v2.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-26T14:10:15+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_troctoken_iat.py",
+          "tests/test_troctoken_jti.py",
+          "tests/test_troctoken_claims.py",
+          "tests/unit/middlewares/test_strategies.py",
+          "tests/unit/middlewares/test_backward_compat.py",
+          "tests/test_hmac_key_strength.py",
+          "tests/test_apikey_authenticate_bearer.py",
+          "tests/test_login_attempts.py",
+          "tests/test_mfa_auth_login_integration.py",
+          "tests/test_jti_revocation_failures.py",
+          "tests/test_session_invalidation.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:35a49ff997f450981cbfcf798883b6d947648d4acba0570a379fc2983b770af5"
+  },
+  "tasks": [
+    {
+      "id": "TASK-309",
+      "slug": "independent-secrets",
+      "title": "Independent consumer secrets and v2 settings",
+      "feature_id": "FEAT-134",
+      "feature": "troctoken-v2",
+      "spec": "sdd/specs/troctoken-v2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "First task: defines the settings every later task reads (navigator_auth/conf.py). No dependencies.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-309-independent-secrets.md"
+    },
+    {
+      "id": "TASK-310",
+      "slug": "troc-key-ring",
+      "title": "`TrocKeyRing`: validated key snapshot and issuance budget",
+      "feature_id": "FEAT-134",
+      "feature": "troctoken-v2",
+      "spec": "sdd/specs/troctoken-v2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-309"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs conf.TROCTOKEN_KEYRING, conf.TROCTOKEN_ISSUE_BUDGET and conf.AUTH_DEVICE_API_KEY from TASK-309 (navigator_auth/conf.py); both modify tests/test_hmac_key_strength.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-310-troc-key-ring.md"
+    },
+    {
+      "id": "TASK-311",
+      "slug": "troctoken-v2-codec",
+      "title": "`TrocTokenCodec`: closed JWE profile and claim validation",
+      "feature_id": "FEAT-134",
+      "feature": "troctoken-v2",
+      "spec": "sdd/specs/troctoken-v2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-310"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Imports TrocKeyRing, _strict_json and _b64url_decode from TASK-310 (navigator_auth/libs/troc_keys.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-311-troctoken-v2-codec.md"
+    },
+    {
+      "id": "TASK-312",
+      "slug": "troc-backend-v2",
+      "title": "`TrocToken` backend: v2 login, replay and access middleware",
+      "feature_id": "FEAT-134",
+      "feature": "troctoken-v2",
+      "spec": "sdd/specs/troctoken-v2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-311"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Imports TrocTokenCodec from TASK-311 (navigator_auth/libs/troctoken.py); also modifies tests/test_troctoken_iat.py after it.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-312-troc-backend-v2.md"
+    },
+    {
+      "id": "TASK-313",
+      "slug": "terminal-login-dispatch",
+      "title": "Terminal TrocToken dispatch in `api_login`",
+      "feature_id": "FEAT-134",
+      "feature": "troctoken-v2",
+      "spec": "sdd/specs/troctoken-v2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-312"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Imports extract_troc_v2 from TASK-312 (navigator_auth/backends/troc.py) and relies on its InvalidAuth/503 outcomes.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-313-terminal-login-dispatch.md"
+    },
+    {
+      "id": "TASK-314",
+      "slug": "standalone-access-middleware",
+      "title": "Standalone `troctoken_middleware`: access-only v2 validation",
+      "feature_id": "FEAT-134",
+      "feature": "troctoken-v2",
+      "spec": "sdd/specs/troctoken-v2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-312"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Uses extract_troc_v2 from TASK-312 (navigator_auth/backends/troc.py); the codec it injects is created before that task.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-314-standalone-access-middleware.md"
+    },
+    {
+      "id": "TASK-315",
+      "slug": "post-ticket-issuance",
+      "title": "POST-only login ticket issuance",
+      "feature_id": "FEAT-134",
+      "feature": "troctoken-v2",
+      "spec": "sdd/specs/troctoken-v2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-312"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Reads TrocToken.codec from TASK-312 (navigator_auth/backends/troc.py); both modify tests/test_troctoken_jti.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-315-post-ticket-issuance.md"
+    },
+    {
+      "id": "TASK-316",
+      "slug": "release-cut-1-0-0",
+      "title": "Release cut: retired settings, hard-cut proof and version 1.0.0",
+      "feature_id": "FEAT-134",
+      "feature": "troctoken-v2",
+      "spec": "sdd/specs/troctoken-v2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-313",
+        "TASK-314",
+        "TASK-315"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Removes conf names whose last importers go in TASK-314 (middlewares/troc.py) and TASK-315 (handlers/users/session.py); its hard-cut test drives api_login from TASK-313 and edits tests/test_troctoken_jti.py after TASK-315.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-316-release-cut-1-0-0.md"
+    },
+    {
+      "id": "TASK-317",
+      "slug": "troctoken-v2-guide",
+      "title": "Documentation — `wiki/users/troctoken-v2.md`",
+      "feature_id": "FEAT-134",
+      "feature": "troctoken-v2",
+      "spec": "sdd/specs/troctoken-v2.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-316"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the final settings and the 1.0.0 version from TASK-316 (navigator_auth/conf.py, navigator_auth/version.py) and, through it, every earlier symbol.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-317-troctoken-v2-guide.md"
+    }
+  ]
+}
