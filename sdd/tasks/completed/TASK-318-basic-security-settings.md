@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-135 — BasicAuth — hard cut of plaintext GET and encrypted credentials
 **Spec**: `sdd/specs/basicauth-hardcut-get-encrypted-credentials.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 1h)
 **Depends-on**: none
@@ -191,10 +191,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-318
+- Feature: basicauth-hardcut-get-encrypted-credentials
+- Implementation SHA: a91c7d4701f809efb5023aa9693bee2d0b2bd2b6
+- Closed at (UTC): 2026-12-26T16:07:15+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_basic_auth.py (54 setup errors) :: command=merge-tier validation :: prerequisite=PostgreSQL server; tests/test_login_attempts.py (17 skipped) :: command=pytest tests/test_login_attempts.py -q :: prerequisite=Redis server |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 39s · Tokens: n/a |
