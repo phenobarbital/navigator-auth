@@ -90,6 +90,11 @@
   The policy pack now also covers `uri:/api/v1/user/identities*`: deployments that loaded a copy of it must
   add that resource. A `?user_id=` naming another user, ignored until now, answers `403` to everyone else.
 
+- **Feature — `navauth self upgrade --repair-vault`.** Every `navauth self upgrade` (and `--check`) now lists
+  vault secrets stored in a format the session vault cannot open (`UnsupportedFormatError` at login), without
+  changing them. `--repair-vault` quarantines them: the blob is kept, the row is soft-deleted and audited. Run
+  `navigator-vault migrate` first if the v1 master key is still available. See `docs/migrations/README.md`.
+
 - **Feature — `@first_party_only()` decorator.** Refuses access tokens issued to OAuth2 clients, optionally
   letting through those that carry a given scope.
 

@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from navigator_session.vault import KeyRing
-from navigator_session.vault.envelope import open_sealed
+from navigator_session.vault.envelope import UnsupportedFormatError, open_sealed
 from navigator_session.vault.models import VaultSecretMetadata
 from navigator_session.vault.session_vault import INTEGRITY_ERRORS, SessionVault
 from navigator_session.vault.targets.postgres import acquire_connection, fetch_rows
@@ -72,6 +72,13 @@ class ReservedPrefixSessionVault(SessionVault):
                     key,
                     type(err).__name__,
                 )
+                if isinstance(err, UnsupportedFormatError):
+                    logger.warning(
+                        "Vault secret user=%s key=%s is not an envelope v2; migrate it with "
+                        "`navigator-vault migrate` or quarantine it with `navauth self upgrade --repair-vault`",
+                        vault._user_id,
+                        key,
+                    )
                 failures.append((key, row["key_version"]))
                 continue
             try:

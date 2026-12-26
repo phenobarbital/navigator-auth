@@ -17,7 +17,7 @@ navauth self upgrade --check              # change nothing; report applied/pendi
 ```
 
 Flags: `--check`, `--dsn`, `--user`, `--set NAME` (repeatable), `--runtime-role`
-(default `DBUSER`), `--reapply-changed`, `--fail-fast`, `-v`.
+(default `DBUSER`), `--reapply-changed`, `--fail-fast`, `--repair-vault`, `-v`.
 
 **Credentials.** The command needs an *admin* principal able to create tables and
 to grant privileges. The DSN is resolved in this order:
@@ -61,6 +61,32 @@ re-run retries failed files):
 
 A file whose checksum changed after being applied is skipped and reported; use
 `--reapply-changed` to run it again.
+
+**Repairing vault secrets.** The session vault only opens envelope v2 blobs. A
+secret stored in any other format (a pre-1.0 v1 blob, a truncated value) logs
+`Vault secret failed integrity check: ... error=UnsupportedFormatError` on every
+login and is skipped. Every run, `--check` included, lists those rows (when the
+`vault` set is selected) without changing them or the exit code:
+
+```
+unreadable  vault/user=35 key=account (unsupported format)
+vault: 1 secret(s) in an unsupported format; run `navauth self upgrade --repair-vault` to quarantine them
+```
+
+`navauth self upgrade --repair-vault` quarantines them, all in one transaction:
+the blob is kept, the row is soft-deleted (`deleted_at`) and an
+`operation='quarantine'` row with `session_id = 'run:<run_id>'` is written to
+`auth.user_vault_audit`. The user can then store the secret again. A failed
+repair exits with code `2`.
+
+- v1 blobs are still recoverable: if the master key that wrote them is
+  configured, run `navigator-vault migrate` (navigator-session) **before**
+  repairing, and the values are converted instead of quarantined.
+- Rows failing with `UnknownKeyVersionError` or `VaultIntegrityError` are never
+  touched; they point at a missing or wrong master key, not at bad data.
+- Reserved `mfa:` keys are out of scope.
+- To undo a quarantine, clear `deleted_at` on the row (possible while the user
+  has not stored a new secret under the same key).
 
 ## Index
 
