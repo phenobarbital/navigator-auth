@@ -119,7 +119,8 @@ The module is `navigator_auth/assets/js/basic_login.js`. It has no dependencies 
 It needs a secure context in a browser (HTTPS or `localhost`), because WebCrypto is only available there. Node 20 or
 later works without that restriction. There is no plaintext fallback: when the handshake fails, the promise rejects.
 
-Browser:
+Browser. navigator-auth does not serve this file over HTTP: copy it into your application's static files. The
+`/static/js/` path below is an example.
 
 ```html
 <script type="module">
