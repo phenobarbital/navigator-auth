@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-26T17:53:30Z",
-  "completed_at": null,
+  "completed_at": "2026-12-26T18:42:54+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -234,7 +234,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -247,8 +247,9 @@
       "parallelism_notes": "TASK-344: documents the token_revoked answer of _device_token_revoked. TASK-347: documents the fields of _record_usage. TASK-348: documents APIKeyHandler (navigator_auth/handlers/apikeys.py). TASK-349: documents ABAC evaluation through Guardian.get_user.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-351-docs-api-keys.md"
+      "completed_at": "2026-12-26T18:42:54+00:00",
+      "file": "sdd/tasks/completed/TASK-351-docs-api-keys.md",
+      "verification": "verified"
     }
   ]
 }

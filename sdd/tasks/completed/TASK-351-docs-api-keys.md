@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-138 — Disallow authentication using API keys
 **Spec**: `sdd/specs/disallow-auth-using-apikeys.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-344, TASK-347, TASK-348, TASK-349
@@ -157,10 +157,15 @@ None (documentation).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-351
+- Feature: disallow-auth-using-apikeys
+- Implementation SHA: 609b7ae6b496e807932c2051e1dd0f36091d843f
+- Closed at (UTC): 2026-12-26T18:42:54+00:00
+- Fix commits: cb154bc0154785ffd477da386fb6f4ab8a5ec002
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 216s · Tokens: n/a |
