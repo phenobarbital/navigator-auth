@@ -3,7 +3,7 @@
 FEAT-093 TASK-023:
   - OAuthClient.client_id is now the PUBLIC opaque uid (str).
   - OAuthClient.client_pk carries the internal integer surrogate PK.
-  - PostgresClientStorage looks up by client_uid column (DROP the int() cast).
+  - PostgresClientStorage looks up registrations by oauth_clients.client_uid.
   - Memory/Redis storages already key by string — they store by client_uid.
 
 FEAT-095 TASK-040 (Dynamic Client Registration):
@@ -23,7 +23,9 @@ import secrets
 from aiohttp import web
 from asyncdb.exceptions import NoDataFound
 from .models import OAuthClient
-from navigator_auth.models import Client as ClientModel
+from navigator_auth.conf import AUTH_DB_SCHEMA
+from navigator_auth.migrations.checks import qualified
+from navigator_auth.models import OAuth2ClientModel as ClientModel
 
 try:
     import redis.asyncio as redis
@@ -174,11 +176,11 @@ class RedisClientStorage(ClientStorage):
 
 
 class PostgresClientStorage(ClientStorage):
-    """Storage using the Client Model in Postgres (via asyncdb).
+    """Storage using the OAuth2 registration model in Postgres (via asyncdb).
 
-    TASK-023: Looks up by auth.clients.client_uid (NOT the int PK).
-    Maps DB row: client_uid -> OAuthClient.client_id,
-                 client_id  -> OAuthClient.client_pk.
+    OAuth2 registrations live in ``auth.oauth_clients``. Its ``client_uid``
+    is the public OAuth identifier, ``oauth_client_id`` is the registration
+    primary key, and ``client_id`` is the owning tenant key.
     """
 
     async def get_client(
@@ -196,18 +198,23 @@ class PostgresClientStorage(ClientStorage):
             return await self._get_client_db(client_id)
 
     async def _get_client_db(self, client_uid: str) -> Optional[OAuthClient]:
-        """Fetch client by the PUBLIC client_uid column (no int cast)."""
+        """Fetch an active client by ``oauth_clients.client_uid``."""
         try:
             # Look up by the opaque public identifier (str column).
             client_db = await ClientModel.get(client_uid=client_uid)
             if client_db:
                 data = client_db.to_dict()
+                if not data.pop("is_active", True):
+                    return None
 
                 # Map DB columns to OAuthClient fields:
-                #   DB client_id (int PK)  -> client_pk
-                #   DB client_uid (str)    -> client_id
-                db_pk = data.pop("client_id", None)     # integer PK
-                db_uid = data.pop("client_uid", None)   # opaque string
+                #   DB oauth_client_id (int PK) -> client_pk
+                #   DB client_uid (str)         -> client_id
+                #   DB client_id (int tenant FK) -> tenant_id
+                tenant_id = data.pop("client_id", None)
+                db_pk = data.pop("oauth_client_id", None)
+                db_uid = data.pop("client_uid", None)
+                data["tenant_id"] = tenant_id
                 data["client_pk"] = db_pk
                 data["client_id"] = db_uid or client_uid
 
@@ -233,9 +240,7 @@ class PostgresClientStorage(ClientStorage):
                             }
 
                 # Drop None values for fields that have Pydantic defaults.
-                # FEAT-095 TASK-040: registration_source / enforce_access_gate
-                # are NULL on rows written before the DDL migration ran; let
-                # the model defaults ('static' / False) apply.
+                # A NULL nullable column must fall back to the model default.
                 for k in [
                     "policy_uri", "client_logo_uri", "default_scopes",
                     "redirect_uris", "allowed_grant_types",
@@ -266,6 +271,11 @@ class PostgresClientStorage(ClientStorage):
             return await self._save_client_db(client)
 
     async def _save_client_db(self, client: OAuthClient) -> bool:
+        """Insert a new registration only when its tenant is specified."""
+        if client.tenant_id is None:
+            logging.error("Cannot save OAuth2 registration without tenant_id")
+            return False
+
         try:
             data = client.model_dump()
 
@@ -277,16 +287,19 @@ class PostgresClientStorage(ClientStorage):
                 else:
                     data["user_id"] = user.user_id
 
-            # Map OAuthClient.client_id (public uid) -> client_uid column.
-            # Map OAuthClient.client_pk (int PK)     -> client_id column (if set).
-            public_uid = data.pop("client_id", None)     # str uid
-            int_pk = data.pop("client_pk", None)         # int PK
+            # Map OAuthClient's public uid, registration key and tenant key
+            # separately to their oauth_clients columns.
+            public_uid = data.pop("client_id", None)
+            int_pk = data.pop("client_pk", None)
+            tenant_id = data.pop("tenant_id")
 
             if public_uid:
                 data["client_uid"] = public_uid
 
-            if int_pk:
-                data["client_id"] = int(int_pk)
+            if int_pk is not None:
+                data["oauth_client_id"] = int(int_pk)
+
+            data["client_id"] = int(tenant_id)
 
             # Generate a uid if not provided.
             if not data.get("client_uid"):
@@ -302,10 +315,10 @@ class PostgresClientStorage(ClientStorage):
                 except Exception:
                     pass
 
-            # Fallback: check by int PK.
-            if not exists and data.get("client_id"):
+            # Fallback: check by the OAuth registration PK.
+            if not exists and data.get("oauth_client_id") is not None:
                 try:
-                    obj = await ClientModel.get(client_id=data["client_id"])
+                    obj = await ClientModel.get(oauth_client_id=data["oauth_client_id"])
                     if obj:
                         exists = True
                 except Exception:
@@ -317,7 +330,8 @@ class PostgresClientStorage(ClientStorage):
 
             return True
         except Exception as e:
-            logging.error(f"Error saving Client to DB: {e}")
+            # Only the class name: the database detail can echo the row, secret included.
+            logging.error("Error saving OAuth2 registration to DB: %s", type(e).__name__)
             return False
 
     async def reap_unused_dcr_clients(
@@ -331,8 +345,8 @@ class PostgresClientStorage(ClientStorage):
 
         "Never completed a token exchange" is answered authoritatively here:
         a client that ever received a token has a row in
-        ``auth.oauth_access_tokens``; one that was ever consented to has a row
-        in ``auth.oauth_grants``.  Neither ⇒ the registration was never used.
+        ``oauth_access_tokens``; one that was ever consented to has a row
+        in ``oauth_grants``.  Neither ⇒ the registration was never used.
         """
         db = None
         if request:
@@ -341,16 +355,19 @@ class PostgresClientStorage(ClientStorage):
             logging.warning("PostgresClientStorage: No DB connection for DCR reaper.")
             return 0
 
-        sql = """
-        DELETE FROM auth.clients c
+        clients = qualified(AUTH_DB_SCHEMA, "oauth_clients")
+        tokens = qualified(AUTH_DB_SCHEMA, "oauth_access_tokens")
+        grants = qualified(AUTH_DB_SCHEMA, "oauth_grants")
+        sql = f"""
+        DELETE FROM {clients} c
         WHERE c.registration_source = 'dcr'
           AND c.created_at < (NOW() - ($1 || ' seconds')::interval)
           AND NOT EXISTS (
-              SELECT 1 FROM auth.oauth_access_tokens t
-              WHERE t.client_id = c.client_id
+              SELECT 1 FROM {tokens} t
+              WHERE t.client_id = c.oauth_client_id
           )
           AND NOT EXISTS (
-              SELECT 1 FROM auth.oauth_grants g
+              SELECT 1 FROM {grants} g
               WHERE g.client_id = c.client_uid
           )
         """

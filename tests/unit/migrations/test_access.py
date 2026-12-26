@@ -33,9 +33,19 @@ def test_scope_matches_spec_and_excludes_unrelated_tables() -> None:
         (AUTH_DB_SCHEMA, "user_mfa_security"),
         (AUTH_DB_SCHEMA, "user_mfa_secrets"),
     ]
+    assert scope_for("oauth2") == [
+        (AUTH_DB_SCHEMA, "clients"),
+        (AUTH_DB_SCHEMA, "policies"),
+        (AUTH_DB_SCHEMA, "oauth_refresh_tokens"),
+        (AUTH_DB_SCHEMA, "oauth_grants"),
+        (AUTH_DB_SCHEMA, "oauth_access_tokens"),
+        (AUTH_DB_SCHEMA, "oauth_device_codes"),
+        (AUTH_DB_SCHEMA, "client_access"),
+        (AUTH_DB_SCHEMA, "oauth_clients"),
+    ]
     assert all(
         table not in {"users", "schema_migrations"}
-        for tables in [scope_for("vault"), scope_for("identity")]
+        for tables in [scope_for("vault"), scope_for("identity"), scope_for("oauth2")]
         for _, table in tables
     )
 
@@ -77,6 +87,22 @@ async def test_grants_are_scoped_quoted_and_include_owned_sequences(fake_conn) -
         'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "auth"."user_vault_audit" TO "app""role"',
         'GRANT USAGE, SELECT ON SEQUENCE "auth"."user_vault_audit_id_seq" TO "app""role"',
         'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "auth"."vault_key_registry" TO "app""role"',
+    ]
+
+    fake_conn = type(fake_conn)()
+    fake_conn.relations = {f"{AUTH_DB_SCHEMA}.oauth_clients"}
+    fake_conn.respond(
+        "pg_depend",
+        [{"schema": AUTH_DB_SCHEMA, "name": "oauth_clients_oauth_client_id_seq"}],
+    )
+
+    await grant_runtime_access(fake_conn, "oauth2", "app")
+
+    grants = [sql for method, sql, _ in fake_conn.statements if method == "execute"]
+    assert grants == [
+        f'GRANT USAGE ON SCHEMA "{AUTH_DB_SCHEMA}" TO "app"',
+        f'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "{AUTH_DB_SCHEMA}"."oauth_clients" TO "app"',
+        (f'GRANT USAGE, SELECT ON SEQUENCE "{AUTH_DB_SCHEMA}".' '"oauth_clients_oauth_client_id_seq" TO "app"'),
     ]
 
 

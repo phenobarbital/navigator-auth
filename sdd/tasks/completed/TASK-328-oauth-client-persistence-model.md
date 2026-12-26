@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-136 — OAuth2 clients in their own table (hard cut from auth.clients)
 **Spec**: `sdd/specs/oauth2-clients-table.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -249,4 +249,15 @@ Use get_columns() on both models. Check automatic PK, tenant FK field, registrat
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-328
+- Feature: oauth2-clients-table
+- Implementation SHA: c819be9b749de888f513f72f7abf7eb23efdb295
+- Closed at (UTC): 2026-12-26T16:32:56+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 438.739s · Tokens: n/a |

@@ -6,10 +6,13 @@ Covers the matrix from spec §4:
   test_dcr_invalid_metadata, test_dcr_rate_limit, test_dcr_client_born_gated
 """
 
-from unittest.mock import MagicMock
+import json
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from navigator_auth.backends.oauth2 import backend
+from navigator_auth.backends.oauth2.backend import Oauth2Provider
 from navigator_auth.backends.oauth2.dcr import (
     DCRError,
     build_registration_response,
@@ -493,6 +496,44 @@ class TestRateLimitEnforcement:
 # ---------------------------------------------------------------------------
 # Route registration
 # ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("tenant_id", [1, 42])
+@pytest.mark.asyncio
+async def test_dcr_assigns_default_tenant(
+    provider_with_redis: Oauth2Provider,
+    confidential_client_metadata: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    tenant_id: int,
+) -> None:
+    """Only server configuration determines ownership."""
+    monkeypatch.setattr(backend, "OAUTH_DCR_DEFAULT_CLIENT_ID", tenant_id)
+    monkeypatch.setattr(backend, "OAUTH_DCR_POLICY", "open")
+    monkeypatch.setattr(backend, "OAUTH_DCR_RATE_LIMIT", "")
+    monkeypatch.setattr(backend, "OAUTH_DCR_DEFAULT_SCOPES", ["default"])
+    monkeypatch.setattr(backend, "OAUTH_DCR_ALLOWED_SCOPES", ["default"])
+    monkeypatch.setattr(backend, "OAUTH_SCOPES", {})
+    provider_with_redis.client_storage = MagicMock()
+    save_client = AsyncMock(return_value=True)
+    provider_with_redis.client_storage.save_client = save_client
+    metadata = {**confidential_client_metadata, "tenant_id": 999}
+    metadata.pop("scope", None)
+    request = _request()
+    request.method = "POST"
+    request.json = AsyncMock(return_value=metadata)
+
+    response = await provider_with_redis.register(request)
+
+    assert response.status == 201
+    save_client.assert_awaited_once()
+    assert save_client.await_args.args[0].tenant_id == tenant_id
+    assert "tenant_id" not in json.loads(response.body)
+
+    save_client.return_value = False
+    response = await provider_with_redis.register(request)
+
+    assert response.status == 500
+    assert json.loads(response.body)["error"] == "server_error"
+
 
 class TestRegisterRoute:
     def test_register_route_is_public(self):

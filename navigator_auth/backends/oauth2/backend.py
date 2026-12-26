@@ -88,6 +88,7 @@ from ...conf import (
     OAUTH_DCR_DEFAULT_SCOPES,
     OAUTH_DCR_ALLOWED_SCOPES,
     OAUTH_DCR_GATE_NEW_CLIENTS,
+    OAUTH_DCR_DEFAULT_CLIENT_ID,
     OAUTH_DCR_RATE_LIMIT,
     OAUTH_DCR_UNUSED_TTL,
     # FEAT-095 TASK-041
@@ -1763,6 +1764,7 @@ class Oauth2Provider(BaseAuthBackend):
             reg,
             default_scopes=OAUTH_DCR_DEFAULT_SCOPES,
             gate_new_clients=OAUTH_DCR_GATE_NEW_CLIENTS,
+            tenant_id=OAUTH_DCR_DEFAULT_CLIENT_ID,
         )
 
         if self._validate_scopes(client, self._registered_scopes(client) or ["default"]) is not None:

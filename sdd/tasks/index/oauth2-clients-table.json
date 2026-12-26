@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-26T15:09:51+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-26T19:53:54+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -49,16 +49,17 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "The catalog discovers 002 after existing 001. Live tests use unique disposable databases and roles.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-324-oauth-clients-migration.md"
+      "started_at": "2026-12-26T16:20:32+00:00",
+      "completed_at": "2026-12-26T16:32:33+00:00",
+      "file": "sdd/tasks/completed/TASK-324-oauth-clients-migration.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-325",
@@ -67,7 +68,7 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -76,9 +77,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-324 supplies 002_oauth_clients.sql, its index names and FK targets.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-325-oauth-clients-postconditions.md"
+      "started_at": "2026-12-26T16:20:32+00:00",
+      "completed_at": "2026-12-26T16:45:17+00:00",
+      "file": "sdd/tasks/completed/TASK-325-oauth-clients-postconditions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-326",
@@ -87,7 +89,7 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -96,9 +98,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-325 supplies OAUTH_CLIENTS_FILE and the check_postconditions dispatch exercised by the fake catalog.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-326-oauth-clients-runtime-grants.md"
+      "started_at": "2026-12-26T16:20:32+00:00",
+      "completed_at": "2026-12-26T16:51:37+00:00",
+      "file": "sdd/tasks/completed/TASK-326-oauth-clients-runtime-grants.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-327",
@@ -107,16 +110,17 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "The OAuthClient field is independent of the SQL and asyncdb classes. Existing memory tests load it directly.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-327-oauth-client-tenant-field.md"
+      "started_at": "2026-12-26T16:20:32+00:00",
+      "completed_at": "2026-12-26T16:32:55+00:00",
+      "file": "sdd/tasks/completed/TASK-327-oauth-client-tenant-field.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-328",
@@ -125,16 +129,17 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "The schema in §2 fixes the model names. Replace the eager client_backend import with the class removal to keep package imports working.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-328-oauth-client-persistence-model.md"
+      "started_at": "2026-12-26T16:20:32+00:00",
+      "completed_at": "2026-12-26T16:32:56+00:00",
+      "file": "sdd/tasks/completed/TASK-328-oauth-client-persistence-model.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-329",
@@ -143,7 +148,7 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -153,9 +158,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-327 supplies OAuthClient.tenant_id for round trips. TASK-328 supplies OAuth2ClientModel and the ClientModel binding in client_backend.py, also edited here.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-329-oauth-client-postgres-storage.md"
+      "started_at": "2026-12-26T16:20:32+00:00",
+      "completed_at": "2026-12-26T16:45:18+00:00",
+      "file": "sdd/tasks/completed/TASK-329-oauth-client-postgres-storage.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-330",
@@ -164,7 +170,7 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -173,9 +179,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-327 supplies OAuthClient.tenant_id consumed by to_oauth_client.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-330-oauth-dcr-default-tenant.md"
+      "started_at": "2026-12-26T16:20:32+00:00",
+      "completed_at": "2026-12-26T16:45:16+00:00",
+      "file": "sdd/tasks/completed/TASK-330-oauth-dcr-default-tenant.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-331",
@@ -184,7 +191,7 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -194,9 +201,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-327 supplies OAuthClient.tenant_id used by build_static_client. TASK-324 supplies oauth_clients and its RETURNING oauth_client_id contract for the CLI insert.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-331-oauth-static-client-cli.md"
+      "started_at": "2026-12-26T16:20:32+00:00",
+      "completed_at": "2026-12-26T16:45:19+00:00",
+      "file": "sdd/tasks/completed/TASK-331-oauth-static-client-cli.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-332",
@@ -205,7 +213,7 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -214,9 +222,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-328 supplies the trimmed TenantClient and updated test_client_manager.py. This task also writes that test file.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-332-tenant-client-write-policy.md"
+      "started_at": "2026-12-26T16:20:32+00:00",
+      "completed_at": "2026-12-26T16:51:37+00:00",
+      "file": "sdd/tasks/completed/TASK-332-tenant-client-write-policy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-333",
@@ -225,7 +234,7 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -236,9 +245,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-328 supplies OAuth2ClientModel for example startup. TASK-327 supplies OAuthClient.tenant_id for each Postgres seed. TASK-329 supplies the corrected PostgresClientStorage.save_client mapping used by populate_clients.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-333-oauth-client-release.md"
+      "started_at": "2026-12-26T16:20:32+00:00",
+      "completed_at": "2026-12-26T16:53:27+00:00",
+      "file": "sdd/tasks/completed/TASK-333-oauth-client-release.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-334",
@@ -247,7 +257,7 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -265,9 +275,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-324 supplies migration 002 and its purge list. TASK-325 supplies the 002 postcondition checks described in rollback guidance. TASK-326 supplies runtime grants for oauth_clients and its sequence. TASK-327 supplies OAuthClient.tenant_id. TASK-328 supplies OAuth2ClientModel and the trimmed TenantClient. TASK-329 supplies the PostgreSQL identifier mapping and active-client behavior. TASK-330 supplies OAUTH_DCR_DEFAULT_CLIENT_ID. TASK-331 supplies build_static_client, insert_oauth_client and CLI syntax. TASK-332 supplies the tenant endpoint write restrictions. TASK-333 supplies the 0.31.0 release entry and runnable tenant-1 example.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-334-oauth-clients-docs.md"
+      "started_at": "2026-12-26T16:20:32+00:00",
+      "completed_at": "2026-12-26T16:57:43+00:00",
+      "file": "sdd/tasks/completed/TASK-334-oauth-clients-docs.md",
+      "verification": "verified"
     }
   ]
 }

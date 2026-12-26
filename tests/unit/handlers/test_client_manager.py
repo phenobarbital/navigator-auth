@@ -10,10 +10,118 @@ from navigator_auth.abac.required_policies import REQUIRED_POLICIES_KEY
 from navigator_auth.conf import AUTH_TENANT_CLIENT_MODEL, AUTH_EXCLUDE_METHODS_KEY
 from navigator_auth.handlers.clients import ClientManager, _CLIENT_ID, _FILTER_VALUE
 from navigator_auth.handlers.handler import ModelHandler
-from navigator_auth.models import Client, TenantClient
+from navigator_auth import models
+from navigator_auth.models import TenantClient
 
 
 class TestTenantClientModel:
+    def test_oauth2_client_model_table_and_fields(self):
+        """OAuth2 registrations and tenant rows use separate column sets."""
+        oauth_columns = set(models.OAuth2ClientModel.get_columns())
+        tenant_columns = set(TenantClient.get_columns())
+
+        assert not hasattr(models, "Client")
+        assert models.OAuth2ClientModel.Meta.name == "oauth_clients"
+        assert oauth_columns == {
+            "oauth_client_id",
+            "client_uid",
+            "client_id",
+            "client_name",
+            "client_secret",
+            "client_type",
+            "redirect_uris",
+            "policy_uri",
+            "client_logo_uri",
+            "user_id",
+            "default_scopes",
+            "allowed_grant_types",
+            "token_endpoint_auth_method",
+            "registration_source",
+            "enforce_access_gate",
+            "is_active",
+            "expiration_date",
+            "created_at",
+            "updated_at",
+        }
+        assert models.OAuth2ClientModel.get_columns()["oauth_client_id"].primary_key is True
+        assert models.OAuth2ClientModel.get_columns()["oauth_client_id"].repr is False
+        assert models.OAuth2ClientModel.get_columns()["client_secret"].repr is False
+
+        assert tenant_columns == {
+            "client_id",
+            "client_uid",
+            "client",
+            "client_name",
+            "description",
+            "auth_backends",
+            "attributes",
+            "client_slug",
+            "subdomain_prefix",
+            "branding",
+            "slideshow",
+            "is_active",
+            "created_at",
+            "updated_at",
+            "created_by",
+        }
+        assert {
+            "client_secret",
+            "client_type",
+            "redirect_uris",
+            "default_scopes",
+            "allowed_grant_types",
+            "token_endpoint_auth_method",
+            "registration_source",
+            "enforce_access_gate",
+            "user_id",
+            "expiration_date",
+            "policy_uri",
+            "client_logo_uri",
+        }.isdisjoint(tenant_columns)
+
+    def test_oauth2_client_defaults_and_independent_lists(self):
+        """OAuth2 registration defaults are isolated from other instances."""
+        client = models.OAuth2ClientModel(client_uid="oauth-1", client_id=1, client_name="Test Corp")
+        other = models.OAuth2ClientModel(client_uid="oauth-2", client_id=1, client_name="Test Corp")
+
+        assert client.oauth_client_id is None
+        assert client.client_type == "public"
+        assert client.registration_source == "static"
+        assert client.enforce_access_gate is False
+        assert client.is_active is True
+        assert client.redirect_uris == []
+        assert client.default_scopes == []
+        assert client.allowed_grant_types == []
+
+        client.redirect_uris.append("https://example.test/callback")
+        client.default_scopes.append("openid")
+        client.allowed_grant_types.append("authorization_code")
+        assert other.redirect_uris == []
+        assert other.default_scopes == []
+        assert other.allowed_grant_types == []
+
+    @pytest.mark.parametrize(
+        "removed_field",
+        [
+            "client_secret",
+            "client_type",
+            "redirect_uris",
+            "default_scopes",
+            "allowed_grant_types",
+            "token_endpoint_auth_method",
+            "registration_source",
+            "enforce_access_gate",
+            "user_id",
+            "expiration_date",
+            "policy_uri",
+            "client_logo_uri",
+        ],
+    )
+    def test_tenant_client_rejects_oauth_fields(self, removed_field):
+        """Strict tenant rows reject columns owned by OAuth2 registrations."""
+        with pytest.raises(TypeError):
+            TenantClient(client_name="Test Corp", **{removed_field: "not-a-tenant-field"})
+
     @pytest.mark.parametrize("uid", ["client_7_abc", uuid4()], ids=["str", "uuid"])
     def test_tenant_client_model(self, uid):
         assert TenantClient(client_name="Acme Corp", client_uid=uid).client_uid == uid
@@ -47,25 +155,10 @@ class TestTenantClientModel:
         assert tc.client == "custom-client"
         assert tc.client_slug == "custom-slug"
 
-    def test_tenant_client_default_client_type(self):
-        """client_type defaults to 'public'."""
-        tc = TenantClient(client_name="Test Corp")
-        assert tc.client_type == "public"
-
     def test_tenant_client_default_is_active(self):
         """is_active defaults to True."""
         tc = TenantClient(client_name="Test Corp")
         assert tc.is_active is True
-
-    def test_tenant_client_default_registration_source(self):
-        """registration_source defaults to 'static'."""
-        tc = TenantClient(client_name="Test Corp")
-        assert tc.registration_source == "static"
-
-    def test_tenant_client_default_enforce_access_gate(self):
-        """enforce_access_gate defaults to False."""
-        tc = TenantClient(client_name="Test Corp")
-        assert tc.enforce_access_gate is False
 
     def test_tenant_client_default_auth_backends(self):
         """auth_backends defaults to empty list."""
@@ -86,25 +179,6 @@ class TestTenantClientModel:
         """branding defaults to empty dict."""
         tc = TenantClient(client_name="Test Corp")
         assert tc.branding == {}
-
-    def test_tenant_client_default_redirect_uris(self):
-        """redirect_uris defaults to empty list."""
-        tc = TenantClient(client_name="Test Corp")
-        assert tc.redirect_uris == []
-
-    def test_tenant_client_default_default_scopes(self):
-        """default_scopes defaults to empty list."""
-        tc = TenantClient(client_name="Test Corp")
-        assert tc.default_scopes == []
-
-    def test_tenant_client_default_allowed_grant_types(self):
-        """allowed_grant_types defaults to empty list."""
-        tc = TenantClient(client_name="Test Corp")
-        assert tc.allowed_grant_types == []
-
-    def test_tenant_client_branding_not_in_client_get_columns(self):
-        """branding is not in Client.get_columns() — bounded by AC4."""
-        assert "branding" not in Client.get_columns()
 
 
 class TestClientManager:
@@ -138,7 +212,7 @@ class TestClientManager:
         """redact_rows projects model rows to public_columns."""
         from navigator_auth.handlers.redaction import redact_rows
 
-        tc = TenantClient(client_name="Test Corp", client_id=1, client_secret="secret123")
+        tc = TenantClient(client_name="Test Corp", client_id=1)
         result = redact_rows(tc, ClientManager.public_columns)
         assert "client_secret" not in result
         assert "client_name" in result
@@ -169,8 +243,8 @@ class TestClientManager:
         """fields cannot expose non-public columns."""
         from navigator_auth.handlers.redaction import redact_rows
 
-        tc = TenantClient(client_name="Test", client_secret="secret")
-        result = redact_rows(tc, ClientManager.public_columns, fields=["client_secret"])
+        row = {"client_name": "Test", "client_secret": "secret"}
+        result = redact_rows(row, ClientManager.public_columns, fields=["client_secret"])
         # client_secret is not in public_columns, so it should be excluded
         assert "client_secret" not in result
         assert result == {}
@@ -346,8 +420,8 @@ class TestClientManager:
         assert "attributes" in ClientManager.writable_by_admin
         assert "branding" in ClientManager.writable_by_admin
         assert "slideshow" in ClientManager.writable_by_admin
-        assert "client_logo_uri" in ClientManager.writable_by_admin
-        assert "policy_uri" in ClientManager.writable_by_admin
+        assert "client_logo_uri" not in ClientManager.writable_by_admin
+        assert "policy_uri" not in ClientManager.writable_by_admin
 
     def test_creatable_by_admin_includes_client(self):
         """creatable_by_admin includes writable plus 'client'."""
@@ -358,8 +432,8 @@ class TestClientManager:
         """_model_response redacts rows to public columns."""
         view = self._make_view()
         view.json_response = MagicMock(return_value=web.Response())
-        tc = TenantClient(client_name="Test", client_id=1, client_secret="secret")
-        await view._model_response(tc)
+        row = {"client_id": 1, "client_name": "Test", "client_secret": "secret"}
+        await view._model_response(row)
         call_args = view.json_response.call_args
         result = call_args[0][0]
         assert "client_secret" not in result
@@ -377,9 +451,9 @@ class TestClientManager:
     async def test_put_response_redacts(self):
         """_put_response redacts result before base response."""
         view = self._make_view()
-        tc = TenantClient(client_name="Test", client_id=1, client_secret="secret")
+        row = {"client_id": 1, "client_name": "Test", "client_secret": "secret"}
         with patch.object(ModelHandler, "_put_response", new=AsyncMock(return_value=web.Response())) as base_response:
-            await view._put_response(tc)
+            await view._put_response(row)
         call_args = base_response.call_args
         result = call_args[0][0]
         # Result should be redacted (dict with only public columns)
@@ -390,9 +464,9 @@ class TestClientManager:
     async def test_post_response_redacts(self):
         """_post_response redacts result before base response."""
         view = self._make_view()
-        tc = TenantClient(client_name="Test", client_id=1, client_secret="secret")
+        row = {"client_id": 1, "client_name": "Test", "client_secret": "secret"}
         with patch.object(ModelHandler, "_post_response", new=AsyncMock(return_value=web.Response())) as base_response:
-            await view._post_response(tc)
+            await view._post_response(row)
         call_args = base_response.call_args
         result = call_args[0][0]
         assert isinstance(result, dict)
@@ -402,16 +476,19 @@ class TestClientManager:
     async def test_patch_response_redacts(self):
         """_patch_response redacts result before base response."""
         view = self._make_view()
-        tc = TenantClient(client_name="Test", client_id=1, client_secret="secret")
+        row = {"client_id": 1, "client_name": "Test", "client_secret": "secret"}
         with patch.object(ModelHandler, "_patch_response", new=AsyncMock(return_value=web.Response())) as base_response:
-            await view._patch_response(tc)
+            await view._patch_response(row)
         call_args = base_response.call_args
         result = call_args[0][0]
         assert isinstance(result, dict)
         assert "client_secret" not in result
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("column", ["id", "client_id", "client_uid", "client_secret", "redirect_uris", "user_id"])
+    @pytest.mark.parametrize(
+        "column",
+        ["id", "client_id", "client_uid", "client_secret", "redirect_uris", "user_id", "client_logo_uri", "policy_uri"],
+    )
     @pytest.mark.parametrize("hook", ["_pre_put", "_pre_post", "_pre_patch"])
     async def test_write_envelope(self, hook, column):
         """A superuser allowed by the policy still gets 403 for a column outside the envelope."""

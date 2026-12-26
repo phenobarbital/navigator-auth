@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-136 — OAuth2 clients in their own table (hard cut from auth.clients)
 **Spec**: `sdd/specs/oauth2-clients-table.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-328
@@ -186,4 +186,15 @@ Exercise public and superuser reads, projected fields, metadata, allowed writes 
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-332
+- Feature: oauth2-clients-table
+- Implementation SHA: d156757c13bb0b1eeea4eef7360875423d0bed9f
+- Closed at (UTC): 2026-12-26T16:51:37+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 63s · Tokens: 82068 |

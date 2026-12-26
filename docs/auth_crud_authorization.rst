@@ -82,7 +82,7 @@ handler's local allowlist.
      - ``clients_admin_access``
      - ``client:read``, ``client:create``, ``client:update``
      - None
-     - ``client_name``, ``description``, ``client_slug``, ``subdomain_prefix``, ``is_active``, ``auth_backends``, ``attributes``, ``branding``, ``slideshow``, ``client_logo_uri``, ``policy_uri``
+     - ``client_name``, ``description``, ``client_slug``, ``subdomain_prefix``, ``is_active``, ``auth_backends``, ``attributes``, ``branding``, ``slideshow``
      - Admin update set plus ``client``
      - IDs, ``client_secret``, ``user_id``, audit fields and OAuth2 settings
 

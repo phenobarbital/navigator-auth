@@ -76,8 +76,6 @@ class ClientManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
             "attributes",
             "branding",
             "slideshow",
-            "client_logo_uri",
-            "policy_uri",
         }
     )
     creatable_by_admin = writable_by_admin | frozenset({"client"})

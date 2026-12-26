@@ -75,10 +75,10 @@ class OAuthClient(BaseModel):
     Application making requests to the OAuth2 Server on behalf of
     the Resource Owner.
 
-    client_id  : str  — the PUBLIC opaque identifier (= auth.clients.client_uid).
+    client_id  : str  — the PUBLIC opaque identifier (= auth.oauth_clients.client_uid).
                         This is the value that appears on the wire and in JWT claims.
-    client_pk  : int  — internal surrogate PK (auth.clients.client_id bigserial).
-                        Used only as FK target in new token/grant tables.
+    client_pk  : int  — internal surrogate PK (auth.oauth_clients.oauth_client_id bigserial).
+                        Used by token, device-code and access-gate rows.
                         Never returned to clients.
     """
 
@@ -86,6 +86,8 @@ class OAuthClient(BaseModel):
     client_id: str = Field()
     # Internal integer PK — None for in-memory / Redis clients.
     client_pk: Optional[int] = Field(default=None)
+    # Owning tenant (auth.clients.client_id). Optional for memory and Redis.
+    tenant_id: Optional[int] = Field(default=None)
     client_name: str = Field()
     client_secret: Optional[str] = Field(default=None)
     client_type: str = Field(default="public")
