@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-139 - Audit access decisions and failed logins with OpenTelemetry and Grafana
 **Spec**: `sdd/specs/audit-log-otel.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-352, TASK-353, TASK-354, TASK-355, TASK-356, TASK-357
@@ -14,7 +14,7 @@
 
 ## Scope
 
-**Ladder**: R7 · reuses `navigator_auth/abac/pdp.py:752` and `navigator_auth/handlers/guards.py:464`. Does NOT Exist context forwarding (query: `rg '_audit_context' navigator_auth/abac navigator_auth/handlers/guards.py`). The framework cannot infer the selected policy scope or actor. · est. ~55 LOC
+**Ladder**: R7 · reuses `navigator_auth/abac/pdp.py:752` and `navigator_auth/handlers/guards.py:464`. Context forwarding now exists (`_audit_context` in `navigator_auth/abac/pdp.py` and `navigator_auth/handlers/guards.py`, added by TASK-355). · est. ~55 LOC
 
 Module estimate for M3: Decision producers (G2, G3, G4, AC2, AC5, AC6). Document installation, routing, privacy, failure semantics, use of the existing Grafana resources, two reproducible alert exercises and rollback. Use the template at sdd/templates/techwiki-page.md. Compare the examples with the implemented schemas.
 
@@ -26,6 +26,7 @@ Module estimate for M3: Decision producers (G2, G3, G4, AC2, AC5, AC6). Document
 |---|---|---|
 | `documentation/audit-log.md` | MODIFY | Correct the backend inventory and link the operator guide |
 | `wiki/abac/audit-log-otel.md` | CREATE | Operator guide and acceptance exercises |
+| `examples/grafana/README.md` | MODIFY | Add the access-denial query beside the instant login query |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -63,6 +64,10 @@ No wiki/abac/audit-log-otel.md on dev. Importing the dashboard alone creates no 
     {
       "path": "wiki/abac/audit-log-otel.md",
       "action": "CREATE"
+    },
+    {
+      "path": "examples/grafana/README.md",
+      "action": "MODIFY"
     }
   ],
   "contract_symbols": [
@@ -191,6 +196,20 @@ Evaluate once a minute, no pending delay, five-minute range, threshold strictly 
 - Access decisions in one environment. Send ten authorize denials for actor 42 in `2:7`, one in `3:7`, an allow, an anonymous denial and a guard denial. Only the eleventh matching `2:7` denial should fire. Verify recovery after expiry and missing-series resolution.
 - Login failures for one service. Compare ten production failures plus one staging failure against the panel. Add one production failure. Verify only production fires at eleven, then recovers below eleven. Verify all five kinds count, challenges are silent, and completed MFA sessions and denials appear separately.
 
+## Facts from review (document these as current behaviour)
+
+- The export session ignores `HTTP(S)_PROXY`, `NO_PROXY`, `REQUESTS_CA_BUNDLE` and netrc for both targets
+  (`trust_env=False`, issue:5c46c39bcc6b). Use the OTLP certificate settings for a custom CA.
+- An unexpected backend error during login keeps its HTTP 400 and is audited as `service_error`.
+
+## Amendments (approved by the maintainer on 2026-12-26)
+
+- `examples/grafana/README.md` is a declared target of this task. Dashboard and alert assets stay unchanged.
+- No live Grafana/Loki stack is available: list both alert exercises as not yet observed in the wiki page.
+  Do not create any file under `artifacts/logs/`; this overrides step 4 and Agent Instructions 3.
+- Line numbers in the Codebase Contract predate TASK-352 to TASK-357. Read the current code by symbol name;
+  these shifts and the implemented `_audit_context` are not a reason to stop.
+
 ## Agent Instructions
 
 1. Use the FEAT-139 worktree provisioned by `$sdd-start TASK-358`. Read the approved spec and confirm dependencies are done in `sdd/tasks/index/audit-log-otel.json`.
@@ -200,4 +219,16 @@ Evaluate once a minute, no pending delay, five-minute range, threshold strictly 
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-358
+- Feature: audit-log-otel
+- Implementation SHA: 3eefc1294466145e81ecb26af18171bd14f82fd6
+- Closed at (UTC): 2026-12-26T19:28:17+00:00
+- Fix commits: 416df17c4b7232f951be4cc1ceac69933aecca46
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| host_deferred | denial and login alert exercises (AC6, AC9, AC10) :: command=run both exercises in wiki/abac/audit-log-otel.md :: prerequisite=authorized isolated Grafana and Loki stack |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 3 (2 stopped on a brief conflict) · Duration: 552s for attempt 3 · Tokens: n/a |

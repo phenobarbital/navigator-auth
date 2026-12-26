@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-139 - Audit access decisions and failed logins with OpenTelemetry and Grafana
 **Spec**: `sdd/specs/audit-log-otel.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-356
@@ -161,6 +161,10 @@ async def test_login_outcome_wire(monkeypatch: pytest.MonkeyPatch) -> None:
 
 ## Test Specification
 
+Required regression (TASK-356 review): a backend raising an unexpected `RuntimeError` (loop and explicit
+`X-Auth-Method`) keeps its HTTP 400 response but is audited as `service_error`; `InvalidAuth` from the
+same paths stays `rejected`.
+
 - `test_login_outcomes` — Exercise both verbs, explicit backend, token query, unknown method, fallback exhaustion, fallback success, returned errors, redirects, MFA challenge and refusal, lockout, session 401, 503, unexpected failure and cancellation. Compare status, exception identity, headers, body and cookies.
 - `test_login_audit_lifecycle` — Exercise auth-only startup and borrowed PDP ownership, cleanup on errors, concurrent requests, one initialization and no closing of borrowed resources.
 - `test_login_completed_once` — A successful finalizer emits once, including after a challenge. Verify session or mandatory binding failure, a redirect and the challenge itself never emit success.
@@ -175,4 +179,16 @@ async def test_login_outcome_wire(monkeypatch: pytest.MonkeyPatch) -> None:
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-357
+- Feature: audit-log-otel
+- Implementation SHA: acf7f9e3067db25309e974d55016caa052a91da9
+- Closed at (UTC): 2026-12-26T19:12:22+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deferred | issue:089cd8da0de3 (low, login audit test coverage gaps) |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 425s · Tokens: 166553 total |

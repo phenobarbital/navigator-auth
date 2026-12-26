@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-139 - Audit access decisions and failed logins with OpenTelemetry and Grafana
 **Spec**: `sdd/specs/audit-log-otel.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-354
@@ -231,4 +231,17 @@ Use the challenge/refusal fixtures at tests/test_mfa_auth_login_integration.py:8
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-356
+- Feature: audit-log-otel
+- Implementation SHA: 453ceb7546d7801b03219b9b00f97782192c09dc
+- Closed at (UTC): 2026-12-26T19:04:12+00:00
+- Fix commits: 26e534ce565b26eb96b280d884b8484ea9717476
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| model_feedback | coder-feedback:a72fd5819cee565cc8459426 (unexpected errors classified by wrapper status; fixed) |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 468s · Tokens: n/a |
+| unchecked | route-level login outcomes are verified by TASK-357 |

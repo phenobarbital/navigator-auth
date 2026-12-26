@@ -17,7 +17,8 @@ from typing import Any, Iterable, Mapping, Optional
 
 from navigator_session import get_session
 
-from ..abac.audit import AuditLog
+from ..abac.audit import AuditContext, AuditLog, _audit_context
+from ..abac.context import _resolve_tenant
 from ..abac.policies import PolicyEffect
 from ..abac.policies.abstract import PolicyResponse
 from ..conf import AUTH_PROTECTED_GROUPS, AUTH_SESSION_OBJECT
@@ -449,6 +450,10 @@ class OwnerOrSuperuserGuard:
         try:
             session, userinfo, user = await self._session_info()
             actor = userinfo.get("username") or userinfo.get("user_id")
+            if action == _GRANT_ROLE_ACTION:
+                policy_name = _GRANT_ROLE_POLICY
+            else:
+                policy_name = self.action_policies.get(action, self.policy_name)
             answer = PolicyResponse(
                 effect=PolicyEffect.ALLOW if allowed else PolicyEffect.DENY,
                 response=(
@@ -461,7 +466,24 @@ class OwnerOrSuperuserGuard:
             )
             app = self.request.app
             pdp = app.get("abac") or getattr(app.get("security"), "pdp", None)
-            auditlog = getattr(pdp, "_auditlog", None) or AuditLog()
-            await auditlog.log(answer, "ALLOW" if allowed else "DENY", user or actor)
+            auditlog = getattr(pdp, "_auditlog", None) or AuditLog._for_guard()
+            try:
+                context: AuditContext = _audit_context(
+                    self.request,
+                    "guard",
+                    actor_id=userinfo.get("user_id"),
+                    action=action,
+                    policy=policy_name,
+                    resource_type="uri",
+                )
+            except Exception:  # noqa: BLE001 - telemetry context is best effort
+                context = {"source": "guard"}
+            try:
+                org_id, client_id = _resolve_tenant(self.request, userinfo, None, None)
+                context["org_id"] = org_id
+                context["client_id"] = client_id
+            except Exception:  # noqa: BLE001 - telemetry context is best effort
+                pass
+            await auditlog.log(answer, "ALLOW" if allowed else "DENY", user or actor, context=context)
         except Exception as exc:  # noqa: BLE001 - audit must never break a request
-            logger.warning("Error saving guard audit record: %s", exc)
+            logger.warning("Error saving guard audit record: %s", type(exc).__name__)

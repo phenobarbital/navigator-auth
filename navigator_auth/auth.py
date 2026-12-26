@@ -80,6 +80,12 @@ from .conf import (
     USER_ATTRIBUTES,
     default_dsn,
     REDIS_AUTH_URL,
+    ENABLE_AUDIT_LOG,
+    AUDIT_BACKEND,
+    AUDIT_OTEL_ENABLED,
+    AUDIT_OTEL_INCLUDE_CLIENT_IP,
+    AUDIT_LOGIN_FAILURES,
+    AUDIT_LOGIN_SUCCESSES,
     logging,
     exclude_list,
 )
@@ -92,6 +98,8 @@ from .exceptions import (
     InvalidAuth,
     UserNotFound,
     MfaSignal,
+    MFARequired,
+    MFARefused,
     IdentityStoreUnavailable,
     TooManyAttempts,
 )
@@ -113,6 +121,7 @@ from .middlewares.version import version_middleware
 from .middlewares.protected_paths import install_protected_paths
 from .abac.middleware import abac_middleware
 from .abac.context import bearer_context_from_claims
+from .abac.audit import AuditLog, login_outcomes
 
 url = logging.getLogger("urllib3.connectionpool")
 url.setLevel(logging.WARNING)
@@ -205,6 +214,8 @@ class AuthHandler:
         self._json = JSONContent()
         # Logger Backend
         self.logger = logging.getLogger(name="Nav.Auth")
+        self._auditlog = None
+        self._owns_auditlog = False
         # Exclude-provider registry for restart re-hydration (FEAT-241 M2)
         self._exclude_providers: list[Callable[[], Awaitable[Iterable[str]]]] = []
 
@@ -242,6 +253,20 @@ class AuthHandler:
         # AUTHORIZATION_BACKENDS.
         await self._load_subnet_service_tags()
 
+        login_failures, login_successes = login_outcomes(
+            ENABLE_AUDIT_LOG,
+            AUDIT_BACKEND,
+            AUDIT_OTEL_ENABLED,
+            AUDIT_LOGIN_FAILURES,
+            AUDIT_LOGIN_SUCCESSES,
+        )
+        if login_failures or login_successes:
+            auditlog = getattr(app.get("abac"), "_auditlog", None)
+            if auditlog is None:
+                auditlog = AuditLog()
+                self._owns_auditlog = True
+            self._auditlog = auditlog
+
     async def _load_subnet_service_tags(self):
         """Populate subnet backends that declare ``service_tags`` with live ranges.
 
@@ -274,14 +299,22 @@ class AuthHandler:
         """
         Cleanup the processes
         """
-        await self.events.drain()
-        for name, backend in self.backends.items():
-            try:
-                await backend.on_cleanup(app)
-            except Exception as err:
-                print(err)
-                logging.exception(f"Error on Cleanup Auth Backend {name} init: {err.message}")
-                raise AuthException(f"Error on Cleanup Auth Backend {name} init: {err.message}") from err
+        try:
+            await self.events.drain()
+            for name, backend in self.backends.items():
+                try:
+                    await backend.on_cleanup(app)
+                except Exception as err:
+                    print(err)
+                    logging.exception(f"Error on Cleanup Auth Backend {name} init: {err.message}")
+                    raise AuthException(f"Error on Cleanup Auth Backend {name} init: {err.message}") from err
+        finally:
+            auditlog = getattr(self, "_auditlog", None)
+            if getattr(self, "_owns_auditlog", False) and auditlog is not None:
+                try:
+                    await auditlog.aclose()
+                except Exception as err:
+                    self.logger.warning("Login audit cleanup failed: %s", type(err).__name__)
 
     def get_backends(self, **kwargs):
         backends = {}
@@ -598,7 +631,7 @@ class AuthHandler:
             logging.exception(err)
             raise self.ForbiddenAccess(reason=f"{err.message}", exception=err, status=err.status)
         except Exception as err:
-            raise self.auth_error(reason=f"Auth Exception: {err}", exception=err)
+            raise self._login_error(err)
 
     async def api_refresh_token(self, request: web.Request) -> web.Response:
         """Exchange a refresh_token for a new bearer token.
@@ -1078,6 +1111,63 @@ class AuthHandler:
         self._reissue_session_cookie(request, response, storage, sid, deadline)
         return response
 
+    def _login_error(self, err: Exception) -> web.HTTPError:
+        """Wrap a backend failure, marking unexpected ones for the login audit."""
+        error = self.auth_error(reason=f"Auth Exception: {err}", exception=err)
+        error.login_unexpected = not isinstance(err, (web.HTTPException, AuthException))
+        return error
+
+    async def _authenticate_login(self, request: web.Request) -> Any:
+        """Authenticate with exactly one selected path, or try every backend except TrocToken."""
+        if "auth" in request.query:
+            # Retired transport: refused even when no TrocToken backend is enabled.
+            raise self.ForbiddenAccess(reason="Access Denied")
+        if extract_troc_v2(request) is not None:
+            return await self._login_token(request)
+        if backend := self.get_auth_backend(request):
+            return await self._backend_auth(request, backend)
+        userdata = None
+        # second: if no backend declared, will iterate over all backends
+        for name, backend in self.backends.items():
+            if name == "TrocToken":
+                continue
+            try:
+                # check credentials for all backends
+                userdata = await backend.authenticate(request)
+                if userdata:
+                    break
+            except MfaSignal:
+                # FEAT-106 R2: BEFORE the tuple below, which would
+                # `continue` and let the NEXT backend mint a session
+                # with no second factor.
+                raise
+            except TooManyAttempts:
+                # A locked client must not get a second try on the next backend.
+                raise
+            except web.HTTPServiceUnavailable:
+                raise
+            except (AuthException, UserNotFound, InvalidAuth, FailedAuth):
+                continue
+            except Exception as err:
+                raise self._login_error(err)
+        return userdata
+
+    async def _audit_login_failure(self, request: web.Request, status_code: int, kind: str) -> None:
+        """Forward safe terminal-login fields without changing the outcome."""
+        auditlog = getattr(self, "_auditlog", None)
+        if auditlog is None:
+            return
+        try:
+            peer_ip = request.remote if AUDIT_OTEL_INCLUDE_CLIENT_IP else None
+            await auditlog.log_login_failure(
+                method=request.method,
+                status_code=status_code,
+                kind=kind,
+                peer_ip=peer_ip,
+            )
+        except Exception as err:
+            self.logger.warning("Login failure audit failed: %s", type(err).__name__)
+
     async def api_login(self, request: web.Request) -> web.Response:
         """Route explicit Troc attempts terminally. No query credentials or implicit Troc iteration."""
         try:
@@ -1089,60 +1179,81 @@ class AuthHandler:
         return response
 
     async def _dispatch_login(self, request: web.Request) -> web.Response:
-        """Authenticate with exactly one selected path, or try every backend except TrocToken."""
-        userdata = None
-        if "auth" in request.query:
-            # Retired transport: refused even when no TrocToken backend is enabled.
-            raise self.ForbiddenAccess(reason="Access Denied")
-        troc_attempt = extract_troc_v2(request) is not None
-        try:
-            if troc_attempt:
-                userdata = await self._login_token(request)
-            elif backend := self.get_auth_backend(request):
-                userdata = await self._backend_auth(request, backend)
+        """Audit one terminal login failure while preserving its HTTP result."""
+        unknown_method = (
+            bool(request.headers.get("X-Auth-Method")) and request.headers.get("X-Auth-Method") not in self.backends
+        )
+        stage = "authentication"
+
+        async def observe_failure(
+            status_code: int,
+            *,
+            mfa_refused: bool = False,
+            unexpected: bool = False,
+        ) -> None:
+            if not 400 <= status_code <= 599:
+                return
+            if stage == "finalization" or unexpected or status_code >= 500:
+                kind = "service_error"
+            elif status_code == 429:
+                kind = "rate_limited"
+            elif mfa_refused:
+                kind = "mfa_refused"
+            elif unknown_method or status_code not in (401, 403):
+                kind = "invalid_request"
             else:
-                # second: if no backend declared, will iterate over all backends
-                for name, backend in self.backends.items():
-                    if name == "TrocToken":
-                        continue
-                    try:
-                        # check credentials for all backends
-                        userdata = await backend.authenticate(request)
-                        if userdata:
-                            break
-                    except MfaSignal:
-                        # FEAT-106 R2: BEFORE the tuple below, which would
-                        # `continue` and let the NEXT backend mint a session
-                        # with no second factor.
-                        raise
-                    except TooManyAttempts:
-                        # A locked client must not get a second try on the next backend.
-                        raise
-                    except web.HTTPServiceUnavailable:
-                        raise
-                    except (AuthException, UserNotFound, InvalidAuth, FailedAuth):
-                        continue
-                    except Exception as err:
-                        raise self.auth_error(reason=f"Auth Exception: {err}", exception=err)
-        except MfaSignal as err:
+                kind = "rejected"
+            await self._audit_login_failure(request, status_code, kind)
+
+        try:
+            userdata = await self._authenticate_login(request)
+        except MFARequired as err:
             # The ONLY place a second-factor outcome becomes HTTP (AC32): before
             # any userdata serialization, load_session() or vault loading.
             # no-store: the body carries a bearer challenge token.
             return JSONResponse(err.payload(), status=err.status, headers={"Cache-Control": "no-store"})
+        except MFARefused as err:
+            response = JSONResponse(err.payload(), status=err.status, headers={"Cache-Control": "no-store"})
+            await observe_failure(err.status, mfa_refused=True)
+            return response
+        except MfaSignal as err:
+            return JSONResponse(err.payload(), status=err.status, headers={"Cache-Control": "no-store"})
         except TooManyAttempts as err:
-            raise self.auth_error(
+            response = self.auth_error(
                 reason={"reason": err.message, "retry_after": err.retry_after},
                 status=429,
                 code=err.code,
                 headers={"Retry-After": str(err.retry_after), "Cache-Control": "no-store"},
-            ) from err
-        # if not userdata, then raise an not Authorized
+            )
+            await observe_failure(response.status)
+            raise response from err
+        except web.HTTPException as err:
+            await observe_failure(err.status, unexpected=getattr(err, "login_unexpected", False))
+            raise
+        except Exception:
+            await observe_failure(500)
+            raise
+
         if not userdata:
-            raise self.ForbiddenAccess(reason="Access Denied")
+            response = self.ForbiddenAccess(reason="Access Denied")
+            await observe_failure(response.status)
+            raise response
         if isinstance(userdata, web.StreamResponse):
             # A backend answered with a response.
+            await observe_failure(userdata.status)
             return userdata
-        return await self.finalize_login(request, userdata)
+
+        stage = "finalization"
+        try:
+            response = await self.finalize_login(request, userdata)
+        except web.HTTPException as err:
+            await observe_failure(err.status)
+            raise
+        except Exception:
+            await observe_failure(500)
+            raise
+        await observe_failure(response.status)
+        return response
 
     async def finalize_login(self, request: web.Request, userdata: Any) -> web.Response:
         """Turn an authenticated login result into the HTTP response.
@@ -1262,6 +1373,20 @@ class AuthHandler:
                     raise web.HTTPServiceUnavailable(
                         reason="Error Creating User Session: unable to persist refresh binding"
                     ) from err
+        route_name = getattr(getattr(getattr(request, "match_info", None), "route", None), "name", None)
+        if route_name in ("api_login", "api_login_post"):
+            route = "/api/v1/login"
+        elif route_name == "mfa_verify":
+            route = "/auth/mfa/verify"
+        else:
+            route = None
+        auditlog = getattr(self, "_auditlog", None)
+        if route is not None and auditlog is not None:
+            try:
+                peer_ip = request.remote if AUDIT_OTEL_INCLUDE_CLIENT_IP else None
+                await auditlog.log_login_success(method=request.method, route=route, peer_ip=peer_ip)
+            except Exception as err:
+                self.logger.warning("Login success audit failed: %s", type(err).__name__)
         return response
 
     ### Auth Methods:

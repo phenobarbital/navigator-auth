@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-139 - Audit access decisions and failed logins with OpenTelemetry and Grafana
 **Spec**: `sdd/specs/audit-log-otel.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-352
@@ -61,6 +61,35 @@ from navigator_auth.abac.otel import _OtelAuditSink  # created here, import insi
 - `ConfigError` (`navigator_auth/exceptions.py:45`)
 
 Use `navigator_auth/conf.py:31` for ENVIRONMENT and the four fields from TASK-352 next to :770. Verify SDK imports from the isolated install recorded by TASK-352 before using them. Required capabilities are active span lookup, native log records, Resource, instrumentation scope, ReadableLogRecord, OTLPLogExporter.export and shutdown. Verify the protobuf decoder in that environment too.
+
+### Verified SDK APIs (recorded by TASK-352, installed 1.46.2)
+
+The maintainer installed the extra into the shared `.venv`; do not install anything. pytest runs with
+`filterwarnings=error`, so NEVER import `opentelemetry.sdk._logs` or `..._log_exporter` (deprecated).
+
+```python
+from opentelemetry import trace, context
+from opentelemetry.logs import LogRecord, SeverityNumber  # INFO=9, WARN=13, ERROR=17
+from opentelemetry.sdk.logs import ReadableLogRecord
+from opentelemetry.sdk.logs.export import LogRecordExportResult  # SUCCESS=0, FAILURE=1
+from opentelemetry.sdk.resources import Resource  # use Resource(attributes); Resource.create() adds forbidden metadata
+from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
+```
+
+- `LogRecord(*, timestamp, observed_timestamp, context, severity_text, severity_number, body, attributes, event_name, exception)`:
+  no trace_id/span_id kwargs. Build a fresh Context with `trace.set_span_in_context(trace.NonRecordingSpan(SpanContext(...)), Context())`.
+- `ReadableLogRecord(log_record, resource, instrumentation_scope=None, limits=None)`.
+- `OTLPLogExporter(endpoint, certificate_file, client_key_file, client_certificate_file, headers, timeout, compression, session, ...)`,
+  `export(batch) -> LogRecordExportResult`, `shutdown(timeout_millis)`.
+
+Exporter pitfalls observed in the installed source (affect AC7 and spec §2):
+1. `headers=` does not replace ambient `OTEL_EXPORTER_OTLP_[LOGS_]HEADERS`; they are merged first. Cloud must not leak them.
+2. `endpoint`, TLS files, `compression` and `timeout` fall back to `OTEL_*` variables when None; a passed endpoint is verbatim.
+3. Redirects are not followed, but any status 200–399 counts as success.
+4. A default `requests.Session` has `trust_env=True` (netrc can override Authorization, proxies apply) and an env credential
+   provider may inject a session. Pass an explicit session; set verification via `certificate_file` (session.verify is overwritten).
+5. The exporter logs status/reason through its own loggers and retries within the timeout.
 
 ### Does NOT Exist
 
@@ -229,4 +258,18 @@ async def test_grafana_wire(monkeypatch: pytest.MonkeyPatch) -> None:
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-353
+- Feature: audit-log-otel
+- Implementation SHA: 9c4284675fc276eef81902acea7ac423eae5fb32
+- Closed at (UTC): 2026-12-26T18:43:38+00:00
+- Fix commits: 9c4284675fc276eef81902acea7ac423eae5fb32
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| deferred | issue:7febd1495d36 (low, logging under lock); issue:5c46c39bcc6b (minor, proxies ignored) |
+| lint | engine pass clean; black check clean |
+| model_feedback | coder-feedback:c9b1a3976cb3016bd813662b (live context retained by SDK default; fixed and covered by test_live_context_not_retained) |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 2 · Duration: 1103s · Tokens: n/a |
