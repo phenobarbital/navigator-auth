@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-136 — OAuth2 clients in their own table (hard cut from auth.clients)
 **Spec**: `sdd/specs/oauth2-clients-table.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: none
@@ -163,4 +163,15 @@ Exercise existing construction and memory round trips. Downstream storage tests 
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-327
+- Feature: oauth2-clients-table
+- Implementation SHA: f717753e640ce62a063f91965ead61be82f42eac
+- Closed at (UTC): 2026-12-26T16:32:55+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 186.522s · Tokens: n/a |
