@@ -87,11 +87,12 @@ These are the rules `/api/v1/login` applies to the credentials in the request.
 | `POST` with a plaintext password and no `credentials` | on | `400` "Encrypted credentials required", for every client. |
 | `POST` with any body | off | Unchanged: a plaintext `username` and `password` log in. A `credentials` field is ignored. |
 
-The login must also send the header `X-Auth-Method: BasicAuth`. Without that header the server tries its other
-backends, and when none accepts the request the answer is `403` "Access Denied".
+Send the header `X-Auth-Method: BasicAuth` to get the BasicAuth answer for a refused login. Without that header the
+server tries its backends in order, and when none accepts the request the answer is `403` "Access Denied".
 
-`AUTH_BASIC_SECURITY` covers only BasicAuth. Other enabled backends are unchanged: one that accepts a username and
-password, such as Azure, still receives a plaintext `POST` sent without `X-Auth-Method` or with its own name in it.
+A password, in clear or in the envelope, is checked by a password backend only. Redirect backends (Azure, Google,
+ADFS, Okta, GitHub, SAML and every other OAuth2 or OIDC backend) never receive it: without `X-Auth-Method` they are
+skipped, and with one of their names in it the answer is `400`. A refused password never opens an anonymous session.
 
 ### Errors
 

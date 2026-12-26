@@ -46,6 +46,8 @@ from .backends.idp import IdentityProvider
 from .backends.abstract import user_is_active
 from .security_state.active import is_user_enabled
 from .backends.basic import BasicAuth
+from .backends.external import ExternalAuth
+from .libs.credential_envelope import ENVELOPE_FIELD
 from .backends.troc import extract_troc_v2
 from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
 from .scopes import enforce_baseline
@@ -58,6 +60,7 @@ from .identities import AuthUser
 from .conf import (
     AUTH_MECHANISM_KEY,
     AUTH_MECHANISM_APIKEY,
+    AUTH_PASSWORD_ATTRIBUTE,
     AUTH_MECHANISM_BEARER,
     AUTH_BEARER_CONTEXT_KEY,
     AUTH_MECHANISM_COOKIE,
@@ -1116,16 +1119,40 @@ class AuthHandler:
         error.login_unexpected = not isinstance(err, (web.HTTPException, AuthException))
         return error
 
+    async def _presents_password(self, request: web.Request) -> bool:
+        """Tell whether a login request carries a password, in clear or in the encrypted envelope."""
+        fields = (AUTH_PASSWORD_ATTRIBUTE, ENVELOPE_FIELD)
+        if any(name in request.query for name in fields):
+            return True
+        if request.method != hdrs.METH_POST:
+            return False
+        try:
+            # Both readers cache the body, so the backend can read it again.
+            data = await (request.json() if request.content_type == "application/json" else request.post())
+        except Exception:  # pylint: disable=W0703  # an unreadable body carries no password
+            return False
+        return hasattr(data, "keys") and any(name in data for name in fields)
+
     async def _authenticate_login(self, request: web.Request) -> Any:
         """Authenticate with exactly one selected path, or try every backend except TrocToken."""
         if extract_troc_v2(request) is not None:
             return await self._login_token(request)
+        password = await self._presents_password(request)
         if backend := self.get_auth_backend(request):
+            if password and isinstance(backend, ExternalAuth):
+                raise self.ForbiddenAccess(
+                    reason="This backend does not accept a username and password; use its redirect login",
+                    status=400,
+                )
             return await self._backend_auth(request, backend)
         userdata = None
         # second: if no backend declared, will iterate over all backends
         for name, backend in self.backends.items():
             if name == "TrocToken":
+                continue
+            if password and (isinstance(backend, ExternalAuth) or getattr(backend, "_anonymous_auth", False)):
+                # A password goes to a password backend only: never to an external
+                # provider, and a refused one never ends in an anonymous session.
                 continue
             try:
                 # check credentials for all backends
