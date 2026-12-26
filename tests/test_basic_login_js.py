@@ -163,3 +163,117 @@ async def test_js_login_sends_envelope(store, method):
         envelope = login_call["url"].removeprefix(prefix)
 
     assert await store.open(envelope, ("username", "password")) == ("ana", "s3cret")
+
+
+POSTMAN_SCRIPT = ROOT / "examples" / "postman" / "basic_login_prerequest.js"
+
+
+POSTMAN = """
+import { readFileSync } from "node:fs";
+const vars = new Map(Object.entries(input.variables));
+const requests = [];
+const output = [];
+const answers = [...input.answers];
+const pm = {
+  collectionVariables: { get: (key) => vars.get(key), set: (key, value) => vars.set(key, value) },
+  sendRequest(request, callback) {
+    requests.push({ url: request.url, body: JSON.parse(request.body.raw) });
+    const { code, body } = answers.shift();
+    callback(null, { code, json: () => body });
+  },
+};
+const record = (...args) => output.push(args.join(" "));
+const stubConsole = { log: record, info: record, warn: record, error: record };
+const AsyncFunction = (async () => {}).constructor;
+await new AsyncFunction("pm", "console", readFileSync(input.script, "utf8"))(pm, stubConsole);
+console.log(JSON.stringify({ variables: Object.fromEntries(vars), requests, output }));
+"""
+
+
+@pytest.mark.asyncio
+async def test_postman_script_envelope_opens_in_python(store):
+    data = {
+        "script": str(POSTMAN_SCRIPT),
+        "variables": {"DOMAIN": "http://api.test/", "USERNAME": "ana", "PASSWORD": "s3cret-ñ"},
+        "answers": [
+            {"code": 200, "body": await store.create()},
+            {"code": 200, "body": {"token": "tok-123", "expires_at": 1893456000}},
+        ],
+    }
+    result = run_node(POSTMAN, data)
+    handshake, login = result["requests"]
+    assert handshake["url"] == "http://api.test/auth/basic/handshake"
+    assert login["url"] == "http://api.test/api/v1/login"
+    assert list(login["body"]) == ["credentials"]
+    assert await store.open(login["body"]["credentials"], ("username", "password")) == ("ana", "s3cret-ñ")
+    assert result["variables"]["Token"] == "tok-123"
+    assert result["variables"]["tokenExpiry"] == "2030-01-01T00:00:00.000Z"
+    assert result["output"] == []
+
+
+def test_postman_script_keeps_the_sandbox_alive():
+    """Postman ends the script during crypto.subtle calls unless a timer is pending."""
+    source = POSTMAN_SCRIPT.read_text(encoding="utf-8")
+    assert "setInterval(" in source and "clearInterval(" in source
+
+
+def test_postman_script_skips_login_with_a_valid_token():
+    """A future token expiry prevents any request from being sent."""
+    data = {
+        "script": str(POSTMAN_SCRIPT),
+        "variables": {
+            "DOMAIN": "http://api.test/",
+            "USERNAME": "ana",
+            "PASSWORD": "s3cret",
+            "Token": "existing-token",
+            "tokenExpiry": "2099-01-01T00:00:00.000Z",
+        },
+        "answers": [],
+    }
+
+    result = run_node(POSTMAN, data)
+
+    assert result["requests"] == []
+    assert result["variables"]["Token"] == "existing-token"
+    assert result["variables"]["tokenExpiry"] == "2099-01-01T00:00:00.000Z"
+    assert result["output"] == []
+
+
+def test_postman_script_does_not_fall_back_to_plaintext():
+    """A failed handshake stops the flow without exposing or sending credentials."""
+    data = {
+        "script": str(POSTMAN_SCRIPT),
+        "variables": {"DOMAIN": "http://api.test/", "USERNAME": "ana", "PASSWORD": "s3cret"},
+        "answers": [{"code": 404, "body": {"reason": "Not Found"}}],
+    }
+
+    result = run_node(POSTMAN, data)
+
+    assert result["requests"] == [{"url": "http://api.test/auth/basic/handshake", "body": {}}]
+    assert "Token" not in result["variables"]
+    assert result["output"] == ["BasicAuth handshake failed: 404"]
+    assert "ana" not in " ".join(result["output"])
+    assert "s3cret" not in " ".join(result["output"])
+
+
+def test_postman_script_plaintext_only_when_disabled():
+    """With security disabled, the script sends one plaintext login POST."""
+    data = {
+        "script": str(POSTMAN_SCRIPT),
+        "variables": {
+            "DOMAIN": "http://api.test/",
+            "USERNAME": "ana",
+            "PASSWORD": "s3cret",
+            "BASIC_SECURITY": "false",
+        },
+        "answers": [{"code": 200, "body": {"token": "tok-plain", "expires_at": 1893456000}}],
+    }
+
+    result = run_node(POSTMAN, data)
+
+    assert result["requests"] == [
+        {"url": "http://api.test/api/v1/login", "body": {"username": "ana", "password": "s3cret"}},
+    ]
+    assert result["variables"]["Token"] == "tok-plain"
+    assert result["variables"]["tokenExpiry"] == "2030-01-01T00:00:00.000Z"
+    assert result["output"] == []
