@@ -36,26 +36,27 @@ opens every route, there is no endpoint to create or revoke a key, and no record
 3. API keys are **denied by default**. A resource accepts them only when it opts in with
    `@allow_apikeys()` (function or class-based view) or `AllowAPIKeysMixin` (class-based view).
 4. Keys expire. `auth.api_keys` stores the creation time and the duration in days (minimum 90, default
-   180); an expired key is answered `401` with the message `API Key expired` and code `apikey_expired`.
-5. Every request that presents an API key is recorded — allowed or refused — with client IP, direct peer,
-   forwarded chain, target host, user, key id and name, method, path, user agent and outcome.
+   180, maximum 730); an expired key is answered `401` with the message `API Key expired` and code `apikey_expired`.
+5. Every request that presents an API key is recorded — allowed or refused — with client IP, the client's
+   reverse-DNS name (best effort), direct peer, forwarded chain, target host, user, key id and name, method, path, user agent and outcome.
 6. Keys are created and revoked through an endpoint guarded by `OwnerOrSuperuserGuard`: a user creates
    keys only for their own `user_id`, a superuser for any user; a revocation takes effect on the next request.
+7. The device JWT stored in `auth.api_keys.token` is no longer a credential: presented as a bearer token it
+   is refused by login and by both middlewares, and new keys do not carry one.
 
 ### Non-Goals (explicitly out of scope)
 
-- The bearer branch of `APIKeyAuth` (`Authorization: Bearer` with an OAuth2 access token or a device JWT) is
-  unchanged: it is the resource-server path covered by `tests/test_resource_server_bearer.py`.
+- OAuth2 access tokens on the bearer branch of `APIKeyAuth` are unchanged (challenge marker, `jti`
+  revocation): it is the resource-server path covered by `tests/test_resource_server_bearer.py`.
+- Device JWTs of `{schema}.user_devices` rows keep their current revoked-only check.
 - `public.api_keys` and `APIKeyStrategy` / `apikey_middleware` (the unified-middleware path) are unchanged.
 - No `?key=` parameter: `?apikey=` and `X-API-KEY` stay the only carriers (decided, §8).
 - No short-lived session for API-key requests (decided, §8).
 - Deferred: a dedicated `auth.api_key_usage` table — when usage must be queried per key by column instead of
   through the `AuditLog` backends.
-- Deferred: environment-configurable minimum and default durations — when a deployment needs values other
-  than 90 and 180 days.
-- Deferred: a maximum duration — when policy sets one (§8 Q1).
-- Deferred: reverse-DNS resolution of the client address — when a hostname is required in the record; a
-  lookup per request would block the event loop (§8 Q2).
+- Deferred: environment-configurable duration limits — when a deployment needs values other than 90, 180
+  and 730 days.
+- Deferred: a cache of reverse-DNS answers — when the lookup shows up in request latency.
 - Deferred: key rotation and duration changes on an existing key — a new key is created instead.
 
 ---
@@ -73,7 +74,16 @@ opens every route, there is no endpoint to create or revoke a key, and no record
 **Login.** `APIKeyAuth.authenticate()` raises `InvalidAuth` (status 403, code `apikey_login_disabled`) when
 the request carries an API key. `api_login` treats an `AuthException` as "try the next backend" and ends in
 its existing `403 Access Denied`; with `X-Auth-Method: APIKeyAuth` the 403 carries the message. No session
-is created and no token is returned. The bearer branch of `authenticate()` is untouched.
+is created and no token is returned.
+
+**Device JWT.** A bearer JWT whose payload has `device_id` and no `jti`, and whose `(user_id, device_id)`
+matches a row of `auth.api_keys`, is refused whatever the row's state. `APIKeyAuth` raises
+`InvalidAuth` (401, code `device_token_disabled`) from its bearer branch, in `authenticate()` and in
+`check_credentials()`; that branch therefore never yields user data again and its `get_session(new=True)`
+call is removed. `AuthHandler._device_token_revoked` matches any `auth.api_keys` row instead of only revoked
+ones, so the main middleware answers its existing `401 token_revoked`. Other bearer tokens (OAuth2 access
+tokens, session JWTs) take the same paths as before. New keys store a random non-JWT value in the
+`NOT NULL` `token` column.
 
 **Per-request authorization.** A new `APIKeyAuth.authorize(request)` validates the key (decrypt, row in
 `auth.api_keys`, not revoked, not expired, user exists and is active) and returns the user data without
@@ -102,13 +112,15 @@ authorized it with an API key, or calls `backend.authorize()` itself on a route 
 
 **Expiration.** Migration `identity/009_api_keys_expiration.sql` adds `duration_days` and `expires_at` to
 `auth.api_keys`; `created_at` already exists. Every key that exists when the migration runs gets
-`expires_at = now() + 180 days` (decided, §8). The lookup compares `expires_at` with `now()` in SQL.
+`expires_at = now() + 180 days` (decided, §8). `duration_days` is limited to 90–730 by a `CHECK` constraint
+and by the endpoint. The lookup compares `expires_at` with `now()` in SQL.
 
 **Usage log.** Each API-key request produces one record through the existing `AuditLog` (the PDP's
 instance when ABAC is installed, otherwise one instance held by the backend), written after the handler
 returns so the record carries the response status; a refusal is recorded before it is raised. The record's
-`rule` is `apikey_usage` and its message is a fixed `key=value` line (§3 M4). The key value and the query
-string are never written.
+`rule` is `apikey_usage` and its message is a fixed `key=value` line (§3 M4). The client's host name comes
+from a reverse-DNS lookup that does not block the event loop and gives up after 0.5 s; when it fails the
+field is empty. The key value and the query string are never written.
 
 **Management.** `APIKeyHandler` at `/api/v1/api_keys` lists, creates and revokes keys. It does not opt in
 to API keys, so a key cannot create or revoke keys.
@@ -125,6 +137,10 @@ request ── X-API-KEY / ?apikey= ──→ APIKeyAuth.auth_middleware
 
 POST /api/v1/login?apikey= ──→ APIKeyAuth.authenticate() ──→ InvalidAuth(403) ──→ 403 Access Denied
 
+Authorization: Bearer <device JWT of an auth.api_keys row>
+   ├─ APIKeyAuth (login, middleware) ──→ InvalidAuth(401 device_token_disabled)
+   └─ AuthHandler._device_token_revoked ──→ 401 token_revoked
+
 /api/v1/api_keys ──→ APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler) ──→ auth.api_keys
 ```
 
@@ -132,7 +148,8 @@ POST /api/v1/login?apikey= ──→ APIKeyAuth.authenticate() ──→ Invalid
 
 | Existing Component | Integration Type | Notes |
 |---|---|---|
-| `APIKeyAuth` | modifies | `authenticate` refuses keys; new `authorize`; middleware drops `get_session` |
+| `APIKeyAuth` | modifies | `authenticate` refuses keys; new `authorize`; middleware drops `get_session`; device JWT refused |
+| `AuthHandler._device_token_revoked` | modifies | any `auth.api_keys` row rejects the device JWT |
 | `AuthHandler.api_login` | unchanged | already continues past an `AuthException` |
 | `decorators.apikey_required` | modifies | uses `authorize` instead of `authenticate` |
 | `AuditLog` | uses | `log(answer, status, user)` unchanged |
@@ -145,7 +162,7 @@ POST /api/v1/login?apikey= ──→ APIKeyAuth.authenticate() ──→ Invalid
 ```sql
 -- auth.api_keys after identity/009 (live shape verified 2026-12-26: device_id uuid, user_id bigint,
 -- name, issuer, token, api_key, created_at timestamptz, updated_at, created_by, revoked boolean)
-duration_days integer     NOT NULL DEFAULT 180 CHECK (duration_days >= 90)
+duration_days integer     NOT NULL DEFAULT 180 CHECK (duration_days BETWEEN 90 AND 730)
 expires_at    timestamptz NOT NULL DEFAULT (now() + interval '180 days')
 ```
 
@@ -176,13 +193,14 @@ class ReportView(AllowAPIKeysMixin, BaseView): ...
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
 | M1: Expiration migration | R7 | Idempotent `DO` block pattern — verified: `navigator_auth/migrations/sql/identity/007_public_api_keys_expiration.sql:5`; postcondition branch — verified: `navigator_auth/migrations/checks.py:253`. Nothing adds expiry to `auth.api_keys`: Does NOT Exist D1 (query: `grep -rn "expires_at" navigator_auth/migrations/sql/identity/`) | Goal 4, AC 6–7 | 1 SQL file, 1 postcondition branch | ~45 |
-| M2: Key authorization in the backend | R7 | `APIKeyAuth.get_payload` — verified: `navigator_auth/backends/api.py:54`; `check_token_info` — verified: `navigator_auth/backends/api.py:189`; `validate_user` — verified: `navigator_auth/backends/abstract.py:280`. No session-less validation: Does NOT Exist D2 (query: `grep -n "def authorize" navigator_auth/backends/api.py`) | Goals 1–2, 4, AC 1–5, 7 | 1 method, 3 edited methods | ~90 |
+| M2: Key authorization in the backend | R7 | `APIKeyAuth.get_payload` — verified: `navigator_auth/backends/api.py:54`; `check_token_info` — verified: `navigator_auth/backends/api.py:189`; `validate_user` — verified: `navigator_auth/backends/abstract.py:280`. No session-less validation: Does NOT Exist D2 (query: `grep -n "def authorize" navigator_auth/backends/api.py`) | Goals 1–2, 4, 7, AC 1–5, 7, 15 | 1 method, 4 edited methods | ~100 |
 | M3: Opt-in marker | R7 | `allow_anonymous` bare-or-called form — verified: `navigator_auth/decorators.py:65`. No opt-in exists: Does NOT Exist D3 (query: `grep -rn "allow_apikeys" navigator_auth/`) | Goal 3, AC 3–4 | 1 decorator, 1 mixin, 1 rewritten wrapper | ~45 |
-| M4: Usage record | R7 | `AuditLog.log` — verified: `navigator_auth/abac/audit.py:277`; `get_client_ip` — verified: `navigator_auth/authorizations/_client_ip.py:80`. No API-key usage record: Does NOT Exist D4 (query: `grep -rn "apikey_usage" navigator_auth/`) | Goal 5, AC 8–9 | 1 private method | ~50 |
-| M5: Key management endpoint | R7 | `OwnerOrSuperuserGuard.authorize_row` — verified: `navigator_auth/handlers/guards.py:144`; `PartnerKeyHandler` shape — verified: `navigator_auth/handlers/partners.py:33`. No handler or model for `auth.api_keys`: Does NOT Exist D5 (query: `grep -rn "api_keys" navigator_auth/handlers/ navigator_auth/models.py`) | Goal 6, AC 10–14 | 1 model, 1 handler, 2 routes | ~190 |
+| M4: Usage record | R7 | `AuditLog.log` — verified: `navigator_auth/abac/audit.py:277`; `get_client_ip` — verified: `navigator_auth/authorizations/_client_ip.py:80`. No API-key usage record: Does NOT Exist D4 (query: `grep -rn "apikey_usage" navigator_auth/`) | Goal 5, AC 8–9 | 2 private methods | ~65 |
+| M5: Key management endpoint | R7 | `OwnerOrSuperuserGuard.authorize_row` — verified: `navigator_auth/handlers/guards.py:144`; `PartnerKeyHandler` shape — verified: `navigator_auth/handlers/partners.py:33`. No handler or model for `auth.api_keys`: Does NOT Exist D5 (query: `grep -rn "api_keys" navigator_auth/handlers/ navigator_auth/models.py`) | Goal 6, AC 10–14 | 1 model, 1 handler, 2 routes | ~195 |
 | M6: Admin policy | R6 | Policy pack entry — verified: `navigator_auth/abac/default_policies/auth_model_admin_access.yaml:28` | Goal 6, AC 11 | 1 YAML entry | ~12 |
+| M7: Device JWT rejection in the main middleware | R6 | `AuthHandler._device_token_revoked` — verified: `navigator_auth/auth.py:1822` | Goal 7, AC 15 | the per-table predicate of one query | ~6 |
 
-Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 5 · deferred 5 · est. new LOC 432
+Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 5 · deferred 4 · est. new LOC 468
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -200,6 +218,7 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | M4: Usage record | yes | field list and order, `rule`, never-raise contract | — |
 | M5: Key management endpoint | yes | routes, verbs, column sets, action names, statuses | — |
 | M6: Admin policy | yes | policy name, resources, actions | — |
+| M7: Device JWT rejection in the main middleware | yes | which table drops the `revoked` predicate, unchanged status and code | — |
 
 ### Module 1: Expiration migration
 - **Path**: `navigator_auth/migrations/sql/identity/009_api_keys_expiration.sql`, `navigator_auth/migrations/checks.py`
@@ -214,7 +233,7 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   DO $$ BEGIN
       -- RETURN when to_regclass('auth.api_keys') IS NULL
       -- RETURN when the expires_at column exists
-      -- ADD duration_days integer NOT NULL DEFAULT 180 CHECK (duration_days >= 90)
+      -- ADD duration_days integer NOT NULL DEFAULT 180 CHECK (duration_days BETWEEN 90 AND 730)
       -- ADD expires_at timestamptz NOT NULL DEFAULT (now() + interval '180 days')
   END $$;
   ```
@@ -237,9 +256,20 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           """Login entry point.
 
           Raises InvalidAuth(status=403, code "apikey_login_disabled") when get_payload() returns
-          mech "api". Creates no session and returns no token for an API key. The "bearer" branch
-          keeps its current behaviour.
+          mech "api". Creates no session and returns no token for an API key. On the "bearer" branch
+          a device JWT of an auth.api_keys row raises InvalidAuth(status=401, code
+          "device_token_disabled") from get_token_info(); any other bearer payload is declined (None).
           """
+
+      async def get_token_info(self, request: web.Request, mech: str, token: str) -> dict:  # verified: api.py:93
+          """mech "bearer": the challenge marker and the jti revocation check stay. When
+          check_token_info() finds a row for the payload's (user_id, device_id), raise
+          InvalidAuth(status=401, code "device_token_disabled", "Device tokens are no longer
+          accepted"); otherwise return False. mech "api": unchanged."""
+
+      async def check_credentials(self, request: web.Request):  # verified: api.py:218
+          """Lets InvalidAuth from the bearer branch propagate; returns False for every other bearer
+          request. It no longer returns userdata for a bearer token."""
 
       async def authorize(self, request: web.Request) -> Optional[dict]:
           """Validate the API key of one request. Writes nothing to the session store.
@@ -265,7 +295,8 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           getattr(request.match_info.handler, "__allow_apikeys__", False); then authorize(); then
           request.user = APIKeyUser, request["userdata"], request["authenticated"] = True,
           request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_APIKEY. Never calls get_session for an API
-          key. Calls _record_usage once per API-key request (M4). mech "bearer" is unchanged."""
+          key. Calls _record_usage once per API-key request (M4). mech "bearer": check_credentials()
+          either raises (401) or declines; the get_session(new=True) call is removed."""
   ```
 
 ### Module 3: Opt-in marker
@@ -311,13 +342,24 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           outcome: "allowed" | "not_allowed" | "invalid" | "expired" | "user_disabled".
           AuditLog status is "ALLOW" for "allowed", else "DENY"; rule is "apikey_usage"; the message is
           "apikey_usage outcome=<o> status=<http> user_id=<id> device_id=<uuid> key_name=<name>
-          method=<M> path=<request.path> host=<request.host> client_ip=<get_client_ip> peer=<request.remote>
+          method=<M> path=<request.path> host=<request.host> client_ip=<get_client_ip>
+          remote_host=<_remote_host> peer=<request.remote>
           forwarded_for=<X-Forwarded-For> user_agent=<User-Agent>".
           Never writes the key, the token or the query string. Never raises: a failed write is logged
           with self.logger.warning and the request proceeds (same rule as guards.py:466).
           Uses the PDP's AuditLog when app["abac"] exists, else one AuditLog held by the backend.
           # shortcut: details live in the message text, not in columns; move to a table when usage
           # must be filtered by key or address in SQL.
+          """
+
+      async def _remote_host(self, client_ip: Optional[str]) -> str:
+          """Reverse-DNS name of client_ip, or "" when there is none.
+
+          asyncio.wait_for(loop.getnameinfo((client_ip, 0), 0), timeout=0.5) - never a blocking
+          socket call. Any error or timeout returns "". The answer is attacker-influenced (PTR
+          record): keep only [A-Za-z0-9.-], at most 255 characters, and return "" when it equals
+          client_ip.
+          # shortcut: one lookup per request, no cache; add a TTL cache when it shows in latency.
           """
   ```
 
@@ -330,13 +372,14 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   # navigator_auth/handlers/apikeys.py  (new)
   MIN_DURATION_DAYS: int = 90
   DEFAULT_DURATION_DAYS: int = 180
+  MAX_DURATION_DAYS: int = 730
 
   class APIKey(Model):  # Model verified: navigator_auth/handlers/partners.py:6
       """Row of auth.api_keys. Columns: device_id (UUID, pk, db_default auto), user_id, name, issuer,
       token, api_key, created_at, updated_at, created_by, revoked, duration_days, expires_at.
       __post_init__ fills api_key with Cipher(AUTH_TOKEN_SECRET, type="AES").encode of
       {"user_id", "device_id"} (as UserDevices does, verified: navigator_auth/models.py:174) and
-      token with a JWT whose exp equals expires_at. Meta: name "api_keys", schema "auth"."""
+      token with "disabled:" + secrets.token_urlsafe(32) - never a JWT (the column is NOT NULL). Meta: name "api_keys", schema "auth"."""
 
   class APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler):  # verified: guards.py:39, handlers/model.py:16
       """CRUD over auth.api_keys. Not marked for API keys: a key cannot manage keys."""
@@ -355,7 +398,7 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
       async def put(self):
           """Create. Body: name (required), duration_days (optional, default 180), user_id (optional,
-          default the caller). Any other key -> 400. duration_days not an int or < 90 -> 400.
+          default the caller). Any other key -> 400. duration_days not an int, < 90 or > 730 -> 400.
           authorize_row("apikey:create", target_user_id): the caller's own id passes; another id needs
           the superuser path. expires_at = now + duration_days; created_by = caller. 201 with api_key
           returned this one time; token is never returned."""
@@ -376,6 +419,20 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   #   router.add_view(r"/api/v1/api_keys/{id:.*}", APIKeyHandler, name="api_auth_apikeys_id")
   #   router.add_view(r"/api/v1/api_keys{meta:\:?.*}", APIKeyHandler, name="api_auth_apikeys")
   #   ("/api/v1/api_keys", APIKeyHandler) added to the require_policy tuple (verified: __init__.py:78)
+  ```
+
+### Module 7: Device JWT rejection in the main middleware
+- **Path**: `navigator_auth/auth.py`
+- **Responsibility**: make the main middleware refuse a device JWT that belongs to an `auth.api_keys` row.
+- **Depends on**: none
+- **Interface Skeleton**:
+  ```python
+  # navigator_auth/auth.py  (modifies)
+  async def _device_token_revoked(self, request: web.Request, payload: dict) -> bool:  # verified: auth.py:1822
+      """True when a device token must be refused: a revoked {schema}.user_devices row, or ANY
+      auth.api_keys row for (user_id, device_id). Only the predicate for the auth.api_keys table
+      changes (no "AND revoked = TRUE"). Same guards (device_id, no jti, decimal user_id), same
+      503 on a database error, same callers (auth.py:1926, auth.py:1955) and their 401 token_revoked."""
   ```
 
 ### Module 6: Admin policy
@@ -409,16 +466,19 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_authorize_revoked_or_unknown_key` | M2 | `InvalidAuth` 401 `apikey_invalid` |
 | `test_authorize_db_error_fails_closed` | M2 | database error answers 503, never authorizes |
 | `test_middleware_denies_unmarked_route` | M2 | valid key on a route without the marker answers 403 `apikey_not_allowed` |
-| `test_middleware_bearer_branch_unchanged` | M2 | a bearer request behaves as before |
+| `test_bearer_oauth_token_still_declined` | M2 | an OAuth2 bearer keeps the challenge marker and the `jti` check and is declined to the next backend |
+| `test_device_jwt_refused_by_backend` | M2 | device JWT of an `auth.api_keys` row: `authenticate` and the middleware raise 401 `device_token_disabled`; no session call |
 | `test_allow_apikeys_function_and_class` | M3 | bare and called forms set the marker and return the same object |
 | `test_allow_apikeys_mixin` | M3 | a view inheriting the mixin carries the marker |
 | `test_apikey_required_uses_authorize` | M3 | never calls `authenticate`; 401 without a key |
 | `test_usage_record_fields` | M4 | every field present; key value and query string absent |
 | `test_usage_record_never_raises` | M4 | a failing `AuditLog.log` does not change the response |
+| `test_remote_host_lookup` | M4 | resolved name recorded; timeout, error and unsafe characters give an empty or cleaned value |
 | `test_create_key_for_self` | M5 | 201, `api_key` present once, `expires_at` = created + 180 days |
 | `test_create_key_for_other_user_denied` | M5 | non-superuser with another `user_id` gets 403 |
 | `test_superuser_creates_key_for_other_user` | M5 | 201 when the policy allows |
-| `test_duration_below_minimum_rejected` | M5 | 89, 0, negative and non-integer answer 400 |
+| `test_duration_out_of_range_rejected` | M5 | 89, 731, 0, negative and non-integer answer 400; 90 and 730 are accepted |
+| `test_created_key_has_no_jwt` | M5 | the stored `token` does not decode as a JWT |
 | `test_read_never_returns_credentials` | M5 | list, single row and `:meta` omit `api_key` and `token` |
 | `test_revoke_own_and_foreign_key` | M5 | owner 200; non-owner 404; superuser 200; row kept with `revoked` true |
 | `test_patch_not_allowed` | M5 | 405 |
@@ -431,6 +491,7 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_revoked_key_refused_on_next_request` | revoke through the endpoint, then the same key answers 401 |
 | `test_apikey_cannot_manage_keys` | a valid key on `/api/v1/api_keys` answers 403 `apikey_not_allowed` |
 | `test_policy_pack_lists_api_keys_admin_access` | the default pack and the required-policy list include the new policy |
+| `test_device_token_of_api_key_row_rejected` | `_device_token_revoked` is true for a live `auth.api_keys` row and still revoked-only for `user_devices` |
 
 ### Validation Contract
 
@@ -441,6 +502,7 @@ tests:
 - tests/test_csrf_middleware.py
 - tests/test_resource_server_bearer.py
 - tests/test_pdp_required_policies.py
+- tests/test_jti_revocation_failures.py
 - tests/unit/test_allow_apikeys.py
 - tests/unit/handlers/test_apikey_handler_access.py
 - tests/unit/handlers/test_auth_model_policy_pack.py
@@ -479,17 +541,22 @@ def expired_api_key_row(api_key_row):
 - [ ] AC 7: a key past `expires_at` answers 401 with message `API Key expired` and code `apikey_expired`.
 - [ ] AC 8: every request that presents an API key on a non-excluded route produces exactly one
       `AuditLog` record with rule `apikey_usage`, carrying outcome, HTTP status, user id, key id and name,
-      method, path, host, client IP, direct peer, forwarded chain and user agent.
+      method, path, host, client IP, the client's reverse-DNS name when it resolves within 0.5 s, direct
+      peer, forwarded chain and user agent.
 - [ ] AC 9: no usage record, log line or response contains the key value, the token or the query string; a
       failing audit backend does not change the response.
 - [ ] AC 10: a user creates a key for their own `user_id` (201, `api_key` returned once) and gets 403 for
       another `user_id`.
 - [ ] AC 11: a superuser allowed by `api_keys_admin_access` creates, lists and revokes keys of any user.
-- [ ] AC 12: `duration_days` below 90 or not an integer answers 400; omitted, it is 180.
+- [ ] AC 12: `duration_days` below 90, above 730 or not an integer answers 400; omitted, it is 180; the
+      database refuses a value outside 90–730.
 - [ ] AC 13: after `DELETE /api/v1/api_keys/{device_id}` the next request with that key answers 401; the row
       remains with `revoked` true.
 - [ ] AC 14: no read of `/api/v1/api_keys` returns `api_key` or `token`; a valid API key cannot reach the
       endpoint.
+- [ ] AC 15: a device JWT of an `auth.api_keys` row, sent as `Authorization: Bearer`, answers 401 on a
+      protected route and cannot log in, whether or not the row is revoked; an OAuth2 access token and a
+      session JWT behave as before; a key created by the endpoint stores no JWT.
 - [ ] The Validation Contract files pass, each run per file.
 - [ ] `wiki/users/api-keys.md` exists and lists the breaking changes of §7.
 - [ ] No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
@@ -548,6 +615,7 @@ class AuthExpired(AuthException): # line 110
 
 # navigator_auth/auth.py
 async def api_login(self, request) -> web.Response:  # line 1075; "except (AuthException, UserNotFound, InvalidAuth, FailedAuth): continue" at line 1106
+async def _device_token_revoked(self, request, payload) -> bool:  # line 1822; per-table SQL at line 1846; callers at 1926, 1955
 async def _backend_auth(self, request, backend):     # line 572; InvalidAuth -> ForbiddenAccess(reason=err.message, status=err.status) at line 589
 
 # navigator_auth/abac/audit.py
@@ -607,6 +675,9 @@ Verified against: a500d76
 | `navigator_auth/backends/api.py` | MODIFY | `    async def authenticate(self, request):` | `api.py:141` | 1 |
 | `navigator_auth/backends/api.py` | MODIFY | `    async def check_token_info(self, request, payload):` | `api.py:189` | 1 |
 | `navigator_auth/backends/api.py` | MODIFY | `                    session = await get_session(request, userdata, new=True, ignore_cookie=True)` | `api.py:275` | 1 |
+| `navigator_auth/backends/api.py` | MODIFY | `    async def check_credentials(self, request: web.Request):` | `api.py:218` | 1 |
+| `navigator_auth/auth.py` | MODIFY | `    async def _device_token_revoked(self, request: web.Request, payload: dict) -> bool:` | `auth.py:1822` | 1 |
+| `tests/test_jti_revocation_failures.py` | MODIFY | `async def test_device_token_revoked(` | `test_jti_revocation_failures.py:223` | 1 |
 | `navigator_auth/decorators.py` | MODIFY | `def apikey_required(content_type: str = "application/json") -> Callable:` | `decorators.py:667` | 1 |
 | `navigator_auth/handlers/apikeys.py` | CREATE | — | — | — |
 | `navigator_auth/handlers/__init__.py` | MODIFY | `from .partners import PartnerKeyHandler` | `__init__.py:17` | 1 |
@@ -633,7 +704,13 @@ Verified against: a500d76
 - **Breaking changes** (document in the wiki page and the changelog): an API key no longer logs in; an API
   key no longer opens a route unless the route opts in; handlers that call `get_session()` on an API-key
   request get `None` — they must read `request.user` / `request["userdata"]`; keys expire 180 days after the
-  upgrade.
+  upgrade; the device JWT of an API key stops working as a bearer token on upgrade, with no grace period.
+- Existing device JWTs stay cryptographically valid (up to 1460 days) and are refused only because their
+  row exists: `_device_token_revoked` does not reject a token with no row. Rows of `auth.api_keys` must
+  never be hard-deleted; the endpoint only sets `revoked`.
+- The reverse-DNS lookup runs after the handler and before the response leaves the middleware, so a slow
+  resolver adds up to 0.5 s to an API-key request. Its answer is controlled by whoever owns the PTR record:
+  it is cleaned before it is written and never used for a decision.
 - `OwnerOrSuperuserGuard.acting_user` reads the session, so the management endpoint needs a cookie or bearer
   session. That is intended: it is not opted in to API keys.
 - `request.match_info.handler` is the view class for class-based views and the outermost callable for
@@ -646,9 +723,8 @@ Verified against: a500d76
 - `AuditLog()` resolves the host name in its constructor (audit.py:209); build it once, not per request.
 - The usage write is awaited inside the request. With a remote audit backend it adds that round trip to
   every API-key request (see Known Shortcuts).
-- The `token` column is `NOT NULL` in the live table, so a created key still carries a device JWT. Its
-  `exp` equals `expires_at`, it is never returned by the endpoint, and `_device_token_revoked`
-  (auth.py:1822) already rejects it once the row is revoked.
+- The `token` column is `NOT NULL` in the live table, so a created key stores a random placeholder there. It
+  is not a JWT and is never returned by the endpoint.
 - `tests/test_csrf_middleware.py` and `tests/test_auth_middleware_mechanism.py` assert on API-key requests;
   routes they use must be marked, or their expectations updated to the new 403.
 - The local `env/.env` carries a 6-byte `AUTH_SECRET_KEY`; tests that mint JWTs patch `idp.SECRET_KEY`.
@@ -663,6 +739,7 @@ Verified against: a500d76
 | Module | Shortcut | Limit | Upgrade when |
 |---|---|---|---|
 | M4 | usage details in the `AuditLog` message text, written inline | not filterable by key or address in SQL; one audit round trip per API-key request | usage must be queried by column, or the write shows up in request latency |
+| M4 | reverse-DNS lookup per request, no cache | up to 0.5 s added to an API-key request when the resolver is slow | the lookup shows up in request latency |
 
 ---
 
@@ -682,11 +759,13 @@ Verified against: a500d76
   - M4 → M2: `_record_usage` is called from the middleware M2 rewrites.
   - M5 → M1: the model declares `duration_days` and `expires_at`.
   - M5 → M6: `require_policy` at startup needs `api_keys_admin_access` in the pack.
-  - M1, M3 and M6 have no incoming edges among themselves and run concurrently.
+  - M1, M3, M6 and M7 have no edges among themselves and run concurrently.
 - **Shared files**: `navigator_auth/backends/api.py` (M2, M4).
 - **Exclusive resources**: none. No extension rebuild, no lockfile change; the migration is a file, applied
   by `navauth self upgrade`, not by a task.
-- **Cross-feature dependencies**: none. FEAT-127 (session invalidation, merged) already revokes
+- **Cross-feature dependencies**: none must merge first. FEAT-139 (`audit-log-otel`, draft) modifies
+  `AuditLog.log` and `guards.py:464`; this feature only calls `AuditLog.log(answer, status, user)` with the
+  three positional arguments, which FEAT-139 keeps. Whichever lands second re-checks that call. FEAT-127 (session invalidation, merged) already revokes
   `auth.api_keys` rows through `revoke_api_keys`; this feature does not change it.
 
 ---
@@ -697,9 +776,9 @@ Verified against: a500d76
 - [x] Session for an API-key request? — *Resolved by Jesus Lara, 2026-12-26*: request-scoped only; nothing is written to the session store.
 - [x] Existing keys when expiration lands? — *Resolved by Jesus Lara, 2026-12-26*: grace — migration date + 180 days.
 - [x] Where is usage logged? — *Resolved by Jesus Lara, 2026-12-26*: reuse the ABAC `AuditLog`.
-- [ ] Q1: Should a maximum `duration_days` exist? Without one a key can be created with an arbitrarily long life. — *Owner: Jesus Lara*
-- [ ] Q2: Is "remote host" the client's reverse-DNS name? The record carries the client IP, the direct peer and the target `Host`; no DNS lookup is done. — *Owner: Jesus Lara*
-- [ ] Q3: Should the device JWT stored in `auth.api_keys.token` stop being accepted as a bearer credential? It is out of scope here and still opens a session through the bearer branch. — *Owner: Jesus Lara*
+- [x] Q1: Should a maximum `duration_days` exist? — *Resolved by Jesus Lara, 2026-12-26*: yes, 730 days.
+- [x] Q2: Is "remote host" the client's reverse-DNS name? — *Resolved by Jesus Lara, 2026-12-26*: yes, best effort — a non-blocking lookup with a short timeout, empty when it fails.
+- [x] Q3: Should the device JWT stored in `auth.api_keys.token` stop being accepted as a bearer credential? — *Resolved by Jesus Lara, 2026-12-26*: yes, reject it in this feature.
 
 ---
 
@@ -730,3 +809,4 @@ Status: skipped (no accepted exploration document; `reviewer` is `none` in `sdd/
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-26 | Jesus Lara | Initial draft |
+| 0.2 | 2026-12-26 | Jesus Lara | Open questions resolved: 730-day maximum, best-effort reverse DNS, device JWT rejected (M7) |
