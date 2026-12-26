@@ -93,14 +93,22 @@ def bearer_context_from_claims(payload: Mapping[str, Any]) -> MappingProxyType:
     Returns:
         A read-only mapping with ``user_id``, ``mfa`` (bool), ``amr`` (tuple or None)
         and ``auth_method`` (str or None). Missing claims mean "no fresh factor".
+        It also carries the token's own ``scopes`` (tuple, or None for a first-party
+        token that has none), ``client_id`` and ``client_type`` of the OAuth2 client.
     """
+    from navigator_auth.scopes import scopes_from_claims  # noqa: PLC0415 — lazy: no import cycle at load
+
     amr = payload.get("amr")
+    client_type = payload.get("client_type")
     return MappingProxyType(
         {
             "user_id": payload.get("user_id"),
             "mfa": bool(payload.get("mfa", False)),
             "amr": tuple(str(value) for value in amr) if isinstance(amr, (list, tuple)) and amr else None,
             "auth_method": payload.get("auth_method"),
+            "scopes": scopes_from_claims(payload),
+            "client_id": payload.get("client_id"),
+            "client_type": str(client_type).strip().lower() if client_type else None,
         }
     )
 
@@ -129,6 +137,10 @@ def effective_userinfo(request: Any, userinfo: Any) -> Any:
     dict holding the session userinfo minus ``ASSURANCE_KEYS``, plus the token's own
     ``mfa``/``amr``/``auth_method`` from ``request[AUTH_BEARER_CONTEXT_KEY]``; a bearer
     request without a published context gets no assurance. Never mutates the session.
+
+    The ``scopes`` of a scope-limited token replace whatever the session holds: the
+    session is shared by every token of the same identity, so only the token that
+    authenticated this request may say what it is allowed to do.
     """
     from navigator_auth.conf import (  # noqa: PLC0415 — lazy, like _load_tenant_conf
         AUTH_BEARER_CONTEXT_KEY,
@@ -145,6 +157,9 @@ def effective_userinfo(request: Any, userinfo: Any) -> Any:
     base: dict = {k: v for k, v in _userinfo_to_dict(userinfo).items() if k not in ASSURANCE_KEYS}
     if context is None:
         return base
+    token_scopes = context.get("scopes") if isinstance(context, Mapping) else None
+    if isinstance(token_scopes, (tuple, list, frozenset)):
+        base["scopes"] = list(token_scopes)
     token_uid = context.get("user_id")
     session_uid = base.get("user_id")
     if token_uid is not None and session_uid is not None and str(token_uid) != str(session_uid):

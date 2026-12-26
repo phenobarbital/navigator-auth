@@ -27,7 +27,7 @@ FEAT-094 changes (in task order):
 
 from datetime import datetime, timedelta, timezone
 from typing import Any, NoReturn, Optional
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Mapping
 from contextlib import asynccontextmanager
 import base64
 import hashlib
@@ -61,7 +61,9 @@ from ...conf import (
     AUTH_EXCLUDE_LIST_KEY,
     REDIS_URL,
     OAUTH_ACCESS_TOKEN_TTL,
+    OAUTH_ALLOW_PUBLIC_CLIENTS,
     OAUTH_REQUIRE_PKCE_PUBLIC,
+    OAUTH_REQUIRE_STATE,
     OAUTH_REFRESH_TOKEN_TTL,
     OAUTH_REFRESH_ABSOLUTE_TTL,
     OAUTH_REFRESH_ROTATION,
@@ -117,6 +119,7 @@ from ...exceptions import (
 )
 from ...libs.login_attempts import LoginAttemptGuard
 from ...responses import JSONResponse, RedirectResponse
+from ...scopes import enforce_baseline, scope_exempt
 from ..abstract import BaseAuthBackend, user_is_active
 from ... import conf as auth_conf
 from ...exceptions import MFARefused
@@ -182,6 +185,16 @@ METADATA_CACHE_MAX_ENTRIES: int = 32
 #: client_secret presented via HTTP Basic (FEAT-095 review finding).  Never
 #: read as a credential itself — only `_secret_matches` consults it.
 BASIC_SECRET_ALT_KEY: str = "_basic_client_secret_decoded"
+
+#: RFC 8628 device grant identifier.
+DEVICE_CODE_GRANT: str = "urn:ietf:params:oauth:grant-type:device_code"
+
+#: Grant types of a client registered without any (RFC 7591 §2 default, plus
+#: the refresh that the authorization-code flow issues).
+DEFAULT_CLIENT_GRANT_TYPES: tuple = ("authorization_code", "refresh_token")
+
+#: RFC 6749 Appendix A.5: ``state = 1*VSCHAR`` (empty means "not sent").
+_STATE_PATTERN = re.compile(r"[\x20-\x7E]*")
 
 #: FEAT-106 review fix #1 (M6): opaque handle of one browser authentication event.
 #: The record (Redis, keyed by sha256 of the handle) carries the login's assurance so it
@@ -1111,9 +1124,147 @@ class Oauth2Provider(BaseAuthBackend):
             candidates.append(alternate)
         matched = False
         for candidate in candidates:
-            if hmac.compare_digest(stored, candidate):
+            if hmac.compare_digest(stored.encode("utf-8"), str(candidate).encode("utf-8")):
                 matched = True
-        return matched
+        # A client with no stored secret has nothing to authenticate with: an
+        # empty secret must never match an empty (or absent) presented one.
+        return matched and bool(stored)
+
+    # ------------------------------------------------------------------
+    # Client type, client authentication, grant and scope policy
+    # (RFC 6749 §2.1, §2.3, §3.2.1, §3.3, §4.4, §5.2)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _is_public_client(client) -> bool:
+        """Whether the client is registered as public (RFC 6749 §2.1).
+
+        Anything that is not explicitly ``public`` is treated as confidential,
+        so an unknown or malformed ``client_type`` fails closed.
+        """
+        return str(getattr(client, "client_type", "") or "").strip().lower() == "public"
+
+    def _public_client_refused(self, client) -> Optional[web.Response]:
+        """Refuse a public client when ``OAUTH_ALLOW_PUBLIC_CLIENTS`` is off.
+
+        Returns:
+            The ``unauthorized_client`` response to send, or ``None``.
+        """
+        if OAUTH_ALLOW_PUBLIC_CLIENTS or not self._is_public_client(client):
+            return None
+        return self._error_response("unauthorized_client", "Public clients are disabled on this server.")
+
+    def _client_type_claim(self, client) -> str:
+        """Value of the ``client_type`` claim of a token issued to ``client``."""
+        return "public" if self._is_public_client(client) else "confidential"
+
+    @staticmethod
+    def _client_allows_grant(client, grant_type: str) -> bool:
+        """Whether ``grant_type`` is registered for the client.
+
+        A client registered without any grant type gets the RFC 7591 §2
+        default (``DEFAULT_CLIENT_GRANT_TYPES``); ``client_credentials`` and
+        the device grant therefore always need an explicit registration.
+        """
+        registered = [g for g in (getattr(client, "allowed_grant_types", None) or []) if g]
+        return grant_type in (registered or DEFAULT_CLIENT_GRANT_TYPES)
+
+    def _unauthorized_client(self, grant_type: str) -> web.Response:
+        """RFC 6749 §5.2 ``unauthorized_client`` for a grant the client may not use."""
+        return self._error_response(
+            "unauthorized_client",
+            f"This client is not authorized to use the '{grant_type}' grant type.",
+        )
+
+    def _invalid_client(self, request, description: str) -> web.Response:
+        """RFC 6749 §5.2 ``invalid_client``.
+
+        Answers 401 with ``WWW-Authenticate`` when the client authenticated
+        through the ``Authorization`` header, as the RFC requires; 400 otherwise.
+        """
+        header = getattr(request, "headers", None)
+        authorization = header.get("Authorization", "") if isinstance(header, Mapping) else ""
+        if isinstance(authorization, str) and authorization.startswith("Basic "):
+            return JSONResponse(
+                {"error": "invalid_client", "error_description": description},
+                status=401,
+                headers={"WWW-Authenticate": 'Basic realm="oauth2"'},
+            )
+        return self._error_response("invalid_client", description)
+
+    def _authenticate_client(self, client, payload: dict, request) -> Optional[web.Response]:
+        """Authenticate the client at the token endpoint (RFC 6749 §3.2.1).
+
+        A public client has no credentials and is only identified.  Every
+        other client must present the secret it was registered with; one with
+        no stored secret cannot authenticate at all.
+
+        Returns:
+            The error response to send, or ``None`` when the client is accepted.
+        """
+        if self._is_public_client(client):
+            return None
+        if not self._secret_matches(client.client_secret or "", payload):
+            return self._invalid_client(request, "Invalid client_secret.")
+        return None
+
+    @staticmethod
+    def _registered_scopes(client) -> list:
+        """The scopes registered for the client, as a list."""
+        raw = getattr(client, "default_scopes", None) or []
+        if isinstance(raw, str):
+            raw = raw.split()
+        return [s for s in raw if s]
+
+    def _validate_scopes(self, client, scopes: list) -> Optional[web.Response]:
+        """Check requested scopes against the client and the scope registry.
+
+        Every scope must be registered for the client (RFC 6749 §3.3); a
+        client with no registered scope may only use ``default``.  When the
+        ``OAUTH_SCOPES`` registry is configured the scopes must be known to it.
+
+        Returns:
+            The ``invalid_scope`` response to send, or ``None`` when valid.
+        """
+        allowed = self._registered_scopes(client) or ["default"]
+        invalid_scopes = [s for s in scopes if s not in allowed]
+        if invalid_scopes:
+            return self._error_response(
+                "invalid_scope",
+                f"Scope(s) not allowed: {', '.join(invalid_scopes)}",
+            )
+        if OAUTH_SCOPES:
+            unknown_scopes = [s for s in scopes if s not in OAUTH_SCOPES]
+            if unknown_scopes:
+                return self._error_response(
+                    "invalid_scope",
+                    f"Unknown scope(s): {', '.join(unknown_scopes)}",
+                )
+        return None
+
+    def _validate_state(self, data) -> Optional[web.Response]:
+        """Check the ``state`` of an authorization request.
+
+        ``state`` must be made of printable ASCII (RFC 6749 Appendix A.5).  A
+        request that carries no PKCE challenge has no other CSRF protection,
+        so with ``OAUTH_REQUIRE_STATE`` it must carry a ``state`` (RFC 6749
+        §10.12, RFC 9700 §2.1).
+
+        Returns:
+            The ``invalid_request`` response to send, or ``None`` when valid.
+        """
+        state = data.get("state") or ""
+        if not isinstance(state, str) or not _STATE_PATTERN.fullmatch(state):
+            return self._error_response(
+                "invalid_request",
+                "The 'state' parameter must contain only printable ASCII characters.",
+            )
+        if OAUTH_REQUIRE_STATE and not state and not data.get("code_challenge"):
+            return self._error_response(
+                "invalid_request",
+                "The 'state' parameter is required when no PKCE code_challenge is sent.",
+            )
+        return None
 
     def _resource_audience(self, marker: str, resource: Optional[str]):
         """Build the ``aud`` claim for a token.
@@ -1566,7 +1717,9 @@ class Oauth2Provider(BaseAuthBackend):
             )
 
         try:
-            reg = validate_registration(body, OAUTH_DCR_POLICY, OAUTH_DCR_REDIRECT_ALLOWLIST)
+            reg = validate_registration(
+                body, OAUTH_DCR_POLICY, OAUTH_DCR_REDIRECT_ALLOWLIST, allow_public=OAUTH_ALLOW_PUBLIC_CLIENTS
+            )
         except DCRError as exc:
             return self._error_response(exc.error, exc.description, status=exc.status)
 
@@ -1687,6 +1840,8 @@ class Oauth2Provider(BaseAuthBackend):
             raise web.HTTPBadRequest(reason="Invalid client_id")
         requested_scope = data.get("scope", "default")
         rejected = self._validate_client_grant(client, redirect_uri, requested_scope)
+        if rejected is None:
+            rejected = self._validate_state(data)
         if rejected is not None:
             return rejected
         scopes = requested_scope.split()
@@ -1776,26 +1931,17 @@ class Oauth2Provider(BaseAuthBackend):
                 status=400,
             )
 
-        # Validate requested scope against client allow-list
-        scopes = requested_scope.split()
-        allowed = client.default_scopes if isinstance(client.default_scopes, list) else [client.default_scopes]
-        invalid_scopes = [s for s in scopes if s not in allowed]
-        if invalid_scopes and allowed:
-            return self._error_response(
-                "invalid_scope",
-                f"Scope(s) not allowed: {', '.join(invalid_scopes)}",
-            )
+        rejected = self._public_client_refused(client)
+        if rejected is not None:
+            return rejected
 
-        # Validate requested scope against the global OAUTH_SCOPES registry.
-        # When configured, granted scopes must be a subset of the known scopes.
-        if OAUTH_SCOPES:
-            unknown_scopes = [s for s in scopes if s not in OAUTH_SCOPES]
-            if unknown_scopes:
-                return self._error_response(
-                    "invalid_scope",
-                    f"Unknown scope(s): {', '.join(unknown_scopes)}",
-                )
-        return None
+        # The client must be registered for the authorization-code grant.
+        if not self._client_allows_grant(client, "authorization_code"):
+            return self._unauthorized_client("authorization_code")
+
+        # Requested scope against the client allow-list and the global
+        # OAUTH_SCOPES registry (fail closed: no registered scope, no scope).
+        return self._validate_scopes(client, requested_scope.split())
 
     async def _issue_code(
         self,
@@ -1835,7 +1981,10 @@ class Oauth2Provider(BaseAuthBackend):
         except (SecurityStateError, MfaStorageError) as err:
             self.logger.error(f"Oauth2: cannot read the credential generation: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Authorization temporarily unavailable.") from err
-        payload = {"code": auth_code, "state": state}
+        payload = {"code": auth_code}
+        if state:
+            # RFC 6749 §4.1.2: echoed exactly, and only when the client sent one.
+            payload["state"] = state
         uri = self.prepare_url(code_obj.redirect_uri, params=payload)
         self.redirect(uri)
 
@@ -1901,6 +2050,8 @@ class Oauth2Provider(BaseAuthBackend):
                 if not client:
                     return self._error_response("invalid_client", "Unknown client.", status=400)
                 rejected = self._validate_client_grant(client, redirect_uri, scope)
+                if rejected is None:
+                    rejected = self._validate_state(data)
                 if rejected is not None:
                     return rejected
 
@@ -2316,7 +2467,7 @@ class Oauth2Provider(BaseAuthBackend):
             return await self._handle_client_credentials(payload, request)
         elif grant_type == "refresh_token":
             return await self._handle_refresh_token(payload, request)
-        elif grant_type == "urn:ietf:params:oauth:grant-type:device_code":
+        elif grant_type == DEVICE_CODE_GRANT:
             return await self._handle_device_code(payload, request)
         else:
             return self._error_response(
@@ -2378,11 +2529,16 @@ class Oauth2Provider(BaseAuthBackend):
         if not client:
             return self._error_response("invalid_client", "Unknown client.")
 
-        # B2: for confidential clients, verify client_secret.
-        if client.client_type != "public":
-            stored_secret = client.client_secret or ""
-            if not self._secret_matches(stored_secret, payload):
-                return self._error_response("invalid_client", "Invalid client_secret.")
+        # B2: authenticate the client (confidential clients must present
+        # their secret; an empty stored secret never authenticates).
+        rejected = self._public_client_refused(client) or self._authenticate_client(client, payload, request)
+        if rejected is not None:
+            return rejected
+
+        # The client must be registered for the grant being exercised.
+        grant_type = DEVICE_CODE_GRANT if device_origin else "authorization_code"
+        if not self._client_allows_grant(client, grant_type):
+            return self._unauthorized_client(grant_type)
 
         # TASK-025 PKCE: verify if a challenge was stored.
         if auth_code.code_challenge:
@@ -2392,7 +2548,7 @@ class Oauth2Provider(BaseAuthBackend):
             method = auth_code.code_challenge_method or "S256"
             if not pkce_verify(code_verifier, auth_code.code_challenge, method):
                 return self._error_response("invalid_grant", "PKCE verification failed.")
-        elif client.client_type == "public" and OAUTH_REQUIRE_PKCE_PUBLIC:
+        elif self._is_public_client(client) and OAUTH_REQUIRE_PKCE_PUBLIC:
             # Public client must have used PKCE — reject if no challenge stored.
             return self._error_response("invalid_grant", "PKCE required for public clients.")
 
@@ -2464,6 +2620,9 @@ class Oauth2Provider(BaseAuthBackend):
                     {
                         "user_id": user_id,
                         "client_id": client.client_id,  # public uid in JWT claim
+                        # Lets a resource server refuse tokens of public
+                        # clients (OAUTH_ALLOW_PUBLIC_CLIENTS).
+                        "client_type": self._client_type_claim(client),
                         "scope": scope,
                         "jti": jti,
                         # Bind the token to a session so the auth middleware,
@@ -2499,7 +2658,7 @@ class Oauth2Provider(BaseAuthBackend):
 
                 # TASK-029: audience = 'user' for 3LO tokens; TASK-044 appends the
                 # canonical resource when one was requested (list-valued aud).
-                public_device = device_origin and client.client_type == "public"
+                public_device = device_origin and self._is_public_client(client)
                 token_ttl = min(OAUTH_ACCESS_TOKEN_TTL, 600) if public_device else OAUTH_ACCESS_TOKEN_TTL
                 access_token, _, exp_abs, scheme = self._idp.create_token(
                     token_data,
@@ -2593,17 +2752,28 @@ class Oauth2Provider(BaseAuthBackend):
         if not client:
             return self._error_response("invalid_client", "Unknown client.")
 
-        stored_secret = client.client_secret or ""
-        if not self._secret_matches(stored_secret, payload):
-            return self._error_response("invalid_client", "Invalid client_secret.")
+        # RFC 6749 §4.4: this grant MUST only be used by confidential clients.
+        # A public client cannot authenticate, so it can never be the subject
+        # of a token that represents the client itself.
+        if self._is_public_client(client):
+            return self._unauthorized_client("client_credentials")
+        rejected = self._authenticate_client(client, payload, request)
+        if rejected is not None:
+            return rejected
+        if not self._client_allows_grant(client, "client_credentials"):
+            return self._unauthorized_client("client_credentials")
 
-        scope = payload.get(
-            "scope", " ".join(client.default_scopes if isinstance(client.default_scopes, list) else ["default"])
-        )
+        # RFC 6749 §3.3: the granted scope never exceeds what is registered
+        # for the client; with no scope requested, the registered set is used.
+        scope = str(payload.get("scope") or "").strip() or " ".join(self._registered_scopes(client))
+        rejected = self._validate_scopes(client, scope.split())
+        if rejected is not None:
+            return rejected
 
         jti = str(uuid4())
         token_data = {
             "client_id": client.client_id,
+            "client_type": "confidential",
             "scope": scope,
             "jti": jti,
         }
@@ -2672,10 +2842,9 @@ class Oauth2Provider(BaseAuthBackend):
             return self._error_response("invalid_client", "Unknown client.")
 
         # B2: confidential client must verify secret.
-        if client.client_type != "public":
-            stored_secret = client.client_secret or ""
-            if not self._secret_matches(stored_secret, payload):
-                return self._error_response("invalid_client", "Invalid client_secret.")
+        rejected = self._public_client_refused(client) or self._authenticate_client(client, payload, request)
+        if rejected is not None:
+            return rejected
 
         rt = await self.refresh_token_storage.get_token(refresh_token)
         if not rt:
@@ -2754,6 +2923,7 @@ class Oauth2Provider(BaseAuthBackend):
                     {
                         "user_id": user_id,
                         "client_id": client.client_id,
+                        "client_type": self._client_type_claim(client),
                         "scope": scope,
                         "jti": jti,
                         # Same session binding as the authorization_code grant.
@@ -2976,6 +3146,7 @@ class Oauth2Provider(BaseAuthBackend):
     # userinfo (TASK-028)
     # ------------------------------------------------------------------
 
+    @scope_exempt  # filters its own claims by scope; needs no baseline scope
     async def userinfo(self, request):
         """Return scope-gated userinfo claims.
 
@@ -3188,7 +3359,7 @@ class Oauth2Provider(BaseAuthBackend):
         caller_client_id = payload.get("client_id", "")
 
         caller = await self.client_storage.get_client(caller_client_id, request=request)
-        if not caller or caller.client_type == "public":
+        if not caller or self._is_public_client(caller):
             return web.Response(
                 status=401,
                 content_type="application/json",
@@ -3358,25 +3529,31 @@ class Oauth2Provider(BaseAuthBackend):
         if not client:
             return self._error_response("invalid_client", "Unknown client.", status=400)
 
-        # Scope validation — filter to client allow-list.
+        rejected = self._public_client_refused(client)
+        if rejected is not None:
+            return rejected
+
+        # The client must be registered for the device grant.
+        if not self._client_allows_grant(client, DEVICE_CODE_GRANT):
+            return self._unauthorized_client(DEVICE_CODE_GRANT)
+
+        # Scope validation — against the client allow-list (fail closed).
         requested_scope = payload.get("scope", "default")
         scopes = requested_scope.split()
-        allowed = client.default_scopes if isinstance(client.default_scopes, list) else [client.default_scopes]
-        if client.client_type == "public" and (not allowed or not scopes):
+        allowed = self._registered_scopes(client)
+        is_public = self._is_public_client(client)
+        if is_public and (not allowed or not scopes):
             return self._error_response("invalid_scope", "Public clients require an explicit allowed scope.")
-        if client.client_type == "public" and "offline_access" in scopes:
+        if is_public and "offline_access" in scopes:
             return self._error_response("invalid_scope", "offline_access is not permitted for public device clients.")
-        invalid_scopes = [s for s in scopes if s not in allowed]
-        if invalid_scopes and allowed:
-            return self._error_response(
-                "invalid_scope",
-                f"Scope(s) not allowed for this client: {', '.join(invalid_scopes)}",
-            )
+        rejected = self._validate_scopes(client, scopes)
+        if rejected is not None:
+            return rejected
 
         # D4: PKCE — required (S256) for public clients.
         code_challenge = payload.get("code_challenge")
         code_challenge_method = payload.get("code_challenge_method", "S256")
-        if client.client_type == "public" and OAUTH_REQUIRE_PKCE_PUBLIC:
+        if is_public and OAUTH_REQUIRE_PKCE_PUBLIC:
             if not code_challenge:
                 return self._error_response(
                     "invalid_request",
@@ -3885,6 +4062,9 @@ class Oauth2Provider(BaseAuthBackend):
         )  # noqa: PLC0415 — lazy: oauth2 must not import abac at load
 
         request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims(payload)
+        # Authenticated is not enough for a delegated token: apply the scope
+        # baseline before the request is marked as authenticated.
+        enforce_baseline(request)
         request["authenticated"] = True
         self._set_user_request(request, user, mechanism=AUTH_MECHANISM_BEARER)
         return payload

@@ -192,6 +192,7 @@ def validate_registration(
     req: dict,
     policy: str,
     allowlist: list,
+    allow_public: bool = True,
 ) -> ClientRegistrationRequest:
     """Validate an RFC 7591 registration body against the server policy.
 
@@ -199,6 +200,8 @@ def validate_registration(
         req: the raw JSON body as a dict.
         policy: ``open`` / ``allowlist`` / ``disabled`` (``OAUTH_DCR_POLICY``).
         allowlist: glob patterns consulted when ``policy == "allowlist"``.
+        allow_public: ``OAUTH_ALLOW_PUBLIC_CLIENTS`` — when False a public
+            client (``token_endpoint_auth_method='none'``) cannot register.
 
     Returns:
         The validated registration request.
@@ -258,6 +261,20 @@ def validate_registration(
                 f"Unsupported token_endpoint_auth_method "
                 f"'{reg.token_endpoint_auth_method}'."
             ),
+        )
+
+    if reg.token_endpoint_auth_method == "none" and not allow_public:
+        raise DCRError(
+            "invalid_client_metadata",
+            "Public clients (token_endpoint_auth_method 'none') are disabled on this server.",
+        )
+
+    # RFC 6749 §4.4: the client-credentials grant MUST only be used by
+    # confidential clients; a public client ("none") cannot authenticate.
+    if reg.token_endpoint_auth_method == "none" and "client_credentials" in reg.grant_types:
+        raise DCRError(
+            "invalid_client_metadata",
+            "The client_credentials grant requires a confidential client.",
         )
 
     if normalised_policy == POLICY_ALLOWLIST:

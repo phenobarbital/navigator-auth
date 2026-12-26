@@ -47,6 +47,7 @@ from .backends.abstract import user_is_active
 from .security_state.active import is_user_enabled
 from .backends.basic import BasicAuth
 from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
+from .scopes import enforce_baseline
 from .security_state.store import SecurityStateError, generation_matches, generation_of
 from .exclusions import exclude_methods, is_excluded
 from .libs.expiry import expiry_fields
@@ -2088,4 +2089,8 @@ class AuthHandler:
                 secret or authentication failed.",
                 exception=err,
             )
+        # An OAuth2 access token is a delegated credential: authenticated is
+        # not enough. Handlers that declare scopes check them themselves; the
+        # rest need the baseline (navigator_auth.scopes).
+        enforce_baseline(request)
         return await handler(request)

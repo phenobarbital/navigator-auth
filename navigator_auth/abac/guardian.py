@@ -83,6 +83,9 @@ class Guardian:
             userinfo = session.get(AUTH_SESSION_OBJECT, {}) if session else {}
         except Exception:
             userinfo = {}
+        # The scopes of the token that authenticated this request win over the
+        # session, which every token of the same identity shares.
+        userinfo = effective_userinfo(request, userinfo)
 
         token_scopes = set(userinfo.get("scopes", []) if userinfo else [])
         required = set(scopes)
