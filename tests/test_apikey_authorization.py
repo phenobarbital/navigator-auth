@@ -69,6 +69,7 @@ def make_backend(user: dict | None = None) -> APIKeyAuth:
     backend._idp = MagicMock()
     backend._auditlog = None
     backend._proxies = set()
+    backend._lookups = set()
     record = user or {
         "user_id": 7,
         "username": "jdoe",
@@ -725,3 +726,39 @@ async def test_device_jwt_of_revoked_row_refused_by_backend(api_key_row):
         await backend.get_token_info(request, "bearer", "jwt")
     assert caught.value.code == "device_token_disabled"
     assert "revoked = FALSE" not in request.app["authdb"].fetch_one.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_remote_host_lookups_are_bounded(monkeypatch):
+    """Lookups that never finish keep their slot, so no more threads are taken."""
+    calls = []
+
+    async def hangs(sockaddr, flags=0):
+        calls.append(sockaddr)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getnameinfo", hangs)
+    backend = make_backend()
+    results = await asyncio.gather(*(backend._remote_host(f"198.51.100.{i}") for i in range(10)))
+    assert results == [""] * 10
+    assert await backend._remote_host("198.51.100.99") == ""
+    assert len(calls) == 4
+    for task in list(backend._lookups):
+        task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_audit_log_built_at_startup_only(monkeypatch, api_key_row):
+    """A failing AuditLog is tried once, at startup, and never inside a request."""
+    from navigator_auth.abac import audit
+
+    build = MagicMock(side_effect=OSError("no host name"))
+    monkeypatch.setattr(audit, "AuditLog", build)
+    backend = make_backend()
+    backend._remote_host = AsyncMock(return_value="")
+    await backend.on_startup(web.Application())
+    request = make_request(api_key_row, handler=marked_handler())
+    del request.app["abac"]
+    await backend._record_usage(request, "allowed", None, 200)
+    await backend._record_usage(request, "allowed", None, 200)
+    build.assert_called_once()

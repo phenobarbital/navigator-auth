@@ -63,10 +63,22 @@ class APIKeyAuth(BaseAuthBackend):
     #: Built on first use when no PDP provides one.
     _auditlog: Any = None
     _proxies: Optional[set] = None
+    #: Reverse-DNS lookups still holding an executor thread.
+    _lookups: set
+    _max_lookups: int = 4
 
     async def on_startup(self, app: web.Application):
         """Used to initialize Backend requirements."""
         self.cipher = Cipher(AUTH_TOKEN_SECRET, type="AES")
+        self._lookups = set()
+        # Built here: its constructor blocks on a host name lookup, too slow for a request.
+        try:
+            # Local import: abac imports the handlers' stack, which imports the backends.
+            from ..abac.audit import AuditLog
+
+            self._auditlog = AuditLog()
+        except Exception as err:  # pylint: disable=W0703  # a PDP may still provide one
+            self.logger.warning(f"API Key Auth: audit log unavailable: {type(err).__name__}")
 
     async def on_cleanup(self, app: web.Application):
         """Used to cleanup and shutdown any db connection."""
@@ -369,16 +381,26 @@ class APIKeyAuth(BaseAuthBackend):
     async def _remote_host(self, client_ip: Optional[str]) -> str:
         """Reverse-DNS name of ``client_ip``, or "" on any failure, after at most 0.5 s."""
         # shortcut: one lookup per request, no cache; add a TTL cache when it shows in latency.
-        if not client_ip:
+        # A timeout does not stop the resolver thread: cap the lookups that are still running.
+        if not client_ip or len(self._lookups) >= self._max_lookups:
             return ""
         try:
             loop = asyncio.get_running_loop()
-            name, _ = await asyncio.wait_for(loop.getnameinfo((client_ip, 0), 0), timeout=0.5)
+            lookup = asyncio.ensure_future(loop.getnameinfo((client_ip, 0), 0))
+            self._lookups.add(lookup)
+            lookup.add_done_callback(self._lookup_done)
+            name, _ = await asyncio.wait_for(asyncio.shield(lookup), timeout=0.5)
         except Exception:  # pylint: disable=W0703  # best effort
             return ""
         # The PTR record belongs to whoever owns the address: keep host name characters only.
         name = re.sub(r"[^A-Za-z0-9.-]", "", name)[:255]
         return "" if name == client_ip else name
+
+    def _lookup_done(self, lookup: asyncio.Future) -> None:
+        """Free the slot of a finished lookup and consume its error."""
+        self._lookups.discard(lookup)
+        if not lookup.cancelled():
+            lookup.exception()
 
     async def _record_usage(
         self,
@@ -396,7 +418,6 @@ class APIKeyAuth(BaseAuthBackend):
         # filtered by key or address in SQL.
         try:
             # Local import: abac imports the handlers' stack, which imports the backends.
-            from ..abac.audit import AuditLog
             from ..abac.policies import PolicyEffect
             from ..abac.policies.abstract import PolicyResponse
 
@@ -430,11 +451,7 @@ class APIKeyAuth(BaseAuthBackend):
                 actions=["apikey:use"],
             )
             pdp = request.app.get("abac") or getattr(request.app.get("security"), "pdp", None)
-            auditlog = getattr(pdp, "_auditlog", None)
-            if auditlog is None:
-                if self._auditlog is None:
-                    self._auditlog = AuditLog()
-                auditlog = self._auditlog
+            auditlog = getattr(pdp, "_auditlog", None) or self._auditlog
             session = (userdata or {}).get(AUTH_SESSION_OBJECT) or {}
             user = SimpleNamespace(
                 username=session.get("username") or row.get("user_id"),
