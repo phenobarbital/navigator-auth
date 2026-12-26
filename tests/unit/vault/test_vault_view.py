@@ -46,6 +46,7 @@ def create_view(mock_vault):
         payload = json.dumps(body).encode("utf-8") if body else None
         request = make_mocked_request(method, path, match_info=match_info or {}, payload=payload)
         # @user_session() calls get_session(request) first; seed a session object.
+        request["authenticated"] = True
         request[SESSION_OBJECT] = _FakeSession()
         if body is not None:
             request.json = AsyncMock(return_value=body)
@@ -181,6 +182,7 @@ async def test_delete_secret_not_found(create_view, mock_vault):
 @pytest.mark.asyncio
 async def test_vault_unavailable_503():
     request = make_mocked_request("GET", "/api/v1/user/vault", app={"authdb": None})
+    request["authenticated"] = True
     request[SESSION_OBJECT] = _FakeSession()
     view = VaultView(request)
     view.user = {"user_id": 42}
@@ -195,6 +197,7 @@ async def test_vault_load_failure_503(monkeypatch):
 
     monkeypatch.setattr(handler_mod, "get_session_vault", AsyncMock(return_value=None))
     request = make_mocked_request("GET", "/api/v1/user/vault", app={"authdb": object()})
+    request["authenticated"] = True
     request[SESSION_OBJECT] = _FakeSession()
     view = VaultView(request)
     view.user = {"user_id": 42}

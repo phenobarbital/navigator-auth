@@ -556,10 +556,11 @@ class _OwnerSession(dict):
 async def apikey_app():
     """AuthHandler with APIKeyAuth, one marked route, one unmarked route and the fake store.
 
-    ``secure_cookies=False`` lets a request without credentials reach its handler; the endpoint calls
-    are authorized by the owner session that the guard returns. ``app["authdb"]`` is the fake store and
+    An explicit test cookie authenticates the owner for key creation and revocation. Requests
+    without it still exercise the real first-party guard. ``app["authdb"]`` is the fake store and
     is set before startup. The key secret is ``SECRET`` on both sides of the codec.
     """
+
     from navigator_auth import AuthHandler
 
     store = FakeKeyStore()
@@ -570,12 +571,19 @@ async def apikey_app():
     async def plain(request: web.Request) -> web.Response:
         return web.json_response({"served": True})
 
+    @web.middleware
+    async def owner_session(request, handler):
+        if request.cookies.get("test_session") == "owner":
+            request["authenticated"] = True
+        return await handler(request)
+
     app = web.Application()
     app["authdb"] = store
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         auth = AuthHandler(secure_cookies=False, enable_authdb=False, backends=("navigator_auth.backends.APIKeyAuth",))
         auth.setup(app)
+    app.middlewares.append(owner_session)
     app.router.add_get("/apikey/marked", allow_apikeys(marked))
     app.router.add_get("/apikey/plain", plain)
     app.router.add_view(r"/api/v1/api_keys/{id:.*}", APIKeyHandler)
@@ -603,9 +611,19 @@ async def apikey_app():
 
 async def _create_key(client: TestClient, name: str) -> dict:
     """Create a key for the owner through the endpoint; the response carries ``api_key`` once."""
-    resp = await client.post("/api/v1/api_keys", json={"name": name})
+    resp = await client.post("/api/v1/api_keys", json={"name": name}, cookies={"test_session": "owner"})
     assert resp.status == 201, await resp.text()
     return await resp.json()
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_anonymous_cannot_create_key(apikey_app):
+    """The owner session double alone cannot authorize an anonymous request."""
+    client, _, store = apikey_app
+    rows_before = len(store.rows)
+    resp = await client.post("/api/v1/api_keys", json={"name": "anonymous"})
+    assert resp.status == 401
+    assert len(store.rows) == rows_before
 
 
 @pytest.mark.asyncio(loop_scope="module")
@@ -670,7 +688,7 @@ async def test_revoked_key_refused_on_next_request(apikey_app):
     resp = await client.get("/apikey/marked", headers={"X-API-KEY": key})
     assert resp.status == 200
 
-    resp = await client.delete(f"/api/v1/api_keys/{created['device_id']}")
+    resp = await client.delete(f"/api/v1/api_keys/{created['device_id']}", cookies={"test_session": "owner"})
     assert resp.status == 200
     assert (await resp.json())["revoked"] is True
     assert store.rows[created["device_id"]]["revoked"] is True

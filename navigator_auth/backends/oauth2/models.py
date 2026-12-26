@@ -19,7 +19,7 @@ FEAT-095:
 """
 
 from collections.abc import Mapping
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union
 from datetime import datetime, timedelta
 from enum import Enum
 import json
@@ -209,7 +209,43 @@ def code_expiration():
 # ---------------------------------------------------------------------------
 
 
-class OauthAuthorizationCode(BaseModel):
+def grant_client_ref(client: OAuthClient) -> str:
+    """Return a nonempty public UID only.
+
+    Raises:
+        ValueError: The client has no valid public identifier.
+    """
+    uid = getattr(client, "client_id", None)
+    # OAuthClient stringifies its identifier, so an absent one arrives as "None".
+    if not isinstance(uid, str) or not uid.strip() or uid == "None":
+        raise ValueError("The grant client has no public identifier.")
+    return uid
+
+
+class _GrantClient(BaseModel):
+    """The only client data a grant may carry: its public identifier."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    client_id: str = Field(min_length=1)
+
+
+class _GrantEnvelope(BaseModel):
+    """Shared base of the stored grants (envelope version 2)."""
+
+    client: _GrantClient = Field()
+    envelope_version: Literal[2] = 2
+
+    @field_validator("client", mode="before")
+    @classmethod
+    def _reference_only(cls, value: Any) -> Any:
+        """Reduce a registry client to its public identifier."""
+        if isinstance(value, OAuthClient):
+            return _GrantClient(client_id=grant_client_ref(value))
+        return value
+
+
+class OauthAuthorizationCode(_GrantEnvelope):
     """Authorization code issued during consent.
 
     TASK-023: nested OAuthClient field is ``client`` (was ``client_id``).
@@ -217,8 +253,6 @@ class OauthAuthorizationCode(BaseModel):
               ``used`` / ``used_at`` enforce single-use (B5).
     """
 
-    # Renamed from client_id to avoid confusion with the wire client_id string.
-    client: OAuthClient = Field()
     # Authenticated resource owner — must originate from session, never client.user.
     user_id: int = Field()
     code: str = Field()
@@ -248,12 +282,29 @@ class OauthAuthorizationCode(BaseModel):
     generation: int = Field(default=0)
 
 
+class OauthCodeReceipt(BaseModel):
+    """Evidence of a consumed authorization code, kept until the code's own deadline.
+
+    Holds no raw code, verifier, bearer token or secret.
+    """
+
+    issuance_id: str = Field(min_length=1)
+    client_id: str = Field(min_length=1)
+    user_id: int = Field()
+    generation: int = Field()
+    redirect_uri: str = Field()
+    redirect_uri_supplied: bool = Field()
+    code_challenge: Optional[str] = Field(default=None)
+    code_challenge_method: Optional[str] = Field(default=None)
+    expires_at: datetime = Field()
+
+
 # ---------------------------------------------------------------------------
 # Refresh Token (TASK-024: user_id + renamed client; TASK-026: rotation fields)
 # ---------------------------------------------------------------------------
 
 
-class OauthRefreshToken(BaseModel):
+class OauthRefreshToken(_GrantEnvelope):
     """Refresh token with rotation/reuse-detection support.
 
     TASK-023: nested OAuthClient field is ``client``.
@@ -261,7 +312,6 @@ class OauthRefreshToken(BaseModel):
     TASK-026: ``parent_token``, ``absolute_expires_at``, ``revoked_reason``.
     """
 
-    client: OAuthClient = Field()
     user_id: int = Field()
     refresh_token: str = Field()
     scope: str = Field()
@@ -285,6 +335,8 @@ class OauthRefreshToken(BaseModel):
     amr: Optional[list[str]] = Field(default=None)
     # FEAT-106 review fix (M4): copied from the issuing carrier.
     generation: int = Field(default=0)
+    # Server-side lineage of the code exchange; never a token claim. None for device grants.
+    issuance_id: Optional[str] = Field(default=None)
 
 
 # ---------------------------------------------------------------------------
@@ -340,6 +392,8 @@ class OauthAccessTokenRecord(BaseModel):
     issued_at: datetime = Field(default_factory=datetime.now)
     expires_at: datetime = Field(default_factory=default_expiration)
     revoked: bool = Field(default=False)
+    # Server-side lineage of the code exchange; never a token claim. None for device grants.
+    issuance_id: Optional[str] = Field(default=None)
 
 
 # ---------------------------------------------------------------------------

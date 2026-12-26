@@ -13,6 +13,12 @@
 
 # Unreleased
 
+- **Breaking — OAuth2 client tokens lose identity and administrative routes (FEAT-137).** Those routes answer `403`
+  to tokens issued to OAuth2 clients, including the linked-identity credential endpoint: `identity:credential` no
+  longer grants it. Grants store only a client reference (envelope v2), so older refresh grants are refused and users
+  must authorize again. A proven authorization-code replay revokes that issuance's tokens. See
+  `wiki/oauth2/compliance-hardening.md`, including the passkey, vault, MFA management and ABAC policy routes.
+
 - **Breaking — API keys no longer log in (FEAT-138).** A key authorizes one request on a route that opted in with
   `@allow_apikeys()` or `AllowAPIKeysMixin`; every other route answers `403`. Login with a key is refused, no session
   or bearer token is issued, the device JWT stored with a key is rejected, and keys expire (90–730 days, default 180;
@@ -119,9 +125,9 @@
 
 - **Security fix — `GET /api/v1/user/identities/{provider}/credential` checks the bearer token.** Any OAuth2
   client holding a user's access token, whatever its scope, could read that user's linked provider credential.
-  An OAuth2 client's token now needs the new `identity:credential` scope (`403` otherwise), and a token whose
+  Before FEAT-137, an OAuth2 client's token needed the `identity:credential` scope (`403` otherwise), and a token whose
   user is not the session user gets `401`. **Breaking:** the response no longer includes `refresh_token`; the
-  endpoint renews the credential itself. Deployments that set `OAUTH_SCOPES` must add the scope to grant it.
+  endpoint renews the credential itself. FEAT-137 removes this scope from the default registry.
   Login tokens, session cookies and API keys need no scope. Version 0.30.2.
   
 - **Security fix — a TrocToken now expires.** The partner token (`?auth=`) was accepted for as long

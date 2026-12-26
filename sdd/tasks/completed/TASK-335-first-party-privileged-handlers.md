@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-137 — OAuth2 delegation, credential lifecycle and code reuse
 **Spec**: `sdd/specs/oauth2-compliance-hardening.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -11,6 +11,9 @@
 ---
 
 ## Context
+
+**Discovered-from**: `issue:f8bb82fa78a6`
+**Discovered-from**: `issue:2d6b89d13d5c`
 
 Spec §3 Module 1, Goal 1, AC 1 and AC 2. An OAuth2 token issued to an application acts with the session roles of the user who granted it. The existing `@first_party_only()` decorator refuses those tokens; this task applies it to the operation list the spec approves.
 
@@ -495,10 +498,16 @@ The existing tests listed above are the regression set; TASK-336 adds the delega
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-335
+- Feature: oauth2-compliance-hardening
+- Implementation SHA: dad15a7673ce7b4dd3541d9171556041fae841ef
+- Closed at (UTC): 2026-12-26T15:59:07+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_session_invalidation.py (5 errors) :: command=pytest tests/test_session_invalidation.py -q :: prerequisite=PostgreSQL and Redis; tests/test_auth_middleware_mechanism.py (10 errors) :: command=pytest tests/test_auth_middleware_mechanism.py -q :: prerequisite=Redis localhost:6379; tests/test_oauth2_3lo_example.py (6 failed) :: command=pytest tests/test_oauth2_3lo_example.py -q :: prerequisite=Redis localhost:6379 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 81s · Tokens: 93966 total |

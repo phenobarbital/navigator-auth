@@ -71,6 +71,16 @@ class _MemoryCodeStorage:
     async def get_code(self, code):
         return self.codes.get(code)
 
+    async def consume_with_receipt(self, code, expected, issuance_id):
+        if self.codes.get(code) != expected:
+            return False
+        del self.codes[code]
+        return True
+
+    async def get_receipt(self, code):
+        # This fixture models a spent code after the receipt window.
+        return None
+
     async def mark_used(self, code):
         obj = self.codes.get(code)
         if obj:
@@ -152,6 +162,8 @@ class _MemoryAccessTokenStorage:
     async def save(self, record):
         self.records[str(record.jti)] = record
         return True
+
+    save_grant_token = save
 
     async def get(self, jti):
         return self.records.get(str(jti))

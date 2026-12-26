@@ -27,6 +27,23 @@ Los números de línea corresponden a esta revisión.
 
 ## Matriz de comprobaciones y cambios
 
+> **Actualización 2026-12-26 (FEAT-137)** — `issue:1136afe39222`: corregido en
+> [`7bf463e`](https://github.com/phenobarbital/navigator-auth/commit/7bf463edb64194c88a96c2b256ae5c44e8e30913)
+> con evidencia en
+> [`70d9da0`](https://github.com/phenobarbital/navigator-auth/commit/70d9da0924eb74e6577533c090caa3d145b6ffc0).
+> `issue:8bece5210561`: corregido en
+> [`8b2fb70`](https://github.com/phenobarbital/navigator-auth/commit/8b2fb70c303e302fc8c87406e583b75d472dbb59)
+> con pruebas de carrera escritas en
+> [`870cc19`](https://github.com/phenobarbital/navigator-auth/commit/870cc196335147cc239cbc163cd2078bcce4ded3)
+> y ejecutadas el 26 de diciembre de 2026. Pasaron los 51 casos de
+> [reutilización de códigos](../tests/test_oauth2_code_reuse.py), incluidos trece con Redis 7.4.7
+> y cinco de ellos también con PostgreSQL 16.15. La [guía operativa](../wiki/oauth2/compliance-hardening.md)
+> recoge los límites de las pruebas, las rutas de passkeys, bóveda, MFA y políticas ABAC, y la recuperación.
+> La designación del responsable de despliegue y las tres aprobaciones del apartado 8 siguen pendientes.
+> `issue:be2e72bc3e64`: los grants ya no guardan el cliente
+> ([`36386cb`](https://github.com/phenobarbital/navigator-auth/commit/36386cbc68f86f2307c3541407b8058a10242546));
+> la rotación de credenciales y la aceptación operacional siguen pendientes.
+
 | Prioridad y control | Resultado tras la revisión | Evidencia |
 |---|---|---|
 | Alta · Revocación | Formulario, identificación del cliente público permitido, autenticación del confidencial, titularidad, rechazo de token ajeno, 200 idempotente para desconocidos o expirados, 503 en indisponibilidad. Se ignora la pista y se distingue JWT de refresh opaco según los formatos emitidos. | `backends/oauth2/backend.py:3340–3410`, `client_backend.py:124,184` |

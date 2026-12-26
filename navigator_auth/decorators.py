@@ -442,7 +442,7 @@ def is_superuser(content_type: str = "application/json") -> Callable:
 
 def _check_first_party(request: web.Request, scope: Optional[str], content_type: str) -> None:
     """Raise unless the request comes from the user and not from an OAuth2 client."""
-    headers = {hdrs.CONTENT_TYPE: content_type, hdrs.CONNECTION: "keep-alive"}
+    headers = {hdrs.CONTENT_TYPE: content_type, hdrs.CONNECTION: "keep-alive", hdrs.CACHE_CONTROL: "no-store"}
     if not request.get("authenticated", False):
         raise web.HTTPUnauthorized(reason="Access Denied", headers=headers)
     # published by the auth middleware once the token has been validated

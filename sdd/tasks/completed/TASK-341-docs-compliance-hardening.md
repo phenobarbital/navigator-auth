@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-137 — OAuth2 delegation, credential lifecycle and code reuse
 **Spec**: `sdd/specs/oauth2-compliance-hardening.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-335, TASK-336, TASK-337, TASK-338, TASK-339, TASK-340
@@ -216,10 +216,15 @@ No code. The validation command checks that the page exists and its links resolv
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-341
+- Feature: oauth2-compliance-hardening
+- Implementation SHA: 3f786f3b78b5058ed8b90d956ee5582b082c3a37
+- Closed at (UTC): 2026-12-26T16:33:09+00:00
+- Fix commits: 3f786f3b78b5058ed8b90d956ee5582b082c3a37
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 315s · Tokens: n/a |

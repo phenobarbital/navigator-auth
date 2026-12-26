@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-137 — OAuth2 delegation, credential lifecycle and code reuse
 **Spec**: `sdd/specs/oauth2-compliance-hardening.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-339
@@ -183,10 +183,16 @@ See the blueprint. `OAUTH_TEST_REDIS_URL` and `NAVAUTH_MIGRATIONS_TEST_DSN` must
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-340
+- Feature: oauth2-compliance-hardening
+- Implementation SHA: 59cd30e03e8cbee0111531d0c1bb1133efe7b33e
+- Closed at (UTC): 2026-12-26T16:27:12+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_oauth2_code_reuse.py (7 skipped, 4 of them the new live cases, never executed) :: command=OAUTH_TEST_REDIS_URL=<isolated redis> NAVAUTH_MIGRATIONS_TEST_DSN=<disposable postgres> pytest tests/test_oauth2_code_reuse.py -q -rs :: prerequisite=isolated Redis and disposable PostgreSQL |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 281s · Tokens: 146811 total |

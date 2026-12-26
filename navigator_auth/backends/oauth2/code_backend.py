@@ -14,10 +14,12 @@ FEAT-094:
 
 from datetime import datetime, timezone
 import asyncio
+import hashlib
 import json
 import logging
-from typing import Optional
+from typing import Any, Optional
 
+from ...exceptions import ConfigError
 from ...conf import REDIS_URL, OAUTH_CODE_TTL, OAUTH_CODE_CLAIM_TTL, OAUTH_ACCESS_TOKEN_TTL
 
 try:
@@ -30,6 +32,20 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+#: Seconds the issuance indexes outlive the code receipt, for outstanding cleanup.
+ISSUANCE_INDEX_GRACE = 3600
+
+
+def _issuance_keys(issuance_id: str) -> tuple[str, str, str]:
+    """Return the binding, refresh-index and jti-index keys of one issuance."""
+    base = f"oauth2:issuance:{issuance_id}"
+    return base, f"{base}:refresh", f"{base}:jtis"
+
+
+def _refresh_member(token: str) -> str:
+    """Track unique descendants without duplicating refresh credentials in the binding."""
+    return f"refresh:{hashlib.sha256(token.encode('utf-8')).hexdigest()}"
+
 
 def _now() -> datetime:
     return datetime.now()
@@ -37,6 +53,46 @@ def _now() -> datetime:
 
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _dump_grant(grant: Any) -> str:
+    """Serialize a grant as envelope v2, with the client reduced to client_id."""
+    data = grant.model_dump(mode="json")
+    data["client_id"] = data.pop("client")["client_id"]
+    return json.dumps(data)
+
+
+def _load_grant(model: Any, raw: str, field: str, expected: str) -> Any:
+    """Parse a stored grant.
+
+    Returns:
+        The grant, or None for an envelope version this build does not accept.
+
+    Raises:
+        RuntimeError: The live record is malformed or does not match its key.
+    """
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise RuntimeError("Unreadable grant record")
+    if data.get("envelope_version") != 2:
+        logger.warning("Rejected a grant record with an unsupported envelope version")
+        return None
+    # A persisted v2 record must not inherit constructor defaults (notably a
+    # fresh deadline, generation zero or loss of the issuance identifier).
+    if "client" in data or not (model.model_fields.keys() - {"client"}).issubset(data):
+        raise RuntimeError("Unreadable grant record")
+    data["client"] = {"client_id": data.pop("client_id", None)}
+    try:
+        grant = model(**data)
+    except ValueError:
+        # from None: a ValidationError prints the payload it rejected.
+        raise RuntimeError("Unreadable grant record") from None
+    if getattr(grant, field) != expected:
+        raise RuntimeError("Inconsistent grant record")
+    return grant
 
 
 # ---------------------------------------------------------------------------
@@ -68,7 +124,7 @@ class AuthorizationCodeStorage:
         remaining = code.expires_at - _now()
         ttl = max(int(remaining.total_seconds()), 1)
 
-        data = code.model_dump_json()
+        data = _dump_grant(code)
         await self.redis.set(key, data, ex=ttl)
         return True
 
@@ -76,16 +132,13 @@ class AuthorizationCodeStorage:
         """Retrieve a code object by the code string."""
         from .models import OauthAuthorizationCode  # avoid circular import
 
-        key = f"{self.prefix}{code}"
-        data = await self.redis.get(key)
-        if data:
-            try:
-                code_data = json.loads(data)
-                return OauthAuthorizationCode(**code_data)
-            except Exception as e:
-                logger.error("Error decoding auth code from Redis: %s", e)
-                return None
-        return None
+        if ":" in code:
+            # Issued codes are URL-safe strings; this would address a claim: or used: marker.
+            return None
+        data = await self.redis.get(f"{self.prefix}{code}")
+        if not data:
+            return None
+        return _load_grant(OauthAuthorizationCode, data, "code", code)
 
     async def mark_used(self, code: str) -> bool:
         """Consume a code atomically (B5 single-use enforcement).
@@ -115,13 +168,94 @@ class AuthorizationCodeStorage:
         # Re-save with a very short TTL (5 s) to propagate state before deletion;
         # ``xx`` writes only over a live key, never re-creating a deleted code.
         key = f"{self.prefix}{code}"
-        await self.redis.set(key, obj.model_dump_json(), ex=5, xx=True)
+        await self.redis.set(key, _dump_grant(obj), ex=5, xx=True)
         return True
+
+    @staticmethod
+    def _receipt_key(code: str) -> str:
+        """Key a receipt by digest: the raw code is never stored after consumption."""
+        return f"oauth2:code-receipt:{hashlib.sha256(code.encode('utf-8')).hexdigest()}"
+
+    async def get_receipt(self, code: str) -> Any:
+        """Return the OauthCodeReceipt of a consumed code, or None once it expired."""
+        from .models import OauthCodeReceipt  # avoid circular import
+
+        raw = await self.redis.get(self._receipt_key(code))
+        if not raw:
+            return None
+        try:
+            receipt = OauthCodeReceipt.model_validate_json(raw)
+        except ValueError as exc:
+            details = getattr(exc, "errors", lambda **_: [])(
+                include_url=False,
+                include_context=False,
+                include_input=False,
+            )
+            error_code = details[0].get("type") if details else "unknown"
+            logger.error(
+                "Unreadable code receipt receipt_key=%s error_type=%s error_code=%s",
+                self._receipt_key(code),
+                type(exc).__name__,
+                error_code,
+            )
+            raise RuntimeError("Unreadable code receipt") from None
+        return receipt if receipt.expires_at > _now() else None
+
+    async def consume_with_receipt(self, code: str, expected: Any, issuance_id: str) -> bool:
+        """Atomically consume the bound live code and save proof. False means contention, storage errors propagate."""
+        from .models import OauthAuthorizationCode, OauthCodeReceipt  # avoid circular import
+
+        key, receipt_key = f"{self.prefix}{code}", self._receipt_key(code)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            try:
+                await pipe.watch(key, receipt_key)
+                raw = await pipe.get(key)
+                if not raw or await pipe.exists(receipt_key):
+                    return False
+                current = _load_grant(OauthAuthorizationCode, raw, "code", code)
+                if current is None or current.used or current != expected:
+                    return False
+                # The original Redis TTL may be shorter than the model deadline.
+                remaining = min(await pipe.pttl(key), int((current.expires_at - _now()).total_seconds() * 1000))
+                if remaining <= 0:
+                    return False
+                receipt = OauthCodeReceipt(
+                    issuance_id=issuance_id,
+                    client_id=current.client.client_id,
+                    **current.model_dump(
+                        include={
+                            "user_id",
+                            "generation",
+                            "redirect_uri",
+                            "redirect_uri_supplied",
+                            "code_challenge",
+                            "code_challenge_method",
+                            "expires_at",
+                        }
+                    ),
+                )
+                base = _issuance_keys(issuance_id)[0]
+                pipe.multi()
+                pipe.set(receipt_key, receipt.model_dump_json(), px=remaining)
+                pipe.hset(
+                    base,
+                    mapping={"user_id": receipt.user_id, "client_id": receipt.client_id},
+                )
+                pipe.expire(base, remaining // 1000 + ISSUANCE_INDEX_GRACE)
+                pipe.delete(key)
+                await pipe.execute()
+                return True
+            except redis.WatchError:
+                return False
 
     async def delete_code(self, code: str):
         """Delete a code from Redis."""
         key = f"{self.prefix}{code}"
         await self.redis.delete(key)
+
+    def _claim_key(self, code: str) -> str:
+        """A claim can outlive consumption, so its key must not retain the code."""
+        return f"{self.prefix}claim:{hashlib.sha256(code.encode('utf-8')).hexdigest()}"
 
     async def claim_code(self, code: str, ttl: Optional[int] = None) -> bool:
         """Atomically claim the right to redeem ``code`` (FEAT-108).
@@ -134,11 +268,11 @@ class AuthorizationCodeStorage:
             bool: ``True`` when this caller now holds the claim.
         """
         ttl = OAUTH_CODE_CLAIM_TTL if ttl is None else int(ttl)
-        return bool(await self.redis.set(f"{self.prefix}claim:{code}", "1", nx=True, ex=ttl))
+        return bool(await self.redis.set(self._claim_key(code), "1", nx=True, ex=ttl))
 
     async def release_claim(self, code: str) -> None:
         """Drop the claim so a client can retry after a transient outage (FEAT-108)."""
-        await self.redis.delete(f"{self.prefix}claim:{code}")
+        await self.redis.delete(self._claim_key(code))
 
 
 # ---------------------------------------------------------------------------
@@ -179,9 +313,15 @@ class RefreshTokenStorage:
         abs_remaining = token.absolute_expires_at - _now()
         abs_ttl = max(int(abs_remaining.total_seconds()), ttl, await self.redis.ttl(user_key))
         async with self.redis.pipeline(transaction=True) as pipe:
-            pipe.set(key, token.model_dump_json(), ex=ttl)
+            pipe.set(key, _dump_grant(token), ex=ttl)
             pipe.sadd(user_key, token.refresh_token)
             pipe.expire(user_key, abs_ttl)
+            if token.issuance_id:
+                base, family, _ = _issuance_keys(token.issuance_id)
+                pipe.sadd(family, token.refresh_token)
+                pipe.expire(family, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
+                pipe.hset(base, _refresh_member(token.refresh_token), "1")
+                pipe.expire(base, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
             await pipe.execute()
 
         return True
@@ -190,15 +330,10 @@ class RefreshTokenStorage:
         """Retrieve an OauthRefreshToken by value."""
         from .models import OauthRefreshToken  # avoid circular import
 
-        key = f"{self.prefix}{refresh_token}"
-        data = await self.redis.get(key)
-        if data:
-            try:
-                token_data = json.loads(data)
-                return OauthRefreshToken(**token_data)
-            except ValueError as exc:
-                raise RuntimeError("Unreadable refresh token record") from exc
-        return None
+        data = await self.redis.get(f"{self.prefix}{refresh_token}")
+        if not data:
+            return None
+        return _load_grant(OauthRefreshToken, data, "refresh_token", refresh_token)
 
     async def delete_token(self, refresh_token: str):
         """Hard-delete a refresh token from Redis."""
@@ -216,14 +351,16 @@ class RefreshTokenStorage:
         if not obj:
             return False
 
-        obj.revoked = True
-        obj.revoked_at = _now()
-        obj.revoked_reason = reason
-
-        key = f"{self.prefix}{refresh_token}"
-        # Keep the record alive for 5 minutes so reuse-detection can fire.
-        await self.redis.set(key, obj.model_dump_json(), ex=300)
+        await self.redis.set(f"{self.prefix}{refresh_token}", self.revoked_value(obj, reason), ex=300)
         return True
+
+    @staticmethod
+    def revoked_value(grant, reason: str) -> str:
+        """Serialize the same soft revocation for single-token and atomic family writes."""
+        grant.revoked = True
+        grant.revoked_at = _now()
+        grant.revoked_reason = reason
+        return _dump_grant(grant)
 
     async def revoke_chain(self, refresh_token: str) -> None:
         """Revoke every refresh token in the same family.
@@ -359,6 +496,18 @@ class AccessTokenStorage:
         self.redis = redis.from_url(dsn, decode_responses=True)
         self.prefix = "oauth2:jti:"
         self.revoked_prefix = "oauth2:jti:revoked:"
+        self._refresh_store: Optional[RefreshTokenStorage] = None
+
+    def bind_reuse_stores(self, codes: AuthorizationCodeStorage, refresh: RefreshTokenStorage) -> None:
+        """The built-in transaction only understands the Redis grant and index layout."""
+        if type(refresh) is not RefreshTokenStorage or type(codes) is not AuthorizationCodeStorage:
+            raise ConfigError("Code reuse requires the built-in Redis code and refresh stores")
+        pool = self.redis.connection_pool
+        for store in (codes, refresh):
+            other = store.redis.connection_pool
+            if other.connection_class != pool.connection_class or other.connection_kwargs != pool.connection_kwargs:
+                raise ConfigError("Code reuse requires one Redis connection configuration and database")
+        self._refresh_store = refresh
 
     async def save(self, record) -> bool:
         """Persist an OauthAccessTokenRecord keyed by jti."""
@@ -378,6 +527,12 @@ class AccessTokenStorage:
             pipe.zremrangebyscore(index, "-inf", now.timestamp())
             pipe.zadd(index, {str(record.jti): now.timestamp() + ttl})
             pipe.expire(index, max(ttl, OAUTH_ACCESS_TOKEN_TTL + 31))
+            if record.issuance_id:
+                base, _, family = _issuance_keys(record.issuance_id)
+                pipe.zadd(family, {str(record.jti): now.timestamp() + ttl})
+                pipe.expire(family, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
+                pipe.hset(base, f"jti:{record.jti}", "1")
+                pipe.expire(base, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
             await pipe.execute()
         return True
 
@@ -391,6 +546,74 @@ class AccessTokenStorage:
                 pipe.set(f"{self.revoked_prefix}{jti}", "1", ex=int(expiry - now) + 1)
             pipe.delete(index)
             await pipe.execute()
+
+    async def revoke_code_family(self, user_id: int, client_id: str, issuance_id: str) -> None:
+        """Under the owner lock verify all bindings, revoke only indexed descendants and raise on incomplete writes."""
+        from .models import OauthAccessTokenRecord, OauthRefreshToken  # avoid circular import
+
+        refresh = self._refresh_store
+        if refresh is None:
+            raise RuntimeError("Code reuse stores have not been bound")
+        base, refresh_index, jti_index = _issuance_keys(issuance_id)
+        async with refresh.redis.pipeline(transaction=True) as pipe:
+            for _ in range(3):
+                try:
+                    await pipe.watch(base, refresh_index, jti_index)
+                    binding = await pipe.hgetall(base)
+                    if binding.get("user_id") != str(user_id) or binding.get("client_id") != client_id:
+                        raise RuntimeError("Issuance binding unavailable")
+                    refreshes = await pipe.smembers(refresh_index)
+                    # Never filter on an unverified score. A damaged score could hide a live JTI.
+                    jtis = await pipe.zrange(jti_index, 0, -1, withscores=True)
+                    members = {_refresh_member(token) for token in refreshes}
+                    members.update(f"jti:{jti}" for jti, _ in jtis)
+                    if binding.keys() - {"user_id", "client_id"} != members:
+                        raise RuntimeError("Inconsistent issuance index")
+                    now = _now()
+                    live = []
+                    for value in refreshes:
+                        key = f"{refresh.prefix}{value}"
+                        await pipe.watch(key)
+                        stored = await pipe.get(key)
+                        if not stored:
+                            continue
+                        grant = _load_grant(OauthRefreshToken, stored, "refresh_token", value)
+                        if grant is None or (grant.user_id, grant.client.client_id, grant.issuance_id) != (
+                            user_id,
+                            client_id,
+                            issuance_id,
+                        ):
+                            raise RuntimeError("Inconsistent issuance index")
+                        if not grant.revoked:
+                            live.append((key, grant))
+                    for jti, expiry in jtis:
+                        key = f"{self.prefix}{jti}"
+                        await pipe.watch(key)
+                        stored = await pipe.get(key)
+                        if stored is None and expiry < now.timestamp():
+                            continue
+                        try:
+                            record = OauthAccessTokenRecord.model_validate_json(stored)
+                        except ValueError:
+                            raise RuntimeError("Access record unavailable") from None
+                        if (str(record.jti), record.user_id, record.client_id, record.issuance_id) != (
+                            jti,
+                            user_id,
+                            client_id,
+                            issuance_id,
+                        ) or not 30 <= expiry - record.expires_at.timestamp() <= 31:
+                            raise RuntimeError("Inconsistent issuance index")
+                    pipe.multi()
+                    for key, grant in live:
+                        pipe.set(key, refresh.revoked_value(grant, "reuse_detected"), ex=300)
+                    for jti, expiry in jtis:
+                        if expiry >= now.timestamp():
+                            pipe.set(f"{self.revoked_prefix}{jti}", "1", ex=int(expiry - now.timestamp()) + 1)
+                    await pipe.execute()
+                    return
+                except redis.WatchError:
+                    continue
+        raise RuntimeError("Issuance revocation did not commit")
 
     async def get(self, jti: str):
         """Fetch an OauthAccessTokenRecord by jti."""
