@@ -293,7 +293,9 @@ def test_troctoken_rejects_retiring_key_issue_cutoff(monkeypatch):
 
 
 def test_troctoken_projects_only_protocol_and_safe_display_claims(codec, monkeypatch):
-    monkeypatch.setattr(conf, "TROCTOKEN_ALLOWED_CLAIMS", frozenset({"firstName", "lastName", "timestamp", "superuser", "groups"}))
+    monkeypatch.setattr(
+        conf, "TROCTOKEN_ALLOWED_CLAIMS", frozenset({"firstName", "lastName", "timestamp", "superuser", "groups"})
+    )
     claims = codec.open(_seal_access_claims(), purpose="access")
     assert set(claims) == {
         "iss",
