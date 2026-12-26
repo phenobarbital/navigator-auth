@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-139 - Audit access decisions and failed logins with OpenTelemetry and Grafana
 **Spec**: `sdd/specs/audit-log-otel.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-354
@@ -247,4 +247,16 @@ async def test_dual_write_and_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-355
+- Feature: audit-log-otel
+- Implementation SHA: 0ace225bc9bdf81ec30d17be76b6db4abd7b0b8f
+- Closed at (UTC): 2026-12-26T19:04:11+00:00
+- Fix commits: 07c8d6b2ec942b406c25b6a383fb6796501b41be
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| model_feedback | coder-feedback:796e13bb761f0d6d7c4e1732 (guard primary record changed; fixed) |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 516s · Tokens: n/a |

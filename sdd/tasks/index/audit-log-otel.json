@@ -106,7 +106,7 @@
       "feature": "audit-log-otel",
       "feature_id": "FEAT-139",
       "spec": "sdd/specs/audit-log-otel.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -116,8 +116,9 @@
       "parallelism_notes": "Requires TASK-354 AuditContext, AuditLog.log(context=...), _for_guard and aclose. Extends its projection cases in tests/test_audit_otel.py.",
       "assigned_to": null,
       "started_at": "2026-12-26T18:18:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-355-audit-otel-decision-sources.md"
+      "completed_at": "2026-12-26T19:04:11+00:00",
+      "file": "sdd/tasks/completed/TASK-355-audit-otel-decision-sources.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-356",
