@@ -127,7 +127,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -138,8 +138,9 @@
       "parallelism_notes": "TASK-342: the key query selects expires_at and duration_days, which identity/009_api_keys_expiration.sql adds. TASK-343: the middleware reads __allow_apikeys__ and the tests mark routes with allow_apikeys (navigator_auth/decorators.py).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-346-apikey-authorize-without-session.md"
+      "completed_at": "2026-12-26T18:26:40+00:00",
+      "file": "sdd/tasks/completed/TASK-346-apikey-authorize-without-session.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-347",
