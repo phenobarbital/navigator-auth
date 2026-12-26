@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-134 — TrocToken v2 — AES-256-GCM and mandatory key replacement
 **Spec**: `sdd/specs/troctoken-v2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-311
@@ -358,10 +358,15 @@ See the three test blocks. `tests/test_troctoken_jti.py` needs the live Redis at
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-312
+- Feature: troctoken-v2
+- Implementation SHA: 677905fad1c3bb9f2a8c91cc807dd9e4aee5efba
+- Closed at (UTC): 2026-12-26T16:37:04+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 726.9s · Tokens: n/a |

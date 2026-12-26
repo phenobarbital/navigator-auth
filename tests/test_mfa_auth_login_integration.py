@@ -13,7 +13,7 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
-from navigator_auth.exceptions import MFARefused, MFARequired
+from navigator_auth.exceptions import InvalidAuth, MFARefused, MFARequired, TooManyAttempts
 from navigator_auth.mfa.types import MFA_DEVICE_TOKEN_KEY, TRUSTED_COOKIE
 from navigator_auth.responses import JSONResponse
 
@@ -114,16 +114,97 @@ async def test_api_login_mfa_required_creates_no_session(auth_app):
 
 @pytest.mark.asyncio
 async def test_explicit_backend_mfa_response(auth_app):
-    """AC32: X-Auth-Method path and ?auth= (TrocToken) path return the SAME 401 envelope as the loop."""
+    """AC32: X-Auth-Method and TrocToken header paths return the same MFA envelope as the loop."""
     app, auth = auth_app
     auth.backends = {"Signal": SignalBackend(CHALLENGE), "Accept": AcceptBackend()}
     resp = await auth.api_login(_req(app, headers={"X-Auth-Method": "Signal"}))
     _assert_envelope(resp)
 
     auth.backends["TrocToken"] = SignalBackend(CHALLENGE)
-    resp = await auth.api_login(_req(app, path="/api/v1/login?auth=1"))
+    resp = await auth.api_login(_req(app, headers={"Authorization": "TrocToken opaque"}))
     _assert_envelope(resp)
     auth._session.storage.load_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_troctoken_rejection_is_terminal_and_does_not_leak_details(auth_app):
+    """AC1: a rejected header attempt never reaches another backend or exposes its cause."""
+    app, auth = auth_app
+    accept = AcceptBackend()
+    auth.backends = {
+        "TrocToken": SignalBackend(InvalidAuth("private rejection detail")),
+        "Accept": accept,
+    }
+
+    with pytest.raises(web.HTTPUnauthorized) as caught:
+        await auth.api_login(_req(app, headers={"Authorization": "TrocToken opaque"}))
+
+    response = caught.value
+    assert accept.calls == 0
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "private rejection detail" not in response.text
+    assert all("private rejection detail" not in value for value in response.headers.values())
+
+
+@pytest.mark.asyncio
+async def test_troctoken_is_skipped_by_fallback_and_other_backend_response_is_no_store(auth_app):
+    """AC1/AC6: headerless fallback skips TrocToken while a successful other backend stays successful."""
+    app, auth = auth_app
+    troc = SignalBackend(InvalidAuth("should not be called"))
+    accept = AcceptBackend()
+    expected = web.Response(status=200)
+    auth.backends = {"TrocToken": troc, "Accept": accept}
+    auth.finalize_login = AsyncMock(return_value=expected)
+
+    response = await auth.api_login(_req(app))
+
+    assert response is expected
+    assert response.status == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert troc.calls == 0
+    assert accept.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_login_rejects_retired_query_and_conflicting_troctoken_selector(auth_app):
+    """AC1: retired query credentials and conflicting selectors are always forbidden."""
+    app, auth = auth_app
+
+    for backends in ({}, {"TrocToken": SignalBackend(CHALLENGE)}):
+        auth.backends = backends
+        with pytest.raises(web.HTTPForbidden) as caught:
+            await auth.api_login(_req(app, path="/api/v1/login?auth=1"))
+        assert caught.value.headers["Cache-Control"] == "no-store"
+
+    with pytest.raises(web.HTTPForbidden) as caught:
+        await auth.api_login(
+            _req(
+                app,
+                headers={"Authorization": "TrocToken opaque", "X-Auth-Method": "BasicAuth"},
+            )
+        )
+    assert caught.value.headers["Cache-Control"] == "no-store"
+
+    auth.backends = {}
+    with pytest.raises(web.HTTPForbidden) as caught:
+        await auth.api_login(_req(app, headers={"Authorization": "TrocToken opaque"}))
+    assert caught.value.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_troctoken_preserves_service_unavailable_and_throttling(auth_app):
+    """AC6: TrocToken service failures and throttling retain their terminal statuses."""
+    app, auth = auth_app
+    auth.backends = {"TrocToken": SignalBackend(web.HTTPServiceUnavailable(reason="unavailable"))}
+    with pytest.raises(web.HTTPServiceUnavailable) as caught:
+        await auth.api_login(_req(app, headers={"Authorization": "TrocToken opaque"}))
+    assert caught.value.headers["Cache-Control"] == "no-store"
+
+    auth.backends = {"TrocToken": SignalBackend(TooManyAttempts(retry_after=30))}
+    with pytest.raises(web.HTTPTooManyRequests) as caught:
+        await auth.api_login(_req(app, headers={"Authorization": "TrocToken opaque"}))
+    assert caught.value.headers["Cache-Control"] == "no-store"
+    assert caught.value.headers["Retry-After"] == "30"
 
 
 @pytest.mark.asyncio
