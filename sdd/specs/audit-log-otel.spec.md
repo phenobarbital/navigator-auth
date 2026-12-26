@@ -713,7 +713,8 @@ and [Logs data model](https://opentelemetry.io/docs/specs/otel/logs/data-model/)
 - [x] Which events are covered? Existing authorization audits, terminal login failures and completed sessions including MFA.
 - [x] What should Grafana show? Login successes, failures by cause, excessive failure counts and separate access decisions.
 - [x] How is persistence retained? Enable the secondary destination or explicitly select OTEL alone.
-- [ ] Approve the proposed optional packages and version range before adding dependencies. Owner — maintainer.
+- [x] Approve the proposed optional packages and version range before adding dependencies. Approved by the maintainer
+  on 2026-12-26: `opentelemetry-api`, `opentelemetry-sdk` and `opentelemetry-exporter-otlp-proto-http`, each `>=1.46.2,<2`.
 - [ ] Confirm the target release. The current version is 0.30.10 at `navigator_auth/version.py:7`.
   Owner — release maintainer.
 
