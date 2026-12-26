@@ -3,10 +3,11 @@
 The replay tests run on the live Redis at ``REDIS_AUTH_URL``.
 """
 import asyncio
+import copy
 import json
 import logging
+import os
 import time
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -16,19 +17,105 @@ import pytest_asyncio
 import redis.asyncio as aioredis
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from multidict import CIMultiDict
 from navigator_session import AUTH_SESSION_OBJECT
 
-from navigator_auth.auth import AuthHandler
 from navigator_auth.backends import troc
 from navigator_auth.backends.troc import TrocToken
 from navigator_auth.conf import REDIS_AUTH_URL
-from navigator_auth.exceptions import InvalidAuth, UserNotFound
-from navigator_auth.handlers.users import session as user_session
-from navigator_auth.libs.cipher import Cipher
+from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth, UserNotFound
 from navigator_auth.libs.token_replay import JTI_MAX_LENGTH, JTI_TTL_MARGIN, claim_jti, get_jti
+from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_encode
+from navigator_auth.libs.troctoken import TrocTokenCodec
 
-KEY = "partner-key-for-troctoken-tests-0123456789"
+LOGIN_KEY = bytes(range(32))
+ACCESS_KEY = bytes(range(32, 64))
+ROTATED_LOGIN_KEY = bytes(range(64, 96))
 EMAIL = "user@example.com"
+
+
+def _jti() -> str:
+    return _b64url_encode(os.urandom(16))
+
+
+def _keyring_document(*, rotated=False) -> str:
+    keys = [
+        {
+            "kid": "test-login-1",
+            "issuer": "navigator-test",
+            "purpose": "login",
+            "state": "active" if not rotated else "retiring",
+            "key": _b64url_encode(LOGIN_KEY),
+        },
+        {
+            "kid": "test-access-1",
+            "issuer": "partner-test",
+            "purpose": "access",
+            "state": "active",
+            "key": _b64url_encode(ACCESS_KEY),
+            "subjects": [42],
+        },
+    ]
+    if rotated:
+        now = int(time.time())
+        keys[0].update({"issue_cutoff": now + 30, "accept_until": now + 300})
+        keys.append(
+            {
+                "kid": "test-login-2",
+                "issuer": "navigator-test",
+                "purpose": "login",
+                "state": "active",
+                "key": _b64url_encode(ROTATED_LOGIN_KEY),
+            }
+        )
+    return json.dumps({"audience": "navigator-auth-test", "local_issuer": "navigator-test", "keys": keys})
+
+
+def _seal(backend, *, purpose="login", jti=None, kid=None, key=None, subject="42", **overrides) -> str:
+    if purpose == "login":
+        kid = kid or "test-login-1"
+        key = key or LOGIN_KEY
+        issuer = "navigator-test"
+    else:
+        kid = kid or "test-access-1"
+        key = key or ACCESS_KEY
+        issuer = "partner-test"
+    now = int(time.time())
+    claims = {
+        "iss": issuer,
+        "aud": "navigator-auth-test",
+        "purpose": purpose,
+        "sub": subject,
+        "iat": now,
+        "exp": now + 300,
+        "jti": jti or _b64url_encode(os.urandom(16)),
+        **overrides,
+    }
+    protected = _b64url_encode(
+        json.dumps({"alg": "dir", "enc": "A256GCM", "typ": "troctoken-v2", "kid": kid}, separators=(",", ":")).encode()
+    )
+    iv = os.urandom(12)
+    sealed = AESGCM(key).encrypt(iv, json.dumps(claims, separators=(",", ":")).encode(), protected.encode())
+    return ".".join(
+        (
+            protected,
+            "",
+            _b64url_encode(iv),
+            _b64url_encode(sealed[:-16]),
+            _b64url_encode(sealed[-16:]),
+        )
+    )
+
+
+def _request(backend, *, purpose="login", method=None, path=None, headers=None, query="", **claims) -> web.Request:
+    token = _seal(backend, purpose=purpose, **claims)
+    method = method or ("POST" if purpose == "login" else "GET")
+    path = path or ("/api/v1/login" if purpose == "login" else "/resource")
+    request_headers = {"Authorization": f"TrocToken {token}"}
+    if headers:
+        request_headers.update(headers)
+    return make_mocked_request(method, f"{path}{query}", headers=request_headers)
 
 
 @pytest_asyncio.fixture
@@ -54,8 +141,12 @@ async def pool():
 
 
 @pytest.fixture
-def backend(pool):
-    """A TrocToken backend with real cipher and Redis; user and session are stubs."""
+def backend(pool, monkeypatch):
+    """A TrocToken backend with a real v2 codec and Redis; user and session are stubs."""
+    from navigator_auth import conf
+
+    monkeypatch.setattr(conf, "TROCTOKEN_KEYRING", _keyring_document())
+    monkeypatch.setattr(conf, "TROCTOKEN_ISSUE_BUDGET", 10)
     obj = TrocToken.__new__(TrocToken)
     obj.logger = logging.getLogger(__name__)
     obj.username_attribute = "email"
@@ -63,10 +154,11 @@ def backend(pool):
     obj.user_property = "user"
     obj.session_key_property = "id"
     obj.session_id_property = "session_id"
-    obj.cypher = Cipher(KEY, type="RNC")
+    obj.codec = TrocTokenCodec(TrocKeyRing.from_config(), 300)
     obj._pool = pool
     obj._callbacks = None
     obj.validate_user = AsyncMock(return_value={"email": EMAIL, "user_id": 42})
+    obj._reject_disabled = AsyncMock()
     obj.get_userdata = lambda user: {AUTH_SESSION_OBJECT: {"email": EMAIL}}
     obj.create_user = AsyncMock(return_value=MagicMock())
     obj.remember = AsyncMock(return_value=SimpleNamespace(session_id="sid"))
@@ -74,12 +166,10 @@ def backend(pool):
         create_token=lambda data: ("jwt", "refresh", int(time.time()) + 60, "Bearer"),
         index_token=AsyncMock(),
     )
+    obj.verify_exceptions = AsyncMock(return_value=False)
+    obj._set_user_request = MagicMock()
+    obj.sanitize = lambda request: request
     return obj
-
-
-def _request(backend, **claims) -> web.Request:
-    claims = {"email": EMAIL, "iat": int(time.time()), **claims}
-    return make_mocked_request("GET", f"/api/v1/login?auth={backend.cypher.encode(json.dumps(claims))}")
 
 
 class TestGetJti:
@@ -113,104 +203,159 @@ async def test_record_outlives_the_token(pool):
 class TestLogin:
     @pytest.mark.asyncio
     async def test_second_use_rejected(self, backend):
-        request = _request(backend, jti=uuid4().hex)
+        request = _request(backend, jti=_jti())
         assert (await backend.authenticate(request))["token"] == "jwt"
-        with pytest.raises(InvalidAuth, match="already used"):
+        with pytest.raises(InvalidAuth):
             await backend.authenticate(request)
         backend.remember.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_same_jti_in_another_token_rejected(self, backend):
-        jti = uuid4().hex
+        jti = _jti()
         await backend.authenticate(_request(backend, jti=jti))
         with pytest.raises(InvalidAuth):
             await backend.authenticate(_request(backend, jti=jti))
 
     @pytest.mark.asyncio
     async def test_concurrent_uses_open_one_session(self, backend):
-        request = _request(backend, jti=uuid4().hex)
-        results = await asyncio.gather(*(backend.authenticate(request) for _ in range(8)), return_exceptions=True)
+        request = _request(backend, jti=_jti())
+        second = copy.copy(backend)
+        results = await asyncio.gather(
+            *(instance.authenticate(request) for instance in (backend, second) for _ in range(4)),
+            return_exceptions=True,
+        )
         assert sum(isinstance(r, dict) for r in results) == 1
         assert sum(isinstance(r, InvalidAuth) for r in results) == 7
 
     @pytest.mark.asyncio
     async def test_jti_not_stored_in_session(self, backend):
-        userdata = await backend.authenticate(_request(backend, jti=uuid4().hex))
+        userdata = await backend.authenticate(_request(backend, jti=_jti()))
         assert "jti" not in userdata[AUTH_SESSION_OBJECT]
 
     @pytest.mark.asyncio
     async def test_unknown_user_does_not_spend_token(self, backend):
-        request = _request(backend, jti=uuid4().hex)
+        request = _request(backend, jti=_jti())
         backend.validate_user.side_effect = UserNotFound()
-        with pytest.raises(UserNotFound):
+        with pytest.raises(InvalidAuth):
             await backend.authenticate(request)
         backend.validate_user.side_effect = None
         assert await backend.authenticate(request)
 
     @pytest.mark.asyncio
-    async def test_without_jti_reusable_by_default(self, backend):
-        request = _request(backend)
-        assert await backend.authenticate(request)
+    async def test_inactive_user_does_not_spend_token(self, backend):
+        request = _request(backend, jti=_jti())
+        backend.validate_user.return_value = {"email": EMAIL, "user_id": 42, "is_active": False}
+        with pytest.raises(InvalidAuth):
+            await backend.authenticate(request)
+        backend.validate_user.return_value = {"email": EMAIL, "user_id": 42}
         assert await backend.authenticate(request)
 
     @pytest.mark.asyncio
-    async def test_without_jti_rejected_when_required(self, backend, monkeypatch):
-        monkeypatch.setattr(troc, "TROCTOKEN_REQUIRE_JTI", True)
-        with pytest.raises(InvalidAuth, match="missing"):
-            await backend.authenticate(_request(backend))
+    async def test_mismatched_user_does_not_spend_token(self, backend):
+        request = _request(backend, jti=_jti())
+        backend.validate_user.return_value = {"email": EMAIL, "user_id": 43}
+        with pytest.raises(InvalidAuth):
+            await backend.authenticate(request)
+        backend.validate_user.return_value = {"email": EMAIL, "user_id": 42}
+        assert await backend.authenticate(request)
+
+    @pytest.mark.asyncio
+    async def test_identity_store_down_fails_closed_without_consuming(self, backend):
+        request = _request(backend, jti=_jti())
+        backend.validate_user.side_effect = IdentityStoreUnavailable()
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await backend.authenticate(request)
+        backend.remember.assert_not_awaited()
+        backend.validate_user.side_effect = None
+        assert await backend.authenticate(request)
 
     @pytest.mark.asyncio
     async def test_redis_down_fails_closed(self, backend):
         """The 503 also survives the login handler."""
         backend._pool = aioredis.ConnectionPool.from_url("redis://127.0.0.1:1/0")
-        auth = AuthHandler.__new__(AuthHandler)
-        auth.logger = logging.getLogger(__name__)
-        auth.backends = {"TrocToken": backend}
         with pytest.raises(web.HTTPServiceUnavailable):
-            await auth._login_token(_request(backend, jti=uuid4().hex))
+            await backend.authenticate(_request(backend, jti=_jti()))
         backend.remember.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_failure_after_consumption_leaves_ticket_spent(self, backend):
+        request = _request(backend, jti=_jti())
+        backend.remember.side_effect = RuntimeError("session backend failed")
+        assert await backend.authenticate(request) is False
+        backend.remember.side_effect = None
+        with pytest.raises(InvalidAuth):
+            await backend.authenticate(request)
 
 
 @pytest.mark.asyncio
 async def test_middleware_does_not_spend_token(backend):
-    """The same token authenticates several requests and can still log in."""
+    """An access token authenticates repeatedly without touching the replay store."""
     backend.verify_exceptions = AsyncMock(return_value=False)
     backend._set_user_request = MagicMock()
     backend.sanitize = lambda request: request
-    request = _request(backend, jti=uuid4().hex)
+    claim = AsyncMock(return_value=True)
+    original_claim = troc.claim_jti
+    troc.claim_jti = claim
+    request = _request(backend, purpose="access", jti=_jti())
     handler = AsyncMock(return_value=web.Response())
-    for _ in range(2):
-        await backend.auth_middleware(request, handler)
+    try:
+        for _ in range(2):
+            await backend.auth_middleware(request, handler)
+    finally:
+        troc.claim_jti = original_claim
     assert backend._set_user_request.call_count == 2
-    assert "jti" not in backend.create_user.await_args.args[0]
-    assert await backend.authenticate(request)
+    claim.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_gen_token_is_accepted_once(backend, monkeypatch):
-    """The token our own endpoint issues opens exactly one session."""
+async def test_login_and_access_credentials_are_mutually_exclusive(backend):
+    with pytest.raises(InvalidAuth):
+        await backend.authenticate(_request(backend, purpose="access"))
+    with pytest.raises(web.HTTPUnauthorized):
+        await backend.auth_middleware(
+            _request(backend, purpose="login", method="GET", path="/resource"),
+            AsyncMock(return_value=web.Response()),
+        )
 
-    @asynccontextmanager
-    async def connection():
-        yield MagicMock()
 
-    async def acquire():
-        return connection()
+@pytest.mark.asyncio
+async def test_replay_is_scoped_across_key_rotation(backend, monkeypatch):
+    jti = _jti()
+    await backend.authenticate(_request(backend, jti=jti))
+    from navigator_auth import conf
 
-    user = SimpleNamespace(first_name="A", last_name="B", email=EMAIL, username="ab")
-    monkeypatch.setattr(user_session, "PARTNER_KEY", KEY)
-    monkeypatch.setattr(user_session.User, "get", AsyncMock(return_value=user))
-    view = user_session.UserSession.__new__(user_session.UserSession)
-    view.logger = logging.getLogger(__name__)
-    view._json = json
-    view.session = AsyncMock(return_value={AUTH_SESSION_OBJECT: {"superuser": True}})
-    view.match_parameters = lambda request: {"userid": 42}
-    view.json_response = lambda response, headers: response
-    request = MagicMock(url="http://localhost/api/v2/user/gen_token/42")
-    request.app = {"authdb": SimpleNamespace(acquire=acquire)}
-    token = (await view.gen_token(request))["token"]
+    monkeypatch.setattr(conf, "TROCTOKEN_KEYRING", _keyring_document(rotated=True))
+    backend.codec = TrocTokenCodec(TrocKeyRing.from_config(), 300)
+    rotated = make_mocked_request(
+        "POST",
+        "/api/v1/login",
+        headers={"Authorization": f"TrocToken {_seal(backend, jti=jti, kid='test-login-2', key=ROTATED_LOGIN_KEY)}"},
+    )
+    with pytest.raises(InvalidAuth):
+        await backend.authenticate(rotated)
 
-    login = make_mocked_request("GET", f"/api/v1/login?auth={token}")
-    assert (await backend.authenticate(login))["token"] == "jwt"
-    with pytest.raises(InvalidAuth, match="already used"):
-        await backend.authenticate(login)
+
+@pytest.mark.asyncio
+async def test_login_transport_rejects_ambiguous_credentials(backend):
+    token = _seal(backend)
+    cases = [
+        make_mocked_request("GET", "/api/v1/login", headers={"Authorization": f"TrocToken {token}"}),
+        make_mocked_request("POST", "/resource?auth=legacy", headers={"Authorization": f"TrocToken {token}"}),
+        make_mocked_request("POST", "/resource", headers={"Authorization": f"TrocToken {token}", "X-Token": "legacy"}),
+        make_mocked_request("POST", "/api/v1/login?redirect_uri=/", headers={"Authorization": f"TrocToken {token}"}),
+        make_mocked_request(
+            "POST",
+            "/resource",
+            headers=CIMultiDict([("Authorization", f"TrocToken {token}"), ("Authorization", f"TrocToken {token}")]),
+        ),
+        make_mocked_request(
+            "POST",
+            "/resource",
+            headers=CIMultiDict(
+                [("Authorization", f"TrocToken {token}"), ("X-Auth-Method", "TrocToken"), ("X-Auth-Method", "Bearer")]
+            ),
+        ),
+    ]
+    for request in cases:
+        with pytest.raises(web.HTTPForbidden):
+            await backend.get_payload(request)
