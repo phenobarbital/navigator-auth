@@ -135,7 +135,7 @@ curl -X POST http://localhost:5000/api/v1/abac/check \
   `is_business_hours`, `is_weekend`, `day_segment`.
 * **`InsecureKeyLengthWarning: The HMAC key is N bytes long`** or the startup WARNING
   `AUTH_SECRET_KEY is N bytes; HMAC keys should be at least 32 bytes` — set `AUTH_SECRET_KEY` and
-  `AUTH_TOKEN_SECRET` / `PARTNER_KEY` to at least 32 bytes (see "Signing keys" in `docs/settings.rst`).
+  `AUTH_TOKEN_SECRET` to at least 32 bytes (see "Signing keys" in `docs/settings.rst`).
 * **`Vault secret failed integrity check ... UnsupportedFormatError`** — a pre-v2 (v1) vault
   secret. Run `navauth self upgrade --set vault --set identity`, then run
   `navigator-vault migrate --dry-run`, then `navigator-vault migrate --run --backup-dir <dir>`.

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-134 — TrocToken v2 — AES-256-GCM and mandatory key replacement
 **Spec**: `sdd/specs/troctoken-v2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-313, TASK-314, TASK-315
@@ -185,10 +185,15 @@ See the test block. Reach the 1 KiB payload with long `firstName`/`lastName` val
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-316
+- Feature: troctoken-v2
+- Implementation SHA: 4b3751f4535825bfb40433eac89b08f6d6b6ccc4
+- Closed at (UTC): 2026-12-26T17:03:28+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 420.1s · Tokens: n/a |
