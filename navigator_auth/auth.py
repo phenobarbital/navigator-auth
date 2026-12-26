@@ -596,7 +596,7 @@ class AuthHandler:
             except web.HTTPServiceUnavailable:
                 raise
             except Exception as err:
-                raise self.auth_error(reason=f"Auth Exception: {err}", exception=err)
+                raise self._login_error(err)
 
     async def _backend_auth(self, request: web.Request, backend):
         try:
@@ -622,7 +622,7 @@ class AuthHandler:
             logging.exception(err)
             raise self.ForbiddenAccess(reason=f"{err.message}", exception=err, status=err.status)
         except Exception as err:
-            raise self.auth_error(reason=f"Auth Exception: {err}", exception=err)
+            raise self._login_error(err)
 
     async def api_refresh_token(self, request: web.Request) -> web.Response:
         """Exchange a refresh_token for a new bearer token.
@@ -1101,6 +1101,12 @@ class AuthHandler:
         self._reissue_session_cookie(request, response, storage, sid, deadline)
         return response
 
+    def _login_error(self, err: Exception) -> web.HTTPError:
+        """Wrap a backend failure, marking unexpected ones for the login audit."""
+        error = self.auth_error(reason=f"Auth Exception: {err}", exception=err)
+        error.login_unexpected = not isinstance(err, (web.HTTPException, AuthException))
+        return error
+
     async def _authenticate_login(self, request: web.Request) -> Any:
         """Return the selected backend's original login result."""
         userdata = None
@@ -1129,7 +1135,7 @@ class AuthHandler:
             except (AuthException, UserNotFound, InvalidAuth, FailedAuth):
                 continue
             except Exception as err:
-                raise self.auth_error(reason=f"Auth Exception: {err}", exception=err)
+                raise self._login_error(err)
         return userdata
 
     async def _audit_login_failure(self, request: web.Request, status_code: int, kind: str) -> None:
@@ -1159,10 +1165,11 @@ class AuthHandler:
             status_code: int,
             *,
             mfa_refused: bool = False,
+            unexpected: bool = False,
         ) -> None:
             if not 400 <= status_code <= 599:
                 return
-            if stage == "finalization" or status_code >= 500:
+            if stage == "finalization" or unexpected or status_code >= 500:
                 kind = "service_error"
             elif status_code == 429:
                 kind = "rate_limited"
@@ -1197,7 +1204,7 @@ class AuthHandler:
             await observe_failure(response.status)
             raise response from err
         except web.HTTPException as err:
-            await observe_failure(err.status)
+            await observe_failure(err.status, unexpected=getattr(err, "login_unexpected", False))
             raise
         except Exception:
             await observe_failure(500)
