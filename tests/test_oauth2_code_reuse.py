@@ -766,10 +766,14 @@ async def test_other_grants_survive(live_providers, stores):
     for survivor_jti in survivors:
         assert await access.is_revoked(survivor_jti) is False
     # The second issuance and the other client's grant still refresh.
-    kept = await first._handle_refresh_token({"refresh_token": second_refresh, "client_id": client_x.client_id}, _request())
+    kept = await first._handle_refresh_token(
+        {"refresh_token": second_refresh, "client_id": client_x.client_id}, _request()
+    )
     assert kept.status == 200
     assert "refresh_token" in json.loads(kept.body)
-    other = await second._handle_refresh_token({"refresh_token": other_refresh, "client_id": client_y.client_id}, _request())
+    other = await second._handle_refresh_token(
+        {"refresh_token": other_refresh, "client_id": client_y.client_id}, _request()
+    )
     assert other.status == 200
     assert "refresh_token" in json.loads(other.body)
 
@@ -786,9 +790,7 @@ async def test_redis_holds_no_client_or_secret(live_providers, stores):
     raw_code = secrets.token_urlsafe(48)
     await codes.save_code(_live_code(_live_client(client_id), secrets.randbelow(2**30), raw_code))
 
-    response = await first._handle_authorization_code(
-        _exchange_payload(client_id, raw_code, secret=canary), _request()
-    )
+    response = await first._handle_authorization_code(_exchange_payload(client_id, raw_code, secret=canary), _request())
 
     assert response.status == 200
     assert "access_token" in json.loads(response.body)
