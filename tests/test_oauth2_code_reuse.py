@@ -4,28 +4,36 @@ import asyncio
 import json
 import os
 import secrets
+import time
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
+import asyncpg
 import pytest
 import pytest_asyncio
 import redis.asyncio as aioredis
 
-from navigator_auth.backends.oauth2.backend import Oauth2Provider
+from navigator_auth.backends.oauth2.backend import DEVICE_CODE_GRANT, Oauth2Provider
+from navigator_auth.backends.oauth2.client_backend import MemoryClientStorage
 from navigator_auth.backends.oauth2.code_backend import (
     AccessTokenStorage,
     AuthorizationCodeStorage,
+    RedisDeviceCodeStorage,
     RefreshTokenStorage,
+    _issuance_keys,
 )
 from navigator_auth.backends.oauth2.models import (
+    DeviceCodeStatus,
     OAuthClient,
     OauthAccessTokenRecord,
     OauthAuthorizationCode,
     OauthCodeReceipt,
+    OauthDeviceCode,
     OauthRefreshToken,
 )
 from navigator_auth.backends.oauth2.pkce import generate_challenge
 from navigator_auth.exceptions import ConfigError
+from navigator_auth.security_state.migrations import ensure_security_state_tables
 from tests.test_oauth2_unknown_resource_owner import (
     CLIENT_UID,
     REDIRECT_URI,
@@ -34,6 +42,7 @@ from tests.test_oauth2_unknown_resource_owner import (
     _code_payload,
     _grant_provider,
 )
+from tests.unit.migrations._live import provision_base_tables, throwaway_database
 
 CALLBACK = "https://app.example/cb"
 
@@ -454,3 +463,337 @@ def test_startup_refuses_incomplete_stores(provider, store, missing):
 
     with pytest.raises(ConfigError, match=missing):
         provider._require_code_reuse_support()
+
+
+# --- Live cases: real Redis stores, real PostgreSQL owner lock (TASK-340, AC 3, AC 7-8) ------------
+# Both variables must be set: OAUTH_TEST_REDIS_URL (isolated Redis) and NAVAUTH_MIGRATIONS_TEST_DSN
+# (admin DSN of a disposable PostgreSQL). Without either, every live case skips and is NOT evidence.
+ALL_GRANTS = ["authorization_code", "refresh_token", DEVICE_CODE_GRANT]
+
+
+def _request() -> MagicMock:
+    request = MagicMock()
+    request.headers = {}
+    return request
+
+
+def _live_client(client_id: str, secret: str | None = None) -> OAuthClient:
+    """Public client by default; a secret makes it confidential with the registered grant types."""
+    if secret is None:
+        return OAuthClient(
+            client_id=client_id,
+            client_name=client_id,
+            client_type="public",
+            redirect_uris=[CALLBACK],
+            allowed_grant_types=list(ALL_GRANTS),
+            enforce_access_gate=False,
+        )
+    return OAuthClient(
+        client_id=client_id,
+        client_name=client_id,
+        client_type="confidential",
+        client_secret=secret,
+        redirect_uris=[CALLBACK],
+        allowed_grant_types=list(ALL_GRANTS),
+        enforce_access_gate=False,
+    )
+
+
+def _live_code(client: OAuthClient, user_id: int, raw_code: str, scope: str = "default offline_access", **changes):
+    """Authorization code saved at generation 0 (the absent-row value of oauth_user_generation)."""
+    values = {
+        "client": client,
+        "user_id": user_id,
+        "code": raw_code,
+        "redirect_uri": CALLBACK,
+        "redirect_uri_supplied": True,
+        "scope": scope,
+        "state": "state",
+        "code_challenge": generate_challenge(VERIFIER),
+        "code_challenge_method": "S256",
+        "generation": 0,
+        "expires_at": datetime.now() + timedelta(seconds=90),
+    }
+    values.update(changes)
+    return OauthAuthorizationCode(**values)
+
+
+def _exchange_payload(client_id: str, raw_code: str, *, verifier: str = VERIFIER, secret: str | None = None) -> dict:
+    payload = {"code": raw_code, "client_id": client_id, "redirect_uri": CALLBACK, "code_verifier": verifier}
+    if secret is not None:
+        payload["client_secret"] = secret
+    return payload
+
+
+async def _register(providers, *clients: OAuthClient) -> None:
+    """Each provider has its own client storage; every provider must know every client."""
+    for prov in providers:
+        for client in clients:
+            await prov.client_storage.save_client(client)
+
+
+async def _issue(provider, codes, client: OAuthClient, user_id: int, scope: str = "default offline_access"):
+    """Save one code and exchange it through ``provider``; return (response, issuance_id, raw_code)."""
+    raw_code = secrets.token_urlsafe(48)
+    await codes.save_code(_live_code(client, user_id, raw_code, scope))
+    response = await provider._handle_authorization_code(_exchange_payload(client.client_id, raw_code), _request())
+    issuance_id = None
+    if response.status == 200:
+        receipt = await codes.get_receipt(raw_code)
+        issuance_id = receipt.issuance_id
+    return response, issuance_id, raw_code
+
+
+async def _family_jtis(access, issuance_id: str) -> list[str]:
+    """Every access-token jti indexed under one issuance (the set revoke_code_family walks)."""
+    return list(await access.redis.zrange(_issuance_keys(issuance_id)[2], 0, -1))
+
+
+async def _family_refreshes(refresh, issuance_id: str) -> list[str]:
+    """Every refresh token indexed under one issuance."""
+    return list(await refresh.redis.smembers(_issuance_keys(issuance_id)[1]))
+
+
+async def _all_redis_text(redis) -> str:
+    """Concatenate every key and every value of the test database, typed by Redis."""
+    chunks: list[str] = []
+    async for key in redis.scan_iter(count=500):
+        chunks.append(str(key))
+        kind = await redis.type(key)
+        if kind == "string":
+            chunks.append(str(await redis.get(key)))
+        elif kind == "hash":
+            chunks.append(json.dumps(await redis.hgetall(key), default=str))
+        elif kind == "set":
+            chunks.append(" ".join(str(item) for item in await redis.smembers(key)))
+        elif kind == "zset":
+            chunks.append(" ".join(str(item) for item in await redis.zrange(key, 0, -1)))
+        elif kind == "list":
+            chunks.append(" ".join(str(item) for item in await redis.lrange(key, 0, -1)))
+    return "\n".join(chunks)
+
+
+@pytest_asyncio.fixture
+async def live_providers(stores):
+    """Two providers sharing Redis and one throwaway database, each with its own pool."""
+    asyncdb = pytest.importorskip("asyncdb")
+    codes, refresh, access = stores
+    device = RedisDeviceCodeStorage(os.environ["OAUTH_TEST_REDIS_URL"])
+    try:
+        async with throwaway_database() as dsn:
+            conn = await asyncpg.connect(dsn)
+            try:
+                await provision_base_tables(conn)
+            finally:
+                await conn.close()
+            pools = []
+            try:
+                for _ in range(2):
+                    pool = asyncdb.AsyncPool("pg", dsn=dsn)
+                    await pool.connect()
+                    pools.append(pool)
+                await ensure_security_state_tables(pools[0])
+                providers = []
+                for pool in pools:
+                    prov = Oauth2Provider(user_model=MagicMock(), identity=MagicMock())
+                    prov.logger = MagicMock()
+                    prov.code_storage = codes
+                    prov.refresh_token_storage = refresh
+                    prov.access_token_storage = access
+                    prov.device_code_storage = device
+                    prov.client_storage = MemoryClientStorage()
+                    # Real: _user_generation, advisory_user_lock and current_generation (the owner lock).
+                    # Stubbed: the identity lookup, session claims, the access gate and the JWT signer.
+                    prov._auth_pool = lambda request, _pool=pool: _pool
+                    prov._resolve_resource_owner = AsyncMock(return_value=MagicMock(is_active=True))
+                    prov._token_session_claims = AsyncMock(return_value={})
+                    prov._gate_permits = AsyncMock(return_value=True)
+                    prov._idp.create_token = MagicMock(return_value=("tok", None, time.time() + 60, "Bearer"))
+                    providers.append(prov)
+                yield tuple(providers)
+            finally:
+                for pool in pools:
+                    await pool.close()
+    finally:
+        await device.redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_two_providers_race_one_code(live_providers, stores):
+    """At most one 200; the loser gets invalid_grant or a retryable 503."""
+    codes, _, _ = stores
+    first, second = live_providers
+    client = _live_client(f"app-{secrets.token_hex(8)}")
+    await _register(live_providers, client)
+    allowed_losses = {("invalid_grant", 400), ("server_error", 503), ("temporarily_unavailable", 503)}
+
+    for _ in range(20):
+        raw_code = secrets.token_urlsafe(48)
+        await codes.save_code(_live_code(client, secrets.randbelow(2**30), raw_code))
+        barrier = asyncio.Barrier(2)
+
+        async def redeem(prov):
+            await barrier.wait()
+            return await prov._handle_authorization_code(_exchange_payload(client.client_id, raw_code), _request())
+
+        responses = await asyncio.gather(redeem(first), redeem(second))
+
+        winners = [r for r in responses if r.status == 200]
+        losers = [r for r in responses if r.status != 200]
+        # Exactly one winner: the owner lock serialises the two exchanges, so zero winners would be a regression.
+        assert len(winners) == 1
+        assert "access_token" in json.loads(winners[0].body)
+        assert len(losers) == 1
+        loser = json.loads(losers[0].body)
+        assert (loser["error"], losers[0].status) in allowed_losses
+
+
+@pytest.mark.asyncio
+async def test_replay_after_rotation_revokes_descendants(live_providers, stores):
+    """Exchange, refresh, replay: both access tokens and the live refresh token stop working."""
+    codes, refresh, access = stores
+    first, second = live_providers
+    client = _live_client(f"app-{secrets.token_hex(8)}")
+    await _register(live_providers, client)
+    user_id = secrets.randbelow(2**30)
+
+    response, issuance_id, raw_code = await _issue(first, codes, client, user_id)
+    assert response.status == 200
+    first_refresh = json.loads(response.body)["refresh_token"]
+    rotated = await second._handle_refresh_token(
+        {"refresh_token": first_refresh, "client_id": client.client_id}, _request()
+    )
+    assert rotated.status == 200
+    live_refresh = json.loads(rotated.body)["refresh_token"]
+    family_jtis = await _family_jtis(access, issuance_id)
+    assert len(family_jtis) == 2  # the exchange's token and the rotation's token, both indexed
+    assert not any([await access.is_revoked(jti) for jti in family_jtis])
+
+    # A replay without the verifier is not proof: it must revoke nothing.
+    unproven = await second._handle_authorization_code(
+        _exchange_payload(client.client_id, raw_code, verifier="w" * 50), _request()
+    )
+    assert unproven.status == 400
+    assert json.loads(unproven.body)["error_description"] == "Invalid or expired authorization code."
+    assert not any([await access.is_revoked(jti) for jti in family_jtis])
+    assert (await refresh.get_token(live_refresh)).revoked is False
+
+    # The same code with its verifier is proof: the whole issuance is revoked.
+    proven = await second._handle_authorization_code(_exchange_payload(client.client_id, raw_code), _request())
+    assert proven.status == 400
+    assert json.loads(proven.body)["error"] == "invalid_grant"
+    for jti in family_jtis:
+        assert await access.is_revoked(jti) is True
+    stored = await refresh.get_token(live_refresh)
+    assert stored.revoked is True
+    assert stored.revoked_reason == "reuse_detected"
+
+
+@pytest.mark.asyncio
+async def test_other_grants_survive(live_providers, stores):
+    """A second issuance of the same user and client, another client, and a device grant keep working."""
+    codes, refresh, access = stores
+    first, second = live_providers
+    client_x = _live_client(f"app-{secrets.token_hex(8)}")
+    client_y = _live_client(f"app-{secrets.token_hex(8)}")
+    await _register(live_providers, client_x, client_y)
+    user_id = secrets.randbelow(2**30)
+
+    replayed, replayed_issuance, replayed_code = await _issue(first, codes, client_x, user_id)
+    assert replayed.status == 200
+    replayed_refresh = json.loads(replayed.body)["refresh_token"]
+    second_issue, second_issuance, _ = await _issue(second, codes, client_x, user_id)
+    assert second_issue.status == 200
+    second_refresh = json.loads(second_issue.body)["refresh_token"]
+    other_client, other_issuance, _ = await _issue(first, codes, client_y, user_id)
+    assert other_client.status == 200
+    other_refresh = json.loads(other_client.body)["refresh_token"]
+
+    # Device grant: an approved device record whose carrier is an owner-bound device_code auth code.
+    carrier_code = secrets.token_urlsafe(48)
+    carrier = _live_code(
+        client_x,
+        user_id,
+        carrier_code,
+        response_type="device_code",
+        redirect_uri="",
+        redirect_uri_supplied=False,
+        expires_at=datetime.now() + timedelta(minutes=5),
+    )
+    await codes.save_code(carrier)
+    device_code = secrets.token_urlsafe(32)
+    await first.device_code_storage.save(
+        OauthDeviceCode(
+            device_code=device_code,
+            user_code="BCDFBCDF",
+            client_id=client_x.client_id,
+            scopes=["default", "offline_access"],
+            status=DeviceCodeStatus.APPROVED,
+            user_id=user_id,
+            granted_scopes=["default", "offline_access"],
+            auth_code=carrier_code,
+            code_challenge=generate_challenge(VERIFIER),
+            code_challenge_method="S256",
+            expires_at=datetime.now() + timedelta(seconds=120),
+        )
+    )
+    device_response = await second._handle_device_code(
+        {
+            "grant_type": DEVICE_CODE_GRANT,
+            "device_code": device_code,
+            "client_id": client_x.client_id,
+            "code_verifier": VERIFIER,
+        },
+        _request(),
+    )
+    assert device_response.status == 200
+    assert "access_token" in json.loads(device_response.body)
+    # Device carriers keep a private path with no receipt or issuance index (by design); read the minted jti
+    # from the signer call, which the unsigned test token echoes unchanged.
+    device_jti = second._idp.create_token.call_args.args[0]["jti"]
+    assert await access.get(device_jti) is not None
+
+    # Revoking the first code's issuance must not touch the others.
+    replay = await second._handle_authorization_code(_exchange_payload(client_x.client_id, replayed_code), _request())
+    assert replay.status == 400
+    assert json.loads(replay.body)["error"] == "invalid_grant"
+    for jti in await _family_jtis(access, replayed_issuance):
+        assert await access.is_revoked(jti) is True
+    assert (await refresh.get_token(replayed_refresh)).revoked is True
+
+    survivors = [*await _family_jtis(access, second_issuance), *await _family_jtis(access, other_issuance), device_jti]
+    assert len(survivors) == 3
+    for survivor_jti in survivors:
+        assert await access.is_revoked(survivor_jti) is False
+    # The second issuance and the other client's grant still refresh.
+    kept = await first._handle_refresh_token({"refresh_token": second_refresh, "client_id": client_x.client_id}, _request())
+    assert kept.status == 200
+    assert "refresh_token" in json.loads(kept.body)
+    other = await second._handle_refresh_token({"refresh_token": other_refresh, "client_id": client_y.client_id}, _request())
+    assert other.status == 200
+    assert "refresh_token" in json.loads(other.body)
+
+
+@pytest.mark.asyncio
+async def test_redis_holds_no_client_or_secret(live_providers, stores):
+    """Scan every key of the test database for the canary secret and the raw consumed code."""
+    codes, _, _ = stores
+    first, _ = live_providers
+    canary = f"canary-{secrets.token_urlsafe(32)}"
+    client_id = f"app-{secrets.token_hex(8)}"
+    await _register(live_providers, _live_client(client_id, secret=canary))
+    # The code carries the public shape of the client; the secret lives only in client storage.
+    raw_code = secrets.token_urlsafe(48)
+    await codes.save_code(_live_code(_live_client(client_id), secrets.randbelow(2**30), raw_code))
+
+    response = await first._handle_authorization_code(
+        _exchange_payload(client_id, raw_code, secret=canary), _request()
+    )
+
+    assert response.status == 200
+    assert "access_token" in json.loads(response.body)
+    dump = await _all_redis_text(codes.redis)
+    assert canary not in dump
+    assert raw_code not in dump
+    assert client_id in dump  # non-vacuous: the scan really read the stored grant state
+    assert (await codes.get_receipt(raw_code)).client_id == client_id
