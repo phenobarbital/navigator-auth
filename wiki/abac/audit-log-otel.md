@@ -225,7 +225,7 @@ independently verified.
 
 ## Related
 
-- [Backend guide](https://github.com/phenobarbital/navigator-auth/blob/0e1b619fce00f490bcb3a90a34200293d5307713/documentation/audit-log.md) — backend families, tenant-scoped SQL reads, and routing.
+- [Backend guide](https://github.com/phenobarbital/navigator-auth/blob/3eefc1294466145e81ecb26af18171bd14f82fd6/documentation/audit-log.md) — backend families, tenant-scoped SQL reads, and routing.
 - [Dashboard](https://github.com/phenobarbital/navigator-auth/blob/0e1b619fce00f490bcb3a90a34200293d5307713/examples/grafana/audit-log.dashboard.json)
 - [Rule group](https://github.com/phenobarbital/navigator-auth/blob/0e1b619fce00f490bcb3a90a34200293d5307713/examples/grafana/audit-log.alerts.json)
-- [Setup and test guide](https://github.com/phenobarbital/navigator-auth/blob/0e1b619fce00f490bcb3a90a34200293d5307713/examples/grafana/README.md)
+- [Setup and test guide](https://github.com/phenobarbital/navigator-auth/blob/3eefc1294466145e81ecb26af18171bd14f82fd6/examples/grafana/README.md)
