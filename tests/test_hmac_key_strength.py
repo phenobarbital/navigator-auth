@@ -1,6 +1,9 @@
 """HMAC key-length startup warning (FEAT-109 M4)."""
 
+import base64
+import json
 import logging
+import threading
 import warnings
 from unittest.mock import MagicMock
 
@@ -11,7 +14,7 @@ import navigator_auth.auth as auth_mod
 from navigator_auth import conf
 from navigator_auth.backends.api import APIKeyAuth
 from navigator_auth.backends.token import TokenAuth
-from navigator_auth.exceptions import ConfigError
+from navigator_auth.exceptions import ConfigError, InvalidAuth
 from navigator_auth.handlers.partners import PartnerKeyHandler
 from navigator_auth.libs.hmac_keys import (
     SECURITY_LOGGER,
@@ -20,6 +23,7 @@ from navigator_auth.libs.hmac_keys import (
     short_hmac_keys,
     warn_short_hmac_keys,
 )
+from navigator_auth.libs.troc_keys import TrocKeyRing
 from navigator_auth.models import UserDevices
 
 LONG = "k" * 48
@@ -159,6 +163,199 @@ async def test_consumers_fail_closed_for_missing_or_shared_secrets(independent_s
         await token_backend.on_startup(web.Application())
     with pytest.raises(ConfigError):
         await handler._get_token(None, None, {"name": "name", "partner": "partner"})
+
+
+def _key(seed: int) -> str:
+    return base64.urlsafe_b64encode(bytes([seed]) * 32).rstrip(b"=").decode()
+
+
+def _document(**overrides) -> dict:
+    """A valid synthetic keyring: a local login key and a partner access key."""
+    return {
+        "audience": "test-aud",
+        "local_issuer": "test-nav",
+        "keys": [
+            {"kid": "login-1", "issuer": "test-nav", "purpose": "login", "state": "active", "key": _key(1)},
+            {
+                "kid": "acc-1",
+                "issuer": "partner",
+                "purpose": "access",
+                "state": "active",
+                "key": _key(2),
+                "subjects": [42],
+            },
+        ],
+        **overrides,
+    }
+
+
+def _ring(monkeypatch, document: dict, budget: str | int | None = "10") -> TrocKeyRing:
+    monkeypatch.setattr(conf, "TROCTOKEN_KEYRING", json.dumps(document))
+    monkeypatch.setattr(conf, "TROCTOKEN_ISSUE_BUDGET", budget)
+    return TrocKeyRing.from_config()
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        {},
+        {"audience": "test", "local_issuer": "local", "keys": []},
+        _document(audience=""),
+        _document(keys=[{"kid": "bad id", "issuer": "test-nav", "purpose": "login", "state": "active", "key": _key(1)}]),
+        _document(keys=[{"kid": "login-1", "issuer": "test-nav", "purpose": "access", "state": "active", "key": _key(1)}]),
+        _document(keys=[{"kid": "login-1", "issuer": "test-nav", "purpose": "login", "state": "active", "key": _key(1), "accept_until": 2}]),
+        _document(keys=[{"kid": "acc-1", "issuer": "partner", "purpose": "access", "state": "active", "key": _key(2)}]),
+        _document(keys=[{"kid": "acc-1", "issuer": "partner", "purpose": "access", "state": "retiring", "key": _key(2), "subjects": [0], "issue_cutoff": 1000, "accept_until": 1331}]),
+    ],
+)
+def test_troc_keyring_rejects_invalid_documents(monkeypatch, caplog, document):
+    secret = json.dumps(document)
+    monkeypatch.setattr(conf, "TROCTOKEN_KEYRING", secret)
+    with pytest.raises(ConfigError) as exc:
+        TrocKeyRing.from_config()
+    assert secret not in str(exc.value)
+    assert all(secret not in record.getMessage() for record in caplog.records)
+
+
+def test_troc_keyring_refuses_duplicate_members_and_shared_secret(monkeypatch):
+    duplicate = b'{"audience":"a","audience":"b","local_issuer":"local","keys":[]}'
+    monkeypatch.setattr(conf, "TROCTOKEN_KEYRING", duplicate)
+    with pytest.raises(ConfigError):
+        TrocKeyRing.from_config()
+
+    monkeypatch.setattr(conf, "SECRET_KEY", _key(1))
+    with pytest.raises(ConfigError):
+        _ring(monkeypatch, _document())
+
+
+def test_troc_keyring_configuration_matrix(monkeypatch):
+    local = _document()["keys"][0]
+    partner = _document()["keys"][1]
+    duplicate_kid = {**partner, "kid": local["kid"]}
+    duplicate_key = {**partner, "key": local["key"]}
+    second_active = {**local, "kid": "login-2", "key": _key(3)}
+    invalid_documents = [
+        _document(local_issuer=""),
+        _document(keys=[local] * 65),
+        _document(keys=[{**local, "unknown": True}]),
+        _document(keys=[{**local, "issuer": ""}]),
+        _document(keys=[{**local, "purpose": "other"}]),
+        _document(keys=[{**local, "key": _key(1)[:-1] + "="}]),
+        _document(keys=[{**local, "key": _key(1)[:-1]}]),
+        _document(keys=[{**local, "key": _key(1) + "A"}]),
+        _document(keys=[local, duplicate_kid]),
+        _document(keys=[local, duplicate_key]),
+        _document(keys=[local, second_active]),
+        _document(keys=[{**partner, "subjects": []}]),
+        _document(keys=[{**local, "subjects": None}]),
+        _document(keys=[{**partner, "subjects": [True]}]),
+        _document(keys=[{**partner, "subjects": [2**63]}]),
+        _document(keys=[{**local, "purpose": "access"}]),
+        _document(keys=[{**local, "state": "withdrawn"}]),
+        _document(
+            keys=[
+                {
+                    **local,
+                    "state": "retiring",
+                    "issue_cutoff": 1000,
+                    "accept_until": 1000,
+                }
+            ]
+        ),
+        _document(
+            keys=[
+                {
+                    **local,
+                    "kid": "old-1",
+                    "state": "retiring",
+                    "issue_cutoff": 1000,
+                    "accept_until": 1330,
+                }
+            ]
+        ),
+        _document(
+            keys=[
+                {
+                    **local,
+                    "state": "retiring",
+                    "issue_cutoff": 1000,
+                    "accept_until": 1331,
+                }
+            ]
+        ),
+    ]
+    for document in invalid_documents:
+        with pytest.raises(ConfigError):
+            _ring(monkeypatch, document)
+
+
+def test_troc_keyring_rejects_raw_shared_secret_and_redacts_record_repr(monkeypatch):
+    raw_key = bytes([1]) * 32
+    monkeypatch.setattr(conf, "SECRET_KEY", raw_key)
+    with pytest.raises(ConfigError):
+        _ring(monkeypatch, _document())
+
+    monkeypatch.setattr(conf, "SECRET_KEY", _key(1) + "=")
+    with pytest.raises(ConfigError):
+        _ring(monkeypatch, _document())
+
+    monkeypatch.setattr(conf, "SECRET_KEY", "different-secret")
+    ring = _ring(monkeypatch, _document())
+    assert _key(1) not in repr(ring)
+    assert _key(1) not in repr(next(iter(ring._records.values())))
+
+
+def test_troc_keyring_lifecycle_and_fail_closed_resolution(monkeypatch):
+    retiring = {
+        "kid": "old-1",
+        "issuer": "test-nav",
+        "purpose": "login",
+        "state": "retiring",
+        "key": _key(3),
+        "issue_cutoff": 1000,
+        "accept_until": 1330,
+    }
+    document = _document(keys=[_document()["keys"][0], retiring, _document()["keys"][1]])
+    ring = _ring(monkeypatch, document, budget="2")
+    assert ring.issuing()[0] == "login-1"
+    assert ring.resolve("old-1", "login", 1329)[0] == "test-nav"
+    assert ring._issue_cutoff("old-1") == 1000
+    for kid, purpose, now in (("old-1", "login", 1330), ("old-1", "access", 1), ("missing", "login", 1)):
+        with pytest.raises(InvalidAuth, match="^Invalid Token$"):
+            ring.resolve(kid, purpose, now)
+
+
+def test_troc_keyring_budget_is_atomic_and_missing_budget_disables_issuance(monkeypatch):
+    ring = _ring(monkeypatch, _document(), budget=4)
+    issued: list[str] = []
+    threads = [threading.Thread(target=lambda: issued.append(ring.issuing()[0])) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert issued == ["login-1"] * 4
+    with pytest.raises(ConfigError) as exc:
+        ring.issuing()
+    assert exc.value.status == 503
+
+    disabled = _ring(monkeypatch, _document(), budget=None)
+    with pytest.raises(ConfigError) as exc:
+        disabled.issuing()
+    assert exc.value.status == 503
+
+
+def test_troc_keyring_fork_fence_prevents_issuance(monkeypatch):
+    ring = _ring(monkeypatch, _document())
+    monkeypatch.setattr("navigator_auth.libs.troc_keys.os.getpid", lambda: ring._pid + 1)
+    with pytest.raises(ConfigError) as exc:
+        ring.issuing()
+    assert exc.value.status == 503
+
+
+@pytest.mark.parametrize("budget", [0, "0", -1, "-1", True, "1.0", str(2**32)])
+def test_troc_keyring_rejects_invalid_budget(monkeypatch, budget):
+    with pytest.raises(ConfigError):
+        _ring(monkeypatch, _document(), budget=budget)
 
 
 def test_no_warning_when_all_keys_long(long_keys, caplog):
