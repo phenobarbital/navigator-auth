@@ -147,7 +147,7 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -158,8 +158,9 @@
       "parallelism_notes": "TASK-327 supplies OAuthClient.tenant_id for round trips. TASK-328 supplies OAuth2ClientModel and the ClientModel binding in client_backend.py, also edited here.",
       "assigned_to": null,
       "started_at": "2026-12-26T16:20:32+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-329-oauth-client-postgres-storage.md"
+      "completed_at": "2026-12-26T16:45:18+00:00",
+      "file": "sdd/tasks/completed/TASK-329-oauth-client-postgres-storage.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-330",
