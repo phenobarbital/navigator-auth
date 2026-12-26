@@ -259,27 +259,33 @@ class _OtelAuditSink:
                 return False
         return True
 
+    def _reject(self) -> None:
+        """Count an event the projection refused, so it never has to enter the queue."""
+        self._ensure_process()
+        with self._lock:
+            self._increment("rejected")
+
     def offer(self, body: str, severity: int, attributes: dict[str, str | int]) -> None:
         """Snapshot a validated §2 event, time and span IDs. Count drops without waiting."""
         self._ensure_process()
         if not self._valid_event(body, severity, attributes):
-            with self._lock:
-                self._increment("rejected")
+            self._reject()
             return
 
         event_attributes = dict(attributes)
         current = self._trace.get_current_span().get_span_context()
-        event_context = None
+        span = self._trace.INVALID_SPAN
         if current.is_valid:
-            span_context = self._trace.SpanContext(
-                trace_id=current.trace_id,
-                span_id=current.span_id,
-                is_remote=False,
-                trace_flags=current.trace_flags,
+            span = self._trace.NonRecordingSpan(
+                self._trace.SpanContext(
+                    trace_id=current.trace_id,
+                    span_id=current.span_id,
+                    is_remote=False,
+                    trace_flags=current.trace_flags,
+                )
             )
-            event_context = self._trace.set_span_in_context(
-                self._trace.NonRecordingSpan(span_context), self._context.Context()
-            )
+        # Never pass None or an empty Context: LogRecord would retain the live one (baggage included).
+        event_context = self._trace.set_span_in_context(span, self._context.Context())
         timestamp = time.time_ns()
         record = self._ReadableLogRecord(
             self._LogRecord(
@@ -411,8 +417,9 @@ class _OtelAuditSink:
                         item = self._queue.get(timeout=remaining)
                     except queue.Empty:
                         break
-                    if item is not self._sentinel:
-                        batch.append(item)
+                    if item is self._sentinel:
+                        break
+                    batch.append(item)
                 if batch:
                     try:
                         result = exporter.export(batch)

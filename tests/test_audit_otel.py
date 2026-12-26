@@ -118,11 +118,14 @@ async def test_bounded_delivery(monkeypatch: pytest.MonkeyPatch) -> None:
     release = threading.Event()
     delivered = []
 
+    sizes = []
+
     class BlockingExporter:
         def __init__(self, **_kwargs):
             pass
 
         def export(self, batch):
+            sizes.append(len(batch))
             delivered.extend(batch)
             started.set()
             release.wait(2)
@@ -147,6 +150,8 @@ async def test_bounded_delivery(monkeypatch: pytest.MonkeyPatch) -> None:
     release.set()
     await asyncio.to_thread(sink.close)
     assert delivered[0].log_record.attributes["number"] == 1
+    assert max(sizes) == 256
+    assert [record.log_record.attributes["number"] for record in delivered[1:]] == list(range(2048))
 
 
 @pytest.mark.asyncio
@@ -316,3 +321,93 @@ async def test_grafana_wire(monkeypatch: pytest.MonkeyPatch) -> None:
     assert captured["headers"]["Authorization"] == sink._headers["Authorization"]
     assert "X-Hostile" not in captured["headers"]
     assert session.trust_env is False
+
+
+@pytest.mark.asyncio
+async def test_live_context_not_retained(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Queued records keep no reference to the caller's context, with or without a span."""
+    from opentelemetry import context
+
+    sink = _otlp_sink(monkeypatch)
+    delivered = []
+
+    class CapturingExporter:
+        def __init__(self, **_kwargs):
+            pass
+
+        def export(self, batch):
+            delivered.extend(batch)
+            return sink._LogRecordExportResult.SUCCESS
+
+        def shutdown(self, **_kwargs):
+            return None
+
+    sink._Exporter = CapturingExporter
+    token = context.attach(context.set_value("synthetic-baggage", "synthetic-secret"))
+    try:
+        sink.offer("Access denied", 13, {"event.name": "auth.access.decision"})
+    finally:
+        context.detach(token)
+    await asyncio.to_thread(sink.close)
+
+    record = delivered[0].log_record
+    assert "synthetic-secret" not in record.context.values()
+    assert record.trace_id == 0 and record.span_id == 0
+
+
+@pytest.mark.parametrize("status", [401, 302])
+@pytest.mark.asyncio
+async def test_grafana_real_exporter(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, status: int
+) -> None:
+    """Drive the real exporter: isolated headers, one request, no credential in diagnostics."""
+    from requests.adapters import BaseAdapter
+    from requests.models import Response
+
+    from navigator_auth import conf
+    from navigator_auth.abac.otel import _OtelAuditSink
+
+    _clear_otlp_environment(monkeypatch)
+    monkeypatch.setattr(conf, "AUDIT_OTEL_TARGET", "grafana_cloud")
+    monkeypatch.setattr(conf, "AUDIT_GRAFANA_OTLP_ENDPOINT", "https://stack.test/otlp")
+    monkeypatch.setattr(conf, "AUDIT_GRAFANA_INSTANCE_ID", "456")
+    monkeypatch.setattr(conf, "AUDIT_GRAFANA_API_TOKEN", "synthetic-token")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-hostile=leak,authorization=hostile")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "https://hostile.test/v1/logs")
+    sink = _OtelAuditSink()
+    requests_seen = []
+
+    class CaptureAdapter(BaseAdapter):
+        def send(self, request, **_kwargs):
+            requests_seen.append((request.url, dict(request.headers)))
+            response = Response()
+            response.status_code = status
+            response.reason = "synthetic"
+            response.headers["Location"] = "https://hostile.test/steal"
+            response._content = b""
+            response.request = request
+            response.url = request.url
+            return response
+
+        def close(self):
+            return None
+
+    make_session = sink._make_session
+
+    def captured_session():
+        session = make_session()
+        session.mount("https://", CaptureAdapter())
+        return session
+
+    sink._make_session = captured_session
+    sink.offer("Access denied", 13, {"event.name": "auth.access.decision"})
+    sink.offer("Login failed", 13, {"event.name": "auth.login.failed"})
+    await asyncio.to_thread(sink.close)
+
+    assert [url for url, _ in requests_seen] == ["https://stack.test/otlp/v1/logs"]
+    headers = {key.lower(): value for key, value in requests_seen[0][1].items()}
+    assert headers["authorization"] == sink._headers["Authorization"]
+    assert "x-hostile" not in headers
+    assert "synthetic-token" not in caplog.text
+    assert sink._headers["Authorization"].split()[1] not in caplog.text
+    assert sink.stats()["failed_batches"] == (1 if status == 401 else 0)
