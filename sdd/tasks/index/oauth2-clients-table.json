@@ -127,7 +127,7 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -135,8 +135,9 @@
       "parallelism_notes": "The schema in §2 fixes the model names. Replace the eager client_backend import with the class removal to keep package imports working.",
       "assigned_to": null,
       "started_at": "2026-12-26T16:20:32+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-328-oauth-client-persistence-model.md"
+      "completed_at": "2026-12-26T16:32:56+00:00",
+      "file": "sdd/tasks/completed/TASK-328-oauth-client-persistence-model.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-329",
