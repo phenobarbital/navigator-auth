@@ -12,6 +12,7 @@ from slugify import slugify
 from datamodel.types import Text
 from asyncdb.models import Model, Column
 from .libs.cipher import Cipher
+from .libs.hmac_keys import _independent_secret
 from .libs.json import json_encoder
 from .conf import (
     AUTH_DB_SCHEMA,
@@ -20,7 +21,6 @@ from .conf import (
     AUTH_DEFAULT_ISSUER,
     SECRET_KEY,
     AUTH_JWT_ALGORITHM,
-    AUTH_TOKEN_SECRET,
 )
 
 
@@ -173,7 +173,7 @@ class UserDevices(Model):
             )
         if not self.api_key:
             ## generate the API key for Name:
-            cipher = Cipher(AUTH_TOKEN_SECRET, type="AES")
+            cipher = Cipher(_independent_secret("AUTH_DEVICE_API_KEY"), type="AES")
             data = {"user_id": self.user_id, "device_id": self.device_id}
             self.api_key = cipher.encode(json_encoder(data))
 

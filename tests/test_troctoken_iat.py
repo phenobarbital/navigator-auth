@@ -59,8 +59,8 @@ class TestCheckIssuedAt:
             check_issued_at(payload, 30 * DAY, now=NOW)
 
 
-def test_default_max_age_is_30_days():
-    assert conf.TROCTOKEN_MAX_AGE == 30 * DAY
+def test_default_max_age_is_300_seconds():
+    assert conf.TROCTOKEN_MAX_AGE == 300
 
 
 @pytest.fixture

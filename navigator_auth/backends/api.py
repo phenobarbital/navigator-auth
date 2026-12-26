@@ -15,9 +15,9 @@ from ..conf import (
     AUTH_MECHANISM_KEY,
     AUTH_MECHANISM_APIKEY,
     AUTH_USERID_ATTRIBUTE,
-    AUTH_TOKEN_SECRET,
     AUTH_SESSION_OBJECT,
 )
+from ..libs.hmac_keys import _independent_secret
 
 # Authenticated Entity
 from ..identities import AuthUser
@@ -46,7 +46,7 @@ class APIKeyAuth(BaseAuthBackend):
 
     async def on_startup(self, app: web.Application):
         """Used to initialize Backend requirements."""
-        self.cipher = Cipher(AUTH_TOKEN_SECRET, type="AES")
+        self.cipher = Cipher(_independent_secret("AUTH_DEVICE_API_KEY"), type="AES")
 
     async def on_cleanup(self, app: web.Application):
         """Used to cleanup and shutdown any db connection."""
