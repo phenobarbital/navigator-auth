@@ -149,7 +149,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -159,8 +159,9 @@
       "parallelism_notes": "TASK-346: wraps APIKeyAuth._apikey_request and reads APIKEY_ROW, both created there; both tasks modify navigator_auth/backends/api.py and tests/test_apikey_authorization.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-347-apikey-usage-record.md"
+      "completed_at": "2026-12-26T18:33:48+00:00",
+      "file": "sdd/tasks/completed/TASK-347-apikey-usage-record.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-348",
