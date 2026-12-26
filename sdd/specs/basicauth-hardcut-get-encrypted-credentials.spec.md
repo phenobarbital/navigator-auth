@@ -14,7 +14,7 @@ docs:
 **Date**: 2026-12-26
 **Author**: Jesus Lara
 **Status**: approved
-**Target version**: 0.31.0
+**Target version**: 1.0.0
 
 ---
 
@@ -513,7 +513,7 @@ building the app. `tests/test_basic_login_js.py` holds the M4 and M5 node-driven
 - [ ] AC 12 — No password, envelope plaintext or private key appears in any log line.
 - [ ] AC 13 — `wiki/users/basic-encrypted-login.md` follows the outline of §3 Module 5 (`parrot sdd techwiki check`).
 - [ ] AC 14 — The removal of plaintext GET is recorded as a breaking change in the changelog and the version is
-      raised to 0.31.0.
+      raised to 1.0.0 (0.31.0 until FEAT-134 moved the release to 1.0.0).
 - [ ] AC 15 — The Validation Contract passes.
 - [ ] AC 17 — The handshake answers 429 with `Retry-After` after `AUTH_BASIC_HANDSHAKE_RATE` requests from one
       client IP within the window, and when the limiter store fails; an empty setting disables the limit.
@@ -725,7 +725,7 @@ Verified against: `0104913`
       yes, no exceptions.
 - [x] Q6 — Does the Postman sandbox in use provide `crypto.subtle` (ECDH P-256, HKDF, AES-GCM) and promise-based
       pre-request scripts? Verified in Postman Desktop 12.42.3 on Linux (TASK-323).
-- [ ] Q7 — Default of `AUTH_BASIC_HANDSHAKE_RATE`: `30/minute` per client IP is a proposal. — *Owner: Jesus Lara*
+- [x] Q7 — Default of `AUTH_BASIC_HANDSHAKE_RATE`? — *Resolved 2026-12-26, Jesus Lara*: `30/minute` per client IP.
 
 ---
 
