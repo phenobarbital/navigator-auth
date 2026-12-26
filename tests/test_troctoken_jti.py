@@ -359,8 +359,9 @@ async def test_issuer_requires_first_party_before_session_lookup(delegated, erro
         request["userdata"] = {"user_id": 1, "client_id": "app", "scope": "admin"}
     else:
         del request["authenticated"]
-    with pytest.raises(error):
+    with pytest.raises(error) as caught:
         await handler.gen_token(request)
+    assert caught.value.headers["Cache-Control"] == "no-store"
     handler.session.assert_not_awaited()
 
 
