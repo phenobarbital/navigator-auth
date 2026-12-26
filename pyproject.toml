@@ -61,6 +61,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+otel = [
+    "opentelemetry-api>=1.46.2,<2",
+    "opentelemetry-sdk>=1.46.2,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2,<2",
+]
 uvloop = ["uvloop>=0.20.0; sys_platform != 'win32'"]
 geoip = ["geoip2>=4.7.0"]
 passkey = ["webauthn>=2.0,<3"]
