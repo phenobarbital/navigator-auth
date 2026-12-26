@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-136 — OAuth2 clients in their own table (hard cut from auth.clients)
 **Spec**: `sdd/specs/oauth2-clients-table.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-324
@@ -169,4 +169,15 @@ Use existing read-only and 001 regression tests here. TASK-326 independently sup
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-325
+- Feature: oauth2-clients-table
+- Implementation SHA: 31a99779ac00292ecd010ae21ad6ef9e8f8186d8
+- Closed at (UTC): 2026-12-26T16:45:17+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 200.75s · Tokens: n/a |

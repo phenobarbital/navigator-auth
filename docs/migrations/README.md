@@ -81,6 +81,7 @@ A file whose checksum changed after being applied is skipped and reported; use
 | mfa | `001_mfa_tables.sql` | FEAT-106 | MFA policy, enrollment, backup-code, trusted-device, audit, and security tables |
 | mfa | `002_mfa_secrets.sql` | FEAT-106 | Encrypted MFA seed storage and vault-seed relocation |
 | oauth2 | `001_oauth2_schema.sql` | FEAT-110 | OAuth2 clients, policies, tokens, grants, device codes, client access (FEAT-093/094/095), no seed data |
+| oauth2 | `002_oauth_clients.sql` | FEAT-136 | Moves OAuth2 registrations to `oauth_clients`; purges tokens, grants and DCR rows. Requires 001 applied |
 | invitations | `001_user_invitations.sql` | FEAT-125 | Hash-only, single-use user invitations |
 
 ## Adding a migration

@@ -1,6 +1,7 @@
 from typing import Mapping, Optional
 from aiohttp import web
 from datamodel import BaseModel
+from navigator_auth.decorators import first_party_only
 from navigator_auth.handlers.guards import OwnerOrSuperuserGuard
 from navigator_auth.handlers.model import ModelHandler
 from navigator_auth.abac.storages.pg import ModelPolicy
@@ -9,6 +10,7 @@ from navigator_auth.abac.mixin import ABACMixin, require_action
 from navigator_auth.exceptions import PolicyReloadError
 
 
+@first_party_only()
 class PolicyHandler(OwnerOrSuperuserGuard, ModelHandler):
     """
     CRUD Handler for ABAC Policies, guarded with separate read and write policies.
@@ -78,6 +80,7 @@ class PolicyHandler(OwnerOrSuperuserGuard, ModelHandler):
         return await super().delete()
 
 
+@first_party_only()
 class PolicyReloadView(ABACMixin, BaseView):
     """POST /api/v1/abac/reload."""
 

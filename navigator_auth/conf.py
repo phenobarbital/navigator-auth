@@ -639,9 +639,6 @@ ODOO_SCOPES = [s.strip() for s in config.get("ODOO_SCOPES", fallback="profile,em
 ## Identity Vault (linked external credentials)
 IDENTITY_LINK_TTL = config.getint("IDENTITY_LINK_TTL", fallback=600)
 IDENTITY_CACHE_TTL = config.getint("IDENTITY_CACHE_TTL", fallback=3600)
-# OAuth2 scope a client's access token needs to read a linked credential
-# (GET /api/v1/user/identities/{provider}/credential).
-IDENTITY_CREDENTIAL_SCOPE = "identity:credential"
 IDENTITY_REFRESH_LEEWAY = config.getint("IDENTITY_REFRESH_LEEWAY", fallback=120)
 # Seconds a credential refresh waits while another worker refreshes the same
 # credential (Postgres advisory lock, IdentityStore.refresh_lock).
@@ -923,7 +920,7 @@ OAUTH_REVOCATION_CACHE_TTL = config.getint("OAUTH_REVOCATION_CACHE_TTL", fallbac
 # Override via environment: OAUTH_SCOPES="default,profile,email,offline_access,read,write"
 _oauth_scopes_raw = config.get(
     "OAUTH_SCOPES",
-    fallback=f"default,profile,email,offline_access,read,write,admin,{IDENTITY_CREDENTIAL_SCOPE}",
+    fallback="default,profile,email,offline_access,read,write,admin",
 )
 OAUTH_SCOPES: list[str] = [s.strip() for s in _oauth_scopes_raw.split(",") if s.strip()]
 
@@ -1017,6 +1014,9 @@ OAUTH_DCR_ALLOWED_SCOPES: list[str] = [s.strip() for s in _oauth_dcr_allowed_raw
 
 # DCR-registered clients are born with enforce_access_gate = True.
 OAUTH_DCR_GATE_NEW_CLIENTS = config.getboolean("OAUTH_DCR_GATE_NEW_CLIENTS", fallback=True)
+
+# Owning tenant for registrations created through RFC 7591.
+OAUTH_DCR_DEFAULT_CLIENT_ID = config.getint("OAUTH_DCR_DEFAULT_CLIENT_ID", fallback=1)
 
 # Per-source-IP registration rate limit, "<count>/<window>" where window is
 # one of second | minute | hour | day.

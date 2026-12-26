@@ -26,6 +26,21 @@ pytestmark = [
 
 CLIENTS = "/api/v1/clients"
 SECRET = "top-secret"
+#: Columns that moved to ``oauth_clients``; the tenant endpoint knows none of them.
+OAUTH_COLUMNS = (
+    "client_secret",
+    "client_type",
+    "redirect_uris",
+    "default_scopes",
+    "allowed_grant_types",
+    "token_endpoint_auth_method",
+    "registration_source",
+    "enforce_access_gate",
+    "user_id",
+    "expiration_date",
+    "policy_uri",
+    "client_logo_uri",
+)
 WRITE = {"client_name": "Acme", "subdomain_prefix": "acme"}
 PACK = (
     Path(__file__).resolve().parents[1] / "navigator_auth" / "abac" / "default_policies" / "auth_crud_admin_access.yaml"
@@ -94,14 +109,12 @@ def _pack_policies() -> list:
 
 
 def _row(**overrides) -> dict:
-    """One stored row, including the credential the endpoint must never expose."""
+    """One stored tenant row: platform columns only."""
     row = {
         "client_id": 1,
         "client_uid": "uid-1",
         "client": "acme",
         "client_name": "Acme",
-        "client_secret": SECRET,
-        "client_type": "confidential",
         "client_slug": "acme",
         "subdomain_prefix": "acme",
         "description": "",
@@ -110,8 +123,6 @@ def _row(**overrides) -> dict:
         "attributes": {},
         "branding": {},
         "slideshow": [],
-        "client_logo_uri": "",
-        "policy_uri": "",
     }
     row.update(overrides)
     return row
@@ -326,6 +337,49 @@ async def test_secret_never_returned(make_app):
             resp = await _request(client, method, path, tokens["root"], WRITE)
             assert resp.status in (201, 202)
             _no_secret(await resp.json())
+
+
+def _no_oauth_columns(payload, context: str) -> None:
+    """Assert that no OAuth2 column name was serialized."""
+    text = str(payload)
+    leaked = [name for name in OAUTH_COLUMNS if name in text]
+    assert not leaked, f"{context} exposes {leaked}"
+
+
+async def test_tenant_endpoint_has_no_oauth_columns(make_app) -> None:
+    """Check rows, schema projections and refusal before persistence."""
+    app, calls, tokens = make_app(pdp=True)
+    async with TestClient(TestServer(app)) as client:
+        reads = (
+            (CLIENTS, None),
+            (CLIENTS, tokens["alice"]),
+            (CLIENTS, tokens["root"]),
+            (f"{CLIENTS}?fields=client_id,client_name,policy_uri,client_logo_uri", tokens["root"]),
+            (f"{CLIENTS}/1", tokens["alice"]),
+            (f"{CLIENTS}/1", tokens["root"]),
+            (f"{CLIENTS}:meta", tokens["root"]),
+            (f"{CLIENTS}:info", tokens["root"]),
+            (f"{CLIENTS}:sample", tokens["root"]),
+        )
+        for path, token in reads:
+            resp = await _request(client, "GET", path, token)
+            assert resp.status == 200, (path, await resp.text())
+            payload = await resp.json()
+            assert "client_name" in str(payload), path
+            _no_oauth_columns(payload, f"GET {path}")
+
+        resp = await _request(client, "HEAD", CLIENTS, tokens["root"])
+        assert resp.status < 300, resp.status
+        assert "client_name" in resp.headers["X-Columns"]
+        _no_oauth_columns(resp.headers["X-Columns"], "HEAD X-Columns")
+
+        for column in ("client_logo_uri", "policy_uri"):
+            body = {**WRITE, column: "https://example.test/x"}
+            for method, path in (("PUT", CLIENTS), ("POST", f"{CLIENTS}/1"), ("PATCH", f"{CLIENTS}/1")):
+                calls.clear()
+                resp = await _request(client, method, path, tokens["root"], body)
+                assert resp.status == 403, (column, method, resp.status, await resp.text())
+                assert calls == [], f"refused {method} with {column} made {calls}"
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-136 — OAuth2 clients in their own table (hard cut from auth.clients)
 **Spec**: `sdd/specs/oauth2-clients-table.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-328, TASK-327, TASK-329
@@ -228,4 +228,16 @@ Check the optional PK and independence of the example clients before live startu
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-333
+- Feature: oauth2-clients-table
+- Implementation SHA: a388b0f080c426ebd5057deda77c982b9d0850dd
+- Closed at (UTC): 2026-12-26T16:53:27+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | examples/oauth2_server.py Postgres startup smoke (AC 15) :: command=python examples/oauth2_server.py :: prerequisite=disposable PostgreSQL upgraded with tenant 1 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 56s · Tokens: 66190 |

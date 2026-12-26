@@ -113,9 +113,8 @@ without it):
   never included.
 - Renewing (`PUT`), linking, the management page and the credential endpoint
   stay owner-only, superusers included.
-- Linking and the management page also refuse (`403`) access tokens issued to
-  OAuth2 clients (`@first_party_only()`). Listing, renewing and deleting do
-  **not**: a client acts there as the user who authorized it.
+- Every identity route refuses (`403`) access tokens issued to OAuth2 clients
+  (`@first_party_only()`): list, link, renew, delete, credential and management page.
 - Anyone else gets `403` for a foreign `?user_id=` and `404` for a foreign
   identity, identical to one that does not exist.
 
@@ -123,10 +122,10 @@ Access rules of the credential endpoint:
 
 - It serves only the session user's own credential. A bearer token whose
   `user_id` is not the session user's gets `401`.
-- An access token issued to an **OAuth2 client** needs the
-  `identity:credential` scope, otherwise `403`. Add it to the client's
-  allowed scopes, and to `OAUTH_SCOPES` if you override that variable. Login
-  tokens, session cookies and API keys need no scope.
+- Every access token issued to an **OAuth2 client** is refused (`403`) by
+  `@first_party_only()` even with the legacy `identity:credential` scope. That scope
+  does not grant delegated credential access. Login tokens, session cookies
+  and API keys need no scope.
 - The provider's `refresh_token` is never in the response. Call the endpoint
   again to get a renewed access token.
 

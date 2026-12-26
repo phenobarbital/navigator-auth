@@ -9,6 +9,7 @@ from aiohttp import web
 from asyncdb.models import Column, Model
 
 from ..conf import AUTH_DEFAULT_ISSUER
+from ..decorators import first_party_only
 from ..libs.cipher import Cipher
 from ..libs.hmac_keys import _independent_secret
 from ..libs.json import json_encoder
@@ -59,6 +60,7 @@ class APIKey(Model):
         connection = None
 
 
+@first_party_only()
 class APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
     """CRUD over ``auth.api_keys``. Not marked for API keys: a key cannot manage keys."""
 

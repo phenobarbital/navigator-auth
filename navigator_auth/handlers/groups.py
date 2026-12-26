@@ -5,6 +5,7 @@ from datamodel import BaseModel
 from datamodel.exceptions import ValidationError
 
 from ..conf import AUTH_GROUP_MODEL, AUTH_USER_GROUP_MODEL
+from ..decorators import first_party_only
 from ..models import Group, GroupPermission, UserGroup
 from .guard_hooks import GuardedModelViewHooks
 from .guards import OwnerOrSuperuserGuard
@@ -38,6 +39,7 @@ async def _client_elements(view: Any) -> list[dict]:
     return [{**query, **element} for element in elements if isinstance(element, dict)]
 
 
+@first_party_only()
 class GroupManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
     """Group definitions with protected-name checks on every write."""
 
@@ -78,6 +80,7 @@ class GroupManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
         return objid
 
 
+@first_party_only()
 class UserGroupManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
     """Membership is admin-only and protected memberships need grant-role access."""
 
@@ -108,6 +111,7 @@ class UserGroupManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandle
         return objid
 
 
+@first_party_only()
 class GroupPermissionManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
     """Group-permission grants are admin-only mapping rows."""
 

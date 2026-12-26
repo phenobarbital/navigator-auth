@@ -2,6 +2,7 @@ from typing import Optional
 
 from asyncdb.models import Model
 from navigator.views.model import NotSet
+from ...decorators import first_party_only
 from ...models import User
 from ...conf import AUTH_USER_MODEL, AUTH_USER_VIEW
 from ...events import ProfileUpdated, UserCreated, UserUpdated, publish
@@ -15,6 +16,7 @@ from ..guards import OwnerOrSuperuserGuard
 from ..handler import ModelHandler
 
 
+@first_party_only()
 class UserManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
     """User CRUD behind the owner-or-superuser guard (FEAT-107).
 
@@ -85,6 +87,8 @@ class UserManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
             if fields:
                 publish(
                     self.request.app,
+                    # LifecycleEvent supplies trace_context. CI lints without navigator-eventbus.
+                    # pylint: disable-next=unexpected-keyword-arg
                     UserCreated(trace_context=new_trace(), created_by=actor_id, **fields),
                 )
 

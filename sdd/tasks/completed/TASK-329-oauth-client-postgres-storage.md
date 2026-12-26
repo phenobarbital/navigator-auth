@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-136 — OAuth2 clients in their own table (hard cut from auth.clients)
 **Spec**: `sdd/specs/oauth2-clients-table.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-327, TASK-328
@@ -229,4 +229,15 @@ Check get(client_uid=...) and fallback get(oauth_client_id=...) separately. Use 
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-329
+- Feature: oauth2-clients-table
+- Implementation SHA: 64126771dcabded3e3da87768cd5736798dbe238
+- Closed at (UTC): 2026-12-26T16:45:18+00:00
+- Fix commits: c7f8e7a7743c3c3bf530ccebb05e70628b6442a6
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 503.887s · Tokens: n/a |

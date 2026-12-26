@@ -137,6 +137,16 @@ class MemoryAuthCodeStorage:
     async def get_code(self, code_str: str):
         return self._codes.get(code_str)
 
+    async def consume_with_receipt(self, code, expected, issuance_id):
+        if self._codes.get(code) != expected:
+            return False
+        del self._codes[code]
+        return True
+
+    async def get_receipt(self, code):
+        # This fixture models a spent code after the receipt window.
+        return None
+
     async def mark_used(self, code_str: str) -> bool:
         entry = self._codes.get(code_str)
         if entry:
@@ -236,6 +246,8 @@ class MemoryAccessTokenStorage:
     async def save(self, token_record) -> bool:
         self._tokens[token_record.jti] = token_record
         return True
+
+    save_grant_token = save
 
     async def get(self, jti: str):
         return self._tokens.get(jti)

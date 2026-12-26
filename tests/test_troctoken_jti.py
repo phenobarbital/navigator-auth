@@ -344,7 +344,25 @@ def _issuer_handler(*, session=None, userid="42") -> UserSession:
 
 def _issuer_request(backend):
     auth = SimpleNamespace(get_token_backend=MagicMock(return_value=backend))
-    return make_mocked_request("POST", "/api/v2/user/gen_token/42", app={"auth": auth})
+    request = make_mocked_request("POST", "/api/v2/user/gen_token/42", app={"auth": auth})
+    request["authenticated"] = True
+    return request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delegated, error", [(False, web.HTTPUnauthorized), (True, web.HTTPForbidden)])
+async def test_issuer_requires_first_party_before_session_lookup(delegated, error):
+    """Anonymous and delegated callers cannot use a superuser session to issue a ticket."""
+    handler = _issuer_handler()
+    request = _issuer_request(None)
+    if delegated:
+        request["userdata"] = {"user_id": 1, "client_id": "app", "scope": "admin"}
+    else:
+        del request["authenticated"]
+    with pytest.raises(error) as caught:
+        await handler.gen_token(request)
+    assert caught.value.headers["Cache-Control"] == "no-store"
+    handler.session.assert_not_awaited()
 
 
 @pytest.mark.asyncio

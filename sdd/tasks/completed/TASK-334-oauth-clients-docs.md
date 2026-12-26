@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-136 — OAuth2 clients in their own table (hard cut from auth.clients)
 **Spec**: `sdd/specs/oauth2-clients-table.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-324, TASK-325, TASK-326, TASK-327, TASK-328, TASK-329, TASK-330, TASK-331, TASK-332, TASK-333
@@ -197,4 +197,15 @@ Compare the example with the merged parser and inspect rendered links. Never pas
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-334
+- Feature: oauth2-clients-table
+- Implementation SHA: 2d0c509622ffceb139950a0f2a2f85c92a592f01
+- Closed at (UTC): 2026-12-26T16:57:43+00:00
+- Fix commits: fe7aff5cad87056786eb273cae79b1718648d557
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 224.12s · Tokens: n/a |

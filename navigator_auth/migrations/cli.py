@@ -38,6 +38,20 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--reapply-changed", action="store_true", help="also re-run files whose checksum changed")
     up.add_argument("--fail-fast", action="store_true", help="stop at the first failed file")
     up.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+    oauth = groups.add_parser("oauth2")
+    client = oauth.add_subparsers(dest="command", required=True).add_parser("client")
+    create = client.add_subparsers(dest="action", required=True).add_parser("create")
+    create.add_argument("--tenant", type=int, required=True)
+    create.add_argument("--name", required=True)
+    create.add_argument("--scope", action="append", required=True)
+    create.add_argument("--redirect-uri", action="append", default=[])
+    create.add_argument("--grant-type", action="append")
+    create.add_argument("--public", action="store_true")
+    create.add_argument("--user-id", type=int)
+    create.add_argument("--gate", action="store_true")
+    create.add_argument("--dsn")
+    create.add_argument("--user")
+    create.add_argument("-v", "--verbose", action="store_true")
     return parser
 
 
@@ -112,6 +126,29 @@ async def _default_connect(dsn: str) -> Any:
     return await asyncpg.connect(dsn)
 
 
+async def _create_oauth_client(conn: Any, args: argparse.Namespace) -> int:
+    """Insert the prepared registration and print the credential once."""
+    from navigator_auth.backends.oauth2.provisioning import ClientProvisioningError, insert_oauth_client
+
+    try:
+        await insert_oauth_client(conn, args.oauth_client)
+    except ClientProvisioningError as error:
+        print(f"navauth: {error}", file=sys.stderr)
+        return EXIT_FAILED
+    except Exception as error:  # pylint: disable=W0718
+        # Only the class name: the database detail can echo the row, secret included.
+        raise RuntimeError(f"oauth client insertion failed ({type(error).__name__})") from None
+
+    client = args.oauth_client
+    print(f"client_id: {client.client_id}")
+    if client.client_secret is not None:
+        print(f"client_secret: {client.client_secret}")
+    print(f"tenant: {client.tenant_id}")
+    print(f"scopes: {', '.join(client.default_scopes)}")
+    print(f"grant_types: {', '.join(client.allowed_grant_types)}")
+    return EXIT_OK
+
+
 def _print_status(statuses: Sequence[Any]) -> None:
     """Print one state line per migration file and a summary."""
     counts = {state: 0 for state in MigrationState}
@@ -145,6 +182,24 @@ def _print_report(report: UpgradeReport) -> None:
 
 async def run(args: argparse.Namespace, *, connect: Callable[[str], Awaitable[Any]] | None = None) -> int:
     """Connect, execute the requested operation, print its report, and return its exit code."""
+    if getattr(args, "group", "self") == "oauth2":
+        from navigator_auth.backends.oauth2.provisioning import ClientProvisioningError, build_static_client
+
+        try:
+            args.oauth_client = build_static_client(
+                tenant_id=args.tenant,
+                client_name=args.name,
+                scopes=args.scope,
+                redirect_uris=args.redirect_uri,
+                grant_types=args.grant_type or ("authorization_code", "refresh_token"),
+                public=args.public,
+                user_id=args.user_id,
+                enforce_access_gate=args.gate,
+            )
+        except ClientProvisioningError as error:
+            print(f"navauth: configuration error: {error}", file=sys.stderr)
+            return EXIT_CONFIG
+
     try:
         dsn, label = resolve_dsn(args)
     except MigrationError as error:
@@ -160,6 +215,8 @@ async def run(args: argparse.Namespace, *, connect: Callable[[str], Awaitable[An
         return EXIT_CONFIG
 
     try:
+        if getattr(args, "group", "self") == "oauth2":
+            return await _create_oauth_client(conn, args)
         runtime_role = await validate_runtime_role(conn, args.runtime_role or conf.DBUSER)
         if args.check:
             statuses = await get_status(conn, args.sets)
