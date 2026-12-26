@@ -191,7 +191,7 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -203,8 +203,9 @@
       "parallelism_notes": "Removes conf names whose last importers go in TASK-314 (middlewares/troc.py) and TASK-315 (handlers/users/session.py); its hard-cut test drives api_login from TASK-313 and edits tests/test_troctoken_jti.py after TASK-315.",
       "assigned_to": null,
       "started_at": "2026-12-26T15:56:26+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-316-release-cut-1-0-0.md"
+      "completed_at": "2026-12-26T17:03:28+00:00",
+      "file": "sdd/tasks/completed/TASK-316-release-cut-1-0-0.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-317",
