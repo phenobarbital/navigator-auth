@@ -62,8 +62,7 @@ they do not accept API keys.
 | A key is expired | 401 | `apikey_expired` | `API Key expired` |
 | The key owner is missing or disabled | 403 | `user_disabled` | `User account is disabled` |
 | A key is sent to `/api/v1/login` | 403 | none in the response | `Access Denied`; with `X-Auth-Method: APIKeyAuth`, `API Keys cannot be used to log in` |
-| The device JWT of a live API-key row is used as a bearer token | 401 | `device_token_disabled` | `Device tokens are no longer accepted` |
-| The device JWT of a revoked API-key row is used as a bearer token | 401 | `token_revoked` | `Token has been revoked` |
+| The device JWT of an API-key row, live or revoked, is used as a bearer token | 401 | `device_token_disabled` | `Device tokens are no longer accepted` |
 
 | Route | Verb | Result |
 |---|---|---|

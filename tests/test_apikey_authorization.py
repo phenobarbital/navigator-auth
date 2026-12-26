@@ -713,3 +713,15 @@ async def test_key_judged_after_another_backend_authenticated(api_key_row):
         await make_backend().auth_middleware(request, handler)
     assert body(caught.value)["code"] == "apikey_not_allowed"
     handler.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_device_jwt_of_revoked_row_refused_by_backend(api_key_row):
+    """The device JWT of a revoked key is refused like a live one: the lookup ignores `revoked`."""
+    request = make_request(api_key_row, handler=plain_handler())
+    backend = make_backend()
+    backend._idp.decode_token.return_value = (None, {"user_id": 7, "device_id": DEVICE})
+    with pytest.raises(InvalidAuth) as caught:
+        await backend.get_token_info(request, "bearer", "jwt")
+    assert caught.value.code == "device_token_disabled"
+    assert "revoked = FALSE" not in request.app["authdb"].fetch_one.await_args.args[0]

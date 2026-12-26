@@ -150,11 +150,6 @@ class APIKeyAuth(BaseAuthBackend):
                         if await access_token_storage.is_revoked(jti):
                             raise InvalidAuth("Token has been revoked", status=401)
 
-        elif mech == "api":
-            try:
-                payload = orjson.loads(self.cipher.decode(token))
-            except (TypeError, ValueError):
-                raise InvalidAuth("Invalid Token", status=401)
         row = await self.check_token_info(request, payload)
         if mech == "bearer" and row and not payload.get("jti"):
             raise _coded(InvalidAuth("Device tokens are no longer accepted", status=401), "device_token_disabled")
@@ -178,11 +173,15 @@ class APIKeyAuth(BaseAuthBackend):
         except Exception:  # pylint: disable=W0703  # attacker-supplied text: any failure means "not a key"
             return None
 
-    async def _load_key_row(self, request: web.Request, payload: dict) -> Optional[dict]:
-        """Return the live (not revoked) row of a key, or None. Raises when the database cannot be read."""
-        sql = """
+    async def _load_key_row(self, request: web.Request, payload: dict, any_state: bool = False) -> Optional[dict]:
+        """Return the row of a key, or None. Raises when the database cannot be read.
+
+        Only a live row is returned, unless ``any_state`` also asks for revoked ones.
+        """
+        live = "" if any_state else " AND revoked = FALSE"
+        sql = f"""
          SELECT user_id, name, device_id, duration_days, expires_at, (expires_at <= now()) AS expired
-         FROM auth.api_keys WHERE user_id = $1 AND device_id = $2 AND revoked = FALSE
+         FROM auth.api_keys WHERE user_id = $1 AND device_id = $2{live}
         """
         async with await request.app["authdb"].acquire() as conn:
             row = await conn.fetch_one(sql, payload["user_id"], payload["device_id"])
@@ -268,7 +267,9 @@ class APIKeyAuth(BaseAuthBackend):
             return False
             ##
         try:
-            return await self._load_key_row(request, {"user_id": user_id, "device_id": device_id}) or False
+            # A device JWT is refused whatever the state of its row, so revoked rows count too.
+            payload = {"user_id": user_id, "device_id": device_id}
+            return await self._load_key_row(request, payload, any_state=True) or False
         except Exception as err:  # pylint: disable=W0703
             self.logger.error(f"API Key Auth: key lookup failed: {type(err).__name__}")
             return False

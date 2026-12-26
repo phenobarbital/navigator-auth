@@ -711,11 +711,7 @@ async def _authorize_apikey(request: web.Request, content_type: str) -> None:
     try:
         userdata = await backend.authorize(request)
     except AuthException as err:
-        error_type = web.HTTPUnauthorized if err.status == 401 else web.HTTPForbidden
-        raise error_type(
-            text=json_encoder({"reason": err.message, "code": err.code}),
-            headers=headers,
-        ) from err
+        raise backend._refusal(err.status, err.code, err.message) from err
     if not userdata:
         raise web.HTTPUnauthorized(
             reason="Unauthorized: Access Denied to this resource.", headers=headers
