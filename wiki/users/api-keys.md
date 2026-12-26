@@ -48,9 +48,9 @@ restart workers after changing it.
 
 ### Management policy
 
-The default `api_keys_admin_access` policy lets a user manage only their own
-keys. A superuser allowed by that policy may read, create, and revoke keys for
-another user. The management endpoints require a cookie or bearer session;
+Users manage their own keys without a policy. A superuser needs the default
+`api_keys_admin_access` policy to read, create, and revoke keys of another
+user. The management endpoints require a cookie or bearer session;
 they do not accept API keys.
 
 ### Responses and routes
@@ -61,8 +61,9 @@ they do not accept API keys.
 | A key is malformed, unknown, or revoked | 401 | `apikey_invalid` | `API Key: Invalid Token` |
 | A key is expired | 401 | `apikey_expired` | `API Key expired` |
 | The key owner is missing or disabled | 403 | `user_disabled` | `User account is disabled` |
-| A key is sent to `/api/v1/login` | 403 | `apikey_login_disabled` | `API Keys cannot be used to log in` |
-| A device JWT belonging to an API-key row is used as a bearer token | 401 | `device_token_disabled` | `Device tokens are no longer accepted` |
+| A key is sent to `/api/v1/login` | 403 | none in the response | `Access Denied`; with `X-Auth-Method: APIKeyAuth`, `API Keys cannot be used to log in` |
+| The device JWT of a live API-key row is used as a bearer token | 401 | `device_token_disabled` | `Device tokens are no longer accepted` |
+| The device JWT of a revoked API-key row is used as a bearer token | 401 | `token_revoked` | `Token has been revoked` |
 
 | Route | Verb | Result |
 |---|---|---|
