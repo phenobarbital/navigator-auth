@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-139 - Audit access decisions and failed logins with OpenTelemetry and Grafana
 **Spec**: `sdd/specs/audit-log-otel.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-356
@@ -179,4 +179,16 @@ same paths stays `rejected`.
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-357
+- Feature: audit-log-otel
+- Implementation SHA: acf7f9e3067db25309e974d55016caa052a91da9
+- Closed at (UTC): 2026-12-26T19:12:22+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deferred | issue:089cd8da0de3 (low, login audit test coverage gaps) |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 425s · Tokens: 166553 total |
