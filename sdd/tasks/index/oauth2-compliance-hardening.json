@@ -110,7 +110,7 @@
       "feature_id": "FEAT-137",
       "feature": "oauth2-compliance-hardening",
       "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -118,8 +118,9 @@
       "parallelism_notes": "No dependency: adds the envelope to models.py/code_backend.py; shares no file with the handler tasks.",
       "assigned_to": null,
       "started_at": "2026-12-26T15:51:51+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-337-grant-envelope-v2.md"
+      "completed_at": "2026-12-26T16:02:22+00:00",
+      "file": "sdd/tasks/completed/TASK-337-grant-envelope-v2.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-338",
