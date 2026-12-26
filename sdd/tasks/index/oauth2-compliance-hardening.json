@@ -90,7 +90,7 @@
       "feature_id": "FEAT-137",
       "feature": "oauth2-compliance-hardening",
       "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -100,8 +100,9 @@
       "parallelism_notes": "Tests the call sites TASK-335 decorates (handlers/*.py, auth.py api_create_token); would fail without them.",
       "assigned_to": null,
       "started_at": "2026-12-26T15:51:51+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-336-privileged-operation-matrix-tests.md"
+      "completed_at": "2026-12-26T16:15:22+00:00",
+      "file": "sdd/tasks/completed/TASK-336-privileged-operation-matrix-tests.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-337",

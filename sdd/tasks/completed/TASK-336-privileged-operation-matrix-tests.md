@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-137 — OAuth2 delegation, credential lifecycle and code reuse
 **Spec**: `sdd/specs/oauth2-compliance-hardening.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-335
@@ -197,10 +197,16 @@ The blueprint is the scaffold. Parametrize by route so a failure names the path 
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-336
+- Feature: oauth2-compliance-hardening
+- Implementation SHA: 70d9da0924eb74e6577533c090caa3d145b6ffc0
+- Closed at (UTC): 2026-12-26T16:15:22+00:00
+- Fix commits: 70d9da0924eb74e6577533c090caa3d145b6ffc0
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| host_deferred | tests/test_auth_middleware_mechanism.py (10 errors) :: command=pytest tests/test_auth_middleware_mechanism.py -q :: prerequisite=Redis localhost:6379 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 636s · Tokens: 204743 total |
