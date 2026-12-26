@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-26T18:02:40Z",
-  "completed_at": null,
+  "completed_at": "2026-12-26T19:28:17+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -44,16 +44,17 @@
       "feature": "audit-log-otel",
       "feature_id": "FEAT-139",
       "spec": "sdd/specs/audit-log-otel.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "Changes the dependency manifest pyproject.toml. Run exclusively and resolve packages in an isolated environment.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-352-audit-otel-extra.md"
+      "started_at": "2026-12-26T18:18:07+00:00",
+      "completed_at": "2026-12-26T18:23:03+00:00",
+      "file": "sdd/tasks/completed/TASK-352-audit-otel-extra.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-353",
@@ -62,7 +63,7 @@
       "feature": "audit-log-otel",
       "feature_id": "FEAT-139",
       "spec": "sdd/specs/audit-log-otel.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -71,9 +72,10 @@
       "parallel": true,
       "parallelism_notes": "Consumes the otel extra, verified exporter APIs and AUDIT_OTEL_TARGET / AUDIT_GRAFANA_* settings from TASK-352.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-353-audit-otel-delivery.md"
+      "started_at": "2026-12-26T18:18:07+00:00",
+      "completed_at": "2026-12-26T18:43:38+00:00",
+      "file": "sdd/tasks/completed/TASK-353-audit-otel-delivery.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-354",
@@ -82,7 +84,7 @@
       "feature": "audit-log-otel",
       "feature_id": "FEAT-139",
       "spec": "sdd/specs/audit-log-otel.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -92,9 +94,10 @@
       "parallel": true,
       "parallelism_notes": "Extends navigator_auth/conf.py after TASK-352. Uses _OtelAuditSink and appends to tests/test_audit_otel.py created by TASK-353.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-354-audit-otel-routing.md"
+      "started_at": "2026-12-26T18:18:07+00:00",
+      "completed_at": "2026-12-26T18:51:34+00:00",
+      "file": "sdd/tasks/completed/TASK-354-audit-otel-routing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-355",
@@ -103,7 +106,7 @@
       "feature": "audit-log-otel",
       "feature_id": "FEAT-139",
       "spec": "sdd/specs/audit-log-otel.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -112,9 +115,10 @@
       "parallel": true,
       "parallelism_notes": "Requires TASK-354 AuditContext, AuditLog.log(context=...), _for_guard and aclose. Extends its projection cases in tests/test_audit_otel.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-355-audit-otel-decision-sources.md"
+      "started_at": "2026-12-26T18:18:07+00:00",
+      "completed_at": "2026-12-26T19:04:11+00:00",
+      "file": "sdd/tasks/completed/TASK-355-audit-otel-decision-sources.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-356",
@@ -123,7 +127,7 @@
       "feature": "audit-log-otel",
       "feature_id": "FEAT-139",
       "spec": "sdd/specs/audit-log-otel.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -132,9 +136,10 @@
       "parallel": true,
       "parallelism_notes": "Uses TASK-354 login switches, AuditLog.log_login_failure, log_login_success and aclose in auth.py. No producer changes in the PDP are required.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-356-audit-login-boundaries.md"
+      "started_at": "2026-12-26T18:18:07+00:00",
+      "completed_at": "2026-12-26T19:04:12+00:00",
+      "file": "sdd/tasks/completed/TASK-356-audit-login-boundaries.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-357",
@@ -143,7 +148,7 @@
       "feature": "audit-log-otel",
       "feature_id": "FEAT-139",
       "spec": "sdd/specs/audit-log-otel.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -152,9 +157,10 @@
       "parallel": true,
       "parallelism_notes": "Exercises TASK-356 AuthHandler.api_login, finalize_login and startup/cleanup through the real routes. Owns only tests/test_login_failure_audit.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-357-audit-login-outcome-tests.md"
+      "started_at": "2026-12-26T18:18:07+00:00",
+      "completed_at": "2026-12-26T19:12:22+00:00",
+      "file": "sdd/tasks/completed/TASK-357-audit-login-outcome-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-358",
@@ -163,7 +169,7 @@
       "feature": "audit-log-otel",
       "feature_id": "FEAT-139",
       "spec": "sdd/specs/audit-log-otel.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -177,9 +183,10 @@
       "parallel": true,
       "parallelism_notes": "Documents TASK-352 otel settings, TASK-353 _OtelAuditSink transport, TASK-354 AuditLog and AuditContext, TASK-355 PDP/guard sources and TASK-356 AuthHandler boundaries. Uses TASK-357 test_login_outcome_wire as the event fixture reference for dashboard verification.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-358-docs-audit-log-otel.md"
+      "started_at": "2026-12-26T18:18:07+00:00",
+      "completed_at": "2026-12-26T19:28:17+00:00",
+      "file": "sdd/tasks/completed/TASK-358-docs-audit-log-otel.md",
+      "verification": "verified"
     }
   ]
 }

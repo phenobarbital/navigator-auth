@@ -225,6 +225,9 @@ the shared finalizer, the second-factor verification route or the OAuth2 form.
   sanitized, rate-limited diagnostic. Preserve caller cancellation, the exact returned response
   or re-raised exception, cookies and headers. One attempt per destination is a local invariant,
   independent of remote retries or delivery failures.
+  *Amended 2026-12-26 at the maintainer's request (issue:09e305284900):* the 250 ms bound applies
+  to the request's wait only. The primary write continues for up to 10 s, with at most 1000
+  unfinished writes per owner, and shutdown drains them for up to 5 s.
 
 ### Completed logins
 
@@ -403,7 +406,7 @@ partial pairs. Only guard adapters may supply a fallback actor ID from their val
 
 ### Module 3: Decision producers and operator guide
 
-- **Path**: `navigator_auth/abac/pdp.py`, `navigator_auth/handlers/guards.py`, `tests/test_audit_otel.py`, `documentation/audit-log.md`, `wiki/abac/audit-log-otel.md`.
+- **Path**: `navigator_auth/abac/pdp.py`, `navigator_auth/handlers/guards.py`, `tests/test_audit_otel.py`, `documentation/audit-log.md`, `wiki/abac/audit-log-otel.md`, `examples/grafana/README.md` (added 2026-12-26).
 - **Responsibility** — Map `authorize` to URI and method action, `evaluate_resource` to
   the evaluated resource, `filter_obj` to one batch summary, and guard decisions to the acting
   user and action. Preserve all existing early exits, including owner bypass and empty filter
@@ -713,7 +716,8 @@ and [Logs data model](https://opentelemetry.io/docs/specs/otel/logs/data-model/)
 - [x] Which events are covered? Existing authorization audits, terminal login failures and completed sessions including MFA.
 - [x] What should Grafana show? Login successes, failures by cause, excessive failure counts and separate access decisions.
 - [x] How is persistence retained? Enable the secondary destination or explicitly select OTEL alone.
-- [ ] Approve the proposed optional packages and version range before adding dependencies. Owner — maintainer.
+- [x] Approve the proposed optional packages and version range before adding dependencies. Approved by the maintainer
+  on 2026-12-26: `opentelemetry-api`, `opentelemetry-sdk` and `opentelemetry-exporter-otlp-proto-http`, each `>=1.46.2,<2`.
 - [ ] Confirm the target release. The current version is 0.30.10 at `navigator_auth/version.py:7`.
   Owner — release maintainer.
 

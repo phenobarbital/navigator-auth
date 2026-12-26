@@ -73,11 +73,31 @@ your existing notification policy. The examples contain no recipients or contact
 ### Grafana Cloud or manual setup
 
 Create a [Grafana-managed alert](https://grafana.com/docs/grafana/latest/alerting/alerting-rules/create-grafana-managed-rule/)
-in the UI. Choose the same Loki source and use this **instant** query A.
+in the UI. Choose the same Loki source and use one of these **instant** query-A
+expressions. The login query is independent from access denials; configure a
+separate rule for the denial query when it is an operational signal.
 
 ```logql
 sum by (service_name, deployment_environment_name) (count_over_time({service_name="navigator-auth"} | deployment_environment_name!="" | event_name="auth.login.failed" | auth_source="login" | http_route="/api/v1/login" | keep service_name, deployment_environment_name [5m]))
 ```
+
+```logql
+sum by (auth_tenant, user_id) (
+  count_over_time(
+    {service_name="navigator-auth"}
+    | event_name="auth.access.decision"
+    | auth_source="authorize"
+    | auth_decision="DENY"
+    | auth_tenant!="" | user_id!=""
+    | keep auth_tenant, user_id
+    [5m]
+  )
+)
+```
+
+The denial query deliberately excludes anonymous and guard decisions: their
+source is not `authorize`, or they have no actor or tenant pair. Do not index
+the tenant or actor as Loki labels; they remain structured metadata.
 
 Set B to **Threshold → A is above 10**, use B as the condition, select an evaluation group
 with interval **1m**, pending **0s**, no data **Normal** and execution errors **Error**. Apply
