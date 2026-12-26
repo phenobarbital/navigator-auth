@@ -1,11 +1,17 @@
 """Unit tests for the concrete token strategies in navigator_auth.middlewares.strategies."""
 import json
+import os
 import time
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from navigator_auth import conf
+from navigator_auth.exceptions import ConfigError
+from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_encode
+from navigator_auth.libs.troctoken import TrocTokenCodec
 from navigator_auth.middlewares.strategies import (
     APIKeyStrategy,
     PlainTokenStrategy,
@@ -129,76 +135,126 @@ class TestPlainTokenStrategy:
         assert self.strategy.should_enforce(request, ()) is True
 
 
+LOGIN_KEY = bytes(range(32))
+ACCESS_KEY = bytes(range(32, 64))
+
+
+def _troc_keyring_document():
+    return json.dumps(
+        {
+            "audience": "navigator-auth-test",
+            "local_issuer": "navigator-test",
+            "keys": [
+                {
+                    "kid": "test-login-1",
+                    "issuer": "navigator-test",
+                    "purpose": "login",
+                    "state": "active",
+                    "key": _b64url_encode(LOGIN_KEY),
+                },
+                {
+                    "kid": "test-access-1",
+                    "issuer": "partner-test",
+                    "purpose": "access",
+                    "state": "active",
+                    "key": _b64url_encode(ACCESS_KEY),
+                    "subjects": [42],
+                },
+            ],
+        }
+    )
+
+
+def _seal_troc(purpose="access", *, iat=None, exp=None):
+    now = int(time.time())
+    iat = now if iat is None else iat
+    exp = now + 300 if exp is None else exp
+    key, kid, issuer = (
+        (LOGIN_KEY, "test-login-1", "navigator-test")
+        if purpose == "login"
+        else (ACCESS_KEY, "test-access-1", "partner-test")
+    )
+    claims = {
+        "iss": issuer,
+        "aud": "navigator-auth-test",
+        "purpose": purpose,
+        "sub": "42",
+        "iat": iat,
+        "exp": exp,
+        "jti": _b64url_encode(os.urandom(16)),
+    }
+    protected = _b64url_encode(
+        json.dumps(
+            {"alg": "dir", "enc": "A256GCM", "typ": "troctoken-v2", "kid": kid},
+            separators=(",", ":"),
+        ).encode()
+    )
+    iv = os.urandom(12)
+    sealed = AESGCM(key).encrypt(iv, json.dumps(claims, separators=(",", ":")).encode(), protected.encode())
+    return ".".join(
+        (
+            protected,
+            "",
+            _b64url_encode(iv),
+            _b64url_encode(sealed[:-16]),
+            _b64url_encode(sealed[-16:]),
+        )
+    )
+
+
+@pytest.fixture
+def troc_strategy(monkeypatch):
+    monkeypatch.setattr(conf, "TROCTOKEN_KEYRING", _troc_keyring_document())
+    monkeypatch.setattr(conf, "TROCTOKEN_ISSUE_BUDGET", 10)
+    codec = TrocTokenCodec(TrocKeyRing.from_config(), 300)
+    return TrocTokenStrategy(codec)
+
+
 class TestTrocTokenStrategy:
-    def setup_method(self):
-        self.mock_cipher = MagicMock()
-        self.strategy = TrocTokenStrategy(cipher=self.mock_cipher)
+    def test_requires_codec(self):
+        with pytest.raises(ConfigError):
+            TrocTokenStrategy(object())
 
-    def test_extract_delegates_to_plain(self):
+    def test_extracts_only_troc_header(self, troc_strategy):
+        token, scheme = troc_strategy.extract(
+            make_mocked_request("GET", "/api", headers={"Authorization": "TrocToken value"})
+        )
+        assert (token, scheme) == ("value", "TrocToken")
+
+        assert troc_strategy.extract(make_mocked_request("GET", "/api", headers={"Authorization": "Bearer value"})) == (
+            None,
+            None,
+        )
+        assert troc_strategy.extract(make_mocked_request("GET", "/api?auth=value")) == (None, None)
+        assert troc_strategy.query_params == frozenset()
+
+    def test_rejects_mixed_credentials(self, troc_strategy):
         request = make_mocked_request(
-            "GET", "/api?auth=TROCVAL",
+            "GET",
+            "/api",
+            headers={"Authorization": "TrocToken value", "X-Token": "legacy"},
         )
-        token, scheme = self.strategy.extract(request)
-        assert token == "TROCVAL"
-
-    @pytest.mark.asyncio
-    async def test_validate_decodes_cipher(self):
-        raw = json.dumps({"user": "test", "iat": int(time.time())})
-        self.mock_cipher.decode.return_value = raw
-        result = await self.strategy.validate("ENC", None, None)
-        self.mock_cipher.decode.assert_called_once_with(passphrase="ENC")
-        assert result == raw
-
-    @pytest.mark.asyncio
-    async def test_validate_without_iat_is_expired(self):
-        self.mock_cipher.decode.return_value = '{"user": "test"}'
-        with pytest.raises(web.HTTPUnauthorized) as exc:
-            await self.strategy.validate("ENC", None, None)
-        assert exc.value.reason == "Token expired"
-
-    @pytest.mark.asyncio
-    async def test_validate_older_than_max_age_is_expired(self):
-        old = int(time.time()) - 31 * 86400
-        self.mock_cipher.decode.return_value = json.dumps({"user": "t", "iat": old})
-        with pytest.raises(web.HTTPUnauthorized) as exc:
-            await self.strategy.validate("ENC", None, None)
-        assert exc.value.reason == "Token expired"
-
-    @pytest.mark.asyncio
-    async def test_validate_within_default_max_age(self):
-        recent = int(time.time()) - 290
-        self.mock_cipher.decode.return_value = json.dumps({"user": "t", "iat": recent})
-        assert await self.strategy.validate("ENC", None, None)
-
-    @pytest.mark.asyncio
-    async def test_validate_custom_max_age(self):
-        strategy = TrocTokenStrategy(cipher=self.mock_cipher, max_age=60)
-        self.mock_cipher.decode.return_value = json.dumps(
-            {"user": "t", "iat": int(time.time()) - 120}
-        )
-        with pytest.raises(web.HTTPUnauthorized):
-            await strategy.validate("ENC", None, None)
-
-    @pytest.mark.asyncio
-    async def test_validate_future_iat_rejected(self):
-        self.mock_cipher.decode.return_value = json.dumps(
-            {"user": "t", "iat": int(time.time()) + 3600}
-        )
-        with pytest.raises(web.HTTPUnauthorized) as exc:
-            await self.strategy.validate("ENC", None, None)
-        assert exc.value.reason == "Invalid authorization Token"
-
-    @pytest.mark.asyncio
-    async def test_validate_non_json_payload_rejected(self):
-        self.mock_cipher.decode.return_value = "not json"
-        with pytest.raises(web.HTTPUnauthorized):
-            await self.strategy.validate("ENC", None, None)
-
-    @pytest.mark.asyncio
-    async def test_validate_invalid_raises(self):
-        self.mock_cipher.decode.return_value = None
         with pytest.raises(web.HTTPForbidden):
-            await self.strategy.validate("BAD", None, None)
+            troc_strategy.extract(request)
+
+    @pytest.mark.asyncio
+    async def test_validates_access_token_to_projected_claims(self, troc_strategy):
+        claims = await troc_strategy.validate(_seal_troc(), "TrocToken", None)
+        assert claims["purpose"] == "access"
+        assert claims["sub"] == "42"
+
+    @pytest.mark.asyncio
+    async def test_rejects_login_legacy_expired_and_wrong_scheme_uniformly(self, troc_strategy):
+        cases = (
+            (_seal_troc("login"), "TrocToken"),
+            (_seal_troc(iat=int(time.time()) - 301, exp=int(time.time()) - 1), "TrocToken"),
+            ("legacy-rnc-token", "TrocToken"),
+            (_seal_troc(), "Bearer"),
+        )
+        for token, scheme in cases:
+            with pytest.raises(web.HTTPUnauthorized) as exc:
+                await troc_strategy.validate(token, scheme, None)
+            assert exc.value.reason == "Invalid Token"
 
 
 # RFC 7518 3.2 requires an HMAC key at least as long as the hash output, and
