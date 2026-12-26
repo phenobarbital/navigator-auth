@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-134
 **Date**: 2026-12-26
 **Author**: Codex for Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: navigator-auth 1.0.0 (breaking change from 0.30.9)
 
 ## 1. Motivation & Business Requirements
