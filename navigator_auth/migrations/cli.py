@@ -37,6 +37,11 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--runtime-role", help="application database role; defaults to DBUSER")
     up.add_argument("--reapply-changed", action="store_true", help="also re-run files whose checksum changed")
     up.add_argument("--fail-fast", action="store_true", help="stop at the first failed file")
+    up.add_argument(
+        "--repair-vault",
+        action="store_true",
+        help="quarantine (soft-delete, blob kept) vault secrets stored in an unsupported format",
+    )
     up.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     oauth = groups.add_parser("oauth2")
     client = oauth.add_subparsers(dest="command", required=True).add_parser("client")
@@ -180,6 +185,47 @@ def _print_report(report: UpgradeReport) -> None:
     )
 
 
+async def _vault_step(conn: Any, args: argparse.Namespace) -> bool:
+    """Report vault secrets in an unsupported format; quarantine them with ``--repair-vault``.
+
+    The report alone never changes the exit code and never writes. Returns False only
+    when a requested repair failed.
+    """
+    repair = bool(getattr(args, "repair_vault", False)) and not args.check
+    if args.sets and "vault" not in args.sets:
+        if repair:
+            print("navauth: --repair-vault needs the vault set; drop --set or add --set vault", file=sys.stderr)
+        return not repair
+    try:
+        from navigator_auth.vault.repair import find_unsupported_secrets, repair_vault, vault_table_exists
+
+        if not await vault_table_exists(conn):
+            return True
+        report = await (repair_vault(conn) if repair else find_unsupported_secrets(conn))
+    except Exception as error:  # pylint: disable=W0718
+        # Only the class name: a database error detail can echo the row.
+        print(f"navauth: vault {'repair' if repair else 'scan'} failed ({type(error).__name__})", file=sys.stderr)
+        return not repair
+
+    done = {secret.id for secret in report.quarantined}
+    for secret in report.unsupported:
+        state = "quarantined" if secret.id in done else "unreadable"
+        print(f"{state:<11} vault/user={secret.user_id} key={secret.key} (unsupported format)")
+    if not report.unsupported:
+        return True
+    if repair:
+        print(
+            f"vault: {len(report.quarantined)} of {len(report.unsupported)} unsupported secret(s) quarantined"
+            + (f" (run {report.run_id})" if report.run_id else "")
+        )
+    else:
+        print(
+            f"vault: {len(report.unsupported)} secret(s) in an unsupported format; "
+            "run `navauth self upgrade --repair-vault` to quarantine them"
+        )
+    return True
+
+
 async def run(args: argparse.Namespace, *, connect: Callable[[str], Awaitable[Any]] | None = None) -> int:
     """Connect, execute the requested operation, print its report, and return its exit code."""
     if getattr(args, "group", "self") == "oauth2":
@@ -226,6 +272,7 @@ async def run(args: argparse.Namespace, *, connect: Callable[[str], Awaitable[An
                 missing.extend(await missing_runtime_access(conn, migration_set, runtime_role))
             for error in missing:
                 print(f"missing access: {error}")
+            await _vault_step(conn, args)
             return (
                 EXIT_PENDING
                 if missing or any(status.state is not MigrationState.APPLIED for status in statuses)
@@ -240,7 +287,8 @@ async def run(args: argparse.Namespace, *, connect: Callable[[str], Awaitable[An
             fail_fast=args.fail_fast,
         )
         _print_report(report)
-        return EXIT_FAILED if report.failed or report.access_errors else EXIT_OK
+        vault_ok = await _vault_step(conn, args)
+        return EXIT_FAILED if report.failed or report.access_errors or not vault_ok else EXIT_OK
     except MigrationLockError as error:
         print(f"navauth: {error}", file=sys.stderr)
         return EXIT_FAILED
