@@ -1,4 +1,3 @@
-import time
 import secrets
 from urllib.parse import urlparse
 from aiohttp import web
@@ -7,17 +6,15 @@ from datamodel.exceptions import ValidationError
 from navigator_session import get_session, SESSION_KEY, AUTH_SESSION_OBJECT
 from navigator.views import BaseHandler
 from ...decorators import allowed_groups, first_party_only
+from ...backends.abstract import user_is_active
 from ...events.types import user_fields
-from ...exceptions import AuthException
-from ...libs.cipher import Cipher
+from ...exceptions import AuthException, UserNotFound
 from ...models import User
 from ...conf import (
     AUTH_DB_SCHEMA,
     AUTH_INVITATION_TTL,
     AUTH_USERS_TABLE,
-    PARTNER_KEY,
     PREFERRED_AUTH_SCHEME,
-    TROCTOKEN_REDIRECT_URI,
 )
 from .passwd import check_password, set_basic_password
 from ...mfa.events import TransitionAborted, security_transition
@@ -77,45 +74,40 @@ class UserSession(BaseHandler):
 
     @first_party_only()
     async def gen_token(self, request: web.Request):
-        """Generate a RCCRYPT TOKEN from Email account."""
-        session = await self.session(request)
-        params = self.match_parameters(request)
+        """Issue a local login ticket for an active subject to a superuser."""
+        headers = {"Cache-Control": "no-store"}
         try:
-            userid = params["userid"]
-        except KeyError:
-            userid = None
-        ### TODO: check if user is superuser:
-        userinfo = session[AUTH_SESSION_OBJECT]
-        if userinfo.get("superuser") is not True:
-            return self.error(reason="Access Denied", status=406)
-        try:
-            db = request.app["authdb"]
-            async with await db.acquire() as conn:
-                User.Meta.connection = conn
-                user = await User.get(user_id=userid)
-                now = time.time()
-                data = {
-                    "magic": "Navigator",
-                    "iat": int(now),
-                    "jti": secrets.token_urlsafe(16),
-                    "firstName": user.first_name,
-                    "lastName": user.last_name,
-                    "email": user.email,
-                    "username": user.username,
-                    "timestamp": str(now),
-                }
-                cipher = Cipher(PARTNER_KEY, type="RNC")
-                rnc = cipher.encode(self._json.dumps(data))
-                headers = {"x-status": "OK", "x-message": "Token Generated"}
-                token = rnc.upper()
-                api_url = self.get_domain(request)
-                red = TROCTOKEN_REDIRECT_URI
-                response = {"token": token, "uri": f"{api_url}/api/v1/login?auth={token}&redirect_uri={red}"}
-                return self.json_response(response=response, headers=headers)
-        except ValidationError as ex:
-            self.error(reason="User info has errors", exception=ex.payload, status=412)
+            session = await self.session(request)
+            userinfo = session.get(AUTH_SESSION_OBJECT) or {}
+            if userinfo.get("superuser") is not True:
+                raise web.HTTPForbidden(reason="Access Denied")
+            auth = request.app.get("auth")
+            backend = auth.get_token_backend() if auth is not None else None
+            if backend is None or getattr(backend, "codec", None) is None:
+                raise web.HTTPServiceUnavailable(reason="TrocToken issuance unavailable")
+            userid = self._ticket_subject(self.match_parameters(request).get("userid"))
+            try:
+                user = await backend.validate_user(userid=userid)
+                if int(user[backend.userid_attribute]) != userid or not user_is_active(user):
+                    raise web.HTTPForbidden(reason="Access Denied")
+            except UserNotFound:
+                raise web.HTTPForbidden(reason="Access Denied") from None
+            token, expires_at = backend.codec.issue_troc_login(userid)
+        except web.HTTPException as err:
+            err.headers["Cache-Control"] = "no-store"
+            raise
         except Exception as err:  # pylint: disable=W0703
-            return self.critical(reason=f"Error getting User: {err}", exception=err)
+            self.logger.error(f"TrocToken issuance failed: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="TrocToken issuance unavailable", headers=headers) from None
+        self.logger.info("TrocToken login ticket issued")
+        return self.json_response(response={"token": token, "expires_at": expires_at}, headers=headers)
+
+    @staticmethod
+    def _ticket_subject(value) -> int:
+        """Return a canonical positive user id or refuse with 403."""
+        if not isinstance(value, str) or not value.isascii() or not value.isdigit() or value[0] == "0":
+            raise web.HTTPForbidden(reason="Access Denied")
+        return int(value)
 
     @first_party_only()
     async def password_change(self, request: web.Request):

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-134 — TrocToken v2 — AES-256-GCM and mandatory key replacement
 **Spec**: `sdd/specs/troctoken-v2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-312
@@ -219,10 +219,15 @@ See the test block. If the route test cannot call `setup_handlers` without a ful
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-315
+- Feature: troctoken-v2
+- Implementation SHA: 2412e56b5628bd771cfb0b7d518e797b15a85ccc
+- Closed at (UTC): 2026-12-26T16:55:47+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 447.7s · Tokens: n/a |

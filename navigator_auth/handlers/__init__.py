@@ -93,7 +93,7 @@ def setup_handlers(app: web.Application, router: web.RouteDef) -> None:
     router.add_post("/api/v2/user/set_password", usr.password_change)
     router.add_post("/api/v2/user/password_reset/{userid:.*}", usr.password_reset)
     router.add_post(r"/api/v2/user/invitation/{userid:\d+}", usr.invitation_resend)
-    router.add_get("/api/v2/user/gen_token/{userid:.*}", usr.gen_token, allow_head=True)
+    router.add_post("/api/v2/user/gen_token/{userid:.*}", usr.gen_token)
 
     ## Password Recovery (FEAT-098): three-step, HMAC-signed flow.
     # The literal /confirm segment must be registered before {token}, or

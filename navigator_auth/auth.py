@@ -46,6 +46,7 @@ from .backends.idp import IdentityProvider
 from .backends.abstract import user_is_active
 from .security_state.active import is_user_enabled
 from .backends.basic import BasicAuth
+from .backends.troc import extract_troc_v2
 from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
 from .scopes import enforce_baseline
 from .security_state.store import SecurityStateError, generation_matches, generation_of
@@ -552,23 +553,25 @@ class AuthHandler:
         return [backend for backend in self.backends.values() if getattr(backend, "_external_auth", False)]
 
     async def _login_token(self, request: web.Request):
-        # Using TrocToken or other backend on list with auth
-        if backend := self.get_token_backend():
-            try:
-                userdata = await backend.authenticate(request)
-                if not userdata:
-                    raise self.ForbiddenAccess(reason="User was not authenticated")
-                return userdata
-            except MfaSignal:
-                # FEAT-106 R2: a second-factor outcome is terminal. Re-raise
-                # untouched — api_login alone turns it into a response.
-                raise
-            except UserNotFound as err:
-                raise self.Unauthorized(reason="Invalid credentials", exception=err)
-            except web.HTTPServiceUnavailable:
-                raise
-            except Exception as err:
-                raise self.auth_error(reason=f"Auth Exception: {err}", exception=err)
+        """Map rejection to 401 and preserve MFA, throttling and 503 without leaking causes."""
+        backend = self.get_token_backend()
+        if backend is None:
+            return None
+        try:
+            userdata = await backend.authenticate(request)
+        except (MfaSignal, TooManyAttempts, web.HTTPException):
+            # Terminal outcomes: api_login alone turns the first two into responses.
+            raise
+        except IdentityStoreUnavailable:
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from None
+        except AuthException:
+            raise self.Unauthorized(reason="Invalid credentials") from None
+        except Exception as err:
+            self.logger.error(f"TrocToken login failed: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from None
+        if not userdata:
+            raise self.ForbiddenAccess(reason="User was not authenticated")
+        return userdata
 
     async def _backend_auth(self, request: web.Request, backend):
         try:
@@ -1075,21 +1078,32 @@ class AuthHandler:
         return response
 
     async def api_login(self, request: web.Request) -> web.Response:
-        """Login.
-
-        API based login.
-        """
-        # first: getting header for an existing backend
-        userdata = None
-        qs = {key: val for (key, val) in request.query.items()}
+        """Route explicit Troc attempts terminally. No query credentials or implicit Troc iteration."""
         try:
-            if backend := self.get_auth_backend(request):
-                userdata = await self._backend_auth(request, backend)
-            elif "auth" in qs:
+            response = await self._dispatch_login(request)
+        except web.HTTPException as err:
+            err.headers["Cache-Control"] = "no-store"
+            raise
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    async def _dispatch_login(self, request: web.Request) -> web.Response:
+        """Authenticate with exactly one selected path, or try every backend except TrocToken."""
+        userdata = None
+        if "auth" in request.query:
+            # Retired transport: refused even when no TrocToken backend is enabled.
+            raise self.ForbiddenAccess(reason="Access Denied")
+        troc_attempt = extract_troc_v2(request) is not None
+        try:
+            if troc_attempt:
                 userdata = await self._login_token(request)
+            elif backend := self.get_auth_backend(request):
+                userdata = await self._backend_auth(request, backend)
             else:
                 # second: if no backend declared, will iterate over all backends
-                for _, backend in self.backends.items():
+                for name, backend in self.backends.items():
+                    if name == "TrocToken":
+                        continue
                     try:
                         # check credentials for all backends
                         userdata = await backend.authenticate(request)
@@ -1125,7 +1139,7 @@ class AuthHandler:
         if not userdata:
             raise self.ForbiddenAccess(reason="Access Denied")
         if isinstance(userdata, web.StreamResponse):
-            # A backend answered with a response (e.g. the TROC redirect).
+            # A backend answered with a response.
             return userdata
         return await self.finalize_login(request, userdata)
 

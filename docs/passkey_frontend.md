@@ -4,7 +4,7 @@ Cómo integrar el backend `PasskeyAuth` (WebAuthn / FIDO2) desde un cliente web.
 La configuración del servidor, los relying parties y el modelo de seguridad están
 en `docs/passkey.rst`; aquí solo se cubre lo que hace el navegador.
 
-Ejemplo ejecutable: `examples/passkey_server.py` y `examples/static/passkey_app.html`.
+Ejemplo ejecutable: `examples/passkey_server.py`, `examples/static/passkey_app.html` y `examples/static/passkey_app.js`.
 
 ## Requisitos
 
