@@ -188,7 +188,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -196,8 +196,9 @@
       "parallelism_notes": "Independent: adds one branch to Guardian.get_user; it reads request keys fixed by spec §2, and its tests set them directly.",
       "assigned_to": null,
       "started_at": "2026-12-26T17:58:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-349-guardian-apikey-identity.md"
+      "completed_at": "2026-12-26T18:10:48+00:00",
+      "file": "sdd/tasks/completed/TASK-349-guardian-apikey-identity.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-350",
