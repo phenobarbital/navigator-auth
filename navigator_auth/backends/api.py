@@ -5,6 +5,7 @@ description: Single API Token Authentication
 """
 
 import asyncio
+import hmac
 import re
 from aiohttp import hdrs
 from collections.abc import Callable, Awaitable
@@ -192,7 +193,8 @@ class APIKeyAuth(BaseAuthBackend):
         """
         live = "" if any_state else " AND revoked = FALSE"
         sql = f"""
-         SELECT user_id, name, device_id, duration_days, expires_at, (expires_at <= now()) AS expired
+         SELECT user_id, name, device_id, api_key, duration_days, expires_at,
+                (expires_at <= now()) AS expired
          FROM auth.api_keys WHERE user_id = $1 AND device_id = $2{live}
         """
         async with await request.app["authdb"].acquire() as conn:
@@ -226,7 +228,9 @@ class APIKeyAuth(BaseAuthBackend):
         except Exception as err:  # pylint: disable=W0703
             self.logger.error(f"API Key Auth: key lookup failed: {type(err).__name__}")
             raise self._refusal(503, "unavailable", "Authentication temporarily unavailable") from err
-        if row is None:
+        # Decrypting to a live row is not enough: the key must be the issued one, when the row stores it.
+        stored = row.pop("api_key", None) if row else None
+        if row is None or (stored and not hmac.compare_digest(stored.encode(), token.encode())):
             raise _coded(InvalidAuth("API Key: Invalid Token", status=401), "apikey_invalid")
         request[APIKEY_ROW]["name"] = row["name"]
         if row["expired"]:

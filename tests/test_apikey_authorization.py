@@ -531,6 +531,7 @@ class FakeKeyStore:
                 "duration_days": row["duration_days"],
                 "expires_at": row["expires_at"],
                 "expired": row["expires_at"] <= datetime.now(timezone.utc),
+                "api_key": row["api_key"],
             }
         if "WHERE device_id = $1" in sql:
             row = self.rows.get(str(args[0]))
@@ -762,3 +763,22 @@ async def test_audit_log_built_at_startup_only(monkeypatch, api_key_row):
     await backend._record_usage(request, "allowed", None, 200)
     await backend._record_usage(request, "allowed", None, 200)
     build.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_key_differing_from_stored_one_refused(api_key_row, no_session):
+    """A key that decrypts to a live row but is not the issued one is invalid."""
+    row = {**api_key_row, "api_key": make_key()}
+    request = make_request(row, handler=marked_handler(), headers={"X-API-KEY": make_key()})
+    with pytest.raises(InvalidAuth) as caught:
+        await make_backend().authorize(request)
+    assert caught.value.code == "apikey_invalid"
+
+
+@pytest.mark.asyncio
+async def test_stored_key_accepted(api_key_row, no_session):
+    """The issued key is accepted when it matches the stored value."""
+    key = make_key()
+    row = {**api_key_row, "api_key": key}
+    request = make_request(row, handler=marked_handler(), headers={"X-API-KEY": key})
+    assert (await make_backend().authorize(request))["auth_method"] == "apikey"
