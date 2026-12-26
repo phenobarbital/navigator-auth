@@ -215,6 +215,12 @@ off, ingestion may be broken, or the selected environment may be wrong. Queue
 overflow drops the incoming record, exporter retries can duplicate records, and
 process loss can discard queued records.
 
+Primary login records use their own driver, apart from access decisions, and are
+written one at a time (Influx on a dedicated thread). Each request waits at most
+250 ms: under a burst or a slow database, records that cannot be written in time
+are dropped with a `login_primary_timeout` warning. A redirect from the OTLP
+endpoint is never followed and counts as a failed batch.
+
 The OTLP queue is bounded and asynchronous. PDP cleanup calls `aclose()` after
 requests drain; standalone owners must await `aclose()` themselves. OTLP does
 not make `AuditLog.query()` searchable: structured reads remain SQL-only and

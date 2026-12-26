@@ -818,8 +818,8 @@ class PDP:
         try:
             self.logger.notice(f"Policy: {answer}")
             await self._auditlog.log(answer, PolicyEffect(answer.effect).name, user, context=context)
-        except Exception:
-            self.logger.warning("Error saving policy Log")
+        except Exception as exc:
+            self.logger.warning("Error saving policy Log: %s", type(exc).__name__)
 
     async def allowed_groups(
         self,

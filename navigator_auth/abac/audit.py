@@ -39,11 +39,13 @@ each event is queued for OTLP delivery, independently of the primary write.
 """
 import asyncio
 import atexit
+import copy
 import os
 import re
 import socket
 import time
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from enum import Enum
 from ipaddress import ip_address
@@ -405,6 +407,9 @@ class AuditLog:
     _owns_sink: bool = False
     _login_failures: bool = False
     _login_successes: bool = False
+    _login_primary = None
+    _login_lock = None
+    _login_executor = None
 
     def __init__(self) -> None:
         """Resolve the mode and validate enabled telemetry without connecting."""
@@ -632,7 +637,10 @@ class AuditLog:
         sql, values = build_insert(AUDIT_TABLE, record, self._paramstyle)
         async with await self._driver.connection() as conn:
             try:
-                await conn.execute(sql, *values)
+                result = await conn.execute(sql, *values)
+                # asyncdb returns [result, error] instead of raising.
+                if isinstance(answer, _LoginRecord) and isinstance(result, (list, tuple)) and result[-1]:
+                    raise DriverError("login audit insert failed")
             except (TypeError, AttributeError, ValueError, DriverError) as ex:
                 if isinstance(answer, _LoginRecord):
                     raise
@@ -755,13 +763,52 @@ class AuditLog:
         user = SimpleNamespace(username=subject, id=None)
         try:
             await asyncio.wait_for(
-                self._log_primary(record, status, user, tenant=None),
+                self._dispatch_login(record, status, user),
                 _LOGIN_PRIMARY_TIMEOUT,
             )
         except asyncio.TimeoutError:
             _diagnose("login_primary_timeout")
         except Exception:  # noqa: BLE001 - CancelledError is not an Exception and propagates
             _diagnose("login_primary_failed")
+
+    def _login_writer(self) -> "AuditLog":
+        """Return the login-only writer, whose driver is apart from the decision writes.
+
+        asyncdb ``connection()`` drops the connection its driver already holds, so login
+        bursts must not share a driver with access decisions.
+        """
+        if self._login_primary is None:
+            writer = copy.copy(self)
+            if self._family == "timeseries":
+                writer._init_influx()
+            elif self._family in ("document", "sql"):
+                writer._init_driver()
+            self._login_primary = writer
+        return self._login_primary
+
+    async def _dispatch_login(self, record: _LoginRecord, status: str, user: Any) -> None:
+        """Run one login write, one at a time per owner."""
+        if self._family in ("log", "otel"):
+            await self._log_primary(record, status, user, tenant=None)
+            return
+        writer = self._login_writer()
+        if self._family == "timeseries":
+            # The influx driver connects with a blocking HTTP call: keep it off the event loop.
+            if self._login_executor is None:
+                self._login_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="audit-login")
+
+            def write() -> None:
+                asyncio.run(asyncio.wait_for(
+                    writer._log_primary(record, status, user, tenant=None),
+                    _LOGIN_PRIMARY_TIMEOUT,
+                ))
+
+            await asyncio.get_running_loop().run_in_executor(self._login_executor, write)
+            return
+        if self._login_lock is None:
+            self._login_lock = asyncio.Lock()
+        async with self._login_lock:
+            await writer._log_primary(record, status, user, tenant=None)
 
     # ------------------------------------------------------------------
     # Telemetry lifecycle
@@ -775,6 +822,9 @@ class AuditLog:
 
     async def aclose(self) -> None:
         """Drain only owned telemetry off-loop. Leave storage and borrowed sinks alone."""
+        if self._login_executor is not None:
+            self._login_executor.shutdown(wait=False, cancel_futures=True)
+            self._login_executor = None
         if self._otel is None or not self._owns_sink:
             return
         try:

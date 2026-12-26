@@ -5,6 +5,7 @@ import os
 import sys
 import textwrap
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -14,6 +15,7 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 from navigator_auth.abac import audit as audit_module
+from navigator_auth.abac import otel as otel_module
 from navigator_auth.abac.audit import AuditContext, AuditLog
 from navigator_auth.abac.context import EvalContext
 from navigator_auth.abac.pdp import PDP
@@ -425,7 +427,7 @@ async def test_grafana_real_exporter(
     assert "x-hostile" not in headers
     assert "synthetic-token" not in caplog.text
     assert sink._headers["Authorization"].split()[1] not in caplog.text
-    assert sink.stats()["failed_batches"] == (1 if status == 401 else 0)
+    assert sink.stats()["failed_batches"] == 1  # a redirect delivers nothing
 
 
 # End of transport cases
@@ -794,6 +796,7 @@ async def test_login_failure_projection(monkeypatch: pytest.MonkeyPatch, caplog:
             AUDIT_LOGIN_FAILURES=flag,
         )
         audit = AuditLog()
+        audit._login_primary = audit
         if audit._driver is None:
             audit._driver = _Driver()
         await audit.log_login_failure(**valid)
@@ -802,6 +805,7 @@ async def test_login_failure_projection(monkeypatch: pytest.MonkeyPatch, caplog:
 
     sinks = _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True, AUDIT_OTEL_INCLUDE_CLIENT_IP=True)
     audit = AuditLog()
+    audit._login_primary = audit
     await audit.log_login_failure(**valid)
     assert sinks[0].events == [
         (
@@ -881,11 +885,13 @@ async def test_login_success_projection(monkeypatch: pytest.MonkeyPatch) -> None
             AUDIT_LOGIN_FAILURES=not successes,
         )
         audit = AuditLog()
+        audit._login_primary = audit
         await audit.log_login_success(method="POST", route="/api/v1/login")
         assert (len(sinks[0].events), len(audit._driver.writes)) == (int(successes), int(successes))
 
     sinks = _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True)
     audit = AuditLog()
+    audit._login_primary = audit
     for method, route in (("GET", "/api/v1/login"), ("POST", "/auth/mfa/verify")):
         await audit.log_login_success(method=method, route=route, peer_ip="10.0.0.1")
         assert sinks[0].events[-1] == (
@@ -1107,3 +1113,86 @@ async def test_guard_primary_record_unchanged(monkeypatch: pytest.MonkeyPatch) -
     assert "actor=synthetic-name" in answer.response
     assert answer.rule == "handler_policy"
     assert (context["actor_id"], context["policy"]) == (42, "override_policy")
+
+
+class _ExclusiveDriver:
+    """Mimic asyncdb: ``connection()`` drops the held one and ``execute`` returns its error."""
+
+    def __init__(self, error: str | None = None) -> None:
+        self.error, self.generation, self.writes = error, 0, 0
+
+    async def connection(self):
+        self.generation += 1
+        mine = self.generation
+        driver = self
+
+        class _Connection:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def execute(self, *_args):
+                await asyncio.sleep(0.001)
+                if driver.error or mine != driver.generation:
+                    return [None, driver.error or "connection is closed"]
+                driver.writes += 1
+                return ["INSERT 0 1", None]
+
+        return _Connection()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_login_writes_are_kept(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+    """Concurrent login writes all persist, apart from the decision driver, and errors are reported."""
+    _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True)
+    monkeypatch.setattr(AuditLog, "_init_driver", lambda self: setattr(self, "_driver", _ExclusiveDriver()))
+    audit = AuditLog()
+    await asyncio.gather(*(
+        audit.log_login_failure(method="POST", status_code=401, kind="rejected") for _ in range(20)
+    ))
+    writer = audit._login_writer()
+    assert writer._driver is not audit._driver
+    assert (writer._driver.writes, audit._driver.generation) == (20, 0)
+
+    writer._driver.error = "synthetic-secret"
+    await audit.log_login_failure(method="POST", status_code=401, kind="rejected")
+    assert "login_primary_failed" in caplog.text
+    assert "synthetic-secret" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_blocking_influx_connect_stays_off_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A driver whose connect blocks must not stall the event loop or the login."""
+    _configure(monkeypatch, AUDIT_BACKEND="influx", ENVIRONMENT="production", AUDIT_OTEL_ENABLED=True)
+
+    class _Blocking:
+        async def connection(self):
+            time.sleep(0.6)  # the asyncdb influx driver calls version() synchronously
+            raise ConnectionError("down")
+
+    monkeypatch.setattr(AuditLog, "_init_influx", lambda self: setattr(self, "_driver", _Blocking()))
+    audit = AuditLog()
+    loop = asyncio.get_running_loop()
+    ticks = []
+
+    async def heartbeat():
+        while True:
+            ticks.append(loop.time())
+            await asyncio.sleep(0.02)
+
+    beat = asyncio.create_task(heartbeat())
+    await asyncio.sleep(0)
+    started = loop.time()
+    await audit.log_login_failure(method="POST", status_code=401, kind="rejected")
+    elapsed = loop.time() - started
+    beat.cancel()
+    await audit.aclose()
+    assert elapsed < 0.5
+    assert max(b - a for a, b in zip(ticks, ticks[1:])) < 0.2
+
+
+def test_otlp_headers_are_url_decoded() -> None:
+    """Header values follow the OTLP encoding rules and tolerate a trailing comma."""
+    assert otel_module._headers("Authorization=Basic%20abc123,", "H") == {"Authorization": "Basic abc123"}

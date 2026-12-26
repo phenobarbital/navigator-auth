@@ -6,7 +6,7 @@ import os
 import queue
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from navigator_auth import conf
 from navigator_auth.exceptions import ConfigError
@@ -84,7 +84,11 @@ def _headers(value: str | None, name: str) -> dict[str, str]:
         return {}
     headers: dict[str, str] = {}
     for item in value.split(","):
+        if not item.strip():
+            continue
         key, separator, header_value = item.partition("=")
+        # Values are URL encoded per the OTLP exporter specification.
+        key, header_value = unquote(key.strip()), unquote(header_value.strip())
         if not separator or not key or "\r" in key or "\n" in key or "\r" in header_value or "\n" in header_value:
             raise _config_error(name)
         headers[key.strip()] = header_value.strip()
@@ -358,13 +362,21 @@ class _OtelAuditSink:
         """Create a per-worker session that never reads proxy or netrc settings."""
         session = self._Session()
         session.trust_env = False
-        if not self._is_cloud:
-            return session
-
-        basic_header = self._headers["Authorization"]
+        basic_header = self._headers["Authorization"] if self._is_cloud else None
         original_send = session.send
 
         def send(request, **kwargs):
+            if basic_header is not None:
+                _restrict(request)
+            kwargs["allow_redirects"] = False
+            response = original_send(request, **kwargs)
+            # The SDK counts any status below 400 as delivered; a redirect delivers nothing.
+            if 300 <= response.status_code < 400:
+                response.status_code = 400
+                response.reason = "Redirect refused"
+            return response
+
+        def _restrict(request):
             allowed = {
                 key: value
                 for key, value in request.headers.items()
@@ -373,7 +385,6 @@ class _OtelAuditSink:
             allowed["Authorization"] = basic_header
             request.headers.clear()
             request.headers.update(allowed)
-            return original_send(request, **kwargs)
 
         session.send = send
         return session

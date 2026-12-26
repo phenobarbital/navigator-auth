@@ -126,6 +126,7 @@ def _audit(driver, otel=None) -> AuditLog:
     audit._family = "sql"
     audit._paramstyle = "numeric"
     audit._driver = driver
+    audit._login_primary = audit  # one fake driver captures the login writes
     audit._otel = otel
     audit._owns_sink = False
     audit._login_failures = True
