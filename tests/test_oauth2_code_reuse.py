@@ -876,7 +876,9 @@ async def test_damaged_family_does_not_report_revocation(stores, damage):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["save_token", "save_grant_token", "rotate", "revoke_token", "revoke_code_family"])
+@pytest.mark.parametrize(
+    "operation", ["save_token", "save_grant_token", "rotate", "revoke_token", "revoke_code_family"]
+)
 async def test_false_storage_result_never_returns_credentials(provider, operation):
     code = _auth_code()
     code.scope = "default offline_access"

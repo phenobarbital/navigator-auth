@@ -588,7 +588,10 @@ class AccessTokenStorage:
                         except ValueError:
                             raise RuntimeError("Access record unavailable") from None
                         if (str(record.jti), record.user_id, record.client_id, record.issuance_id) != (
-                            jti, user_id, client_id, issuance_id
+                            jti,
+                            user_id,
+                            client_id,
+                            issuance_id,
                         ) or expiry < record.expires_at.timestamp() + 30:
                             raise RuntimeError("Inconsistent issuance index")
                     pipe.multi()
