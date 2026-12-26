@@ -31,6 +31,46 @@ def test_parse_proxies_skips_invalid():
     assert len(proxies) == 2
 
 
+def test_parse_proxies_accepts_cidr_ranges():
+    proxies = parse_proxies(["127.0.0.1", "10.0.8.0/24", "2001:db8::/32", "10.0.9.7/32"])
+    assert ipaddress.ip_address("10.0.8.15") in proxies
+    assert ipaddress.ip_address("10.0.8.255") in proxies
+    assert ipaddress.ip_address("2001:db8::1") in proxies
+    assert ipaddress.ip_address("10.0.9.7") in proxies
+    assert ipaddress.ip_address("10.0.9.8") not in proxies
+    assert ipaddress.ip_address("203.0.113.7") not in proxies
+    assert "10.0.8.15" not in proxies
+    # Single addresses (a /32 included) stay in the set; ranges go to .networks.
+    assert set(proxies) == {ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("10.0.9.7")}
+    assert [str(network) for network in proxies.networks] == ["10.0.8.0/24", "2001:db8::/32"]
+
+
+def test_parse_proxies_only_ranges_is_truthy():
+    assert parse_proxies(["10.0.8.0/24"])
+    assert not parse_proxies([])
+
+
+@pytest.mark.parametrize("entry", ["0.0.0.0/0", "::/0"])
+def test_parse_proxies_rejects_range_covering_every_address(entry, caplog):
+    with caplog.at_level(logging.WARNING):
+        proxies = parse_proxies([entry])
+    assert not proxies
+    assert ipaddress.ip_address("203.0.113.7") not in proxies
+    assert "position 1" in caplog.text
+
+
+def test_get_client_ip_trusts_peer_inside_cidr_range():
+    proxies = parse_proxies(["10.0.8.0/24"])
+    request = FakeRequest(
+        headers={"X-Forwarded-For": "198.51.100.4, 10.0.8.47"}, remote="10.0.8.15"
+    )
+    # Both load-balancer nodes are inside the range: skipped, client returned.
+    assert get_client_ip(request, proxies) == "198.51.100.4"
+    # A peer outside the range cannot use the header.
+    outside = FakeRequest(headers={"X-Forwarded-For": "198.51.100.4"}, remote="10.0.9.15")
+    assert get_client_ip(outside, proxies) == "10.0.9.15"
+
+
 def test_parse_proxies_does_not_log_rejected_entry_verbatim(caplog):
     """A rejected entry is never echoed in full (GHAS py/clear-text-logging).
 

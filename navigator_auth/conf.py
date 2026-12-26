@@ -221,7 +221,7 @@ AUTHORIZATION_BACKENDS = [e.strip() for e in config.get("AUTHORIZATION_BACKENDS"
 ### Allowed IPs (individual IPs or CIDR ranges, comma-separated):
 ALLOWED_IPS = [e.strip() for e in config.get("ALLOWED_IPS", section="auth", fallback="").split(",") if e.strip()]
 
-### Trusted proxy IPs (for X-Forwarded-For resolution):
+### Trusted proxy IPs or CIDR ranges (for X-Forwarded-For resolution):
 ALLOWED_IP_TRUSTED_PROXIES = [
     e.strip() for e in config.get("ALLOWED_IP_TRUSTED_PROXIES", section="auth", fallback="").split(",") if e.strip()
 ]
