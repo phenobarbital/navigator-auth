@@ -268,6 +268,63 @@ async def test_002_live_fails_when_a_view_depends_on_a_column(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
+async def test_002_live_fails_when_a_platform_row_references_a_dcr_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A referencing platform row rolls the whole file back."""
+    async with throwaway_database() as dsn:
+        admin_conn = await asyncpg.connect(dsn)
+        try:
+            await provision_base_tables(admin_conn)
+            async with runtime_role(admin_conn) as (role, _password):
+                await _apply_001_only(admin_conn, role, monkeypatch)
+                dcr_id = await admin_conn.fetchval(
+                    "INSERT INTO auth.clients (client, client_name, client_uid, registration_source) "
+                    "VALUES ('dcr', 'DCR', 'dcr-uid', 'dcr') RETURNING client_id"
+                )
+                await admin_conn.execute(
+                    "CREATE TABLE auth.platform_rows (client_id INTEGER NOT NULL REFERENCES auth.clients(client_id))"
+                )
+                await admin_conn.execute("INSERT INTO auth.platform_rows (client_id) VALUES ($1)", dcr_id)
+
+                failed = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
+
+                assert [result.file.filename for result in failed.failed] == ["002_oauth_clients.sql"]
+                assert await admin_conn.fetchval("SELECT COUNT(*) FROM auth.clients WHERE client_id = $1", dcr_id) == 1
+                assert not await admin_conn.fetchval(
+                    "SELECT to_regclass($1) IS NOT NULL",
+                    qualified(AUTH_DB_SCHEMA, "oauth_clients"),
+                )
+        finally:
+            await admin_conn.close()
+
+
+@pytest.mark.asyncio
+async def test_002_live_allows_two_registrations_of_one_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tenant key carries no unique constraint."""
+    async with throwaway_database() as dsn:
+        admin_conn = await asyncpg.connect(dsn)
+        try:
+            await provision_base_tables(admin_conn)
+            async with runtime_role(admin_conn) as (role, _password):
+                await _upgrade_from_001(admin_conn, role, monkeypatch)
+                tenant_id = await admin_conn.fetchval(
+                    "INSERT INTO auth.clients (client, client_name) VALUES ('tenant', 'Tenant') RETURNING client_id"
+                )
+                for client_uid in ("reader", "admin"):
+                    await admin_conn.execute(
+                        "INSERT INTO auth.oauth_clients (client_uid, client_id, client_name) VALUES ($1, $2, $1)",
+                        client_uid,
+                        tenant_id,
+                    )
+
+                count = await admin_conn.fetchval(
+                    "SELECT COUNT(*) FROM auth.oauth_clients WHERE client_id = $1", tenant_id
+                )
+                assert count == 2
+        finally:
+            await admin_conn.close()
+
+
+@pytest.mark.asyncio
 async def test_002_stays_pending_when_001_fails() -> None:
     """A continued run cannot retain partial 002 objects after 001 fails."""
     async with throwaway_database() as dsn:
