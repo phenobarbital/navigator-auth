@@ -132,9 +132,7 @@ async def test_family_revocation_is_scoped(stores):
         await codes.save_code(expected)
         assert await codes.consume_with_receipt(raw_code, expected, issuance_id)
 
-    target_refreshes = [
-        _refresh(client, user_id, target_issuance, secrets.token_urlsafe(48)) for _ in range(2)
-    ]
+    target_refreshes = [_refresh(client, user_id, target_issuance, secrets.token_urlsafe(48)) for _ in range(2)]
     other_refresh = _refresh(client, user_id, other_issuance, secrets.token_urlsafe(48))
     target_accesses = [_access(client, user_id, target_issuance) for _ in range(2)]
     other_access = _access(client, user_id, other_issuance)
