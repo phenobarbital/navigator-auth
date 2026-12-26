@@ -1,5 +1,12 @@
 # Unreleased
 
+- **Breaking — BasicAuth no longer accepts a password in the query string.** `GET /api/v1/login?username=&password=`
+  answers `400`, with no flag and no deprecation window. Use `POST`.
+  **New — encrypted credentials.** With `AUTH_BASIC_SECURITY=true` (default `false`) the client asks
+  `POST /auth/basic/handshake` for a single-use key and sends username and password encrypted in the `credentials`
+  field, by GET or POST; a plaintext password is then refused for every client. The handshake is limited per client IP
+  by `AUTH_BASIC_HANDSHAKE_RATE` (`30/minute`). See `wiki/users/basic-encrypted-login.md`. Version 0.31.0.
+
 - **Security — failed password logins are counted and locked.** After `AUTH_LOGIN_MAX_ATTEMPTS` (20) failed
   logins for one user within `AUTH_LOGIN_ATTEMPTS_WINDOW` (900 s), one warning is logged on
   `navigator_auth.security`; when they come from the same client IP, that client gets `429` with `Retry-After`
