@@ -1,6 +1,6 @@
-> **Superseded (FEAT-110).** This patch is now the managed migration
-> `navigator_auth/migrations/sql/oauth2/001_oauth2_schema.sql`, applied by
-> `navauth self upgrade`. Do not run the SQL below by hand.
+> Migration 002 moves OAuth2 columns off `auth.clients` into `auth.oauth_clients`.
+> Use [the managed upgrade guide](../wiki/oauth2/oauth-clients.md).
+> Do not run this historical patch manually.
 
   # ALTER TABLE para auth.clients (OAuth2 public clients)
 
