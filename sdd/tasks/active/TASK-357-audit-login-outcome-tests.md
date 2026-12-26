@@ -161,6 +161,10 @@ async def test_login_outcome_wire(monkeypatch: pytest.MonkeyPatch) -> None:
 
 ## Test Specification
 
+Required regression (TASK-356 review): a backend raising an unexpected `RuntimeError` (loop and explicit
+`X-Auth-Method`) keeps its HTTP 400 response but is audited as `service_error`; `InvalidAuth` from the
+same paths stays `rejected`.
+
 - `test_login_outcomes` — Exercise both verbs, explicit backend, token query, unknown method, fallback exhaustion, fallback success, returned errors, redirects, MFA challenge and refusal, lockout, session 401, 503, unexpected failure and cancellation. Compare status, exception identity, headers, body and cookies.
 - `test_login_audit_lifecycle` — Exercise auth-only startup and borrowed PDP ownership, cleanup on errors, concurrent requests, one initialization and no closing of borrowed resources.
 - `test_login_completed_once` — A successful finalizer emits once, including after a challenge. Verify session or mandatory binding failure, a redirect and the challenge itself never emit success.
