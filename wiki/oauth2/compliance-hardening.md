@@ -105,7 +105,7 @@ Providers replacing any store must call `_require_code_reuse_support()` again be
 
 ### Live evidence
 
-On 2026-12-26 all 50 cases in `tests/test_oauth2_code_reuse.py` passed, including 12 live cases on disposable
+On 2026-12-26 all 51 cases in `tests/test_oauth2_code_reuse.py` passed, including 13 live cases on disposable
 Redis 7.4.7. Five also used PostgreSQL 16.15. Two providers used real owner locks and Redis transactions. The live fixture
 substituted the identity lookup, session claims, access gate and signer. It covered a concurrent exchange, replay
 after rotation with both refresh prefixes, isolation of unrelated grants, damaged index handling and a scan for leaked secrets and raw codes.

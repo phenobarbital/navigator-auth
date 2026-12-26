@@ -166,6 +166,9 @@ async def test_family_revocation_is_scoped(stores):
     for record in (*target_accesses, other_access):
         assert await access.save_grant_token(record)
 
+    # An acknowledged retry of either write must leave one indexed descendant.
+    assert await refresh.save_token(target_refreshes[0])
+    assert await access.save_grant_token(target_accesses[0])
     await access.revoke_code_family(user_id, client.client_id, target_issuance)
     await access.revoke_code_family(user_id, client.client_id, target_issuance)
 
@@ -843,7 +846,7 @@ async def test_redis_holds_no_client_or_secret(live_providers, stores):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("damage", ["missing_refresh", "missing_jtis", "foreign_jti", "bad_binding"])
+@pytest.mark.parametrize("damage", ["missing_refresh", "missing_jtis", "foreign_jti", "bad_score", "bad_binding"])
 async def test_damaged_family_does_not_report_revocation(stores, damage):
     """Reject missing or inconsistent indexes before writing any revocation."""
     codes, refresh, access = stores
@@ -863,6 +866,8 @@ async def test_damaged_family_does_not_report_revocation(stores, damage):
         await redis.delete(refresh_key)
     elif damage == "missing_jtis":
         await redis.delete(jti_key)
+    elif damage == "bad_score":
+        await redis.zadd(jti_key, {str(record.jti): time.time() - 10})
     elif damage == "foreign_jti":
         record.issuance_id = "unrelated"
         await redis.set(f"{access.prefix}{record.jti}", record.model_dump_json(), ex=120)

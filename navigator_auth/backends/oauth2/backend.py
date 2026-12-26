@@ -2980,11 +2980,11 @@ class Oauth2Provider(BaseAuthBackend):
         """Use the grant index when the storage supports cascading revocation."""
         storage = self.access_token_storage
         if record.issuance_id:
-            if await storage.save_grant_token(record) is False:
-                raise RuntimeError("Access token indexing failed")
+            save = storage.save_grant_token
         else:
             save = getattr(storage, "save_grant_token", None) or storage.save
-            await save(record)
+        if await save(record) is False:
+            raise RuntimeError("Access token indexing failed")
 
     async def _handle_client_credentials(self, payload, request):
         """Handle client_credentials grant (2LO).

@@ -42,6 +42,11 @@ def _issuance_keys(issuance_id: str) -> tuple[str, str, str]:
     return base, f"{base}:refresh", f"{base}:jtis"
 
 
+def _refresh_member(token: str) -> str:
+    """Track unique descendants without duplicating refresh credentials in the binding."""
+    return f"refresh:{hashlib.sha256(token.encode('utf-8')).hexdigest()}"
+
+
 def _now() -> datetime:
     return datetime.now()
 
@@ -234,7 +239,7 @@ class AuthorizationCodeStorage:
                 pipe.set(receipt_key, receipt.model_dump_json(), px=remaining)
                 pipe.hset(
                     base,
-                    mapping={"user_id": receipt.user_id, "client_id": receipt.client_id, "refresh": 0, "jtis": 0},
+                    mapping={"user_id": receipt.user_id, "client_id": receipt.client_id},
                 )
                 pipe.expire(base, remaining // 1000 + ISSUANCE_INDEX_GRACE)
                 pipe.delete(key)
@@ -315,7 +320,7 @@ class RefreshTokenStorage:
                 base, family, _ = _issuance_keys(token.issuance_id)
                 pipe.sadd(family, token.refresh_token)
                 pipe.expire(family, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
-                pipe.hincrby(base, "refresh", 1)
+                pipe.hset(base, _refresh_member(token.refresh_token), "1")
                 pipe.expire(base, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
             await pipe.execute()
 
@@ -526,7 +531,7 @@ class AccessTokenStorage:
                 base, _, family = _issuance_keys(record.issuance_id)
                 pipe.zadd(family, {str(record.jti): now.timestamp() + ttl})
                 pipe.expire(family, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
-                pipe.hincrby(base, "jtis", 1)
+                pipe.hset(base, f"jti:{record.jti}", "1")
                 pipe.expire(base, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
             await pipe.execute()
         return True
@@ -558,9 +563,11 @@ class AccessTokenStorage:
                     if binding.get("user_id") != str(user_id) or binding.get("client_id") != client_id:
                         raise RuntimeError("Issuance binding unavailable")
                     refreshes = await pipe.smembers(refresh_index)
-                    if binding.get("refresh") != str(len(refreshes)) or binding.get("jtis") != str(
-                        await pipe.zcard(jti_index)
-                    ):
+                    # Never filter on an unverified score. A damaged score could hide a live JTI.
+                    jtis = await pipe.zrange(jti_index, 0, -1, withscores=True)
+                    members = {_refresh_member(token) for token in refreshes}
+                    members.update(f"jti:{jti}" for jti, _ in jtis)
+                    if binding.keys() - {"user_id", "client_id"} != members:
                         raise RuntimeError("Inconsistent issuance index")
                     now = _now()
                     live = []
@@ -579,12 +586,14 @@ class AccessTokenStorage:
                             raise RuntimeError("Inconsistent issuance index")
                         if not grant.revoked:
                             live.append((key, grant))
-                    jtis = await pipe.zrangebyscore(jti_index, now.timestamp(), "+inf", withscores=True)
                     for jti, expiry in jtis:
                         key = f"{self.prefix}{jti}"
                         await pipe.watch(key)
+                        stored = await pipe.get(key)
+                        if stored is None and expiry < now.timestamp():
+                            continue
                         try:
-                            record = OauthAccessTokenRecord.model_validate_json(await pipe.get(key))
+                            record = OauthAccessTokenRecord.model_validate_json(stored)
                         except ValueError:
                             raise RuntimeError("Access record unavailable") from None
                         if (str(record.jti), record.user_id, record.client_id, record.issuance_id) != (
@@ -592,13 +601,14 @@ class AccessTokenStorage:
                             user_id,
                             client_id,
                             issuance_id,
-                        ) or expiry < record.expires_at.timestamp() + 30:
+                        ) or not 30 <= expiry - record.expires_at.timestamp() <= 31:
                             raise RuntimeError("Inconsistent issuance index")
                     pipe.multi()
                     for key, grant in live:
                         pipe.set(key, refresh.revoked_value(grant, "reuse_detected"), ex=300)
                     for jti, expiry in jtis:
-                        pipe.set(f"{self.revoked_prefix}{jti}", "1", ex=int(expiry - now.timestamp()) + 1)
+                        if expiry >= now.timestamp():
+                            pipe.set(f"{self.revoked_prefix}{jti}", "1", ex=int(expiry - now.timestamp()) + 1)
                     await pipe.execute()
                     return
                 except redis.WatchError:

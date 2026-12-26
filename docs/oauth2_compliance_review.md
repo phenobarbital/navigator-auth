@@ -35,8 +35,8 @@ Los números de línea corresponden a esta revisión.
 > [`8b2fb70`](https://github.com/phenobarbital/navigator-auth/commit/8b2fb70c303e302fc8c87406e583b75d472dbb59)
 > con pruebas de carrera escritas en
 > [`870cc19`](https://github.com/phenobarbital/navigator-auth/commit/870cc196335147cc239cbc163cd2078bcce4ded3)
-> y ejecutadas el 26 de diciembre de 2026. Pasaron los 50 casos de
-> [reutilización de códigos](../tests/test_oauth2_code_reuse.py), incluidos doce con Redis 7.4.7
+> y ejecutadas el 26 de diciembre de 2026. Pasaron los 51 casos de
+> [reutilización de códigos](../tests/test_oauth2_code_reuse.py), incluidos trece con Redis 7.4.7
 > y cinco de ellos también con PostgreSQL 16.15. La [guía operativa](../wiki/oauth2/compliance-hardening.md)
 > recoge los límites de las pruebas, las rutas de passkeys, bóveda, MFA y políticas ABAC, y la recuperación.
 > La designación del responsable de despliegue y las tres aprobaciones del apartado 8 siguen pendientes.
