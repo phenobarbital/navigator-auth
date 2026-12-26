@@ -51,7 +51,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -59,8 +59,9 @@
       "parallelism_notes": "Independent: creates the expires_at/duration_days columns; touches only the migrations package, its docs row and its tests.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-342-api-keys-expiration-migration.md"
+      "completed_at": "2026-12-26T18:19:33+00:00",
+      "file": "sdd/tasks/completed/TASK-342-api-keys-expiration-migration.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-343",

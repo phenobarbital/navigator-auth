@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-138 — Disallow authentication using API keys
 **Spec**: `sdd/specs/disallow-auth-using-apikeys.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -256,7 +256,16 @@ The scaffolds for `tests/unit/migrations/test_catalog.py`, `tests/unit/migration
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-An earlier attempt on 2026-12-26 stopped on an incomplete file list; the owner approved adding
-the two identity test files.
+- Task: TASK-342
+- Feature: disallow-auth-using-apikeys
+- Implementation SHA: 27e4431334463a2d210582d67d46553c3594ba26
+- Closed at (UTC): 2026-12-26T18:19:33+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | identity/009 live run and CHECK 90-730 enforcement :: command=navauth self upgrade :: prerequisite=PostgreSQL with auth.api_keys |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 53s · Tokens: n/a |
