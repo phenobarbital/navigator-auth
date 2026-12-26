@@ -18,8 +18,8 @@ from asyncdb.exceptions import NoDataFound
 from navigator_auth.authorizations._client_ip import limiter_client_ip, parse_proxies
 from navigator_auth.conf import ALLOWED_IP_TRUSTED_PROXIES, AUTH_EXCLUDE_LIST_KEY, AUTH_OTP_CHALLENGE_TTL
 from navigator_auth.abac.required_policies import require_policy
-from navigator_auth.decorators import policy_allows
-from navigator_auth.exceptions import InvalidAuth, MFARefused, UserNotFound
+from navigator_auth.decorators import first_party_only, policy_allows
+from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth, MFARefused, UserNotFound
 from navigator_auth.mfa.login import SecondFactorGate, VerifyRefused
 from navigator_auth.mfa.exceptions import MfaStorageError
 from navigator_auth.mfa.services import MFA_APP_KEY, MfaServices, mfa_services_lease
@@ -102,14 +102,15 @@ def setup_mfa_routes(app: web.Application, router: Any) -> None:
     for path in (f"{MFA_PREFIX}/challenge", f"{MFA_PREFIX}/verify"):
         if path not in excluded:
             excluded.append(path)
-    router.add_post(f"{MFA_PREFIX}/totp/enroll", handler.enroll_totp, name="mfa_totp_enroll")
-    router.add_post(f"{MFA_PREFIX}/totp/confirm", handler.confirm_totp, name="mfa_totp_confirm")
-    router.add_delete(f"{MFA_PREFIX}/totp", handler.disenroll_totp, name="mfa_totp_disenroll")
-    router.add_post(f"{MFA_PREFIX}/backup-codes", handler.backup_codes, name="mfa_backup_codes")
+    management = first_party_only()
+    router.add_post(f"{MFA_PREFIX}/totp/enroll", management(handler.enroll_totp), name="mfa_totp_enroll")
+    router.add_post(f"{MFA_PREFIX}/totp/confirm", management(handler.confirm_totp), name="mfa_totp_confirm")
+    router.add_delete(f"{MFA_PREFIX}/totp", management(handler.disenroll_totp), name="mfa_totp_disenroll")
+    router.add_post(f"{MFA_PREFIX}/backup-codes", management(handler.backup_codes), name="mfa_backup_codes")
     # Session-only, read-only; NOT in AUTH_EXCLUDE_LIST_KEY.
-    router.add_get(f"{MFA_PREFIX}/status", handler.status, name="mfa_status", allow_head=False)
+    router.add_get(f"{MFA_PREFIX}/status", management(handler.status), name="mfa_status", allow_head=False)
     # Registered AFTER the literal /totp DELETE; NOT in AUTH_EXCLUDE_LIST_KEY.
-    router.add_delete(rf"{MFA_PREFIX}/{{user_id:\d+}}", handler.admin_disenroll, name="mfa_admin_disenroll")
+    router.add_delete(rf"{MFA_PREFIX}/{{user_id:\d+}}", management(handler.admin_disenroll), name="mfa_admin_disenroll")
     require_policy(app, MFA_ADMIN_POLICY, f"DELETE {MFA_PREFIX}/{{user_id}}")
 
 
@@ -164,9 +165,10 @@ class MfaHandler:
             raise web.HTTPUnauthorized(text='{"error": "session_required"}', content_type="application/json")
         try:
             record = await services.backend._idp.user_from_id(int(user_id))
+        except IdentityStoreUnavailable as err:
+            raise MfaStorageError("MFA account lookup unavailable") from err
         except UserNotFound as err:
-            # The production IdP wraps both missing rows and dependency errors
-            # in UserNotFound. Only its missing-row forms invalidate a session.
+            # Older IdPs wrap dependency errors in UserNotFound. Only missing rows invalidate a session.
             if err.__cause__ is not None and not isinstance(err.__cause__, NoDataFound):
                 raise MfaStorageError("MFA account lookup unavailable") from err
             raise web.HTTPUnauthorized(text='{"error": "session_required"}', content_type="application/json")

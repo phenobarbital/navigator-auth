@@ -5,7 +5,7 @@ from asyncdb.exceptions import NoDataFound
 from datamodel.exceptions import ValidationError
 from navigator_session import get_session, SESSION_KEY, AUTH_SESSION_OBJECT
 from navigator.views import BaseHandler
-from ...decorators import allowed_groups
+from ...decorators import allowed_groups, first_party_only
 from ...backends.abstract import user_is_active
 from ...events.types import user_fields
 from ...exceptions import AuthException, UserNotFound
@@ -72,6 +72,7 @@ class UserSession(BaseHandler):
         self.logger.debug(f"DOMAIN: {domain_url}")
         return domain_url
 
+    @first_party_only()
     async def gen_token(self, request: web.Request):
         """Issue a local login ticket for an active subject to a superuser."""
         headers = {"Cache-Control": "no-store"}
@@ -108,6 +109,7 @@ class UserSession(BaseHandler):
             raise web.HTTPForbidden(reason="Access Denied")
         return int(value)
 
+    @first_party_only()
     async def password_change(self, request: web.Request):
         """Change the password while preserving existing sessions and tokens.
 
@@ -174,6 +176,7 @@ class UserSession(BaseHandler):
         except Exception as err:  # pylint: disable=W0703
             return self.critical(reason=f"Error getting User: {err}", exception=err)
 
+    @first_party_only()
     async def password_reset(self, request: web.Request):
         """Reset a user password directly or send a password-reset link."""
         session = await self.session(request)
@@ -291,6 +294,7 @@ class UserSession(BaseHandler):
                 return self.json_response(response={"error": "temporarily_unavailable"}, status=503)
             return self.critical(reason=f"Error getting User: {err}", exception=err)
 
+    @first_party_only()
     @allowed_groups(groups=["superuser"])
     async def invitation_resend(self, request: web.Request) -> web.Response:
         """Send a new first-access link without changing credentials or sessions."""

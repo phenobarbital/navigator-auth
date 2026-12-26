@@ -89,6 +89,7 @@ from .conf import (
     logging,
     exclude_list,
 )
+from .decorators import first_party_only
 from .exceptions import (
     AuthException,
     ConfigError,
@@ -980,6 +981,7 @@ class AuthHandler:
             self.logger.error(f"Session storage probe failed: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
 
+    @first_party_only()
     async def api_create_token(self, request: web.Request) -> web.Response:
         """Create an ephemeral token.
 

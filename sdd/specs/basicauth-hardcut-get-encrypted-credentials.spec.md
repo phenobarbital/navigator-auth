@@ -14,7 +14,7 @@ docs:
 **Date**: 2026-12-26
 **Author**: Jesus Lara
 **Status**: approved
-**Target version**: 0.31.0
+**Target version**: 1.0.0
 
 ---
 
@@ -513,20 +513,20 @@ building the app. `tests/test_basic_login_js.py` holds the M4 and M5 node-driven
 - [ ] AC 12 — No password, envelope plaintext or private key appears in any log line.
 - [ ] AC 13 — `wiki/users/basic-encrypted-login.md` follows the outline of §3 Module 5 (`parrot sdd techwiki check`).
 - [ ] AC 14 — The removal of plaintext GET is recorded as a breaking change in the changelog and the version is
-      raised to 0.31.0.
+      raised to 1.0.0 (0.31.0 until FEAT-134 moved the release to 1.0.0).
 - [ ] AC 15 — The Validation Contract passes.
 - [ ] AC 17 — The handshake answers 429 with `Retry-After` after `AUTH_BASIC_HANDSHAKE_RATE` requests from one
       client IP within the window, and when the limiter store fails; an empty setting disables the limit.
 - [ ] AC 18 — `navigator_auth/assets/js/basic_login.js` has no dependency, exports exactly `requestHandshake`,
       `encryptCredentials` and `basicLogin`, and an envelope it produces under Node opens with
       `CredentialHandshake.open`.
-- [ ] AC 19 — The module is present in the built wheel, has no plaintext fallback and never writes the password,
+- [x] AC 19 — The module is present in the built wheel, has no plaintext fallback and never writes the password,
       the envelope or the token to the console.
 - [ ] AC 20 — `examples/postman/basic_login_prerequest.js` replaces the plaintext pre-request script: same
       collection variables (`DOMAIN`, `USERNAME`, `PASSWORD`, `Token`, `tokenExpiry`) plus `BASIC_SECURITY`; it logs in
       against a server with the flag on, stores a `tokenExpiry` that the validity check reads correctly, and
       prints no credential.
-- [ ] AC 21 — The wiki page contains the full Postman script, the steps to install it in a collection and the
+- [x] AC 21 — The wiki page contains the full Postman script, the steps to install it in a collection and the
       minimum Postman version it was verified on.
 - [ ] AC 16 — No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External
       Dependencies (the §3 Necessity Ladder holds).
@@ -620,7 +620,7 @@ Note for M3: `authenticate()` wraps any exception of `get_payload` in `AuthExcep
 | envelope rules | `BasicAuth.get_payload` | in-method branches | `navigator_auth/backends/basic.py:150` |
 | settings | `navigator_auth.conf` | `auth_conf.AUTH_BASIC_SECURITY`, `auth_conf.AUTH_BASIC_HANDSHAKE_RATE` | `navigator_auth/conf.py:741` |
 | handshake limit | `StrictRateLimiter.check(limiter_client_ip(request, proxies))` | call in `BasicAuth.handshake` | `navigator_auth/mfa/limiter.py:34` |
-| JS module packaging | setuptools `include-package-data` | file under `navigator_auth/assets/` | `pyproject.toml:86` (unverified — check the built wheel, AC 19) |
+| JS module packaging | setuptools `include-package-data` | file under `navigator_auth/assets/` | `MANIFEST.in:8` (verified in the built wheel, TASK-321) |
 
 ### Does NOT Exist (Anti-Hallucination)
 - ~~`navigator_auth.libs.credential_envelope`~~ — created by M2.
@@ -683,9 +683,8 @@ Verified against: `0104913`
 - **The flag is read at `configure()` time** for route registration; changing it needs a restart.
 - **Turning the flag on breaks every BasicAuth client that sends a plaintext password**, scripts and services
   included (§8 Q5). The wiki page states it.
-- **Postman sandbox (unverified).** The script needs `crypto.subtle` with ECDH P-256, HKDF and AES-GCM, and
-  promise-based code inside a pre-request script. This was not confirmed at spec time (§8 Q6); the M5 task checks
-  it first and records the minimum Postman version in the wiki page.
+- **Postman sandbox.** The script needs `crypto.subtle` with ECDH P-256, HKDF and AES-GCM, and
+  promise-based code inside a pre-request script. The wiki records the earliest desktop version tested (§8 Q6).
 - **Two copies of the envelope algorithm** (ES module and Postman script, which cannot import). Both are covered
   by an interop test against the Python implementation.
 - **No downgrade.** Neither client falls back to plaintext when the handshake fails; the Postman script sends
@@ -724,10 +723,9 @@ Verified against: `0104913`
 - [x] Q4 — Per-IP rate limit on the handshake? — *Resolved 2026-12-26, Jesus Lara*: yes, in this spec (M1, M3).
 - [x] Q5 — With the flag on, must non-browser clients implement the envelope? — *Resolved 2026-12-26, Jesus Lara*:
       yes, no exceptions.
-- [ ] Q6 — Does the Postman sandbox in use provide `crypto.subtle` (ECDH P-256, HKDF, AES-GCM) and promise-based
-      pre-request scripts? If it does not, M5 needs a different approach (for example a bundled pure-JS P-256
-      implementation). Checked by the M5 task before writing the script. — *Owner: Jesus Lara*
-- [ ] Q7 — Default of `AUTH_BASIC_HANDSHAKE_RATE`: `30/minute` per client IP is a proposal. — *Owner: Jesus Lara*
+- [x] Q6 — Does the Postman sandbox in use provide `crypto.subtle` (ECDH P-256, HKDF, AES-GCM) and promise-based
+      pre-request scripts? Verified in Postman Desktop 12.42.3 on Linux (TASK-323).
+- [x] Q7 — Default of `AUTH_BASIC_HANDSHAKE_RATE`? — *Resolved 2026-12-26, Jesus Lara*: `30/minute` per client IP.
 
 ---
 

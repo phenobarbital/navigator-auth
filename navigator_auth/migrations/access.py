@@ -45,6 +45,7 @@ RUNTIME_TABLES: dict[str, tuple[tuple[str | None, str], ...]] = {
         (None, "oauth_access_tokens"),
         (None, "oauth_device_codes"),
         (None, "client_access"),
+        (None, "oauth_clients"),
     ),
     "invitations": ((None, "user_invitations"),),
 }

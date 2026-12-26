@@ -1,17 +1,38 @@
 # 1.0.0
 
+## Breaking changes
+
 - **Breaking — TrocToken v2; every v1 credential is refused.** TrocToken is now a compact JWE with AES-256-GCM
   and a key ring (`TROCTOKEN_KEYRING`). There is no dual reader, grace period or downgrade. See
   `wiki/users/troctoken-v2.md` before upgrading.
+
 - **Breaking — transports.** Send the token in `Authorization: TrocToken <token>`. `?auth=`, `X-Token` and
   `redirect_uri` on a TrocToken login answer `403`. `/api/v2/user/gen_token/{userid}` is `POST` only, for a
   superuser, and returns `token` and `expires_at`.
+
 - **Breaking — settings.** `AUTH_TOKEN_SECRET` no longer falls back to `PARTNER_KEY`, which is retired. Device
   API keys need their own `AUTH_DEVICE_API_KEY` (32 ASCII bytes). Ticket issuance needs
   `TROCTOKEN_ISSUE_BUDGET`. `TROCTOKEN_MAX_AGE` is now `1`-`300` (default `300`); a larger value fails
   startup. `CYPHER_TYPE`, `TROCTOKEN_REQUIRE_JTI` and `TROCTOKEN_REDIRECT_URI` are removed.
 
-# Unreleased
+- **Breaking** — OAuth2 registrations move to `auth.oauth_clients`.
+  Install 1.0.0, run `navauth self upgrade`, then restart. Migration 002 removes
+  twelve OAuth2 fields from tenants and deletes DCR-created tenant rows. It purges
+  refresh tokens, access tokens, device codes, grants and access-gate records.
+  Recreate credentials with `navauth oauth2 client create`. No credentials migrate.
+
+- **Breaking — BasicAuth no longer accepts a password in the query string.** `GET /api/v1/login?username=&password=`
+  answers `400`, with no flag and no deprecation window. Use `POST`.
+  **New — encrypted credentials.** With `AUTH_BASIC_SECURITY=true` (default `false`) the client asks
+  `POST /auth/basic/handshake` for a single-use key and sends username and password encrypted in the `credentials`
+  field, by GET or POST; a plaintext password is then refused for every client. The handshake is limited per client IP
+  by `AUTH_BASIC_HANDSHAKE_RATE` (`30/minute`). See `wiki/users/basic-encrypted-login.md`.
+
+- **Breaking — OAuth2 client tokens lose identity and administrative routes (FEAT-137).** Those routes answer `403`
+  to tokens issued to OAuth2 clients, including the linked-identity credential endpoint: `identity:credential` no
+  longer grants it. Grants store only a client reference (envelope v2), so older refresh grants are refused and users
+  must authorize again. A proven authorization-code replay revokes that issuance's tokens. See
+  `wiki/oauth2/compliance-hardening.md`, including the passkey, vault, MFA management and ABAC policy routes.
 
 - **Breaking — API keys no longer log in (FEAT-138).** A key authorizes one request on a route that opted in with
   `@allow_apikeys()` or `AllowAPIKeysMixin`; every other route answers `403`. Login with a key is refused, no session
@@ -20,27 +41,15 @@
   when the row has one. No grace period. Run `navauth self upgrade` before serving: without it
   every API-key request answers `503`. New endpoint `/api/v1/api_keys`. See `wiki/users/api-keys.md`.
 
+## Security
+
 - **Security — failed password logins are counted and locked.** After `AUTH_LOGIN_MAX_ATTEMPTS` (20) failed
   logins for one user within `AUTH_LOGIN_ATTEMPTS_WINDOW` (900 s), one warning is logged on
   `navigator_auth.security`; when they come from the same client IP, that client gets `429` with `Retry-After`
   for `AUTH_LOGIN_LOCKOUT_TTL` (300 s). Covers `/api/v1/login` (BasicAuth) and the OAuth2 login form, which
   share the counters (Redis, `REDIS_AUTH_URL`). `AUTH_LOGIN_LOCKOUT=false` keeps only the warning;
   `AUTH_LOGIN_MAX_ATTEMPTS=0` turns it off. Behind a proxy, set `ALLOWED_IP_TRUSTED_PROXIES`. See
-  `docs/login_lockout.md`. Version 0.30.9.
-
-- **Fix — login no longer answers 500 (or nothing) on infrastructure errors.** A session store failure answers
-  `503`; `/api/v1/login?auth=` without the `TrocToken` backend answers `403`; an error text with line breaks no
-  longer drops the connection (`X-AUTH` / `X-ERROR` are sanitized). `IdentityProvider.get_user` raises
-  `IdentityStoreUnavailable` on a storage failure instead of `UserNotFound`, so a database outage answers
-  `503` instead of `401 Invalid Credentials` with the driver error in the body. `auth_error` now maps `429`
-  and `503` (they were sent as `400`). Version 0.30.9.
-  
-- **New — ``ClientManager`` serves ``/api/v1/clients``.** Opt-in registration via
-  ``ClientManager.configure(app)``, public collection read (anonymous ``GET``
-  with public-columns projection), superuser writes protected by the
-  ``clients_admin_access`` policy, and method-limited exclusions via
-  ``auth.add_exclude_list(path, methods=("GET",))``. See
-  ``docs/auth_crud_authorization.rst``.
+  `docs/login_lockout.md`.
 
 - **Security fix — an identity link can only be finished by the browser that started it.** A user could start
   `/api/v1/user/identities/link/{provider}`, have someone else complete the provider's page, and receive that
@@ -49,45 +58,65 @@
   **Breaking:** the browser itself must navigate to `/link/{provider}`, on the host of the callback; a client that
   requests it server-side and forwards the `Location` no longer works. Links in progress during the upgrade must
   be started again. **Custom backends** that override `authorize_identity` must end it with
-  `_start_identity_link`. Version 0.30.9.
+  `_start_identity_link`.
+
+- **Security fix — an OAuth2 client can no longer link identities on the user's behalf.**
+  `/api/v1/user/identities/link/{provider}` and `/api/v1/user/identities/manage` answer `403` to access
+  tokens issued to OAuth2 clients. Session cookies, login tokens and API keys work as before.
+
+- **Security fix — the identities page escapes the data received from the provider.** Name, e-mail and login of a
+  linked account were written as raw HTML.
+
+- **Security fix — Azure, Google, GitHub, Okta and Odoo logins can only be finished by the browser that started
+  them.** They now use the same `nav_login_*` cookie as ADFS, so an attacker can no longer have a victim finish a
+  login the attacker started (login CSRF). The Azure `state` is now single-use; it could be replayed until it
+  expired. The callback answers `503` when Redis cannot be read. The start of the login and the callback must
+  share a host. **Custom backends** built on `OauthAuth` must store their flow with `_start_login` and read it
+  with `_claim_login`.
+
+## New features
+
+- **New — ``ClientManager`` serves ``/api/v1/clients``.** Opt-in registration via
+  ``ClientManager.configure(app)``, public collection read (anonymous ``GET``
+  with public-columns projection), superuser writes protected by the
+  ``clients_admin_access`` policy, and method-limited exclusions via
+  ``auth.add_exclude_list(path, methods=("GET",))``. See
+  ``docs/auth_crud_authorization.rst``.
 
 - **Feature — superusers can manage linked identities on `/api/v1/user/identities`.** With the
   `user_identities_admin_access` policy a superuser can list (`?user_id=<id>`), read and delete another
   user's identities; tokens are never included, and renewing or reading a credential stays owner-only.
   The policy pack now also covers `uri:/api/v1/user/identities*`: deployments that loaded a copy of it must
   add that resource. A `?user_id=` naming another user, ignored until now, answers `403` to everyone else.
-  Version 0.30.9.
 
 - **Feature — `@first_party_only()` decorator.** Refuses access tokens issued to OAuth2 clients, optionally
-  letting through those that carry a given scope. Version 0.30.9.
+  letting through those that carry a given scope.
 
-- **Security fix — an OAuth2 client can no longer link identities on the user's behalf.**
-  `/api/v1/user/identities/link/{provider}` and `/api/v1/user/identities/manage` answer `403` to access
-  tokens issued to OAuth2 clients. Session cookies, login tokens and API keys work as before. Version 0.30.9.
+## Fixes
+
+- **Fix — login no longer answers 500 (or nothing) on infrastructure errors.** A session store failure answers
+  `503`; `/api/v1/login?auth=` without the `TrocToken` backend answers `403`; an error text with line breaks no
+  longer drops the connection (`X-AUTH` / `X-ERROR` are sanitized). `IdentityProvider.get_user` raises
+  `IdentityStoreUnavailable` on a storage failure instead of `UserNotFound`, so a database outage answers
+  `503` instead of `401 Invalid Credentials` with the driver error in the body. `auth_error` now maps `429`
+  and `503` (they were sent as `400`).
 
 - **Fix — the HTML pages ship with the package.** `/api/v1/user/identities/manage` and the OAuth2 login, consent,
   second-factor and device pages failed on an installed navigator-auth unless the project copied the templates, and
   `AuthHandler` did not start without a `templates` directory. They now live in
   `navigator_auth/assets/templates`; a file of the same name in the project's `templates` directory still wins.
-  Version 0.30.9.
 
 - **Fix — a missing template answers `404`, not `500`.** Template errors are logged and no longer sent to the client;
-  the `X-TEMPLATE-ERROR` header is gone. Version 0.30.9.
+  the `X-TEMPLATE-ERROR` header is gone.
 
-- **Security fix — the identities page escapes the data received from the provider.** Name, e-mail and login of a
-  linked account were written as raw HTML. Version 0.30.9.
+## Migrations
 
 - **Migration — `auth.vw_users` is now versioned.** Identity migration `008` creates `auth.user_attributes` and
   the view when they are absent, and grants the runtime role `SELECT` on the view. An existing view is never
   replaced; one without `organizations` (which breaks every login that reads it) keeps the migration pending
   with a clear error. Run `navauth self upgrade`.
-  
-- **Security fix — Azure, Google, GitHub, Okta and Odoo logins can only be finished by the browser that started
-  them.** They now use the same `nav_login_*` cookie as ADFS, so an attacker can no longer have a victim finish a
-  login the attacker started (login CSRF). The Azure `state` is now single-use; it could be replayed until it
-  expired. The callback answers `503` when Redis cannot be read. The start of the login and the callback must
-  share a host. **Custom backends** built on `OauthAuth` must store their flow with `_start_login` and read it
-  with `_claim_login`. Version 0.30.8.
+
+# 0.30.7 and earlier
 
 - **Security fix — an ADFS login can only be finished by the browser that started it.** The callback completed
   the login even when the `state` was unknown, already used or unreadable, and nothing tied it to a browser, so
@@ -119,9 +148,9 @@
 
 - **Security fix — `GET /api/v1/user/identities/{provider}/credential` checks the bearer token.** Any OAuth2
   client holding a user's access token, whatever its scope, could read that user's linked provider credential.
-  An OAuth2 client's token now needs the new `identity:credential` scope (`403` otherwise), and a token whose
+  Before FEAT-137, an OAuth2 client's token needed the `identity:credential` scope (`403` otherwise), and a token whose
   user is not the session user gets `401`. **Breaking:** the response no longer includes `refresh_token`; the
-  endpoint renews the credential itself. Deployments that set `OAUTH_SCOPES` must add the scope to grant it.
+  endpoint renews the credential itself. FEAT-137 removes this scope from the default registry.
   Login tokens, session cookies and API keys need no scope. Version 0.30.2.
   
 - **Security fix — a TrocToken now expires.** The partner token (`?auth=`) was accepted for as long

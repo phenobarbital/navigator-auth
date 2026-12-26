@@ -127,6 +127,7 @@ def create_view(mock_vault):
     def create(method, path, match_info=None, body=None):
         payload = json.dumps(body).encode() if body else None
         request = make_mocked_request(method, path, match_info=match_info or {}, payload=payload)
+        request["authenticated"] = True
         request[SESSION_OBJECT] = FakeSession()
         if body is not None:
             request.json = AsyncMock(return_value=body)
