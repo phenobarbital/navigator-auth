@@ -441,8 +441,13 @@ class _FakeSink:
         self.rejected += 1
 
     def stats(self):
-        return {"enqueued": len(self.events), "rejected": self.rejected, "dropped_full": 0,
-                "failed_batches": 0, "shutdown_timeouts": 0}
+        return {
+            "enqueued": len(self.events),
+            "rejected": self.rejected,
+            "dropped_full": 0,
+            "failed_batches": 0,
+            "shutdown_timeouts": 0,
+        }
 
     def close(self, timeout=5.0):
         self.closed.append((timeout, threading.current_thread() is threading.main_thread()))
@@ -540,8 +545,14 @@ async def test_mode_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
 
     # Master switch off: logger fallback, no sink and no login events.
     for backend in ("pg", "otel"):
-        sinks = _configure(monkeypatch, ENABLE_AUDIT_LOG=False, AUDIT_BACKEND=backend, AUDIT_OTEL_ENABLED=True,
-                           AUDIT_LOGIN_FAILURES=True, AUDIT_LOGIN_SUCCESSES=True)
+        sinks = _configure(
+            monkeypatch,
+            ENABLE_AUDIT_LOG=False,
+            AUDIT_BACKEND=backend,
+            AUDIT_OTEL_ENABLED=True,
+            AUDIT_LOGIN_FAILURES=True,
+            AUDIT_LOGIN_SUCCESSES=True,
+        )
         audit = AuditLog()
         assert (audit._family, sinks) == ("log", [])
         assert audit.otel_stats() == zeros
@@ -558,8 +569,7 @@ async def test_mode_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
         ("influx", "testing", "log"),
     ):
         for enabled in (False, True):
-            sinks = _configure(monkeypatch, AUDIT_BACKEND=backend, ENVIRONMENT=environment,
-                               AUDIT_OTEL_ENABLED=enabled)
+            sinks = _configure(monkeypatch, AUDIT_BACKEND=backend, ENVIRONMENT=environment, AUDIT_OTEL_ENABLED=enabled)
             audit = AuditLog()
             assert audit._family == family
             assert len(sinks) == int(enabled)
@@ -600,23 +610,47 @@ async def test_safe_projection(monkeypatch: pytest.MonkeyPatch) -> None:
         await audit.log(answer or _answer(), status, subject, tenant=tenant, context=context)
         return sink.events[-1]
 
-    assert await project() == ("Access denied", 13, {
-        "event.name": "auth.access.decision", "auth.decision": "DENY", "auth.source": "direct",
-        "user.id": "42", "auth.action": "uri:read", "auth.policy": "policy-1",
-    })
+    assert await project() == (
+        "Access denied",
+        13,
+        {
+            "event.name": "auth.access.decision",
+            "auth.decision": "DENY",
+            "auth.source": "direct",
+            "user.id": "42",
+            "auth.action": "uri:read",
+            "auth.policy": "policy-1",
+        },
+    )
     full: AuditContext = {
-        "source": "resource", "org_id": 2, "client_id": 7, "action": "tool:execute", "policy": "p:2",
-        "resource_type": "tool", "resource_id": "123e4567-e89b-12d3-a456-426614174000",
-        "method": "POST", "route": "/api/v1/tools/{id}", "peer_ip": "10.0.0.1",
+        "source": "resource",
+        "org_id": 2,
+        "client_id": 7,
+        "action": "tool:execute",
+        "policy": "p:2",
+        "resource_type": "tool",
+        "resource_id": "123e4567-e89b-12d3-a456-426614174000",
+        "method": "POST",
+        "route": "/api/v1/tools/{id}",
+        "peer_ip": "10.0.0.1",
     }
     body, severity, attributes = await project(full, status="ALLOW", tenant="ignored")
     assert (body, severity) == ("Access allowed", 9)
     assert attributes == {
-        "event.name": "auth.access.decision", "auth.decision": "ALLOW", "auth.source": "resource",
-        "auth.tenant": "2:7", "auth.org_id": 2, "auth.client_id": 7, "user.id": "42",
-        "auth.action": "tool:execute", "auth.policy": "p:2", "auth.resource.type": "tool",
-        "auth.resource.id": "123e4567-e89b-12d3-a456-426614174000", "http.request.method": "POST",
-        "http.route": "/api/v1/tools/{id}", "client.address": "10.0.0.1",
+        "event.name": "auth.access.decision",
+        "auth.decision": "ALLOW",
+        "auth.source": "resource",
+        "auth.tenant": "2:7",
+        "auth.org_id": 2,
+        "auth.client_id": 7,
+        "user.id": "42",
+        "auth.action": "tool:execute",
+        "auth.policy": "p:2",
+        "auth.resource.type": "tool",
+        "auth.resource.id": "123e4567-e89b-12d3-a456-426614174000",
+        "http.request.method": "POST",
+        "http.route": "/api/v1/tools/{id}",
+        "client.address": "10.0.0.1",
     }
     # A partial pair is omitted and the direct tenant applies.
     attributes = (await project({"org_id": 2}, tenant="acme"))[2]
@@ -630,13 +664,23 @@ async def test_safe_projection(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (await project({"source": "guard", "actor_id": "5"}, subject="alice"))[2]["user.id"] == "5"
 
     hostile = {
-        "source": "admin", "org_id": True, "client_id": "7", "action": "uri:read\nsecret",
-        "policy": "free text secret", "resource_type": object(), "resource_id": "https://secret.test/a",
-        "method": "secret", "route": "/a?token=secret", "peer_ip": "fe80::1%secret",
-        "headers": {"X-Forwarded-For": "secret"}, "claims": "secret",
+        "source": "admin",
+        "org_id": True,
+        "client_id": "7",
+        "action": "uri:read\nsecret",
+        "policy": "free text secret",
+        "resource_type": object(),
+        "resource_id": "https://secret.test/a",
+        "method": "secret",
+        "route": "/a?token=secret",
+        "peer_ip": "fe80::1%secret",
+        "headers": {"X-Forwarded-For": "secret"},
+        "claims": "secret",
     }
     assert (await project(hostile, tenant="bad tenant secret"))[2] == {
-        "event.name": "auth.access.decision", "auth.decision": "DENY", "auth.source": "direct",
+        "event.name": "auth.access.decision",
+        "auth.decision": "DENY",
+        "auth.source": "direct",
         "user.id": "42",
     }
     attributes = (await project("not-a-mapping", answer=_answer(rule=object(), actions=["a", "b"])))[2]
@@ -724,9 +768,7 @@ async def test_sink_independence(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_login_failure_projection(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_login_failure_projection(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """Verify login failure projection."""
     valid = {"method": "POST", "status_code": 401, "kind": "rejected", "peer_ip": "10.0.0.1"}
     for master, enabled, flag, offers, writes in (
@@ -736,8 +778,13 @@ async def test_login_failure_projection(
         (True, False, True, 0, 1),
         (False, True, True, 0, 0),
     ):
-        sinks = _configure(monkeypatch, ENABLE_AUDIT_LOG=master, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=enabled,
-                           AUDIT_LOGIN_FAILURES=flag)
+        sinks = _configure(
+            monkeypatch,
+            ENABLE_AUDIT_LOG=master,
+            AUDIT_BACKEND="pg",
+            AUDIT_OTEL_ENABLED=enabled,
+            AUDIT_LOGIN_FAILURES=flag,
+        )
         audit = AuditLog()
         if audit._driver is None:
             audit._driver = _Driver()
@@ -748,11 +795,21 @@ async def test_login_failure_projection(
     sinks = _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True, AUDIT_OTEL_INCLUDE_CLIENT_IP=True)
     audit = AuditLog()
     await audit.log_login_failure(**valid)
-    assert sinks[0].events == [("Login failed", 13, {
-        "event.name": "auth.login.failed", "auth.source": "login", "auth.failure.kind": "rejected",
-        "http.request.method": "POST", "http.route": "/api/v1/login", "http.response.status_code": 401,
-        "client.address": "10.0.0.1",
-    })]
+    assert sinks[0].events == [
+        (
+            "Login failed",
+            13,
+            {
+                "event.name": "auth.login.failed",
+                "auth.source": "login",
+                "auth.failure.kind": "rejected",
+                "http.request.method": "POST",
+                "http.route": "/api/v1/login",
+                "http.response.status_code": 401,
+                "client.address": "10.0.0.1",
+            },
+        )
+    ]
     columns = audit_module._build_record(SimpleNamespace(response=""), "", "", "")
     record = dict(zip(columns, audit._driver.writes[0]))
     assert record["status"] == "DENY" and record["rule"] == "auth.login.failed"
@@ -765,8 +822,15 @@ async def test_login_failure_projection(
 
     count = len(audit._driver.writes)
     for bad in (
-        {"method": "PUT"}, {"method": None}, {"kind": "secret"}, {"kind": []}, {"status_code": True},
-        {"status_code": "401"}, {"status_code": 399}, {"status_code": 600}, {"status_code": 401.0},
+        {"method": "PUT"},
+        {"method": None},
+        {"kind": "secret"},
+        {"kind": []},
+        {"status_code": True},
+        {"status_code": "401"},
+        {"status_code": 399},
+        {"status_code": 600},
+        {"status_code": 401.0},
     ):
         await audit.log_login_failure(**{**valid, **bad})
     assert len(audit._driver.writes) == count and sinks[0].rejected == 9
@@ -801,8 +865,13 @@ async def test_login_failure_projection(
 async def test_login_success_projection(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify login success projection."""
     for successes in (True, False):
-        sinks = _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True,
-                           AUDIT_LOGIN_SUCCESSES=successes, AUDIT_LOGIN_FAILURES=not successes)
+        sinks = _configure(
+            monkeypatch,
+            AUDIT_BACKEND="pg",
+            AUDIT_OTEL_ENABLED=True,
+            AUDIT_LOGIN_SUCCESSES=successes,
+            AUDIT_LOGIN_FAILURES=not successes,
+        )
         audit = AuditLog()
         await audit.log_login_success(method="POST", route="/api/v1/login")
         assert (len(sinks[0].events), len(audit._driver.writes)) == (int(successes), int(successes))
@@ -811,18 +880,30 @@ async def test_login_success_projection(monkeypatch: pytest.MonkeyPatch) -> None
     audit = AuditLog()
     for method, route in (("GET", "/api/v1/login"), ("POST", "/auth/mfa/verify")):
         await audit.log_login_success(method=method, route=route, peer_ip="10.0.0.1")
-        assert sinks[0].events[-1] == ("Login succeeded", 9, {
-            "event.name": "auth.login.succeeded", "auth.source": "login", "http.request.method": method,
-            "http.route": route, "http.response.status_code": 200,
-        })
+        assert sinks[0].events[-1] == (
+            "Login succeeded",
+            9,
+            {
+                "event.name": "auth.login.succeeded",
+                "auth.source": "login",
+                "http.request.method": method,
+                "http.route": route,
+                "http.response.status_code": 200,
+            },
+        )
     columns = audit_module._build_record(SimpleNamespace(response=""), "", "", "")
     record = dict(zip(columns, audit._driver.writes[-1]))
     assert (record["status"], record["rule"]) == ("ALLOW", "auth.login.succeeded")
     assert record["message"] == "Login succeeded POST /auth/mfa/verify 200"
     assert (record["username"], record["user_id"], record["tenant"]) == ("authenticated", None, None)
 
-    for method, route in (("GET", "/auth/mfa/verify"), ("POST", "/api/v1/login?u=a"), ("PUT", "/api/v1/login"),
-                          ("POST", None), (["POST"], "/api/v1/login")):
+    for method, route in (
+        ("GET", "/auth/mfa/verify"),
+        ("POST", "/api/v1/login?u=a"),
+        ("PUT", "/api/v1/login"),
+        ("POST", None),
+        (["POST"], "/api/v1/login"),
+    ):
         await audit.log_login_success(method=method, route=route)
     assert (len(audit._driver.writes), sinks[0].rejected) == (2, 5)
 
@@ -873,8 +954,12 @@ async def test_base_install(monkeypatch: pytest.MonkeyPatch) -> None:
     root = str(Path(__file__).resolve().parents[1])
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [root, os.environ.get("PYTHONPATH")])))
     process = await asyncio.create_subprocess_exec(
-        sys.executable, "-c", script, cwd=root,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        sys.executable,
+        "-c",
+        script,
+        cwd=root,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
     )
     output, _ = await asyncio.wait_for(process.communicate(), 60)
     assert process.returncode == 0, output.decode(errors="replace")[-2000:]
