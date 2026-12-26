@@ -1,0 +1,99 @@
+{
+  "apiVersion": 1,
+  "groups": [
+    {
+      "orgId": 1,
+      "name": "navigator-auth-login",
+      "folder": "Navigator Auth",
+      "interval": "1m",
+      "rules": [
+        {
+          "uid": "navigator-auth-login-failures",
+          "title": "Excessive login failures",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 300,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "refId": "A",
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "sum by (service_name, deployment_environment_name) (count_over_time({service_name=\"navigator-auth\"} | deployment_environment_name!=\"\" | event_name=\"auth.login.failed\" | auth_source=\"login\" | http_route=\"/api/v1/login\" | keep service_name, deployment_environment_name [5m]))",
+                "queryType": "instant",
+                "instant": true,
+                "intervalMs": 60000,
+                "maxDataPoints": 43200
+              }
+            },
+            {
+              "refId": "B",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "threshold",
+                "expression": "A",
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        10
+                      ]
+                    },
+                    "operator": {
+                      "type": "and"
+                    },
+                    "query": {
+                      "params": [
+                        "B"
+                      ]
+                    },
+                    "reducer": {
+                      "type": "last",
+                      "params": []
+                    },
+                    "type": "query"
+                  }
+                ]
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s",
+          "annotations": {
+            "__dashboardUid__": "navigator-auth-audit",
+            "__panelId__": "3",
+            "summary": "Excessive login failures in {{ $labels.deployment_environment_name }}",
+            "description": "{{ $labels.service_name }} recorded {{ $values.A.Value }} failed logins in five minutes. Check the breakdown by cause for throttling, rejected attempts and service errors."
+          },
+          "labels": {
+            "severity": "warning",
+            "component": "authentication"
+          },
+          "isPaused": false
+        }
+      ]
+    }
+  ]
+}
