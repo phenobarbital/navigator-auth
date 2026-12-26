@@ -329,8 +329,9 @@ class PostgresClientStorage(ClientStorage):
                 await c.insert()
 
             return True
-        except Exception:
-            logging.error("Error saving OAuth2 registration to DB")
+        except Exception as e:
+            # Only the class name: the database detail can echo the row, secret included.
+            logging.error("Error saving OAuth2 registration to DB: %s", type(e).__name__)
             return False
 
     async def reap_unused_dcr_clients(
