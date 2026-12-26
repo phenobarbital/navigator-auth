@@ -282,6 +282,23 @@ class OauthAuthorizationCode(_GrantEnvelope):
     generation: int = Field(default=0)
 
 
+class OauthCodeReceipt(BaseModel):
+    """Evidence of a consumed authorization code, kept until the code's own deadline.
+
+    Holds no raw code, verifier, bearer token or secret.
+    """
+
+    issuance_id: str = Field(min_length=1)
+    client_id: str = Field(min_length=1)
+    user_id: int = Field()
+    generation: int = Field()
+    redirect_uri: str = Field()
+    redirect_uri_supplied: bool = Field()
+    code_challenge: Optional[str] = Field(default=None)
+    code_challenge_method: Optional[str] = Field(default=None)
+    expires_at: datetime = Field()
+
+
 # ---------------------------------------------------------------------------
 # Refresh Token (TASK-024: user_id + renamed client; TASK-026: rotation fields)
 # ---------------------------------------------------------------------------
@@ -318,6 +335,8 @@ class OauthRefreshToken(_GrantEnvelope):
     amr: Optional[list[str]] = Field(default=None)
     # FEAT-106 review fix (M4): copied from the issuing carrier.
     generation: int = Field(default=0)
+    # Server-side lineage of the code exchange; never a token claim. None for device grants.
+    issuance_id: Optional[str] = Field(default=None)
 
 
 # ---------------------------------------------------------------------------
@@ -373,6 +392,8 @@ class OauthAccessTokenRecord(BaseModel):
     issued_at: datetime = Field(default_factory=datetime.now)
     expires_at: datetime = Field(default_factory=default_expiration)
     revoked: bool = Field(default=False)
+    # Server-side lineage of the code exchange; never a token claim. None for device grants.
+    issuance_id: Optional[str] = Field(default=None)
 
 
 # ---------------------------------------------------------------------------
