@@ -38,7 +38,11 @@ def build_static_client(
         raise ClientProvisioningError("tenant must be a positive integer")
     if not isinstance(client_name, str) or not client_name.strip():
         raise ClientProvisioningError("name must not be empty")
-    if isinstance(scopes, str) or not scopes or any(not isinstance(scope, str) or not scope.strip() for scope in scopes):
+    if (
+        isinstance(scopes, str)
+        or not scopes
+        or any(not isinstance(scope, str) or not scope.strip() for scope in scopes)
+    ):
         raise ClientProvisioningError("at least one non-empty scope is required")
     if isinstance(redirect_uris, str):
         raise ClientProvisioningError("redirect-uri must be repeated for each URI")
@@ -120,7 +124,9 @@ async def insert_oauth_client(conn: Any, client: OAuthClient) -> int:
         )
     except asyncpg.ForeignKeyViolationError as error:
         constraint_name = getattr(error, "constraint_name", None)
-        if constraint_name == "oauth_clients_client_id_fkey" or 'constraint "oauth_clients_client_id_fkey"' in str(error):
+        if constraint_name == "oauth_clients_client_id_fkey" or 'constraint "oauth_clients_client_id_fkey"' in str(
+            error
+        ):
             raise ClientProvisioningError(f"tenant {client.tenant_id} does not exist") from error
         raise
 

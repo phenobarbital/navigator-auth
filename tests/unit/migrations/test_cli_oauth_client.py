@@ -67,6 +67,7 @@ def test_cli_create_prints_secret_once_and_never_logs_it(
     fake_conn: object, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
 ) -> None:
     """Observe the bound parameters and both output streams at -v."""
+
     async def connect(_: str) -> object:
         return fake_conn
 
@@ -143,6 +144,7 @@ def test_cli_create_prints_secret_once_and_never_logs_it(
 
 def test_cli_create_unknown_tenant_exits_failed(fake_conn: object, capsys: pytest.CaptureFixture[str]) -> None:
     """Translate a tenant FK failure without exposing database details."""
+
     def missing_tenant(_sql: str, _args: tuple[object, ...]) -> object:
         error = asyncpg.ForeignKeyViolationError("insert failed")
         error.constraint_name = "oauth_clients_client_id_fkey"
