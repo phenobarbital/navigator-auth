@@ -123,9 +123,7 @@ def test_js_login_has_no_plaintext_fallback():
     }
     result = run_node(STUB_LOGIN, data)
     assert result["error"] == {"status": 404, "body": {"reason": "Not Found"}}
-    assert result["calls"] == [
-        {"url": "http://api.test/auth/basic/handshake", "method": "POST", "headers": {}}
-    ]
+    assert result["calls"] == [{"url": "http://api.test/auth/basic/handshake", "method": "POST", "headers": {}}]
 
 
 @pytest.mark.asyncio
