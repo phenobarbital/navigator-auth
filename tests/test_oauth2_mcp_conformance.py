@@ -280,7 +280,15 @@ def provider(monkeypatch):
     # The real IdP mints/decodes the JWTs.
     from navigator_auth.backends.idp import IdentityProvider
 
+    monkeypatch.setattr("navigator_auth.backends.idp.SECRET_KEY", secrets.token_bytes(32))
+    monkeypatch.setattr(
+        "navigator_auth.backends.oauth2.backend.OAUTH_DCR_DEFAULT_SCOPES", ["default", "offline_access"]
+    )
+    monkeypatch.setattr(
+        "navigator_auth.backends.oauth2.backend.OAUTH_DCR_ALLOWED_SCOPES", ["default", "offline_access"]
+    )
     prov._idp = IdentityProvider()
+    prov._idp.user_from_id = AsyncMock(return_value={"user_id": USER_ID, "is_active": True})
     # No auth.users table in this suite: skip session binding (the provider
     # already degrades gracefully, this just keeps the logs clean).
     prov._token_session_claims = AsyncMock(return_value={})
@@ -818,6 +826,7 @@ class TestUpstreamGoogleEndToEnd:
 
         backend = MagicMock()
         backend._service_name = "google"
+        backend.get_callback_state = ExternalAuth.get_callback_state.__get__(backend)
         backend.logger = MagicMock()
         backend._flow_store = MagicMock()
         backend._flow_store.consume_link = AsyncMock(return_value=None)

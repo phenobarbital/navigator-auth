@@ -236,6 +236,8 @@ def validate_registration(
     for uri in reg.redirect_uris:
         _validate_redirect_uri(uri)
 
+    if not reg.grant_types:
+        raise DCRError("invalid_client_metadata", "At least one grant type is required.")
     unsupported = [
         g for g in reg.grant_types if g not in DEFAULT_GRANT_TYPES_SUPPORTED
     ]
@@ -269,12 +271,11 @@ def validate_registration(
             "Public clients (token_endpoint_auth_method 'none') are disabled on this server.",
         )
 
-    # RFC 6749 §4.4: the client-credentials grant MUST only be used by
-    # confidential clients; a public client ("none") cannot authenticate.
-    if reg.token_endpoint_auth_method == "none" and "client_credentials" in reg.grant_types:
+    # A self-registered client has no administrative approval for app-only access.
+    if "client_credentials" in reg.grant_types:
         raise DCRError(
             "invalid_client_metadata",
-            "The client_credentials grant requires a confidential client.",
+            "The client_credentials grant requires administrative registration.",
         )
 
     if normalised_policy == POLICY_ALLOWLIST:

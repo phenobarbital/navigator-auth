@@ -35,6 +35,7 @@ def _client(gated: bool = True) -> OAuthClient:
         redirect_uris=[REDIRECT_URI],
         enforce_access_gate=gated,
         registration_source="dcr",
+        allowed_grant_types=["authorization_code", "refresh_token"],
     )
 
 

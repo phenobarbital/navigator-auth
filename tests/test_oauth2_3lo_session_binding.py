@@ -16,6 +16,7 @@ defects that broke that path:
 """
 
 import re
+import secrets
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -34,7 +35,8 @@ TEMPLATES = Path(__file__).resolve().parent.parent / "navigator_auth" / "assets"
 
 
 @pytest.fixture
-def idp():
+def idp(monkeypatch):
+    monkeypatch.setattr("navigator_auth.backends.idp.SECRET_KEY", secrets.token_bytes(32))
     return IdentityProvider()
 
 

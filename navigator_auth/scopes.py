@@ -379,7 +379,7 @@ class ScopeRequiredMixin:
         scopes = per_method.get(str(method).upper())
         if scopes is None:
             scopes = cls.required_scopes
-            if not scopes and not per_method:
+            if not scopes:
                 return None
         if isinstance(scopes, str):
             scopes = scopes.split()

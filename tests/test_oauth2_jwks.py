@@ -180,7 +180,8 @@ class TestRegistryLoading:
                 [{"kid": "misplaced", "private_key_file": private_pem}]
             )
         assert len(registry) == 0
-        assert "misplaced" in caplog.text
+        assert "Cannot read key file" in caplog.text
+        assert "misplaced" not in caplog.text
         assert "PRIVATE KEY" not in caplog.text
 
 
@@ -453,7 +454,6 @@ class TestIdentityProviderSigning:
 
 class TestJWKSEndpoint:
     def test_jwks_route_registered_and_public(self):
-        from navigator_auth.conf import AUTH_EXCLUDE_LIST_KEY
         from navigator_auth.backends.oauth2.backend import Oauth2Provider
         from navigator_auth.backends.abstract import BaseAuthBackend
 
