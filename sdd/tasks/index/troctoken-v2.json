@@ -128,7 +128,7 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -138,8 +138,9 @@
       "parallelism_notes": "Imports extract_troc_v2 from TASK-312 (navigator_auth/backends/troc.py) and relies on its InvalidAuth/503 outcomes.",
       "assigned_to": null,
       "started_at": "2026-12-26T15:56:26+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-313-terminal-login-dispatch.md"
+      "completed_at": "2026-12-26T16:47:36+00:00",
+      "file": "sdd/tasks/completed/TASK-313-terminal-login-dispatch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-314",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-134 — TrocToken v2 — AES-256-GCM and mandatory key replacement
 **Spec**: `sdd/specs/troctoken-v2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-312
@@ -236,10 +236,15 @@ See the test block. `tests/test_login_attempts.py::test_auth_query_without_troct
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-313
+- Feature: troctoken-v2
+- Implementation SHA: 1cdcf3072c46332da49d600979a61ae822613184
+- Closed at (UTC): 2026-12-26T16:47:36+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 284.6s · Tokens: n/a |
