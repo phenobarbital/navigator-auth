@@ -1,5 +1,11 @@
 # Unreleased
 
+- **Breaking change in 0.31.0** — OAuth2 registrations move to `auth.oauth_clients`.
+  Install 0.31.0, run `navauth self upgrade`, then restart. Migration 002 removes
+  twelve OAuth2 fields from tenants and deletes DCR-created tenant rows. It purges
+  refresh tokens, access tokens, device codes, grants and access-gate records.
+  Recreate credentials with `navauth oauth2 client create`. No credentials migrate.
+
 - **Security — failed password logins are counted and locked.** After `AUTH_LOGIN_MAX_ATTEMPTS` (20) failed
   logins for one user within `AUTH_LOGIN_ATTEMPTS_WINDOW` (900 s), one warning is logged on
   `navigator_auth.security`; when they come from the same client IP, that client gets `429` with `Retry-After`
