@@ -210,6 +210,11 @@ def test_troctoken_issues_fresh_iv_and_jti(codec):
     assert first_claims["jti"] != second_claims["jti"]
 
 
+@pytest.mark.parametrize("field", ["iat", "exp"])
+def test_troctoken_rejects_oversized_integer_times(codec, field):
+    _assert_invalid(codec, _seal_access_claims(_access_claims(**{field: 10**400})))
+
+
 @pytest.mark.parametrize("max_age", [0, 301, 2_592_000])
 def test_troctoken_rejects_invalid_max_age(codec, max_age):
     with pytest.raises(ConfigError):

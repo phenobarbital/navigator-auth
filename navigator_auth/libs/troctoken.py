@@ -88,7 +88,7 @@ class TrocTokenCodec:
             issuer, key, subjects = self._ring.resolve(header["kid"], purpose, int(now))
             claims = _strict_json(AESGCM(key).decrypt(iv, sealed, aad))
             self._check_claims(claims, issuer, purpose, subjects, header["kid"], now)
-        except (AuthException, InvalidTag, ValueError, TypeError, KeyError, RecursionError):
+        except (AuthException, InvalidTag, ValueError, TypeError, KeyError, RecursionError, OverflowError):
             raise InvalidAuth("Invalid Token") from None
         required = ("iss", "aud", "purpose", "sub", "iat", "exp", "jti")
         safe = {name: claims[name] for name in required}
