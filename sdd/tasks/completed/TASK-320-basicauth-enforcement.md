@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-135 — BasicAuth — hard cut of plaintext GET and encrypted credentials
 **Spec**: `sdd/specs/basicauth-hardcut-get-encrypted-credentials.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-6h)
 **Depends-on**: TASK-318, TASK-319
@@ -521,10 +521,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-320
+- Feature: basicauth-hardcut-get-encrypted-credentials
+- Implementation SHA: 301dc7528a24f001785c38004fc4a73616266c39
+- Closed at (UTC): 2026-12-26T16:50:32+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deviation | Test fixtures live_app and secure_app pass AuthHandler(backends=...) instead of overriding conf.AUTHENTICATION_BACKENDS as the blueprint said; auth.py binds that name at import, so the override had no effect |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 · Duration: n/a · Tokens: n/a |
