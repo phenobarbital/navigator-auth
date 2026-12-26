@@ -1,0 +1,209 @@
+{
+  "feature": "oauth2-compliance-hardening",
+  "feature_id": "FEAT-137",
+  "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-26T15:16:16.992Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/unit/test_first_party_only.py",
+          "tests/test_auth_middleware_mechanism.py",
+          "tests/test_oauth2_scope_enforcement.py",
+          "tests/test_oauth2_client_auth_policy.py",
+          "tests/test_oauth2_grant_serialization.py",
+          "tests/test_oauth2_code_reuse.py",
+          "tests/test_oauth2_unknown_resource_owner.py",
+          "tests/test_oauth2_provider_cleanup.py",
+          "tests/test_auth_crud_write_envelope.py",
+          "tests/test_password_reset_status_codes.py",
+          "tests/test_session_invalidation.py",
+          "tests/test_clients_endpoint.py",
+          "tests/unit/handlers/test_client_manager.py",
+          "tests/unit/handlers/test_user_role_handler.py",
+          "tests/unit/handlers/test_invitation_resend.py",
+          "tests/unit/identity/test_identity_handlers.py",
+          "tests/test_oauth2_code_redemption.py",
+          "tests/test_oauth2_compliance_review.py",
+          "tests/test_oauth2_3lo_example.py",
+          "tests/test_oauth2_conformance.py",
+          "tests/test_oauth2_pkce.py",
+          "tests/test_oauth2_grants_revoke.py",
+          "tests/test_oauth2_refresh.py",
+          "tests/test_oauth2_access_gate.py",
+          "tests/test_oauth2_dcr.py",
+          "tests/test_oauth2_introspection.py",
+          "tests/test_device_authorization.py",
+          "tests/test_device_token_polling.py",
+          "tests/test_mfa_review_fixes_oauth2_tokens.py",
+          "tests/test_oauth2_owner_recheck.py",
+          "tests/unit/migrations/test_oauth2_sql.py",
+          "tests/unit/migrations/test_access.py",
+          "tests/unit/migrations/test_cli.py",
+          "tests/unit/migrations/test_runner.py",
+          "tests/unit/migrations/test_checks.py",
+          "tests/unit/migrations/test_catalog.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:162aaf2374435173c6e4d52ea3878a75312569cbb1a2e48a6b0764af53440b15"
+  },
+  "tasks": [
+    {
+      "id": "TASK-335",
+      "slug": "first-party-privileged-handlers",
+      "title": "Refuse delegated tokens on privileged operations",
+      "feature_id": "FEAT-137",
+      "feature": "oauth2-compliance-hardening",
+      "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: first_party_only already exists in navigator_auth/decorators.py; edits only handler files and their fixtures.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-335-first-party-privileged-handlers.md"
+    },
+    {
+      "id": "TASK-336",
+      "slug": "privileged-operation-matrix-tests",
+      "title": "HTTP evidence for the privileged operation matrix",
+      "feature_id": "FEAT-137",
+      "feature": "oauth2-compliance-hardening",
+      "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-335"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Tests the call sites TASK-335 decorates (handlers/*.py, auth.py api_create_token); would fail without them.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-336-privileged-operation-matrix-tests.md"
+    },
+    {
+      "id": "TASK-337",
+      "slug": "grant-envelope-v2",
+      "title": "Grant envelope v2: client references only",
+      "feature_id": "FEAT-137",
+      "feature": "oauth2-compliance-hardening",
+      "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: adds the envelope to models.py/code_backend.py; shares no file with the handler tasks.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-337-grant-envelope-v2.md"
+    },
+    {
+      "id": "TASK-338",
+      "slug": "code-receipt-storage",
+      "title": "Code receipt and issuance index in Redis",
+      "feature_id": "FEAT-137",
+      "feature": "oauth2-compliance-hardening",
+      "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-337"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Uses _dump_grant/_load_grant from TASK-337 (backends/oauth2/code_backend.py) and modifies the same models.py and code_backend.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-338-code-receipt-storage.md"
+    },
+    {
+      "id": "TASK-339",
+      "slug": "verified-code-reuse",
+      "title": "Refuse a reused code and revoke only its issuance",
+      "feature_id": "FEAT-137",
+      "feature": "oauth2-compliance-hardening",
+      "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-338"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Calls consume_with_receipt, get_receipt and revoke_code_family from TASK-338 (backends/oauth2/code_backend.py); both edit tests/test_oauth2_code_reuse.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-339-verified-code-reuse.md"
+    },
+    {
+      "id": "TASK-340",
+      "slug": "code-reuse-live-evidence",
+      "title": "Live evidence for the reuse race on Redis and PostgreSQL",
+      "feature_id": "FEAT-137",
+      "feature": "oauth2-compliance-hardening",
+      "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-339"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Exercises the provider flow of TASK-339 (backends/oauth2/backend.py) and extends tests/test_oauth2_code_reuse.py, which TASK-339 also modifies.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-340-code-reuse-live-evidence.md"
+    },
+    {
+      "id": "TASK-341",
+      "slug": "docs-compliance-hardening",
+      "title": "Documentation — wiki/oauth2/compliance-hardening.md",
+      "feature_id": "FEAT-137",
+      "feature": "oauth2-compliance-hardening",
+      "spec": "sdd/specs/oauth2-compliance-hardening.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-335",
+        "TASK-336",
+        "TASK-337",
+        "TASK-338",
+        "TASK-339",
+        "TASK-340"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents first_party_only coverage from TASK-335, the route tuples of TASK-336 (tests/unit/test_first_party_only.py), grant_client_ref from TASK-337, OauthCodeReceipt from TASK-338, the startup check of TASK-339 and the live evidence log of TASK-340.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-341-docs-compliance-hardening.md"
+    }
+  ]
+}
