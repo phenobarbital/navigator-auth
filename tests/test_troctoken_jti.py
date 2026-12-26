@@ -1,4 +1,4 @@
-"""TrocToken single use at login: the ``jti`` claim and ``TROCTOKEN_REQUIRE_JTI``.
+"""TrocToken single use at login and the v2 hard cut.
 
 The replay tests run on the live Redis at ``REDIS_AUTH_URL``.
 """
@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
+import jwt
 import pytest
 import pytest_asyncio
 import redis.asyncio as aioredis
@@ -19,6 +20,8 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from multidict import CIMultiDict
+from navigator_auth import conf
+from navigator_auth.auth import AuthHandler
 from navigator_session import AUTH_SESSION_OBJECT, SESSION_KEY, SessionData
 
 from navigator_auth.backends import troc
@@ -27,14 +30,18 @@ from navigator_auth.conf import REDIS_AUTH_URL
 from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth, UserNotFound
 from navigator_auth.handlers import setup_handlers
 from navigator_auth.handlers.users.session import UserSession
+from navigator_auth.libs.cipher import Cipher
 from navigator_auth.libs.token_replay import JTI_MAX_LENGTH, JTI_TTL_MARGIN, claim_jti, get_jti
 from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_encode
 from navigator_auth.libs.troctoken import TrocTokenCodec
+from navigator_auth.middlewares import troc as troc_middleware
+from navigator_auth.middlewares.strategies import TrocTokenStrategy
 
 LOGIN_KEY = bytes(range(32))
 ACCESS_KEY = bytes(range(32, 64))
 ROTATED_LOGIN_KEY = bytes(range(64, 96))
 EMAIL = "user@example.com"
+KEY = "0123456789abcdef0123456789abcdef"
 
 
 def _jti() -> str:
@@ -481,3 +488,58 @@ async def test_login_transport_rejects_ambiguous_credentials(backend):
     for request in cases:
         with pytest.raises(web.HTTPForbidden):
             await backend.get_payload(request)
+
+
+def _legacy_token(legacy):
+    payload = json.dumps({"sub": "42"})
+    if legacy == "rnc":
+        return Cipher(KEY, type="RNC").encode(payload)
+    if legacy == "cfb":
+        return Cipher(KEY, type="AES").encode(payload)
+    return jwt.encode({"sub": "42"}, KEY, algorithm="HS256")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", ["rnc", "cfb", "jwt"])
+@pytest.mark.parametrize("reader", ["api_login", "backend_middleware", "standalone"])
+async def test_hard_cut(backend, monkeypatch, legacy, reader):
+    """No v1 input, however recent, is accepted or decoded by any reader."""
+    monkeypatch.setattr(conf, "PARTNER_KEY", KEY)
+    token = _legacy_token(legacy)
+    request = make_mocked_request(
+        "POST" if reader == "api_login" else "GET",
+        "/api/v1/login" if reader == "api_login" else "/resource",
+        headers={"Authorization": f"TrocToken {token}"},
+    )
+
+    jwt_decode = MagicMock(wraps=jwt.decode)
+    monkeypatch.setattr(jwt, "decode", jwt_decode)
+    create_token = MagicMock(wraps=backend._idp.create_token)
+    backend._idp.create_token = create_token
+    secondary = SimpleNamespace(authenticate=AsyncMock())
+
+    assert not hasattr(troc, "Cipher")
+    assert not hasattr(troc_middleware, "Cipher")
+
+    if reader == "api_login":
+        auth = AuthHandler(secure_cookies=False, enable_authdb=False, backends=(), authz_backends=[])
+        auth.backends = {"TrocToken": backend, "Secondary": secondary}
+        with pytest.raises(web.HTTPUnauthorized) as caught:
+            await auth.api_login(request)
+    elif reader == "backend_middleware":
+        with pytest.raises(web.HTTPUnauthorized) as caught:
+            await backend.auth_middleware(request, AsyncMock(return_value=web.Response()))
+    else:
+        strategy = TrocTokenStrategy(backend.codec)
+        extracted, scheme = strategy.extract(request)
+        with pytest.raises(web.HTTPUnauthorized) as caught:
+            await strategy.validate(extracted, scheme, None)
+
+    assert caught.value.status == 401
+    jwt_decode.assert_not_called()
+    secondary.authenticate.assert_not_awaited()
+    backend.validate_user.assert_not_awaited()
+    backend.remember.assert_not_awaited()
+    backend.create_user.assert_not_awaited()
+    backend._idp.index_token.assert_not_awaited()
+    create_token.assert_not_called()

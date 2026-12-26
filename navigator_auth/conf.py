@@ -404,17 +404,12 @@ DJANGO_USER_MAPPING = {
 # Retired TrocToken v1 secret. It authorizes nothing: it is read only so that a
 # new secret equal to it can be refused.
 PARTNER_KEY = config.get("PARTNER_KEY")
-CYPHER_TYPE = config.get("CYPHER_TYPE", fallback="RNC")
-TROCTOKEN_REDIRECT_URI = config.get("TROCTOKEN_REDIRECT_URI", fallback=AUTH_REDIRECT_URI)
 # Lifetime, in seconds, of a TrocToken v2: 1 to 300. A larger value fails startup.
 TROCTOKEN_MAX_AGE = config.getint("TROCTOKEN_MAX_AGE", fallback=300)
 # TrocToken v2 key ring: a secret JSON document injected by the secret manager.
 TROCTOKEN_KEYRING = config.get("TROCTOKEN_KEYRING")
 # Encryptions this process may perform; a fresh allocation for every start.
 TROCTOKEN_ISSUE_BUDGET = config.get("TROCTOKEN_ISSUE_BUDGET")
-# Reject at login a TrocToken without a ``jti`` claim. A ``jti``, when present,
-# is always single-use at login.
-TROCTOKEN_REQUIRE_JTI = config.getboolean("TROCTOKEN_REQUIRE_JTI", fallback=False)
 # Payload claims a TrocToken may add to the user session (comma-separated).
 # Any other claim is dropped; a value of the user record is never replaced.
 TROCTOKEN_ALLOWED_CLAIMS = frozenset(
