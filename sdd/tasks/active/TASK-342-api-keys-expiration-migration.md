@@ -38,6 +38,8 @@ Implements spec §3 Module 1. API keys never expire today; the key lookup (TASK-
 | `docs/migrations/README.md` | MODIFY | index row |
 | `tests/unit/migrations/test_catalog.py` | MODIFY | released checksum |
 | `tests/unit/migrations/test_checks.py` | MODIFY | postcondition test |
+| `tests/unit/identity/test_identity_migrations.py` | MODIFY | the identity set now has 9 files |
+| `tests/test_identity_id_token.py` | MODIFY | the identity set now has 9 files |
 
 ---
 
@@ -92,6 +94,14 @@ async def check_postconditions(conn: Any, file: MigrationFile) -> None:  # raise
     },
     {
       "path": "tests/unit/migrations/test_checks.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/unit/identity/test_identity_migrations.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/test_identity_id_token.py",
       "action": "MODIFY"
     }
   ],
@@ -193,6 +203,14 @@ def test_api_keys_expiration_migration_sql():
 ```
 **Why**: Copy the shape of the `007` test directly above.
 
+### Existing tests that count the identity set (amendment approved by the owner, 2026-12-26)
+`navigator_auth/identity/migrations.py:23` discovers every file of the set, so 009 makes 9 files.
+- `tests/unit/identity/test_identity_migrations.py`: every expected count goes from 8 to 9
+  (`await_count`, `1 of 9`, `6 of 9`, `9 of 9`, and the comments that say eight); add the ninth
+  statement to the unpacking near line 189 and assert `"ALTER TABLE auth.api_keys"` is in it.
+- `tests/test_identity_id_token.py`: `len(executed_sql) == 9` and assert `"auth.api_keys"` is in
+  `executed_sql[8]`.
+
 ### FILL IN checklist
 - [ ] `test_catalog.py` — sha256sum of the SQL file — bounded by the file bytes
 - [ ] `test_checks.py` — the three cases of test_identity_007_postcondition with relations {"auth.api_keys"} and
@@ -214,6 +232,8 @@ def test_api_keys_expiration_migration_sql():
 - `pytest tests/unit/migrations/test_checks.py -q`
 - `pytest tests/unit/migrations/test_catalog.py -q`
 - `pytest tests/unit/migrations/test_docs_index.py -q`
+- `pytest tests/unit/identity/test_identity_migrations.py -q`
+- `pytest tests/test_identity_id_token.py -q`
 
 ---
 
@@ -236,13 +256,7 @@ The scaffolds for `tests/unit/migrations/test_catalog.py`, `tests/unit/migration
 
 ## Completion Note
 
-**BLOCKED, not implemented** (2026-12-26): the task's file list is incomplete; the owner must amend it.
+*(Agent fills this in when done)*
 
-`navigator_auth/identity/migrations.py:23` discovers every file of the `identity` set, so adding
-`009_api_keys_expiration.sql` makes 9 migrations where two existing tests expect 8. Neither file is
-listed in this task or in spec §6 Edit Sites.
-
-Proposed amendment (add both as MODIFY, to the Complexity Contract and to Validation Commands):
-- `tests/unit/identity/test_identity_migrations.py`: counts 8 -> 9 (lines 185, 210, 211, 227, 235,
-  244 `6 of 9`, 264, 272, 281 `9 of 9`, 283); add the ninth statement to the unpacking near line 189.
-- `tests/test_identity_id_token.py`: line 278, 8 -> 9, and assert `auth.api_keys` in `executed_sql[8]`.
+An earlier attempt on 2026-12-26 stopped on an incomplete file list; the owner approved adding
+the two identity test files.
