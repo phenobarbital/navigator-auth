@@ -469,7 +469,7 @@ class OwnerOrSuperuserGuard:
         """
         try:
             session, userinfo, user = await self._session_info()
-            actor = userinfo.get("user_id") if isinstance(userinfo, Mapping) else None
+            actor = userinfo.get("username") or userinfo.get("user_id")
             if action == _GRANT_ROLE_ACTION:
                 policy_name = _GRANT_ROLE_POLICY
             else:
@@ -481,7 +481,7 @@ class OwnerOrSuperuserGuard:
                     f"action={action} target_owner={owner_id} "
                     f"reason={reason}"
                 ),
-                rule=policy_name,
+                rule=self.policy_name,
                 actions=[action],
             )
             app = self.request.app
@@ -491,7 +491,7 @@ class OwnerOrSuperuserGuard:
                 context: AuditContext = _audit_context(
                     self.request,
                     "guard",
-                    actor_id=actor,
+                    actor_id=userinfo.get("user_id"),
                     action=action,
                     policy=policy_name,
                     resource_type="uri",

@@ -1080,3 +1080,30 @@ async def test_dual_write_and_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
     pdp._auditlog.aclose.assert_awaited_once_with()
     assert len(sinks) == 1
     assert drivers == [pdp._auditlog._driver]
+
+
+@pytest.mark.asyncio
+async def test_guard_primary_record_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Telemetry context must not change the primary actor, message or rule of a guard decision."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from navigator_auth.handlers.guards import OwnerOrSuperuserGuard
+
+    audit = MagicMock()
+    audit.log = AsyncMock()
+    guard = OwnerOrSuperuserGuard.__new__(OwnerOrSuperuserGuard)
+    guard.request = MagicMock()
+    guard.request.app = {"abac": MagicMock(_auditlog=audit)}
+    guard.policy_name = "handler_policy"
+    guard.action_policies = {"users:update": "override_policy"}
+    userinfo = {"username": "synthetic-name", "user_id": 42}
+    monkeypatch.setattr(guard, "_session_info", AsyncMock(return_value=(None, userinfo, None)), raising=False)
+
+    await guard.audit_decision("users:update", False, 7, "synthetic")
+
+    answer, _status, subject = audit.log.await_args.args
+    context = audit.log.await_args.kwargs["context"]
+    assert subject == "synthetic-name"
+    assert "actor=synthetic-name" in answer.response
+    assert answer.rule == "handler_policy"
+    assert (context["actor_id"], context["policy"]) == (42, "override_policy")
