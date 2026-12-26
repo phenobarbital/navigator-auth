@@ -83,8 +83,8 @@ Run the managed upgrade, never the historical SQL by hand:
 
 The first check should show the OAuth2 migration as pending. The upgrade is
 transactional and checks its postconditions. The final check should show it as
-applied and should report the runtime role's privileges on `oauth_clients` and
-its sequence. Deploy the `0.31.0` code before the migration, complete the
+applied and print no `missing access` line (the command lists only the runtime
+privileges that are missing). Deploy the `0.31.0` code before the migration, complete the
 upgrade, then restart every application process so no old process runs against
 the new schema.
 
@@ -118,10 +118,10 @@ never sent as the OAuth `client_id`.
 
 ## Gotchas
 
-- A dependent view or another foreign-key reference to a column being removed
-  makes migration `002_oauth_clients.sql` fail and roll back. Remove or repair
-  the dependency, restore from the backup if needed, and retry the managed
-  upgrade. Do not add `CASCADE` and do not bypass the postcondition checks.
+- A view that depends on a removed column, or a platform row that references a
+  DCR row of `auth.clients` being deleted, makes migration
+  `002_oauth_clients.sql` fail and roll back. Remove or repair the dependency
+  and retry the managed upgrade. Do not add `CASCADE` and do not bypass the postcondition checks.
 - The deployment order is code (`0.31.0`), backup and preflight, managed
   upgrade, post-upgrade check, then application restart. Running old code on
   the new schema can break the tenant model and OAuth2 storage.
