@@ -23,6 +23,8 @@ import secrets
 from aiohttp import web
 from asyncdb.exceptions import NoDataFound
 from .models import OAuthClient
+from navigator_auth.conf import AUTH_DB_SCHEMA
+from navigator_auth.migrations.checks import qualified
 from navigator_auth.models import OAuth2ClientModel as ClientModel
 
 try:
@@ -238,9 +240,7 @@ class PostgresClientStorage(ClientStorage):
                             }
 
                 # Drop None values for fields that have Pydantic defaults.
-                # FEAT-095 TASK-040: registration_source / enforce_access_gate
-                # are NULL on rows written before the DDL migration ran; let
-                # the model defaults ('static' / False) apply.
+                # A NULL nullable column must fall back to the model default.
                 for k in [
                     "policy_uri", "client_logo_uri", "default_scopes",
                     "redirect_uris", "allowed_grant_types",
@@ -345,8 +345,8 @@ class PostgresClientStorage(ClientStorage):
 
         "Never completed a token exchange" is answered authoritatively here:
         a client that ever received a token has a row in
-        ``auth.oauth_access_tokens``; one that was ever consented to has a row
-        in ``auth.oauth_grants``.  Neither ⇒ the registration was never used.
+        ``oauth_access_tokens``; one that was ever consented to has a row
+        in ``oauth_grants``.  Neither ⇒ the registration was never used.
         """
         db = None
         if request:
@@ -355,16 +355,19 @@ class PostgresClientStorage(ClientStorage):
             logging.warning("PostgresClientStorage: No DB connection for DCR reaper.")
             return 0
 
-        sql = """
-        DELETE FROM auth.oauth_clients c
+        clients = qualified(AUTH_DB_SCHEMA, "oauth_clients")
+        tokens = qualified(AUTH_DB_SCHEMA, "oauth_access_tokens")
+        grants = qualified(AUTH_DB_SCHEMA, "oauth_grants")
+        sql = f"""
+        DELETE FROM {clients} c
         WHERE c.registration_source = 'dcr'
           AND c.created_at < (NOW() - ($1 || ' seconds')::interval)
           AND NOT EXISTS (
-              SELECT 1 FROM auth.oauth_access_tokens t
+              SELECT 1 FROM {tokens} t
               WHERE t.client_id = c.oauth_client_id
           )
           AND NOT EXISTS (
-              SELECT 1 FROM auth.oauth_grants g
+              SELECT 1 FROM {grants} g
               WHERE g.client_id = c.client_uid
           )
         """

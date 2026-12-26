@@ -15,6 +15,14 @@ from navigator_auth.migrations import cli
         {"tenant_id": 0},
         {"scopes": []},
         {"scopes": [""]},
+        {"scopes": ["read write"]},
+        {"redirect_uris": [""]},
+        {"redirect_uris": ["/relative"]},
+        {"redirect_uris": ["javascript:alert(1)"]},
+        {"redirect_uris": ["http://example.test/callback"]},
+        {"redirect_uris": ["https://example.test/callback#fragment"]},
+        {"redirect_uris": ["https://*.example.test/callback"]},
+        {"redirect_uris": ["com.example.app:/callback#fragment"]},
         {"grant_types": ["not-supported"]},
         {"grant_types": []},
         {"grant_types": ["authorization_code"], "redirect_uris": []},
@@ -33,6 +41,36 @@ def test_build_static_client_validation(kwargs: dict[str, object]) -> None:
     values.update(kwargs)
     with pytest.raises(ValueError):
         build_static_client(**values)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "uri", ["https://example.test/callback", "http://localhost:5000/cb", "com.example.app:/callback"]
+)
+def test_build_static_client_accepts_web_loopback_and_native_uris(uri: str) -> None:
+    """Keep the redirect URIs that real clients register."""
+    from navigator_auth.backends.oauth2.provisioning import build_static_client
+
+    client = build_static_client(tenant_id=1, client_name="App", scopes=["read"], redirect_uris=[uri])
+    assert client.redirect_uris == [uri]
+
+
+@pytest.mark.asyncio
+async def test_insert_names_the_unknown_user() -> None:
+    """A user foreign-key violation says which user is missing."""
+    from navigator_auth.backends.oauth2.provisioning import (
+        ClientProvisioningError,
+        build_static_client,
+        insert_oauth_client,
+    )
+
+    client = build_static_client(
+        tenant_id=1, client_name="App", scopes=["read"], grant_types=["client_credentials"], user_id=99
+    )
+    error = asyncpg.ForeignKeyViolationError('violates foreign key constraint "oauth_clients_user_id_fkey"')
+    conn = AsyncMock()
+    conn.fetchval.side_effect = error
+    with pytest.raises(ClientProvisioningError, match="user 99 does not exist"):
+        await insert_oauth_client(conn, client)
 
 
 def test_build_static_client_public_has_no_secret() -> None:

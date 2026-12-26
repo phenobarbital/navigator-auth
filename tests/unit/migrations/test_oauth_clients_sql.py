@@ -354,3 +354,29 @@ async def test_002_stays_pending_when_001_fails() -> None:
                 assert [status.state.value for status in statuses] == ["pending", "pending"]
         finally:
             await admin_conn.close()
+
+
+@pytest.mark.asyncio
+async def test_002_live_waits_for_001_on_hand_applied_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Token tables that predate a failing 001 are never re-pointed by 002."""
+    async with throwaway_database() as dsn:
+        admin_conn = await asyncpg.connect(dsn)
+        try:
+            await provision_base_tables(admin_conn)
+            async with runtime_role(admin_conn) as (role, _password):
+                await _apply_001_only(admin_conn, role, monkeypatch)
+                await admin_conn.execute("DELETE FROM auth.schema_migrations WHERE migration_set = 'oauth2'")
+                await admin_conn.execute("ALTER TABLE auth.clients ALTER COLUMN client_name DROP NOT NULL")
+                await admin_conn.execute(
+                    "INSERT INTO auth.clients (client, client_name, client_uid) VALUES (NULL, NULL, 'legacy-uid')"
+                )
+
+                report = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role)
+
+                assert [result.file.filename for result in report.failed] == [
+                    "001_oauth2_schema.sql",
+                    "002_oauth_clients.sql",
+                ]
+                assert "has not been applied" in report.failed[-1].error
+        finally:
+            await admin_conn.close()

@@ -136,7 +136,7 @@ def _first_error(exc: ValidationError) -> str:
         return "Invalid client metadata."
 
 
-def _validate_redirect_uri(uri: str) -> None:
+def validate_redirect_uri(uri: str) -> None:
     """Enforce the redirect-URI rules of RFC 7591 §2 / OAuth 2.1.
 
     https everywhere, with an ``http://`` exemption for loopback hosts so local
@@ -234,7 +234,7 @@ def validate_registration(
             "At least one redirect_uri is required.",
         )
     for uri in reg.redirect_uris:
-        _validate_redirect_uri(uri)
+        validate_redirect_uri(uri)
 
     if not reg.grant_types:
         raise DCRError("invalid_client_metadata", "At least one grant type is required.")

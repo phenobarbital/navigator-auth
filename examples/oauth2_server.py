@@ -161,9 +161,12 @@ if __name__ == "__main__":
 
                             client.tenant_id = 1
                             ClientModel.Meta.connection = conn
-                            await provider.client_storage.save_client(client)
+                            saved = await provider.client_storage.save_client(client)
                     else:
-                        await provider.client_storage.save_client(client)
+                        saved = await provider.client_storage.save_client(client)
+                    if not saved:
+                        print(f"Could not register client: {client.client_id!r}")
+                        continue
                     print(
                         f"Registered client: {client.client_id!r} "
                         f"(type={client.client_type}, "

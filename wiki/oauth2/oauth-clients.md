@@ -20,7 +20,9 @@ grant types, and `default_scopes` ceiling. This lets a read-only integration
 and an administrative integration use separate credentials and lets an
 operator deactivate one registration without deactivating the tenant. An
 inactive OAuth2 registration is not returned by Postgres storage and therefore
-behaves as `invalid_client`.
+behaves as `invalid_client`: new authorization, token and refresh requests are
+refused. Deactivation does not revoke access tokens already issued; they keep
+working until they expire or are revoked.
 
 Dynamic Client Registration (DCR) also creates rows in `oauth_clients`. DCR
 does not fabricate tenants and never accepts a tenant identifier from the
@@ -51,6 +53,11 @@ identifier and, unless `--public` is used, a secret. The default grants are
 one exact redirect URI. A static `client_credentials` client may omit redirect
 URIs; it is confidential and cannot be combined with `--public`. Public static
 clients have no secret and cannot use `client_credentials`.
+
+A redirect URI must be absolute, without fragment or wildcard, and use `https`
+(`http` only for loopback) or a reverse-domain native-app scheme such as
+`com.example.app:/callback`. A scope cannot contain whitespace; repeat `--scope`
+for each one.
 
 ## Usage Examples
 

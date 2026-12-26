@@ -16,7 +16,7 @@ behalf of the Resource Owner.
 | Field | Type | Description |
 |-------|------|-------------|
 | `client_id` | `str` | **Public opaque uid** — used on the wire, in JWT claims, and in all API responses. Never an integer. |
-| `client_pk` | `int` \| `None` | Internal surrogate PK from `auth.oauth_clients.oauth_client_id` bigserial. Used only as FK target in token, grant, device-code, and access-gate tables; never exposed to clients. |
+| `client_pk` | `int` \| `None` | Internal surrogate PK from `auth.oauth_clients.oauth_client_id` bigserial. Used only as FK target in token, device-code, and access-gate tables (grants are keyed by `client_uid`); never exposed to clients. |
 | `tenant_id` | `int` \| `None` | Owning `auth.clients.client_id` tenant FK. Optional only for memory/Redis clients; required for a Postgres registration. |
 | `client_secret` | `str` \| `None` | HMAC-compared with `secrets.compare_digest`. `None` for public clients. |
 | `redirect_uris` | `list[str]` | Exact-match whitelist (no trailing slash, no query string). |

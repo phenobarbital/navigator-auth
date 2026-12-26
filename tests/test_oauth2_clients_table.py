@@ -146,7 +146,7 @@ async def test_reaper_targets_oauth_clients() -> None:
 
     assert removed == 2
     sql, ttl = conn.execute.await_args.args
-    assert "DELETE FROM auth.oauth_clients c" in sql
+    assert 'DELETE FROM "auth"."oauth_clients" c' in sql
     assert "WHERE t.client_id = c.oauth_client_id" in sql
     assert "WHERE g.client_id = c.client_uid" in sql
     assert "DELETE FROM auth.clients c" not in sql

@@ -58,29 +58,24 @@ BEGIN
         'client_access'
     ]
     LOOP
-        SELECT constraint_name
-          INTO old_constraint
-          FROM (
-              SELECT c.conname AS constraint_name
-                FROM pg_constraint c
-                JOIN pg_attribute a
-                  ON a.attrelid = c.conrelid
-                 AND a.attnum = ANY (c.conkey)
-               WHERE c.conrelid = to_regclass('{schema}.' || dependent_table)
-                 AND c.contype = 'f'
-                 AND c.confrelid = to_regclass('{schema}.clients')
-                 AND a.attname = 'client_id'
-          ) AS client_foreign_keys
-         LIMIT 1;
-
-        IF old_constraint IS NOT NULL THEN
+        FOR old_constraint IN
+            SELECT c.conname
+              FROM pg_constraint c
+              JOIN pg_attribute a
+                ON a.attrelid = c.conrelid
+               AND a.attnum = ANY (c.conkey)
+             WHERE c.conrelid = to_regclass('{schema}.' || dependent_table)
+               AND c.contype = 'f'
+               AND c.confrelid = to_regclass('{schema}.clients')
+               AND a.attname = 'client_id'
+        LOOP
             EXECUTE format(
                 'ALTER TABLE %I.%I DROP CONSTRAINT %I',
                 '{schema}',
                 dependent_table,
                 old_constraint
             );
-        END IF;
+        END LOOP;
 
         IF NOT EXISTS (
             SELECT 1

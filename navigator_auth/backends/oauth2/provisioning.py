@@ -3,19 +3,36 @@
 import json
 from collections.abc import Sequence
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import asyncpg
 
 from navigator_auth.conf import AUTH_DB_SCHEMA
 from navigator_auth.migrations.checks import qualified
 
-from .dcr import generate_client_secret, generate_client_uid
+from .dcr import DCRError, generate_client_secret, generate_client_uid, validate_redirect_uri
 from .metadata import DEFAULT_GRANT_TYPES_SUPPORTED
 from .models import OAuthClient, OauthUser
 
 
 class ClientProvisioningError(ValueError):
     """The requested client definition is invalid, or its tenant does not exist."""
+
+
+def _check_redirect_uri(uri: str) -> None:
+    """Apply the registration rules, also admitting native-app schemes (RFC 8252 §7.1).
+
+    Raises:
+        ClientProvisioningError: the URI is not acceptable.
+    """
+    parsed = urlparse(uri)
+    # A private-use scheme is a reverse domain name, so it contains a dot.
+    if "." in parsed.scheme and not parsed.fragment and "*" not in uri:
+        return
+    try:
+        validate_redirect_uri(uri)
+    except DCRError as error:
+        raise ClientProvisioningError(error.description) from error
 
 
 def build_static_client(
@@ -44,6 +61,8 @@ def build_static_client(
         or any(not isinstance(scope, str) or not scope.strip() for scope in scopes)
     ):
         raise ClientProvisioningError("at least one non-empty scope is required")
+    if any(any(char.isspace() for char in scope) for scope in scopes):
+        raise ClientProvisioningError("a scope must not contain whitespace; repeat --scope for each one")
     if isinstance(redirect_uris, str):
         raise ClientProvisioningError("redirect-uri must be repeated for each URI")
     if isinstance(grant_types, str) or not grant_types:
@@ -55,6 +74,8 @@ def build_static_client(
     unsupported = [grant for grant in grant_values if grant not in DEFAULT_GRANT_TYPES_SUPPORTED]
     if unsupported:
         raise ClientProvisioningError(f"unsupported grant type: {unsupported[0]}")
+    for uri in redirect_values:
+        _check_redirect_uri(uri)
     if "authorization_code" in grant_values and not redirect_values:
         raise ClientProvisioningError("authorization_code requires at least one redirect URI")
     if public and "client_credentials" in grant_values:
@@ -91,7 +112,7 @@ async def insert_oauth_client(conn: Any, client: OAuthClient) -> int:
     """Insert ``client`` into oauth_clients on a raw asyncpg connection.
 
     Raises:
-        ClientProvisioningError: the tenant does not exist.
+        ClientProvisioningError: the tenant or the user does not exist.
     """
     table = qualified(AUTH_DB_SCHEMA, "oauth_clients")
     sql = f"""
@@ -128,6 +149,8 @@ async def insert_oauth_client(conn: Any, client: OAuthClient) -> int:
             error
         ):
             raise ClientProvisioningError(f"tenant {client.tenant_id} does not exist") from error
+        if constraint_name == "oauth_clients_user_id_fkey" or 'constraint "oauth_clients_user_id_fkey"' in str(error):
+            raise ClientProvisioningError(f"user {client.user.user_id} does not exist") from error
         raise
 
     if result is None:

@@ -12,6 +12,7 @@ from navigator_auth.migrations.checks import (
     OAUTH2_TABLES,
     check_postconditions,
     check_prerequisites,
+    prerequisite_tables,
 )
 from navigator_auth.migrations.runner import MigrationError
 
@@ -49,6 +50,22 @@ async def test_identity_006_incomplete_while_uid_exists(fake_conn):
 
     fake_conn = type(fake_conn)()
     await check_postconditions(fake_conn, file)
+
+
+@pytest.mark.asyncio
+async def test_oauth_clients_requires_001_in_the_ledger(fake_conn: object) -> None:
+    """002 is refused until 001 is recorded as applied."""
+    fake_conn.relations.update(f"{schema}.{table}" for schema, table in prerequisite_tables("oauth2"))
+    file = _file("oauth2", "002_oauth_clients.sql")
+
+    fake_conn.respond("migration_set = $1", lambda _sql, _args: False)
+    with pytest.raises(MigrationError, match="001_oauth2_schema.sql has not been applied"):
+        await check_prerequisites(fake_conn, file)
+
+    applied = type(fake_conn)()
+    applied.relations = fake_conn.relations
+    applied.respond("migration_set = $1", True)
+    await check_prerequisites(applied, file)
 
 
 def _configure_complete_oauth_clients(fake_conn, broken: str | set[str] | None = None) -> None:

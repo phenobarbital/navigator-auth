@@ -13,7 +13,7 @@ from typing import Any
 from ..conf import AUTH_DB_SCHEMA, AUTH_USERS_TABLE
 from ..mfa.migrations import MFA_TABLES
 from .catalog import MigrationFile
-from .runner import MigrationError, quote_ident
+from .runner import MigrationError, ledger_name, quote_ident
 
 logger = logging.getLogger("navigator.migrations")
 
@@ -190,6 +190,12 @@ async def check_prerequisites(conn: Any, file: MigrationFile) -> None:
             f"{file.migration_set}/{file.filename}: missing base table(s) {', '.join(missing)}; "
             "base tables are provisioned by the Navigator platform"
         )
+    # 002 drops what 001 verifies, so it must never run ahead of a successful 001.
+    if (file.migration_set, file.filename) == OAUTH_CLIENTS_FILE and not await conn.fetchval(
+        f"SELECT EXISTS (SELECT 1 FROM {ledger_name()} WHERE migration_set = $1 AND filename = $2)",
+        *OAUTH2_FILE,
+    ):
+        raise MigrationError(f"{'/'.join(OAUTH_CLIENTS_FILE)}: {'/'.join(OAUTH2_FILE)} has not been applied")
 
 
 async def _oauth2_unmet(conn: Any) -> list[str]:
