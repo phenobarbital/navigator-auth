@@ -1933,10 +1933,7 @@ class AuthHandler:
             # Still attempt authentication if a token is present,
             # so downstream middlewares (e.g. ABAC) see authenticated=True.
             # An API-key request keeps its identity: a bearer sent along must not replace it.
-            if (
-                hdrs.AUTHORIZATION in request.headers
-                and request.get(AUTH_MECHANISM_KEY) != AUTH_MECHANISM_APIKEY
-            ):
+            if hdrs.AUTHORIZATION in request.headers and request.get(AUTH_MECHANISM_KEY) != AUTH_MECHANISM_APIKEY:
                 try:
                     token = await self._idp.get_payload(request)
                     _, payload = self._idp.decode_token(code=token)

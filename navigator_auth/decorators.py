@@ -704,9 +704,7 @@ async def _authorize_apikey(request: web.Request, content_type: str) -> None:
     headers = {hdrs.CONTENT_TYPE: content_type, hdrs.CONNECTION: "keep-alive"}
     backend = get_auth(request.app).backends.get("APIKeyAuth")
     if backend is None:
-        raise web.HTTPBadRequest(
-            reason="API Key Backend Auth is not enabled.", headers=headers
-        )
+        raise web.HTTPBadRequest(reason="API Key Backend Auth is not enabled.", headers=headers)
     try:
         userdata = await backend.authorize(request)
     except AuthException as err:
@@ -715,9 +713,7 @@ async def _authorize_apikey(request: web.Request, content_type: str) -> None:
 
         raise APIKeyAuth._refusal(err.status, err.code, err.message) from err
     if not userdata:
-        raise web.HTTPUnauthorized(
-            reason="Unauthorized: Access Denied to this resource.", headers=headers
-        )
+        raise web.HTTPUnauthorized(reason="Unauthorized: Access Denied to this resource.", headers=headers)
     request["userdata"] = userdata
 
 

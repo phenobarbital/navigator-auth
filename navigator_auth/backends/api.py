@@ -366,9 +366,7 @@ class APIKeyAuth(BaseAuthBackend):
                 userdata = await self.authorize(request)
                 user = await self.create_user(dict(userdata[AUTH_SESSION_OBJECT]))
             except AuthException as err:
-                outcome = {"apikey_expired": "expired", "user_disabled": "user_disabled"}.get(
-                    err.code, "invalid"
-                )
+                outcome = {"apikey_expired": "expired", "user_disabled": "user_disabled"}.get(err.code, "invalid")
                 raise self._refusal(err.status, err.code or "apikey_invalid", err.message) from err
             outcome = "allowed"
             self._set_user_request(request, user, AUTH_MECHANISM_APIKEY)

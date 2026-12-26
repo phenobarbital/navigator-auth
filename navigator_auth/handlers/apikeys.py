@@ -20,9 +20,7 @@ MIN_DURATION_DAYS: int = 90
 DEFAULT_DURATION_DAYS: int = 180
 MAX_DURATION_DAYS: int = 730
 
-_COLUMNS = (
-    "device_id, user_id, name, issuer, created_at, updated_at, created_by, revoked, duration_days, expires_at"
-)
+_COLUMNS = "device_id, user_id, name, issuer, created_at, updated_at, created_by, revoked, duration_days, expires_at"
 
 
 #: Largest value of the INTEGER ``user_id`` column.
@@ -89,7 +87,9 @@ class APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
         if isinstance(value, str) and value.isdecimal() and len(value) <= len(str(_MAX_INTEGER)):
             value = int(value)
         if type(value) is not int or not 0 <= value <= _MAX_INTEGER:
-            self.error(response={"error": f"{field} must be a positive integer no greater than {_MAX_INTEGER}"}, status=400)
+            self.error(
+                response={"error": f"{field} must be a positive integer no greater than {_MAX_INTEGER}"}, status=400
+            )
         return value
 
     async def _fetch(self, method: str, sql: str, *args: Any) -> Any:
