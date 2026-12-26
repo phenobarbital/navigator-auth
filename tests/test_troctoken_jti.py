@@ -19,12 +19,14 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from multidict import CIMultiDict
-from navigator_session import AUTH_SESSION_OBJECT
+from navigator_session import AUTH_SESSION_OBJECT, SESSION_KEY, SessionData
 
 from navigator_auth.backends import troc
 from navigator_auth.backends.troc import TrocToken
 from navigator_auth.conf import REDIS_AUTH_URL
 from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth, UserNotFound
+from navigator_auth.handlers import setup_handlers
+from navigator_auth.handlers.users.session import UserSession
 from navigator_auth.libs.token_replay import JTI_MAX_LENGTH, JTI_TTL_MARGIN, claim_jti, get_jti
 from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_encode
 from navigator_auth.libs.troctoken import TrocTokenCodec
@@ -305,6 +307,123 @@ async def test_middleware_does_not_spend_token(backend):
         troc.claim_jti = original_claim
     assert backend._set_user_request.call_count == 2
     claim.assert_not_awaited()
+
+
+def _issuer_session(*, superuser=True) -> SessionData:
+    """Build the real dict-like session object used by the issuer."""
+    return SessionData(data={SESSION_KEY: "issuer-session", AUTH_SESSION_OBJECT: {"superuser": superuser}})
+
+
+def _issuer_handler(*, session=None, userid="42") -> UserSession:
+    """Build the narrowly configured handler used by issuer-boundary tests."""
+    handler = UserSession.__new__(UserSession)
+    handler.logger = logging.getLogger("tests.troctoken_issuer")
+    handler.session = AsyncMock(return_value=session or _issuer_session())
+    handler.match_parameters = MagicMock(return_value={"userid": userid})
+    return handler
+
+
+def _issuer_request(backend):
+    auth = SimpleNamespace(get_token_backend=MagicMock(return_value=backend))
+    return make_mocked_request("POST", "/api/v2/user/gen_token/42", app={"auth": auth})
+
+
+@pytest.mark.asyncio
+async def test_issuer_ticket_logs_in_once_without_leaking(caplog, backend):
+    """An issued local ticket has the response boundary and login replay semantics."""
+    handler = _issuer_handler()
+    response = await handler.gen_token(_issuer_request(backend))
+    payload = json.loads(response.body)
+
+    assert set(payload) == {"token", "expires_at"}
+    assert isinstance(payload["expires_at"], int)
+    assert "uri" not in payload
+    assert response.headers["Cache-Control"] == "no-store"
+    assert payload["token"] not in caplog.text
+
+    login_request = make_mocked_request(
+        "POST",
+        "/api/v1/login",
+        headers={"Authorization": f"TrocToken {payload['token']}"},
+    )
+    assert (await backend.authenticate(login_request))["token"] == "jwt"
+    with pytest.raises(InvalidAuth):
+        await backend.authenticate(login_request)
+
+
+@pytest.mark.asyncio
+async def test_issuer_route_is_post_only():
+    """The real handler registration leaves no GET or HEAD issuer route."""
+    app = web.Application()
+    setup_handlers(app, app.router)
+
+    post = await app.router.resolve(make_mocked_request("POST", "/api/v2/user/gen_token/42", app=app))
+    assert post.http_exception is None
+    assert post.handler.__name__ == "gen_token"
+
+    for method in ("GET", "HEAD"):
+        match = await app.router.resolve(make_mocked_request(method, "/api/v2/user/gen_token/42", app=app))
+        assert isinstance(match.http_exception, web.HTTPMethodNotAllowed)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case,userid", [
+    ("non_superuser", "42"),
+    ("no_session", "42"),
+    ("unknown", "42"),
+    ("inactive", "42"),
+    ("mismatched", "42"),
+    ("zero", "0"),
+    ("leading_zero", "042"),
+    ("non_numeric", "abc"),
+])
+async def test_issuer_rejects_untrusted_subjects(backend, case, userid):
+    """Every denial is a no-store 403 and never spends an issuance reservation."""
+    session = _issuer_session(superuser=case != "non_superuser")
+    handler = _issuer_handler(session=session, userid=userid)
+    issue = MagicMock(wraps=backend.codec.issue_troc_login)
+    backend.codec.issue_troc_login = issue
+    if case == "no_session":
+        handler.session.side_effect = web.HTTPForbidden(reason="Unauthorized")
+    elif case == "unknown":
+        backend.validate_user.side_effect = UserNotFound()
+    elif case == "inactive":
+        backend.validate_user.return_value = {"email": EMAIL, "user_id": 42, "is_active": False}
+    elif case == "mismatched":
+        backend.validate_user.return_value = {"email": EMAIL, "user_id": 43}
+
+    with pytest.raises(web.HTTPForbidden) as caught:
+        await handler.gen_token(_issuer_request(backend))
+
+    assert caught.value.headers["Cache-Control"] == "no-store"
+    if case != "no_session":
+        assert caught.value.reason == "Access Denied"
+    issue.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["no_backend", "no_codec", "spent_budget", "store_outage"])
+async def test_issuer_unavailable_is_no_store(backend, monkeypatch, case):
+    """Configuration, codec, and identity-store outages are explicit 503s."""
+    from navigator_auth import conf
+
+    handler = _issuer_handler()
+    request = _issuer_request(backend)
+    if case == "no_backend":
+        request = _issuer_request(None)
+    elif case == "no_codec":
+        backend.codec = None
+    elif case == "spent_budget":
+        monkeypatch.setattr(conf, "TROCTOKEN_ISSUE_BUDGET", 1)
+        backend.codec = TrocTokenCodec(TrocKeyRing.from_config(), 300)
+        await handler.gen_token(request)
+    elif case == "store_outage":
+        backend.validate_user.side_effect = IdentityStoreUnavailable()
+
+    with pytest.raises(web.HTTPServiceUnavailable) as caught:
+        await handler.gen_token(request)
+
+    assert caught.value.headers["Cache-Control"] == "no-store"
 
 
 @pytest.mark.asyncio
