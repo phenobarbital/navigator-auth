@@ -10,6 +10,7 @@ import os
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import jwt
@@ -306,6 +307,83 @@ async def test_login_ticket_is_spent_only_at_login(backend, method, path):
         await backend.authenticate(_request(backend, method=method, path=path, jti=jti))
     backend.remember.assert_not_awaited()
     assert (await backend.authenticate(_request(backend, jti=jti)))["token"] == "jwt"
+
+
+def _query_request(backend, *, purpose="login", method="GET", path=None, query="", headers=None, **claims):
+    """A request that carries its token in ``?auth=``."""
+    token = _seal(backend, purpose=purpose, **claims)
+    path = path or ("/api/v1/login" if purpose == "login" else "/resource")
+    return make_mocked_request(method, f"{path}?auth={token}{query}", headers=headers or {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_query_ticket_logs_in_once(backend, method):
+    """``/api/v1/login?auth=<ticket>`` opens a session, by GET or POST, exactly once."""
+    jti = _jti()
+    assert (await backend.authenticate(_query_request(backend, method=method, jti=jti)))["token"] == "jwt"
+    with pytest.raises(InvalidAuth):
+        await backend.authenticate(_query_request(backend, method=method, jti=jti))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target, expected", [("/home", "/home"), ("", None), ("https://evil.example/x", None)])
+async def test_link_login_redirects_with_the_session_token(backend, target, expected):
+    """``?auth=<ticket>&redirect_uri=`` answers a redirect; an empty or untrusted target falls back."""
+    backend.uri_redirect = TrocToken.uri_redirect.__get__(backend)
+    response = await backend.authenticate(_query_request(backend, query=f"&redirect_uri={target}"))
+    assert isinstance(response, web.HTTPFound) or response.status == 302
+    location = urlsplit(response.headers["Location"])
+    assert parse_qs(location.query)["token"] == ["jwt"]
+    assert "evil.example" not in response.headers["Location"]
+    if expected:
+        assert location.path == expected
+    backend.remember.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_query_ticket_is_spent_only_at_login(backend):
+    """A query ticket outside the login endpoint is neither accepted nor consumed."""
+    jti = _jti()
+    with pytest.raises(InvalidAuth):
+        await backend.authenticate(_query_request(backend, path="/resource", jti=jti))
+    backend.remember.assert_not_awaited()
+    assert (await backend.authenticate(_query_request(backend, jti=jti)))["token"] == "jwt"
+
+
+@pytest.mark.asyncio
+async def test_query_transport_rejects_ambiguous_credentials(backend):
+    token = _seal(backend)
+    cases = [
+        _query_request(backend, query=f"&auth={token}"),
+        _query_request(backend, headers={"X-Token": "legacy"}),
+        _query_request(backend, headers={"X-Auth-Method": "BasicAuth"}),
+        _query_request(backend, method="PUT"),
+        make_mocked_request("GET", "/api/v1/login?auth="),
+    ]
+    for request in cases:
+        with pytest.raises(web.HTTPForbidden):
+            await backend.get_payload(request)
+    # Another scheme owns the request: ``?auth=`` is not read as a TrocToken.
+    bearer = _query_request(backend, purpose="access", headers={"Authorization": "Bearer other"})
+    assert await backend.get_payload(bearer) is None
+
+
+@pytest.mark.asyncio
+async def test_middleware_accepts_query_access_token_and_strips_it(backend):
+    """A protected route accepts ``?auth=<access token>``; the handler never sees the credential."""
+    backend.verify_exceptions = AsyncMock(return_value=False)
+    backend._set_user_request = MagicMock()
+    backend.sanitize = TrocToken.sanitize.__get__(backend)
+    handler = AsyncMock(return_value=web.Response())
+    await backend.auth_middleware(_query_request(backend, purpose="access", query="&page=2"), handler)
+    assert backend._set_user_request.call_count == 1
+    seen = handler.await_args.args[0]
+    assert "auth" not in seen.query
+    assert seen.query["page"] == "2"
+
+    with pytest.raises(web.HTTPUnauthorized):
+        await backend.auth_middleware(_query_request(backend, purpose="login", path="/resource"), handler)
 
 
 @pytest.mark.asyncio

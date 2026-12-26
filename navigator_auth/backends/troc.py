@@ -23,6 +23,7 @@ from ..conf import (
     REDIS_AUTH_URL,
     TROCTOKEN_ALLOWED_CLAIMS,
     TROCTOKEN_MAX_AGE,
+    TROCTOKEN_REDIRECT_URI,
 )
 from ..libs.expiry import expiry_fields
 from ..libs.token_replay import claim_jti
@@ -37,10 +38,19 @@ _EXPECTED_CLAIMS: frozenset = frozenset({"iss", "aud", "purpose", "sub", "iat", 
 
 _SCHEME = "troctoken"
 _LOGIN_PATH = "/api/v1/login"
+_LOGIN_METHODS = (hdrs.METH_GET, hdrs.METH_POST)
 
 
 def extract_troc_v2(request: web.Request) -> str | None:
-    """Parse one TrocToken header or reject an ambiguous Troc attempt.
+    """Return the one TrocToken of a request, or reject an ambiguous Troc attempt.
+
+    The token travels in the ``auth`` query parameter or in one
+    ``Authorization: TrocToken <token>`` header, never in both. The query
+    parameter is read only when the request has no ``Authorization`` header,
+    so a request that authenticates with another scheme is not a Troc attempt.
+
+    Returns:
+        The token, or None when the request is not a Troc attempt.
 
     Raises:
         web.HTTPForbidden: A Troc attempt has conflicting or malformed
@@ -48,22 +58,30 @@ def extract_troc_v2(request: web.Request) -> str | None:
     """
     values = request.headers.getall(hdrs.AUTHORIZATION, [])
     selectors = request.headers.getall("X-Auth-Method", [])
+    queried = request.query.getall("auth", [])
     is_troc = any(value.strip().split(" ", 1)[0].lower() == _SCHEME for value in values)
     selected = any(value.strip().lower() == _SCHEME for value in selectors)
-    if not is_troc and not selected:
+    in_query = bool(queried) and (not values or is_troc or selected)
+    if not is_troc and not selected and not in_query:
         return None
 
-    if len(values) != 1 or len(selectors) > 1 or any(value.strip().lower() != _SCHEME for value in selectors):
+    if len(selectors) > 1 or any(value.strip().lower() != _SCHEME for value in selectors):
         raise web.HTTPForbidden(reason="Invalid TrocToken request")
     if request.headers.getall("X-Token", []):
         raise web.HTTPForbidden(reason="Invalid TrocToken request")
-    if "auth" in request.query:
-        raise web.HTTPForbidden(reason="Invalid TrocToken request")
 
-    parts = values[0].strip().split(" ", 1)
-    if len(parts) != 2 or parts[0].lower() != _SCHEME:
-        raise web.HTTPForbidden(reason="Invalid TrocToken request")
-    token = parts[1]
+    if in_query:
+        # One credential, one transport.
+        if values or len(queried) != 1:
+            raise web.HTTPForbidden(reason="Invalid TrocToken request")
+        token = queried[0]
+    else:
+        if len(values) != 1:
+            raise web.HTTPForbidden(reason="Invalid TrocToken request")
+        parts = values[0].strip().split(" ", 1)
+        if len(parts) != 2 or parts[0].lower() != _SCHEME:
+            raise web.HTTPForbidden(reason="Invalid TrocToken request")
+        token = parts[1]
     if not token or any(char.isspace() for char in token):
         raise web.HTTPForbidden(reason="Invalid TrocToken request")
     return token
@@ -79,8 +97,8 @@ class TrocToken(BaseAuthBackend):
     _service_name: str = "troctoken"
     _success_callbacks: Optional[list[str]] = AUTH_SUCCESSFUL_CALLBACKS
     _callbacks: Optional[list[Callable]] = None
-    # The credential travels only in the Authorization header.
-    BACKEND_QUERY_PARAMS: frozenset = frozenset()
+    # TrocToken delivers its credential via the ``auth`` query param.
+    BACKEND_QUERY_PARAMS: frozenset = frozenset({"auth"})
 
     def __init__(
         self,
@@ -118,10 +136,16 @@ class TrocToken(BaseAuthBackend):
                 self.logger.warning(f"TrocToken: error closing Redis pool: {type(err).__name__}")
 
     async def get_payload(self, request: web.Request):
-        """Extract the v2 header and enforce login transport on login requests."""
+        """Extract the v2 token and enforce login transport on login requests.
+
+        At login the token is sent as ``?auth=`` by GET or POST, or in the
+        header by POST. ``redirect_uri`` belongs to the link form only.
+        """
         token = extract_troc_v2(request)
         if token is not None and request.path == _LOGIN_PATH:
-            if request.method != hdrs.METH_POST or "redirect_uri" in request.query:
+            linked = "auth" in request.query
+            methods = _LOGIN_METHODS if linked else (hdrs.METH_POST,)
+            if request.method not in methods or ("redirect_uri" in request.query and not linked):
                 raise web.HTTPForbidden(reason="Invalid TrocToken request")
         return token
 
@@ -177,10 +201,15 @@ class TrocToken(BaseAuthBackend):
             raise InvalidAuth("Invalid Token")
 
     async def authenticate(self, request):
-        """Resolve and authorize a login subject before consumption and session issue."""
+        """Resolve and authorize a login subject before consumption and session issue.
+
+        Returns:
+            The login data, or a redirect response when the request carries
+            ``redirect_uri``.
+        """
         token = await self.get_payload(request)
-        # A login ticket is spent only by a POST to the login endpoint.
-        if not token or request.method != hdrs.METH_POST or request.path != _LOGIN_PATH:
+        # A login ticket is spent only at the login endpoint.
+        if not token or request.method not in _LOGIN_METHODS or request.path != _LOGIN_PATH:
             raise InvalidAuth("Invalid Token")
         data, userid = await self.get_token(token, purpose=LOGIN)
         user = await self._authorized_user(request, userid)
@@ -225,6 +254,10 @@ class TrocToken(BaseAuthBackend):
                     await self.auth_successful_callback(request, user, **args)
             except Exception as err:
                 self.logger.error(f"TrocToken: callback failed: {type(err).__name__}")
+            if "redirect_uri" in request.query:
+                # Link login: an untrusted target falls back inside uri_redirect.
+                redirect = request.query.get("redirect_uri") or TROCTOKEN_REDIRECT_URI
+                return self.uri_redirect(request, token=token, uri=redirect)
             return {"token": token, **userdata}
         except (MfaSignal, TooManyAttempts, web.HTTPException):
             raise

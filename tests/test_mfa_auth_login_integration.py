@@ -166,15 +166,26 @@ async def test_troctoken_is_skipped_by_fallback_and_other_backend_response_is_no
 
 
 @pytest.mark.asyncio
-async def test_login_rejects_retired_query_and_conflicting_troctoken_selector(auth_app):
-    """AC1: retired query credentials and conflicting selectors are always forbidden."""
+async def test_login_routes_query_token_and_rejects_conflicting_troctoken_selector(auth_app):
+    """``?auth=`` selects TrocToken; a disabled backend or a conflicting selector is forbidden."""
     app, auth = auth_app
 
-    for backends in ({}, {"TrocToken": SignalBackend(CHALLENGE)}):
-        auth.backends = backends
-        with pytest.raises(web.HTTPForbidden) as caught:
-            await auth.api_login(_req(app, path="/api/v1/login?auth=1"))
-        assert caught.value.headers["Cache-Control"] == "no-store"
+    auth.backends = {}
+    with pytest.raises(web.HTTPForbidden) as caught:
+        await auth.api_login(_req(app, path="/api/v1/login?auth=1"))
+    assert caught.value.headers["Cache-Control"] == "no-store"
+
+    troc = SignalBackend(CHALLENGE)
+    auth.backends = {"TrocToken": troc, "Accept": AcceptBackend()}
+    response = await auth.api_login(_req(app, path="/api/v1/login?auth=1"))
+    assert troc.calls == 1
+    assert auth.backends["Accept"].calls == 0
+    assert response.status == CHALLENGE.status
+    assert response.headers["Cache-Control"] == "no-store"
+
+    with pytest.raises(web.HTTPForbidden) as caught:
+        await auth.api_login(_req(app, path="/api/v1/login?auth=1", headers={"X-Auth-Method": "BasicAuth"}))
+    assert caught.value.headers["Cache-Control"] == "no-store"
 
     with pytest.raises(web.HTTPForbidden) as caught:
         await auth.api_login(
