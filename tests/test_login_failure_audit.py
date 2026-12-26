@@ -163,7 +163,7 @@ async def _request(app, method: str, path: str = LOGIN_PATH, headers: dict | Non
     return _routed(make_mocked_request(method, path, headers=headers or {}, app=app), info)
 
 
-def _mfa_request(app, method: str = "POST"):
+def _verify_request(app, method: str = "POST"):
     """Build a request routed as the second-factor verify endpoint."""
     info = UrlMappingMatchInfo({}, SimpleNamespace(name="mfa_verify"))
     info.add_app(app)  # ``request.app`` is resolved through the match info
@@ -598,7 +598,7 @@ async def test_login_completed_once(monkeypatch: pytest.MonkeyPatch) -> None:
     app["auth"] = auth
     body = {"challenge": "challenge", "provider": "email", "code": "correct"}
     monkeypatch.setattr(mfa_handlers, "_json_body", AsyncMock(return_value=body))
-    response = await mfa_handlers.MfaHandler().verify(_mfa_request(app))
+    response = await mfa_handlers.MfaHandler().verify(_verify_request(app))
     assert response.status == 200
     rows = driver.rows()[before:]
     assert [row["rule"] for row in rows] == [OK]
@@ -738,7 +738,7 @@ async def test_login_outcome_wire(monkeypatch: pytest.MonkeyPatch) -> None:
         assert (await _outcome(auth, await _request(app, "POST"))).status == 401
 
         # MFA completion through the real finalizer.
-        assert (await auth.finalize_login(_mfa_request(app), {"user_id": 1, "username": "alice"})).status == 200
+        assert (await auth.finalize_login(_verify_request(app), {"user_id": 1, "username": "alice"})).status == 200
 
         # Failed primary: the response is intact and OTLP still receives the event.
         driver.error = RuntimeError("driver down")

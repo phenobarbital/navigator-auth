@@ -37,6 +37,7 @@ OTLP export
 With ``AUDIT_BACKEND=otel`` or ``AUDIT_OTEL_ENABLED`` an allowlisted copy of
 each event is queued for OTLP delivery, independently of the primary write.
 """
+
 import asyncio
 import atexit
 import copy
@@ -416,9 +417,7 @@ def _peer_ip(value: Any) -> str | None:
         return None
 
 
-def _decision_attributes(
-    answer: Any, status: str, user: Any, tenant: Any, context: Any
-) -> dict[str, str | int]:
+def _decision_attributes(answer: Any, status: str, user: Any, tenant: Any, context: Any) -> dict[str, str | int]:
     """Build the allowlisted attributes of one access decision."""
     context = context if isinstance(context, Mapping) else {}
     source = context.get("source")
@@ -627,8 +626,13 @@ class AuditLog:
     # ------------------------------------------------------------------
 
     async def log(
-        self, answer: Any, status: str, user: Any, *,
-        tenant: str | None = None, context: AuditContext | None = None,
+        self,
+        answer: Any,
+        status: str,
+        user: Any,
+        *,
+        tenant: str | None = None,
+        context: AuditContext | None = None,
     ) -> None:
         """Record an access decision.
 
@@ -817,7 +821,12 @@ class AuditLog:
         return None
 
     async def log_login_failure(
-        self, *, method: str, status_code: int, kind: str, peer_ip: str | None = None,
+        self,
+        *,
+        method: str,
+        status_code: int,
+        kind: str,
+        peer_ip: str | None = None,
     ) -> None:
         """Record one terminal failed login.
 
@@ -833,9 +842,12 @@ class AuditLog:
         if not self._login_failures:
             return
         if not (
-            isinstance(method, str) and method in ("GET", "POST")
-            and isinstance(kind, str) and kind in _FAILURE_SEVERITIES
-            and _integer(status_code) is not None and 400 <= status_code <= 599
+            isinstance(method, str)
+            and method in ("GET", "POST")
+            and isinstance(kind, str)
+            and kind in _FAILURE_SEVERITIES
+            and _integer(status_code) is not None
+            and 400 <= status_code <= 599
         ):
             self._reject_login()
             return
@@ -863,7 +875,11 @@ class AuditLog:
         )
 
     async def log_login_success(
-        self, *, method: str, route: str, peer_ip: str | None = None,
+        self,
+        *,
+        method: str,
+        route: str,
+        peer_ip: str | None = None,
     ) -> None:
         """Record one completed login.
 
@@ -877,10 +893,7 @@ class AuditLog:
         """
         if not self._login_successes:
             return
-        if not (
-            isinstance(method, str) and isinstance(route, str)
-            and (method, route) in _LOGIN_SUCCESS_ROUTES
-        ):
+        if not (isinstance(method, str) and isinstance(route, str) and (method, route) in _LOGIN_SUCCESS_ROUTES):
             self._reject_login()
             return
         method, route = str(method), str(route)
