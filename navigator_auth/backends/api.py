@@ -4,16 +4,22 @@ Navigator Authentication using an API Token.
 description: Single API Token Authentication
 """
 
+import asyncio
+import re
 from aiohttp import hdrs
 from collections.abc import Callable, Awaitable
-from typing import Optional
+from types import SimpleNamespace
+from typing import Any, Optional
 from uuid import UUID
 import orjson
 from aiohttp import web
+from ..authorizations._client_ip import get_client_ip, parse_proxies
 from ..libs.cipher import Cipher
 from ..libs.json import json_encoder
+from ..libs.sanitize import header_safe
 from ..exceptions import AuthException, InvalidAuth, FailedAuth, AuthExpired, UserNotFound
 from ..conf import (
+    ALLOWED_IP_TRUSTED_PROXIES,
     AUTH_MECHANISM_APIKEY,
     AUTH_USERID_ATTRIBUTE,
     AUTH_TOKEN_SECRET,
@@ -54,6 +60,9 @@ class APIKeyAuth(BaseAuthBackend):
     _description: str = "API Key authentication"
     # APIKey delivers its credential via the ``apikey`` query param.
     BACKEND_QUERY_PARAMS: frozenset = frozenset({"apikey"})
+    #: Built on first use when no PDP provides one.
+    _auditlog: Any = None
+    _proxies: Optional[set] = None
 
     async def on_startup(self, app: web.Application):
         """Used to initialize Backend requirements."""
@@ -325,14 +334,106 @@ class APIKeyAuth(BaseAuthBackend):
     ) -> web.StreamResponse:
         """Serve one request that presents an API key: opt-in, authorization, request-scoped identity."""
         request[APIKEY_ROW] = {"name": None, **(self._decode_key(token) or {})}
-        if not getattr(request.match_info.handler, "__allow_apikeys__", False):
-            raise self._refusal(403, "apikey_not_allowed", "API Key: not allowed on this resource")
+        outcome, status, userdata = "invalid", 500, None
         try:
-            userdata = await self.authorize(request)
-            user = await self.create_user(dict(userdata[AUTH_SESSION_OBJECT]))
-        except AuthException as err:
-            raise self._refusal(err.status, err.code or "apikey_invalid", err.message) from err
-        self._set_user_request(request, user, AUTH_MECHANISM_APIKEY)
-        request["userdata"] = userdata
-        request[self.session_key_property] = userdata[self.session_key_property]
-        return await handler(self.sanitize(request))
+            if not getattr(request.match_info.handler, "__allow_apikeys__", False):
+                outcome = "not_allowed"
+                raise self._refusal(403, "apikey_not_allowed", "API Key: not allowed on this resource")
+            try:
+                userdata = await self.authorize(request)
+                user = await self.create_user(dict(userdata[AUTH_SESSION_OBJECT]))
+            except AuthException as err:
+                outcome = {"apikey_expired": "expired", "user_disabled": "user_disabled"}.get(
+                    err.code, "invalid"
+                )
+                raise self._refusal(err.status, err.code or "apikey_invalid", err.message) from err
+            outcome = "allowed"
+            self._set_user_request(request, user, AUTH_MECHANISM_APIKEY)
+            request["userdata"] = userdata
+            request[self.session_key_property] = userdata[self.session_key_property]
+            response = await handler(self.sanitize(request))
+            status = response.status
+            return response
+        except web.HTTPException as exc:
+            status = exc.status
+            raise
+        finally:
+            await self._record_usage(request, outcome, userdata, status)
+
+    async def _remote_host(self, client_ip: Optional[str]) -> str:
+        """Reverse-DNS name of ``client_ip``, or "" on any failure, after at most 0.5 s."""
+        # shortcut: one lookup per request, no cache; add a TTL cache when it shows in latency.
+        if not client_ip:
+            return ""
+        try:
+            loop = asyncio.get_running_loop()
+            name, _ = await asyncio.wait_for(loop.getnameinfo((client_ip, 0), 0), timeout=0.5)
+        except Exception:  # pylint: disable=W0703  # best effort
+            return ""
+        # The PTR record belongs to whoever owns the address: keep host name characters only.
+        name = re.sub(r"[^A-Za-z0-9.-]", "", name)[:255]
+        return "" if name == client_ip else name
+
+    async def _record_usage(
+        self,
+        request: web.Request,
+        outcome: str,
+        userdata: Optional[dict],
+        status: int,
+    ) -> None:
+        """Write one ``apikey_usage`` audit record. Never raises.
+
+        ``user_id`` and ``device_id`` of a refused request are the ones the key claims.
+        Never records the key, the query string or any token.
+        """
+        # shortcut: details live in the message text, not in columns; move to a table when usage must be
+        # filtered by key or address in SQL.
+        try:
+            # Local import: abac imports the handlers' stack, which imports the backends.
+            from ..abac.audit import AuditLog
+            from ..abac.policies import PolicyEffect
+            from ..abac.policies.abstract import PolicyResponse
+
+            row = request.get(APIKEY_ROW) or {}
+            if self._proxies is None:
+                self._proxies = parse_proxies(ALLOWED_IP_TRUSTED_PROXIES)
+            client_ip = get_client_ip(request, self._proxies)
+            fields = {
+                "outcome": outcome,
+                "status": status,
+                "user_id": row.get("user_id"),
+                "device_id": row.get("device_id"),
+                "key_name": row.get("name"),
+                "method": request.method,
+                "path": request.path,
+                "host": request.host,
+                "client_ip": client_ip,
+                "remote_host": await self._remote_host(client_ip),
+                "peer": request.remote,
+                "forwarded_for": request.headers.get("X-Forwarded-For"),
+                "user_agent": request.headers.get("User-Agent"),
+            }
+            message = "apikey_usage " + " ".join(
+                f"{key}={header_safe(value, 512).replace(' ', '_')}" for key, value in fields.items()
+            )
+            allowed = outcome == "allowed"
+            answer = PolicyResponse(
+                effect=PolicyEffect.ALLOW if allowed else PolicyEffect.DENY,
+                response=message,
+                rule="apikey_usage",
+                actions=["apikey:use"],
+            )
+            pdp = request.app.get("abac") or getattr(request.app.get("security"), "pdp", None)
+            auditlog = getattr(pdp, "_auditlog", None)
+            if auditlog is None:
+                if self._auditlog is None:
+                    self._auditlog = AuditLog()
+                auditlog = self._auditlog
+            session = (userdata or {}).get(AUTH_SESSION_OBJECT) or {}
+            user = SimpleNamespace(
+                username=session.get("username") or row.get("user_id"),
+                id=row.get("user_id"),
+            )
+            await auditlog.log(answer, "ALLOW" if allowed else "DENY", user)
+        except Exception as err:  # pylint: disable=W0703  # audit must never break a request
+            self.logger.warning(f"API Key Auth: usage record failed: {type(err).__name__}")

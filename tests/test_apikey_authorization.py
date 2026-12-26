@@ -1,5 +1,6 @@
 """FEAT-138 — API keys authorize single requests and never open a session."""
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -62,6 +63,8 @@ def make_backend(user: dict | None = None) -> APIKeyAuth:
     backend.scheme = "Bearer"
     backend.user_property = "user"
     backend._idp = MagicMock()
+    backend._auditlog = None
+    backend._proxies = set()
     record = user or {
         "user_id": 7,
         "username": "jdoe",
@@ -77,7 +80,7 @@ def make_backend(user: dict | None = None) -> APIKeyAuth:
     return backend
 
 
-def make_request(row, *, handler, headers=None, path="/resource") -> web.Request:
+def make_request(row, *, handler, headers=None, path="/resource", remote="127.0.0.1") -> web.Request:
     """A request whose app["authdb"] yields a connection with fetch_one -> row (or raising row)."""
     if isinstance(row, Exception):
         fetch_one = AsyncMock(side_effect=row)
@@ -88,7 +91,18 @@ def make_request(row, *, handler, headers=None, path="/resource") -> web.Request
     context.__aexit__ = AsyncMock(return_value=False)
     app = web.Application()
     app["authdb"] = SimpleNamespace(acquire=AsyncMock(return_value=context), fetch_one=fetch_one)
-    request = make_mocked_request("GET", path, headers=headers or {}, app=app)
+    app["abac"] = SimpleNamespace(_auditlog=SimpleNamespace(log=AsyncMock()))
+    transport = MagicMock()
+    transport.get_extra_info.side_effect = (
+        lambda name, default=None: (remote, 0) if name == "peername" else default
+    )
+    request = make_mocked_request(
+        "GET",
+        path,
+        headers=headers or {},
+        app=app,
+        transport=transport,
+    )
     # make_mocked_request builds its own match_info with a mock route; give that route the handler under test.
     request.match_info._route = MagicMock(handler=handler)
     return request
@@ -271,3 +285,146 @@ async def test_device_jwt_refused_by_backend(api_key_row, no_session):
     assert body(refused.value)["code"] == "device_token_disabled"
     handler.assert_not_awaited()
     no_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_usage_record_fields(api_key_row, expired_api_key_row):
+    """One record per request, for every outcome, with every field and without the key or the query."""
+    allowed_row = {**api_key_row, "name": "ci key"}
+    cases = [
+        ("allowed", 202, allowed_row, marked_handler(), make_backend(), "ci_key"),
+        ("not_allowed", 403, api_key_row, plain_handler(), make_backend(), ""),
+        ("invalid", 401, None, marked_handler(), make_backend(), ""),
+        ("invalid", 503, RuntimeError("private-detail"), marked_handler(), make_backend(), ""),
+        ("expired", 401, expired_api_key_row, marked_handler(), make_backend(), "ci"),
+        (
+            "user_disabled",
+            403,
+            api_key_row,
+            marked_handler(),
+            make_backend({"user_id": 7, "is_active": False}),
+            "ci",
+        ),
+    ]
+    cases[0][3].return_value = web.Response(status=202)
+    key = make_key()
+
+    for expected_outcome, expected_status, row, handler, backend, key_name in cases:
+        backend._remote_host = AsyncMock(return_value="client.example")
+        request = make_request(
+            row,
+            handler=handler,
+            headers={
+                "Host": "api.example",
+                "X-Forwarded-For": "198.51.100.3",
+                "User-Agent": "test agent",
+            },
+            path=f"/resource?apikey={key}&visible=1",
+        )
+        audit = request.app["abac"]._auditlog.log
+
+        if expected_outcome == "allowed":
+            response = await backend.auth_middleware(request, handler)
+            assert response.status == expected_status
+        else:
+            with pytest.raises(web.HTTPException) as caught:
+                await backend.auth_middleware(request, handler)
+            assert caught.value.status == expected_status
+
+        audit.assert_awaited_once()
+        answer, decision, user = audit.await_args.args
+        parts = answer.response.split()
+        fields = dict(part.split("=", 1) for part in parts[1:])
+        assert parts[0] == "apikey_usage"
+        assert list(fields) == [
+            "outcome",
+            "status",
+            "user_id",
+            "device_id",
+            "key_name",
+            "method",
+            "path",
+            "host",
+            "client_ip",
+            "remote_host",
+            "peer",
+            "forwarded_for",
+            "user_agent",
+        ]
+        assert fields == {
+            "outcome": expected_outcome,
+            "status": str(expected_status),
+            "user_id": "7",
+            "device_id": DEVICE,
+            "key_name": key_name,
+            "method": "GET",
+            "path": "/resource",
+            "host": "api.example",
+            "client_ip": "127.0.0.1",
+            "remote_host": "client.example",
+            "peer": "127.0.0.1",
+            "forwarded_for": "198.51.100.3",
+            "user_agent": "test_agent",
+        }
+        assert answer.rule == "apikey_usage"
+        assert answer.actions == ["apikey:use"]
+        assert answer.effect.name == ("ALLOW" if expected_outcome == "allowed" else "DENY")
+        assert decision == ("ALLOW" if expected_outcome == "allowed" else "DENY")
+        assert user.id == 7
+        assert key not in answer.response
+        assert "visible=1" not in answer.response
+        assert "private-detail" not in answer.response
+
+
+@pytest.mark.asyncio
+async def test_usage_record_never_raises(api_key_row):
+    """A failing AuditLog.log leaves the response unchanged."""
+    handler = marked_handler()
+    handler.return_value = web.Response(status=207)
+    backend = make_backend()
+    backend._remote_host = AsyncMock(return_value="")
+    key = make_key()
+    request = make_request(
+        api_key_row,
+        handler=handler,
+        path=f"/resource?apikey={key}",
+    )
+    audit = request.app["abac"]._auditlog.log
+    audit.side_effect = RuntimeError("private-detail")
+
+    response = await backend.auth_middleware(request, handler)
+
+    assert response.status == 207
+    audit.assert_awaited_once()
+    usage_warnings = [
+        call.args[0]
+        for call in backend.logger.warning.call_args_list
+        if call.args[0].startswith("API Key Auth: usage record failed:")
+    ]
+    assert usage_warnings == ["API Key Auth: usage record failed: RuntimeError"]
+    assert key not in usage_warnings[0]
+    assert "private-detail" not in usage_warnings[0]
+
+
+@pytest.mark.asyncio
+async def test_remote_host_lookup(monkeypatch):
+    """Resolved, timed out, failing and unsafe names."""
+    backend = make_backend()
+    loop = asyncio.get_running_loop()
+    lookup = AsyncMock(return_value=("client.example", "0"))
+    monkeypatch.setattr(loop, "getnameinfo", lookup)
+
+    assert await backend._remote_host("198.51.100.3") == "client.example"
+    lookup.return_value = ("unsafe\r\n host!.example", "0")
+    assert await backend._remote_host("198.51.100.3") == "unsafehost.example"
+    lookup.return_value = ("198.51.100.3", "0")
+    assert await backend._remote_host("198.51.100.3") == ""
+    lookup.side_effect = OSError("private-detail")
+    assert await backend._remote_host("198.51.100.3") == ""
+
+    async def never_resolves(*args):
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(loop, "getnameinfo", never_resolves)
+    assert await backend._remote_host("198.51.100.3") == ""
+    assert await backend._remote_host(None) == ""
