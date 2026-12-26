@@ -11,8 +11,13 @@ All settings live in `navigator_auth/conf.py` and are read from the environment.
 
 | Setting             | Default          | Purpose                                                              |
 |---------------------|------------------|----------------------------------------------------------------------|
-| `ENABLE_AUDIT_LOG`  | `true`           | Master switch. When `false`, everything falls back to the logger.    |
+| `ENABLE_AUDIT_LOG`  | `true`           | Master switch. When `false`, access decisions fall back to the logger and OTLP/login outcomes are suppressed. |
 | `AUDIT_BACKEND`     | `influx`         | Which backend to use (see below).                                    |
+| `AUDIT_OTEL_ENABLED` | `false`         | Adds best-effort OTLP export alongside the configured primary backend. |
+| `AUDIT_OTEL_TARGET` | `otlp`           | OTLP destination profile: `otlp` or `grafana_cloud`.                 |
+| `AUDIT_LOGIN_FAILURES` | follows OTLP  | Enables terminal failed-login audit records independently.            |
+| `AUDIT_LOGIN_SUCCESSES` | follows OTLP | Enables completed-login audit records independently.                  |
+| `AUDIT_OTEL_INCLUDE_CLIENT_IP` | `false` | Includes a validated transport peer address in OTLP records only.     |
 | `AUDIT_DSN`         | `None`           | Connection DSN for SQL/document drivers. **Required** for those.     |
 | `AUDIT_TABLE`       | `audit_log`      | Destination table (SQL) or collection (document/Mongo).              |
 | `AUDIT_PARAMSTYLE`  | `format`         | SQL placeholder dialect for drivers not auto-detected.               |
@@ -30,12 +35,13 @@ All settings live in `navigator_auth/conf.py` and are read from the environment.
 
 ## Supported backends
 
-The backend is selected by name and classified into one of four **families**,
+The backend is selected by name and classified into one of five **families**,
 each with its own write mechanism:
 
 | `AUDIT_BACKEND`            | Family       | Write mechanism                          | Extra config    |
 |---------------------------|--------------|------------------------------------------|-----------------|
 | `log`                     | logger       | `logger.info(...)`                       | none            |
+| `otel`                    | OTLP-only    | bounded OTLP/HTTP export; no primary write | `navigator-auth[otel]` |
 | `influx`                  | time-series  | asyncdb point `write()` to `audit`       | `INFLUX_*`      |
 | `mongo` / `documentdb`    | document     | asyncdb `insert(collection, record)`     | `AUDIT_DSN`     |
 | `pg`, `postgres`          | SQL          | `INSERT ... VALUES ($1, $2, ...)`        | `AUDIT_DSN`     |
@@ -43,6 +49,52 @@ each with its own write mechanism:
 | `mssql`, `sqlite`, `duckdb` | SQL        | `INSERT ... VALUES (?, ?, ...)`          | `AUDIT_DSN`     |
 | `oracle`                  | SQL          | `INSERT ... VALUES (:1, :2, ...)`        | `AUDIT_DSN`     |
 | *any other asyncdb driver*| SQL          | uses `AUDIT_PARAMSTYLE` placeholders      | `AUDIT_DSN`     |
+
+### OpenTelemetry routing and login outcomes
+
+Install `navigator-auth[otel]` before enabling an OTLP destination. The mode
+matrix is intentionally small:
+
+| `ENABLE_AUDIT_LOG` | `AUDIT_BACKEND` | `AUDIT_OTEL_ENABLED` | Result |
+|---|---|---|---|
+| `false` | any | any | Logger fallback for access decisions; no exporter or login outcome. |
+| `true` | an existing primary | `false` | Current primary behavior only. |
+| `true` | an existing primary | `true` | One primary write plus one best-effort OTLP copy. |
+| `true` | `otel` | either | OTLP only; no driver, DSN, DNS lookup, or primary write. |
+
+When either OTLP mode is effective, unset `AUDIT_LOGIN_FAILURES` and
+`AUDIT_LOGIN_SUCCESSES` each default to enabled. Set either flag explicitly to
+control that outcome alone; an explicit `true` also permits that primary audit
+outcome without the OTLP extra. Failed and completed logins are distinct from
+access decisions. A terminal login failure is one of `rejected`,
+`rate_limited`, `invalid_request`, `mfa_refused`, or `service_error`; pending
+MFA challenges, redirects, intermediate backend attempts, and completed
+sessions are not failed logins. Unexpected backend errors retain their HTTP
+400 response where applicable, but are categorized as `service_error`.
+
+OTLP exports only an allowlisted projection: it does not copy request bodies,
+credentials, cookies, raw URLs, query parameters, free-form errors, or
+identity claims. Trace identifiers are snapshotted when an active span exists;
+baggage and the live context are not retained. Client IP is omitted unless
+`AUDIT_OTEL_INCLUDE_CLIENT_IP=true`, and then only a validated transport peer
+address is emitted. Operators must enforce tenant access in their logging
+backend; metadata is not an authorization boundary.
+
+The exporter queues records locally before the primary write. Delivery is
+best-effort: a full queue drops the incoming record, remote retries can create
+duplicates, and process failure can lose queued records. Inspect
+`AuditLog.otel_stats()` for local cumulative `enqueued`, `rejected`,
+`dropped_full`, `failed_batches`, and `shutdown_timeouts` counters; they are
+not a receipt from Loki. Applications that create a standalone `AuditLog` must
+await `aclose()` during cleanup so its owned worker can drain. PDP-managed
+instances are closed through aiohttp cleanup.
+
+To roll back, first set `AUDIT_OTEL_ENABLED=false` (or restore the prior
+primary `AUDIT_BACKEND`) and restart the application. Keep SQL selected where
+durable, tenant-scoped `AuditLog.query(tenant=...)` reads are required: that
+API is SQL-only and always requires a tenant. See the
+[OpenTelemetry and Grafana operator guide](../wiki/abac/audit-log-otel.md)
+for endpoint profiles, Collector routing, privacy, and alert exercises.
 
 ### Development / testing fallback
 
