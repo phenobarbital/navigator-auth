@@ -234,7 +234,7 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -246,8 +246,9 @@
       "parallelism_notes": "TASK-328 supplies OAuth2ClientModel for example startup. TASK-327 supplies OAuthClient.tenant_id for each Postgres seed. TASK-329 supplies the corrected PostgresClientStorage.save_client mapping used by populate_clients.",
       "assigned_to": null,
       "started_at": "2026-12-26T16:20:32+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-333-oauth-client-release.md"
+      "completed_at": "2026-12-26T16:53:27+00:00",
+      "file": "sdd/tasks/completed/TASK-333-oauth-client-release.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-334",
