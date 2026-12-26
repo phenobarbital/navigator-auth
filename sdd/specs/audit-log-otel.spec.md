@@ -403,7 +403,7 @@ partial pairs. Only guard adapters may supply a fallback actor ID from their val
 
 ### Module 3: Decision producers and operator guide
 
-- **Path**: `navigator_auth/abac/pdp.py`, `navigator_auth/handlers/guards.py`, `tests/test_audit_otel.py`, `documentation/audit-log.md`, `wiki/abac/audit-log-otel.md`.
+- **Path**: `navigator_auth/abac/pdp.py`, `navigator_auth/handlers/guards.py`, `tests/test_audit_otel.py`, `documentation/audit-log.md`, `wiki/abac/audit-log-otel.md`, `examples/grafana/README.md` (added 2026-12-26).
 - **Responsibility** — Map `authorize` to URI and method action, `evaluate_resource` to
   the evaluated resource, `filter_obj` to one batch summary, and guard decisions to the acting
   user and action. Preserve all existing early exits, including owner bypass and empty filter
