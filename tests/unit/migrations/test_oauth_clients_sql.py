@@ -173,12 +173,13 @@ async def test_002_live_purges_and_deletes_dcr_rows(monkeypatch: pytest.MonkeyPa
                     user_id,
                 )
                 await admin_conn.execute(
-                    "INSERT INTO auth.oauth_access_tokens (jti, client_id) " "VALUES (gen_random_uuid(), $1)",
+                    "INSERT INTO auth.oauth_access_tokens (jti, client_id, expires_at) "
+                    "VALUES (gen_random_uuid(), $1, NOW())",
                     static_id,
                 )
                 await admin_conn.execute(
-                    "INSERT INTO auth.oauth_device_codes (device_code, user_code, client_id) "
-                    "VALUES ('device', 'user-code', $1)",
+                    "INSERT INTO auth.oauth_device_codes (device_code, user_code, client_id, expires_at) "
+                    "VALUES ('device', 'user-code', $1, NOW())",
                     static_id,
                 )
                 await admin_conn.execute(
@@ -191,7 +192,9 @@ async def test_002_live_purges_and_deletes_dcr_rows(monkeypatch: pytest.MonkeyPa
                     static_id,
                 )
 
-                await _upgrade_from_001(admin_conn, role, monkeypatch)
+                report = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
+                assert [result.file.filename for result in report.applied] == ["002_oauth_clients.sql"]
+                assert not report.failed
                 assert (
                     await admin_conn.fetchval("SELECT COUNT(*) FROM auth.clients WHERE client_id = $1", static_id) == 1
                 )
@@ -315,7 +318,8 @@ async def test_002_live_allows_two_registrations_of_one_tenant(monkeypatch: pyte
             async with runtime_role(admin_conn) as (role, _password):
                 await _upgrade_from_001(admin_conn, role, monkeypatch)
                 tenant_id = await admin_conn.fetchval(
-                    "INSERT INTO auth.clients (client, client_name) VALUES ('tenant', 'Tenant') RETURNING client_id"
+                    "INSERT INTO auth.clients (client, client_name, client_uid) "
+                    "VALUES ('tenant', 'Tenant', 'tenant-uid') RETURNING client_id"
                 )
                 for client_uid in ("reader", "admin"):
                     await admin_conn.execute(
