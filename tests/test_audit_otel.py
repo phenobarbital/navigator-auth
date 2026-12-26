@@ -1413,4 +1413,3 @@ async def test_influx_threads_are_shared_between_instances(monkeypatch) -> None:
     (executor,) = audit_module._EXECUTORS.values()
     assert len(executor._threads) <= audit_module._DRIVERS
     executor.shutdown()
-
