@@ -149,7 +149,7 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -159,8 +159,9 @@
       "parallelism_notes": "Uses extract_troc_v2 from TASK-312 (navigator_auth/backends/troc.py); the codec it injects is created before that task.",
       "assigned_to": null,
       "started_at": "2026-12-26T15:56:26+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-314-standalone-access-middleware.md"
+      "completed_at": "2026-12-26T16:47:42+00:00",
+      "file": "sdd/tasks/completed/TASK-314-standalone-access-middleware.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-315",
