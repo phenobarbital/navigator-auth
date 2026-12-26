@@ -297,6 +297,14 @@ class APIKeyAuth(BaseAuthBackend):
         # avoid authorization backend on OPTION method:
         if request.method == hdrs.METH_OPTIONS:
             return await handler(request)
+        if "X-API-KEY" in request.headers or "apikey" in request.rel_url.query:
+            mech, token = await self.get_payload(request)
+            if mech == "api" and token:
+                # A key is judged even if an earlier backend authenticated: only open routes skip it.
+                earlier = request.pop("authenticated", False)
+                if not await self.verify_exceptions(request):
+                    return await self._apikey_request(request, handler, token)
+                request["authenticated"] = earlier
         if await self.verify_exceptions(request):
             return await handler(request)
         try:
@@ -305,9 +313,6 @@ class APIKeyAuth(BaseAuthBackend):
                 return await handler(request)
         except KeyError:
             pass
-        mech, token = await self.get_payload(request)
-        if mech == "api" and token:
-            return await self._apikey_request(request, handler, token)
         try:
             await self.check_credentials(request)
         except web.HTTPError:

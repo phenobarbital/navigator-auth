@@ -689,3 +689,27 @@ async def test_apikey_cannot_manage_keys(apikey_app):
         assert resp.status == 403
         assert (await resp.json())["code"] == "apikey_not_allowed"
     assert len(store.rows) == rows_before
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_bearer_does_not_replace_apikey_identity(apikey_app):
+    """A bearer token sent with a key is never read: the request stays the key owner's."""
+    client, auth, _ = apikey_app
+    key = (await _create_key(client, "with-bearer"))["api_key"]
+    with patch.object(auth._idp, "get_payload", AsyncMock(return_value="token")) as bearer:
+        resp = await client.get("/apikey/marked", headers={"X-API-KEY": key, "Authorization": "Bearer other"})
+    assert resp.status == 200
+    assert await resp.json() == {"user": "jdoe", "mechanism": AUTH_MECHANISM_APIKEY}
+    bearer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_key_judged_after_another_backend_authenticated(api_key_row):
+    """An earlier backend's `authenticated` does not let a key skip the opt-in check."""
+    handler = plain_handler()
+    request = make_request(api_key_row, handler=handler, headers={"X-API-KEY": make_key()})
+    request["authenticated"] = True
+    with pytest.raises(web.HTTPForbidden) as caught:
+        await make_backend().auth_middleware(request, handler)
+    assert body(caught.value)["code"] == "apikey_not_allowed"
+    handler.assert_not_awaited()

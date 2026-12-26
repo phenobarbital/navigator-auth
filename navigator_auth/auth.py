@@ -56,6 +56,7 @@ from .libs.sanitize import header_safe
 from .identities import AuthUser
 from .conf import (
     AUTH_MECHANISM_KEY,
+    AUTH_MECHANISM_APIKEY,
     AUTH_MECHANISM_BEARER,
     AUTH_BEARER_CONTEXT_KEY,
     AUTH_MECHANISM_COOKIE,
@@ -1917,7 +1918,11 @@ class AuthHandler:
         if await self.verify_exceptions(request):
             # Still attempt authentication if a token is present,
             # so downstream middlewares (e.g. ABAC) see authenticated=True.
-            if hdrs.AUTHORIZATION in request.headers:
+            # An API-key request keeps its identity: a bearer sent along must not replace it.
+            if (
+                hdrs.AUTHORIZATION in request.headers
+                and request.get(AUTH_MECHANISM_KEY) != AUTH_MECHANISM_APIKEY
+            ):
                 try:
                     token = await self._idp.get_payload(request)
                     _, payload = self._idp.decode_token(code=token)
