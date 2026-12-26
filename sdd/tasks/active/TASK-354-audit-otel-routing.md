@@ -70,7 +70,7 @@ from navigator_auth.abac.audit import AuditLog, AuditContext  # context added he
 - `ConfigError` (`navigator_auth/exceptions.py:45`)
 - `PolicyResponse` (`navigator_auth/abac/policies/abstract.py:19`)
 
-Use `navigator_auth/conf.py:770–801` with the existing Influx alias and SQL settings. `tests/test_audit_backends.py:199` bypasses construction, so keep tenant-scoped query independent of new fields. TASK-353 supplies `_OtelAuditSink()`, `offer(body, severity, attributes)`, `stats()` and `close(timeout=5.0)`. The four settings imported from conf above are added in this task.
+Use `navigator_auth/conf.py:770–801` with the existing Influx alias and SQL settings. `tests/test_audit_backends.py:199` bypasses construction, so keep tenant-scoped query independent of new fields. TASK-353 supplies `_OtelAuditSink()`, `offer(body, severity, attributes)`, `stats()` and `close(timeout=5.0)`. It also supplies the private `_reject()`: call it to count a projection you refuse (for example an invalid status) without offering it. The four settings imported from conf above are added in this task.
 
 ### Does NOT Exist
 
