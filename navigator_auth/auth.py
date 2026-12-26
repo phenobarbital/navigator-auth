@@ -46,6 +46,7 @@ from .backends.idp import IdentityProvider
 from .backends.abstract import user_is_active
 from .security_state.active import is_user_enabled
 from .backends.basic import BasicAuth
+from .backends.troc import extract_troc_v2
 from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
 from .scopes import enforce_baseline
 from .security_state.store import SecurityStateError, generation_matches, generation_of
@@ -56,6 +57,7 @@ from .libs.sanitize import header_safe
 from .identities import AuthUser
 from .conf import (
     AUTH_MECHANISM_KEY,
+    AUTH_MECHANISM_APIKEY,
     AUTH_MECHANISM_BEARER,
     AUTH_BEARER_CONTEXT_KEY,
     AUTH_MECHANISM_COOKIE,
@@ -584,23 +586,25 @@ class AuthHandler:
         return [backend for backend in self.backends.values() if getattr(backend, "_external_auth", False)]
 
     async def _login_token(self, request: web.Request):
-        # Using TrocToken or other backend on list with auth
-        if backend := self.get_token_backend():
-            try:
-                userdata = await backend.authenticate(request)
-                if not userdata:
-                    raise self.ForbiddenAccess(reason="User was not authenticated")
-                return userdata
-            except MfaSignal:
-                # FEAT-106 R2: a second-factor outcome is terminal. Re-raise
-                # untouched — api_login alone turns it into a response.
-                raise
-            except UserNotFound as err:
-                raise self.Unauthorized(reason="Invalid credentials", exception=err)
-            except web.HTTPServiceUnavailable:
-                raise
-            except Exception as err:
-                raise self._login_error(err)
+        """Map rejection to 401 and preserve MFA, throttling and 503 without leaking causes."""
+        backend = self.get_token_backend()
+        if backend is None:
+            return None
+        try:
+            userdata = await backend.authenticate(request)
+        except (MfaSignal, TooManyAttempts, web.HTTPException):
+            # Terminal outcomes: api_login alone turns the first two into responses.
+            raise
+        except IdentityStoreUnavailable:
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from None
+        except AuthException:
+            raise self.Unauthorized(reason="Invalid credentials") from None
+        except Exception as err:
+            self.logger.error(f"TrocToken login failed: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from None
+        if not userdata:
+            raise self.ForbiddenAccess(reason="User was not authenticated")
+        return userdata
 
     async def _backend_auth(self, request: web.Request, backend):
         try:
@@ -1112,15 +1116,19 @@ class AuthHandler:
         return error
 
     async def _authenticate_login(self, request: web.Request) -> Any:
-        """Return the selected backend's original login result."""
-        userdata = None
-        qs = {key: val for (key, val) in request.query.items()}
+        """Authenticate with exactly one selected path, or try every backend except TrocToken."""
+        if "auth" in request.query:
+            # Retired transport: refused even when no TrocToken backend is enabled.
+            raise self.ForbiddenAccess(reason="Access Denied")
+        if extract_troc_v2(request) is not None:
+            return await self._login_token(request)
         if backend := self.get_auth_backend(request):
             return await self._backend_auth(request, backend)
-        if "auth" in qs:
-            return await self._login_token(request)
+        userdata = None
         # second: if no backend declared, will iterate over all backends
-        for _, backend in self.backends.items():
+        for name, backend in self.backends.items():
+            if name == "TrocToken":
+                continue
             try:
                 # check credentials for all backends
                 userdata = await backend.authenticate(request)
@@ -1159,6 +1167,16 @@ class AuthHandler:
             self.logger.warning("Login failure audit failed: %s", type(err).__name__)
 
     async def api_login(self, request: web.Request) -> web.Response:
+        """Route explicit Troc attempts terminally. No query credentials or implicit Troc iteration."""
+        try:
+            response = await self._dispatch_login(request)
+        except web.HTTPException as err:
+            err.headers["Cache-Control"] = "no-store"
+            raise
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    async def _dispatch_login(self, request: web.Request) -> web.Response:
         """Audit one terminal login failure while preserving its HTTP result."""
         unknown_method = (
             bool(request.headers.get("X-Auth-Method")) and request.headers.get("X-Auth-Method") not in self.backends
@@ -1219,7 +1237,7 @@ class AuthHandler:
             await observe_failure(response.status)
             raise response
         if isinstance(userdata, web.StreamResponse):
-            # A backend answered with a response (e.g. the TROC redirect).
+            # A backend answered with a response.
             await observe_failure(userdata.status)
             return userdata
 
@@ -1942,12 +1960,13 @@ class AuthHandler:
         return False
 
     async def _device_token_revoked(self, request: web.Request, payload: dict) -> bool:
-        """True when a device token belongs to a revoked device.
+        """True when a device token must be refused.
 
         Applies only to a payload with device_id and no jti (UserDevices tokens), so
         other requests cost no query. Looks in {schema}.user_devices and auth.api_keys,
-        whichever exist, for a row of (user_id, device_id) with revoked true. A token
-        with no row is not rejected.
+        whichever exist, for a row of (user_id, device_id): in {schema}.user_devices
+        only a row with revoked true rejects the token, while any auth.api_keys row,
+        revoked or not, rejects it. A token with no row is not rejected.
 
         Raises:
             web.HTTPServiceUnavailable: the database could not be read.
@@ -1964,9 +1983,9 @@ class AuthHandler:
                 for table in dict.fromkeys((f"{AUTH_DB_SCHEMA}.user_devices", "auth.api_keys")):
                     if await conn.fetchval("SELECT to_regclass($1)::text", table) is None:
                         continue
-                    sql = (
-                        f"SELECT 1 FROM {table} WHERE user_id = $1 AND device_id::text = $2 AND revoked = TRUE LIMIT 1"
-                    )
+                    # FEAT-138: the JWT of an API key is no longer a credential, whatever the row's state.
+                    revoked = "" if table == "auth.api_keys" else " AND revoked = TRUE"
+                    sql = f"SELECT 1 FROM {table} WHERE user_id = $1 AND device_id::text = $2{revoked} LIMIT 1"
                     if await conn.fetchval(sql, int(user_id), str(device_id)) is not None:
                         return True
         except Exception as err:  # pylint: disable=W0703
@@ -2038,7 +2057,8 @@ class AuthHandler:
         if await self.verify_exceptions(request):
             # Still attempt authentication if a token is present,
             # so downstream middlewares (e.g. ABAC) see authenticated=True.
-            if hdrs.AUTHORIZATION in request.headers:
+            # An API-key request keeps its identity: a bearer sent along must not replace it.
+            if hdrs.AUTHORIZATION in request.headers and request.get(AUTH_MECHANISM_KEY) != AUTH_MECHANISM_APIKEY:
                 try:
                     token = await self._idp.get_payload(request)
                     _, payload = self._idp.decode_token(code=token)

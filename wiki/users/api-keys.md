@@ -1,0 +1,162 @@
+---
+title: API keys
+summary: Open a resource to API keys, manage and expire keys, and read their usage record.
+---
+
+# API keys
+
+## Purpose
+
+An API key authorizes a single request. It cannot log in, and it opens no
+session. Resources reject API keys unless they opt in explicitly.
+
+## Public API
+
+- [`allow_apikeys`](ref:navigator_auth.decorators) — opens a function or view to API keys.
+- [`AllowAPIKeysMixin`](ref:navigator_auth.decorators) — the same for class-based views.
+- [`APIKeyAuth`](ref:navigator_auth.backends.api) — validates keys.
+- [`APIKeyHandler`](ref:navigator_auth.handlers.apikeys) — `/api/v1/api_keys`.
+
+## Configuration & Parameters
+
+### Key lifetime
+
+New keys accept a `duration_days` request value. It is an integer from 90 to
+730 days, defaults to 180 days, and cannot be changed after creation. These
+are fixed limits, not deployment settings. Keys that existed when the
+expiration migration ran expire 180 days after that upgrade.
+
+### Request audit record
+
+Every non-excluded request that presents an API key writes an `apikey_usage`
+record through the configured `AUDIT_BACKEND` after the handler returns; a
+refusal is recorded before its response is returned. The default audit backend
+is `influx`; use `log` for the Python logger, or a supported asyncdb driver
+with its required audit configuration. A failed audit write is logged and does
+not change the request response.
+
+The audit message contains `outcome`, HTTP `status`, `user_id`, `device_id`,
+`key_name`, method, path, host, client IP, reverse-DNS `remote_host`, direct
+peer, forwarded chain, and user agent. Reverse DNS is best effort, takes at
+most 0.5 seconds, and is empty when it cannot be resolved. The key value,
+device token, and query string are never recorded.
+
+Set `ALLOWED_IP_TRUSTED_PROXIES` to the exact reverse-proxy IPs whose
+forwarding headers are trusted when calculating the audited client IP. Without
+it, the direct peer is used. Configure it as a comma-separated IP list and
+restart workers after changing it.
+
+### Management policy
+
+Users manage their own keys without a policy. A superuser needs the default
+`api_keys_admin_access` policy to read, create, and revoke keys of another
+user. The management endpoints require a cookie or bearer session;
+they do not accept API keys.
+
+### Responses and routes
+
+| Condition | Status | Code | Message |
+|---|---:|---|---|
+| A key is used on a route that did not opt in | 403 | `apikey_not_allowed` | `API Key: not allowed on this resource` |
+| A key is malformed, unknown, or revoked | 401 | `apikey_invalid` | `API Key: Invalid Token` |
+| A key is expired | 401 | `apikey_expired` | `API Key expired` |
+| The key owner is missing or disabled | 403 | `user_disabled` | `User account is disabled` |
+| A key is sent to `/api/v1/login` | 403 | none in the response | `Access Denied`; with `X-Auth-Method: APIKeyAuth`, `API Keys cannot be used to log in` |
+| The device JWT of an API-key row, live or revoked, is used as a bearer token | 401 | `device_token_disabled` | `Device tokens are no longer accepted` |
+
+| Route | Verb | Result |
+|---|---|---|
+| `/api/v1/api_keys` | `GET` | Lists the caller's keys, or a superuser's selected `?user_id=` keys, without credential columns. |
+| `/api/v1/api_keys` | `PUT`, `POST` | Creates a key; `api_key` is returned only in the `201` response. |
+| `/api/v1/api_keys/{device_id}` | `GET` | Returns one key without credential columns. |
+| `/api/v1/api_keys/{device_id}` | `DELETE` | Marks the key revoked; the row remains. |
+| `/api/v1/api_keys/{device_id}` | `PATCH` | Returns `405`; key lifetime and other fields are immutable. |
+
+## Usage Examples
+
+### Open a function or class-based view
+
+```python
+from aiohttp import web
+
+from navigator_auth.decorators import AllowAPIKeysMixin, allow_apikeys
+
+
+@allow_apikeys()
+async def report(request: web.Request) -> web.Response:
+    return web.json_response({"user_id": request["userdata"]["user_id"]})
+
+
+class ReportView(AllowAPIKeysMixin, web.View):
+    async def get(self) -> web.Response:
+        return web.json_response({"user_id": self.request["userdata"]["user_id"]})
+```
+
+### Create, call, and revoke a key
+
+Set `AUTH_DEVICE_API_KEY` first: exactly 32 ASCII bytes, shared with no other
+setting. It encrypts the keys, so creating or using one fails without it, and
+changing it invalidates every key already issued. Keys issued before 1.0.0 were
+encrypted with `AUTH_TOKEN_SECRET` and must be created again.
+
+First create the database columns before serving this code. Otherwise every
+API-key request fails closed with `503`:
+
+```bash
+navauth self upgrade
+```
+
+Create a key with a normal session credential. The returned `api_key` is shown
+only once; store it in the caller's secret store.
+
+```http
+PUT /api/v1/api_keys
+Authorization: Bearer <session-or-bearer-token>
+Content-Type: application/json
+
+{"name": "reporting", "duration_days": 180}
+```
+
+Call an opted-in resource with the key in the preferred header:
+
+```bash
+curl https://auth.example.test/reports \
+  -H 'X-API-KEY: <api_key>'
+```
+
+`?apikey=<api_key>` is also accepted where query parameters are available, but
+the header is preferred because URLs commonly end up in proxy logs.
+
+Revoke the key when it is no longer needed. Revocation takes effect on the
+next request:
+
+```http
+DELETE /api/v1/api_keys/<device_id>
+Authorization: Bearer <session-or-bearer-token>
+```
+
+## Gotchas
+
+- API keys no longer log in, return a session cookie, or return a bearer token.
+- An API key no longer opens every route. Mark each allowed function or view
+  with `@allow_apikeys()` or `AllowAPIKeysMixin`; `@apikey_required()` also
+  marks its handler. A subclass of an opened view is open too.
+- API-key requests have no session. Handlers must use `request.user` and
+  `request["userdata"]`, not `get_session()`. `allowed_groups` and other
+  session-reading decorators refuse API-key requests.
+- The device JWT previously stored with an API-key row no longer works as a
+  bearer credential, with no grace period. Existing device JWTs without an
+  API-key row are unchanged.
+- Keys expire after their configured lifetime; existing keys receive the
+  180-day upgrade lifetime. Create a replacement instead of attempting to
+  extend a key.
+- Never delete rows from `auth.api_keys`; use the `DELETE` endpoint, which
+  sets `revoked` and preserves the audit trail.
+- Put `@allow_apikeys()` outermost, unless decorators above it preserve
+  attributes with `functools.wraps`; otherwise the opt-in marker is hidden and
+  the route remains closed.
+
+## Related
+
+- [Invalidate user sessions](session-invalidation.md) — revokes a user's API keys with other credentials.
+- [`AuditLog`](ref:navigator_auth.abac.audit) — receives the `apikey_usage` records.

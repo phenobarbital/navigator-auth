@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-138 — Disallow authentication using API keys
 **Spec**: `sdd/specs/disallow-auth-using-apikeys.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-342, TASK-345
@@ -402,10 +402,15 @@ The scaffolds for `tests/unit/handlers/test_apikey_handler_access.py`, `tests/te
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-348
+- Feature: disallow-auth-using-apikeys
+- Implementation SHA: a493b612158ed7ee1cb4404bbda9254b7ab24118
+- Closed at (UTC): 2026-12-26T18:27:58+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 475s · Tokens: n/a |

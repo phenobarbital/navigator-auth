@@ -4,8 +4,9 @@ from uuid import UUID
 from datetime import datetime
 import jwt
 from asyncdb.models import Model, Column
-from ..conf import AUTH_DB_SCHEMA, AUTH_TOKEN_ISSUER, AUTH_JWT_ALGORITHM, AUTH_TOKEN_SECRET
+from ..conf import AUTH_DB_SCHEMA, AUTH_TOKEN_ISSUER, AUTH_JWT_ALGORITHM
 from ..exceptions import ConfigError
+from ..libs.hmac_keys import _independent_secret
 from .model import ModelHandler
 from .guards import OwnerOrSuperuserGuard
 from .redaction import redact_rows, redact_schema, safe_fields, scrub_payload
@@ -57,21 +58,21 @@ class PartnerKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
     superuser_actions = frozenset({"partner:read", "partner:create", "partner:revoke", "partner:delete"})
 
     async def _get_token(self, value, column, data):
-        """
-        Generate the Token using data.
+        """Sign the partner JWT.
+
+        Raises:
+            ConfigError: Required data or an independent ``AUTH_TOKEN_SECRET`` is missing.
+            RuntimeError: Signing failed; the cause is chained, never quoted.
         """
         try:
             payload = {"name": data["name"], "partner": data["partner"], "issuer": AUTH_TOKEN_ISSUER}
         except KeyError as exc:
             raise ConfigError(f"Invalid Data for Partner Token Creation: {exc}") from exc
+        key = _independent_secret("AUTH_TOKEN_SECRET")
         try:
-            return jwt.encode(
-                payload=payload,
-                key=AUTH_TOKEN_SECRET,
-                algorithm=AUTH_JWT_ALGORITHM,
-            )
+            return jwt.encode(payload=payload, key=key, algorithm=AUTH_JWT_ALGORITHM)
         except Exception as exc:
-            raise RuntimeError(f"Unable to generate Token: {exc}") from exc
+            raise RuntimeError("Unable to generate Token") from exc
 
     async def _require_superuser(self, action: str) -> None:
         """Refuse unless the caller is a policy-approved superuser.

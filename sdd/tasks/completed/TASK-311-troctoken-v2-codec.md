@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-134 — TrocToken v2 — AES-256-GCM and mandatory key replacement
 **Spec**: `sdd/specs/troctoken-v2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-310
@@ -307,10 +307,17 @@ See the `tests/test_troctoken_iat.py` block. To seal invalid claims, write a tes
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-311
+- Feature: troctoken-v2
+- Implementation SHA: 3d4ab9038d8ea2045792ed58f19a012b28da3927
+- Closed at (UTC): 2026-12-26T16:23:43+00:00
+- Fix commits: 3d4ab9038d8ea2045792ed58f19a012b28da3927
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| host_deferred | tests/test_troctoken_jti.py and tests/test_session_invalidation.py Redis tests :: command=pytest tests/test_troctoken_jti.py tests/test_session_invalidation.py -q :: prerequisite=reachable Redis server |
+| review_feedback | coder-feedback:ac4555d998727f6b8edab9bf (oversized iat now uniform InvalidAuth; fix 3d4ab90; 56 tests pass) |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 396.9s · Tokens: n/a |

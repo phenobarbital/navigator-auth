@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-26T17:53:30Z",
-  "completed_at": null,
+  "completed_at": "2026-12-26T18:42:54+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -51,7 +51,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -59,8 +59,9 @@
       "parallelism_notes": "Independent: creates the expires_at/duration_days columns; touches only the migrations package, its docs row and its tests.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-342-api-keys-expiration-migration.md"
+      "completed_at": "2026-12-26T18:19:33+00:00",
+      "file": "sdd/tasks/completed/TASK-342-api-keys-expiration-migration.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-343",
@@ -69,16 +70,17 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent: creates allow_apikeys, AllowAPIKeysMixin and __allow_apikeys__ in navigator_auth/decorators.py. apikey_required calls backend.authorize(), which its tests stub.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-343-allow-apikeys-decorator-and-mixin.md"
+      "started_at": "2026-12-26T17:58:37+00:00",
+      "completed_at": "2026-12-26T18:04:13+00:00",
+      "file": "sdd/tasks/completed/TASK-343-allow-apikeys-decorator-and-mixin.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-344",
@@ -87,16 +89,17 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent: changes one query predicate in navigator_auth/auth.py; no other task modifies auth.py or tests/test_jti_revocation_failures.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-344-reject-device-jwt-main-middleware.md"
+      "started_at": "2026-12-26T17:58:37+00:00",
+      "completed_at": "2026-12-26T18:08:39+00:00",
+      "file": "sdd/tasks/completed/TASK-344-reject-device-jwt-main-middleware.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-345",
@@ -105,16 +108,17 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent: adds one entry to the auth_model_admin_access.yaml pack and its contract test.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-345-api-keys-admin-policy.md"
+      "started_at": "2026-12-26T17:58:37+00:00",
+      "completed_at": "2026-12-26T18:08:51+00:00",
+      "file": "sdd/tasks/completed/TASK-345-api-keys-admin-policy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-346",
@@ -123,7 +127,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -134,8 +138,9 @@
       "parallelism_notes": "TASK-342: the key query selects expires_at and duration_days, which identity/009_api_keys_expiration.sql adds. TASK-343: the middleware reads __allow_apikeys__ and the tests mark routes with allow_apikeys (navigator_auth/decorators.py).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-346-apikey-authorize-without-session.md"
+      "completed_at": "2026-12-26T18:26:40+00:00",
+      "file": "sdd/tasks/completed/TASK-346-apikey-authorize-without-session.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-347",
@@ -144,7 +149,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -154,8 +159,9 @@
       "parallelism_notes": "TASK-346: wraps APIKeyAuth._apikey_request and reads APIKEY_ROW, both created there; both tasks modify navigator_auth/backends/api.py and tests/test_apikey_authorization.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-347-apikey-usage-record.md"
+      "completed_at": "2026-12-26T18:33:48+00:00",
+      "file": "sdd/tasks/completed/TASK-347-apikey-usage-record.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-348",
@@ -164,7 +170,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -175,8 +181,9 @@
       "parallelism_notes": "TASK-342: inserts into duration_days and expires_at of auth.api_keys, added by identity/009_api_keys_expiration.sql. TASK-345: APIKeyHandler.policy_name is api_keys_admin_access, the entry that task adds to auth_model_admin_access.yaml.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-348-api-keys-management-endpoint.md"
+      "completed_at": "2026-12-26T18:27:58+00:00",
+      "file": "sdd/tasks/completed/TASK-348-api-keys-management-endpoint.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-349",
@@ -185,16 +192,17 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent: adds one branch to Guardian.get_user; it reads request keys fixed by spec §2, and its tests set them directly.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-349-guardian-apikey-identity.md"
+      "started_at": "2026-12-26T17:58:37+00:00",
+      "completed_at": "2026-12-26T18:10:48+00:00",
+      "file": "sdd/tasks/completed/TASK-349-guardian-apikey-identity.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-350",
@@ -203,7 +211,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -215,8 +223,9 @@
       "parallelism_notes": "TASK-347: extends tests/test_apikey_authorization.py after it and checks the record of APIKeyAuth._record_usage. TASK-348: drives APIKeyHandler (navigator_auth/handlers/apikeys.py) to create and revoke. TASK-349: covers Guardian.get_user with a real request.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-350-apikey-integration-tests.md"
+      "completed_at": "2026-12-26T18:42:53+00:00",
+      "file": "sdd/tasks/completed/TASK-350-apikey-integration-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-351",
@@ -225,7 +234,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -238,8 +247,9 @@
       "parallelism_notes": "TASK-344: documents the token_revoked answer of _device_token_revoked. TASK-347: documents the fields of _record_usage. TASK-348: documents APIKeyHandler (navigator_auth/handlers/apikeys.py). TASK-349: documents ABAC evaluation through Guardian.get_user.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-351-docs-api-keys.md"
+      "completed_at": "2026-12-26T18:42:54+00:00",
+      "file": "sdd/tasks/completed/TASK-351-docs-api-keys.md",
+      "verification": "verified"
     }
   ]
 }

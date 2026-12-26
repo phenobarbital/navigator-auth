@@ -15,6 +15,7 @@ from .user_identities import (
     IdentitiesManageView,
 )
 from .partners import PartnerKeyHandler
+from .apikeys import APIKeyHandler
 from .recovery.handler import PasswordRecoveryHandler
 from .config import ConfigHandler
 from .allowed_ips import AllowedIPHandler
@@ -46,6 +47,9 @@ def setup_handlers(app: web.Application, router: web.RouteDef) -> None:
     # Partner Key Authentication Management
     router.add_view(r"/api/v1/partner/tokens/{id:.*}", PartnerKeyHandler, name="api_auth_partnerkey_id")
     router.add_view(r"/api/v1/partner/tokens{meta:\:?.*}", PartnerKeyHandler, name="api_auth_partnerkey")
+    # API keys: users manage their own, superusers any
+    router.add_view(r"/api/v1/api_keys/{id:.*}", APIKeyHandler, name="api_auth_apikeys_id")
+    router.add_view(r"/api/v1/api_keys{meta:\:?.*}", APIKeyHandler, name="api_auth_apikeys")
     # User Account:
     router.add_view(r"/api/v1/user_identity/{id:.*}", UserIdentityHandler, name="api_auth_useridentity_id")
     router.add_view(r"/api/v1/user_identity{meta:\:?.*}", UserIdentityHandler, name="api_auth_useridentity")
@@ -76,6 +80,7 @@ def setup_handlers(app: web.Application, router: web.RouteDef) -> None:
         ("/api/v1/users/{id}/role", UserRoleHandler),
         ("/api/v1/user_accounts", UserAccountHandler),
         ("/api/v1/partner/tokens", PartnerKeyHandler),
+        ("/api/v1/api_keys", APIKeyHandler),
         ("/api/v1/user_identity", UserIdentityHandler),
         ("/api/v1/user/identities", UserIdentitiesHandler),
     ):
@@ -93,7 +98,7 @@ def setup_handlers(app: web.Application, router: web.RouteDef) -> None:
     router.add_post("/api/v2/user/set_password", usr.password_change)
     router.add_post("/api/v2/user/password_reset/{userid:.*}", usr.password_reset)
     router.add_post(r"/api/v2/user/invitation/{userid:\d+}", usr.invitation_resend)
-    router.add_get("/api/v2/user/gen_token/{userid:.*}", usr.gen_token, allow_head=True)
+    router.add_post("/api/v2/user/gen_token/{userid:.*}", usr.gen_token)
 
     ## Password Recovery (FEAT-098): three-step, HMAC-signed flow.
     # The literal /confirm segment must be registered before {token}, or

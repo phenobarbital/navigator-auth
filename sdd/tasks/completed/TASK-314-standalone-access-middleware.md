@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-134 — TrocToken v2 — AES-256-GCM and mandatory key replacement
 **Spec**: `sdd/specs/troctoken-v2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-312
@@ -271,10 +271,16 @@ See the two test blocks.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-314
+- Feature: troctoken-v2
+- Implementation SHA: eb8827d00794a4c2e998c09caa27c8ff87b50997
+- Closed at (UTC): 2026-12-26T16:47:42+00:00
+- Fix commits: 469c38e5ad81b2883375de0861798e2df7b1d48b
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_feedback | coder-feedback:2b1048c15d2b52d494a9ff21 (resolver denial is 401; fix 469c38e; 308 tests pass) |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 510.9s · Tokens: n/a |
