@@ -174,9 +174,7 @@ async def test_two_clients_one_tenant_different_scopes(monkeypatch: pytest.Monke
     pool = _pool(conn)
     provider = Oauth2Provider(user_model=MagicMock(), identity=MagicMock())
     provider.client_storage = PostgresClientStorage()
-    provider._idp.create_token = MagicMock(
-        return_value=("TOKEN", None, 4102444800, "Bearer")
-    )
+    provider._idp.create_token = MagicMock(return_value=("TOKEN", None, 4102444800, "Bearer"))
 
     async def token(payload: dict) -> tuple[int, dict]:
         request = MagicMock()

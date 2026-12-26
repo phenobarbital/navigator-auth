@@ -318,9 +318,7 @@ class PostgresClientStorage(ClientStorage):
             # Fallback: check by the OAuth registration PK.
             if not exists and data.get("oauth_client_id") is not None:
                 try:
-                    obj = await ClientModel.get(
-                        oauth_client_id=data["oauth_client_id"]
-                    )
+                    obj = await ClientModel.get(oauth_client_id=data["oauth_client_id"])
                     if obj:
                         exists = True
                 except Exception:
