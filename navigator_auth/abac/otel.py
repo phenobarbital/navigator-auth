@@ -11,7 +11,6 @@ from urllib.parse import urlsplit
 from navigator_auth import conf
 from navigator_auth.exceptions import ConfigError
 
-
 _CAPACITY = 2048
 _BATCH_SIZE = 256
 _FLUSH_SECONDS = 1.0
@@ -86,14 +85,7 @@ def _headers(value: str | None, name: str) -> dict[str, str]:
     headers: dict[str, str] = {}
     for item in value.split(","):
         key, separator, header_value = item.partition("=")
-        if (
-            not separator
-            or not key
-            or "\r" in key
-            or "\n" in key
-            or "\r" in header_value
-            or "\n" in header_value
-        ):
+        if not separator or not key or "\r" in key or "\n" in key or "\r" in header_value or "\n" in header_value:
             raise _config_error(name)
         headers[key.strip()] = header_value.strip()
     return headers
@@ -200,11 +192,7 @@ class _OtelAuditSink:
         base = endpoint.rstrip("/")
 
         instance_id = conf.AUDIT_GRAFANA_INSTANCE_ID
-        if (
-            not isinstance(instance_id, str)
-            or not instance_id.isascii()
-            or not instance_id.isdecimal()
-        ):
+        if not isinstance(instance_id, str) or not instance_id.isascii() or not instance_id.isdecimal():
             raise _config_error("AUDIT_GRAFANA_INSTANCE_ID")
         token = conf.AUDIT_GRAFANA_API_TOKEN
         if (
@@ -251,9 +239,7 @@ class _OtelAuditSink:
         if exception is None:
             self.logger.warning("OTLP audit delivery %s", category)
         else:
-            self.logger.warning(
-                "OTLP audit delivery %s (%s)", category, type(exception).__name__
-            )
+            self.logger.warning("OTLP audit delivery %s (%s)", category, type(exception).__name__)
 
     @staticmethod
     def _valid_event(body: str, severity: int, attributes: dict[str, str | int]) -> bool:

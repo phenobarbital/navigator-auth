@@ -8,7 +8,6 @@ from aiohttp import web
 
 from navigator_auth.exceptions import ConfigError
 
-
 _OTEL_ENV = (
     "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
     "OTEL_EXPORTER_OTLP_ENDPOINT",
