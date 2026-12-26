@@ -174,7 +174,7 @@ To gate **every** client, not just DCR ones, set `OAUTH_ACCESS_GATE_ENABLED=true
 
 ```sql
 SELECT client_uid, client_name, registration_source, enforce_access_gate, created_at
-FROM auth.clients
+FROM auth.oauth_clients
 WHERE registration_source = 'dcr'
 ORDER BY created_at DESC;
 ```

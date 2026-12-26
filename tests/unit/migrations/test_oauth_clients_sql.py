@@ -212,8 +212,16 @@ async def test_002_live_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
             async with runtime_role(admin_conn) as (role, _password):
                 await _upgrade_from_001(admin_conn, role, monkeypatch)
                 rendered_sql = render_sql(SQL_PATH.read_text(encoding="utf-8"))
+                user_id = await admin_conn.fetchval(
+                    "INSERT INTO auth.users (username) VALUES ('owner') RETURNING user_id"
+                )
+                await admin_conn.execute(
+                    "INSERT INTO auth.oauth_grants (user_id, client_id) VALUES ($1, 'live-uid')",
+                    user_id,
+                )
                 await admin_conn.execute(rendered_sql)
                 await admin_conn.execute(rendered_sql)
+                assert await admin_conn.fetchval("SELECT COUNT(*) FROM auth.oauth_grants") == 1
                 constraints = await admin_conn.fetch(
                     "SELECT conname FROM pg_constraint WHERE conrelid = to_regclass($1) "
                     "AND contype = 'f' AND conname LIKE '%_oauth_client_fkey'",

@@ -9,12 +9,7 @@ BEGIN
         RETURN;
     END IF;
 
-    TRUNCATE TABLE {schema}.oauth_refresh_tokens;
-    TRUNCATE TABLE {schema}.oauth_access_tokens;
-    TRUNCATE TABLE {schema}.oauth_device_codes;
-    TRUNCATE TABLE {schema}.oauth_grants;
-    TRUNCATE TABLE {schema}.client_access;
-
+    -- Destructive steps run only while the legacy column exists, so a re-run purges nothing.
     IF EXISTS (
         SELECT 1
           FROM pg_attribute
@@ -22,6 +17,11 @@ BEGIN
            AND attname = 'registration_source'
            AND NOT attisdropped
     ) THEN
+        TRUNCATE TABLE {schema}.oauth_refresh_tokens;
+        TRUNCATE TABLE {schema}.oauth_access_tokens;
+        TRUNCATE TABLE {schema}.oauth_device_codes;
+        TRUNCATE TABLE {schema}.oauth_grants;
+        TRUNCATE TABLE {schema}.client_access;
         DELETE FROM {schema}.clients WHERE registration_source = 'dcr';
     END IF;
 
