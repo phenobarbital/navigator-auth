@@ -419,8 +419,8 @@ class TestClientManager:
         assert "attributes" in ClientManager.writable_by_admin
         assert "branding" in ClientManager.writable_by_admin
         assert "slideshow" in ClientManager.writable_by_admin
-        assert "client_logo_uri" in ClientManager.writable_by_admin
-        assert "policy_uri" in ClientManager.writable_by_admin
+        assert "client_logo_uri" not in ClientManager.writable_by_admin
+        assert "policy_uri" not in ClientManager.writable_by_admin
 
     def test_creatable_by_admin_includes_client(self):
         """creatable_by_admin includes writable plus 'client'."""
@@ -484,7 +484,10 @@ class TestClientManager:
         assert "client_secret" not in result
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("column", ["id", "client_id", "client_uid", "client_secret", "redirect_uris", "user_id"])
+    @pytest.mark.parametrize(
+        "column",
+        ["id", "client_id", "client_uid", "client_secret", "redirect_uris", "user_id", "client_logo_uri", "policy_uri"],
+    )
     @pytest.mark.parametrize("hook", ["_pre_put", "_pre_post", "_pre_patch"])
     async def test_write_envelope(self, hook, column):
         """A superuser allowed by the policy still gets 403 for a column outside the envelope."""
