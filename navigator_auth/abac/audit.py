@@ -9,6 +9,7 @@ Family        ``AUDIT_BACKEND`` values                    Write mechanism
 ============  ==========================================  =========================
 logger        ``log``                                     Python ``logger.info``
 time-series   ``influx``                                  asyncdb point ``write``
+OTLP only     ``otel``                                    bounded OTLP export
 document      ``mongo``                                   asyncdb ``insert``
 SQL           any other asyncdb driver (``pg``,           parameterised ``INSERT``
               ``postgres``, ``mysql``, ``mssql``,         via ``execute``
@@ -30,9 +31,25 @@ write family (SQL column, document field, influx tag, logger message).
 prevent cross-tenant leakage. Structured ``query()`` is currently implemented
 for SQL backends only; other families remain write-only and ``query()`` returns
 an empty list with a warning (query the backing store directly).
+
+OTLP export
+-----------
+With ``AUDIT_BACKEND=otel`` or ``AUDIT_OTEL_ENABLED`` an allowlisted copy of
+each event is queued for OTLP delivery, independently of the primary write.
 """
-from datetime import datetime, timezone
+import asyncio
+import atexit
+import os
+import re
 import socket
+import time
+from collections.abc import Mapping
+from datetime import datetime, timezone
+from enum import Enum
+from ipaddress import ip_address
+from types import SimpleNamespace
+from typing import Any, TypedDict
+from uuid import UUID
 from navconfig.logging import logger
 from navigator_auth.exceptions import ConfigError
 from navigator_auth.conf import (
@@ -44,6 +61,10 @@ from navigator_auth.conf import (
     AUDIT_TABLE,
     AUDIT_PARAMSTYLE,
     ENABLE_AUDIT_LOG,
+    AUDIT_OTEL_ENABLED,
+    AUDIT_OTEL_INCLUDE_CLIENT_IP,
+    AUDIT_LOGIN_FAILURES,
+    AUDIT_LOGIN_SUCCESSES,
 )
 
 # ---------------------------------------------------------------------------
@@ -51,6 +72,9 @@ from navigator_auth.conf import (
 # ---------------------------------------------------------------------------
 #: Logger-only backend (no external dependency).
 LOG_BACKEND = "log"
+
+#: OTLP-only backend: no primary write.
+OTEL_BACKEND = "otel"
 
 #: Time-series backends (point/measurement write API).
 TIMESERIES_BACKENDS = frozenset({"influx"})
@@ -186,6 +210,178 @@ def _build_record(answer, status, user, host: str, *, tenant: str = None) -> dic
     }
 
 
+# ---------------------------------------------------------------------------
+# Telemetry projection (allowlist)
+# ---------------------------------------------------------------------------
+_OTEL_COUNTERS = ("enqueued", "rejected", "dropped_full", "failed_batches", "shutdown_timeouts")
+_DECISIONS = {"ALLOW": ("Access allowed", 9), "DENY": ("Access denied", 13)}
+_SOURCES = frozenset({"authorize", "resource", "filter", "guard", "direct"})
+_HTTP_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"})
+_FAILURE_SEVERITIES = {
+    "rejected": 13,
+    "invalid_request": 13,
+    "rate_limited": 13,
+    "mfa_refused": 13,
+    "service_error": 17,
+}
+_LOGIN_ROUTE = "/api/v1/login"
+_LOGIN_SUCCESS_ROUTES = frozenset({("GET", _LOGIN_ROUTE), ("POST", _LOGIN_ROUTE), ("POST", "/auth/mfa/verify")})
+_LOGIN_PRIMARY_TIMEOUT = 0.25
+_CLOSE_TIMEOUT = 5.0
+_IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+_NUMERIC = re.compile(r"[0-9]{1,128}")
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+#: Borrowed guard sinks, one per PID, so a forked child never reuses a parent transport.
+_GUARD_SINKS: dict = {}
+#: Last emission time per diagnostic category.
+_DIAGNOSTICS: dict = {}
+
+
+class AuditContext(TypedDict, total=False):
+    """Optional untrusted scalar inputs to the telemetry projection. Never persisted as SQL columns."""
+
+    source: str
+    org_id: int
+    client_id: int
+    actor_id: int | str
+    action: str
+    policy: str
+    resource_type: str
+    resource_id: str | int
+    method: str
+    route: str
+    peer_ip: str
+
+
+class _LoginRecord(SimpleNamespace):
+    """Redacted login answer. Writers re-raise for it, so no driver error text is logged."""
+
+
+def _diagnose(category: str) -> None:
+    """Warn at most once a minute per category, without event or exception data."""
+    now = time.monotonic()
+    previous = _DIAGNOSTICS.get(category)
+    if previous is not None and now - previous < 60:
+        return
+    _DIAGNOSTICS[category] = now
+    logger.warning(f"Audit delivery problem: {category}")
+
+
+def _field(obj: Any, name: str) -> Any:
+    """Read ``name`` from a mapping or an object."""
+    if isinstance(obj, Mapping):
+        return obj.get(name)
+    return getattr(obj, name, None)
+
+
+def _integer(value: Any) -> int | None:
+    """Accept a non-negative 64-bit integer, never a boolean."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 2**63:
+        return None
+    return int(value)
+
+
+def _decimal(value: Any) -> str | None:
+    """Render an integer ID or numeric ID string as a decimal string."""
+    if isinstance(value, str):
+        return str(value) if _NUMERIC.fullmatch(value) else None
+    number = _integer(value)
+    return None if number is None else str(number)
+
+
+def _identifier(value: Any) -> str | None:
+    """Accept a bounded ASCII identifier without coercing objects."""
+    if isinstance(value, Enum):
+        value = value.value
+    if isinstance(value, str) and _IDENTIFIER.fullmatch(value):
+        return str(value)
+    return None
+
+
+def _resource_id(value: Any) -> str | None:
+    """Accept only numeric or UUID identifiers, never names, paths or URIs."""
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, str) and _UUID.fullmatch(value):
+        return str(value)
+    return _decimal(value)
+
+
+def _route(value: Any) -> str | None:
+    """Accept a bounded route template without controls, query string or scheme."""
+    if not isinstance(value, str) or not 0 < len(value) <= 256 or not value.startswith("/"):
+        return None
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return None
+    if "?" in value or "#" in value or "://" in value:
+        return None
+    return str(value)
+
+
+def _peer_ip(value: Any) -> str | None:
+    """Return a valid transport peer address, only when the operator opted in."""
+    # A zone id ("%...") is free text, so scoped addresses are refused.
+    if not AUDIT_OTEL_INCLUDE_CLIENT_IP or not isinstance(value, str) or "%" in value:
+        return None
+    try:
+        return str(ip_address(value))
+    except ValueError:
+        return None
+
+
+def _decision_attributes(
+    answer: Any, status: str, user: Any, tenant: Any, context: Any
+) -> dict[str, str | int]:
+    """Build the allowlisted attributes of one access decision."""
+    context = context if isinstance(context, Mapping) else {}
+    source = context.get("source")
+    source = str(source) if isinstance(source, str) and source in _SOURCES else "direct"
+    attributes: dict = {
+        "event.name": "auth.access.decision",
+        "auth.decision": str(status),
+        "auth.source": source,
+    }
+
+    org_id = _integer(context.get("org_id"))
+    client_id = _integer(context.get("client_id"))
+    if org_id is not None and client_id is not None:
+        attributes["auth.tenant"] = f"{org_id}:{client_id}"
+        attributes["auth.org_id"] = org_id
+        attributes["auth.client_id"] = client_id
+    else:
+        attributes["auth.tenant"] = _identifier(tenant)
+
+    actor = None
+    if user is not None:
+        actor = _decimal(_field(user, "id"))
+        if actor is None:
+            actor = _decimal(_field(user, "user_id"))
+    # Only the guard adapter may supply an actor, taken from its validated session.
+    if actor is None and source == "guard":
+        actor = _decimal(context.get("actor_id"))
+    attributes["user.id"] = actor
+
+    action = context.get("action")
+    if action is None and source == "direct":
+        actions = _field(answer, "actions")
+        if isinstance(actions, (list, tuple)) and len(actions) == 1:
+            action = actions[0]
+    attributes["auth.action"] = _identifier(action)
+
+    policy = context.get("policy")
+    attributes["auth.policy"] = _identifier(_field(answer, "rule") if policy is None else policy)
+    attributes["auth.resource.type"] = _identifier(context.get("resource_type"))
+    attributes["auth.resource.id"] = _resource_id(context.get("resource_id"))
+
+    method = context.get("method")
+    if isinstance(method, str) and method in _HTTP_METHODS:
+        attributes["http.request.method"] = str(method)
+    attributes["http.route"] = _route(context.get("route"))
+    attributes["client.address"] = _peer_ip(context.get("peer_ip"))
+    return {key: value for key, value in attributes.items() if value is not None}
+
+
 class AuditLog:
     """Pluggable audit logger.
 
@@ -194,6 +390,7 @@ class AuditLog:
     "log"     — Python logger only (no external dependency).
     "influx"  — InfluxDB via asyncdb influx driver (time-series point write).
     "mongo"   — MongoDB via asyncdb mongo driver (document insert).
+    "otel"    — OTLP export only, no primary write.
     <driver>  — Any asyncdb SQL driver (e.g. "pg", "postgres", "mysql",
                 "mssql", "sqlite", "oracle"). Requires AUDIT_DSN to be set.
                 The placeholder dialect is auto-detected (see SQL_PARAMSTYLES)
@@ -204,8 +401,33 @@ class AuditLog:
     _family: str
     _driver = None
     _paramstyle: str = None
+    _otel = None
+    _owns_sink: bool = False
+    _login_failures: bool = False
+    _login_successes: bool = False
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """Resolve the mode and validate enabled telemetry without connecting."""
+        self._owns_sink = True
+        self._configure(self._new_sink)
+
+    def _configure(self, sink_factory) -> None:
+        """Apply the mode matrix, taking the OTLP sink from ``sink_factory`` when active."""
+        exclusive = ENABLE_AUDIT_LOG and AUDIT_BACKEND == OTEL_BACKEND
+        active = ENABLE_AUDIT_LOG and (exclusive or AUDIT_OTEL_ENABLED)
+        failures = active if AUDIT_LOGIN_FAILURES is None else AUDIT_LOGIN_FAILURES
+        successes = active if AUDIT_LOGIN_SUCCESSES is None else AUDIT_LOGIN_SUCCESSES
+        self._login_failures = bool(ENABLE_AUDIT_LOG and failures)
+        self._login_successes = bool(ENABLE_AUDIT_LOG and successes)
+
+        if exclusive:
+            # No host lookup, DSN or driver: there is no primary write.
+            self.host = ""
+            self._backend = OTEL_BACKEND
+            self._family = self._resolve_family(self._backend)
+            self._otel = sink_factory()
+            return
+
         self.host = socket.gethostbyname(socket.gethostname())
         if ENABLE_AUDIT_LOG:
             # Automatic fallback for non-production environments to avoid noise
@@ -218,21 +440,58 @@ class AuditLog:
 
         self._family = self._resolve_family(self._backend)
 
-        if self._family == "log":
-            return
         if self._family == "timeseries":
             self._init_influx()
         elif self._family == "document":
             self._init_driver()
-        else:  # sql
+        elif self._family == "sql":
             self._paramstyle = resolve_paramstyle(self._backend, AUDIT_PARAMSTYLE)
             self._init_driver()
+
+        if active:
+            self._otel = sink_factory()
+
+    @staticmethod
+    def _new_sink():
+        """Build an OTLP sink, importing the transport only when export is enabled."""
+        from .otel import _OtelAuditSink
+
+        return _OtelAuditSink()
+
+    @classmethod
+    def _borrow_guard_sink(cls):
+        """Return this process's guard sink, registering its bounded exit drain once."""
+        pid = os.getpid()
+        sink = _GUARD_SINKS.get(pid)
+        if sink is None:
+            candidate = cls._new_sink()
+            # Atomic: a losing candidate has no worker yet and is simply discarded.
+            sink = _GUARD_SINKS.setdefault(pid, candidate)
+            if sink is candidate:
+                atexit.register(cls._drain_guard_sink, pid)
+        return sink
+
+    @staticmethod
+    def _drain_guard_sink(pid: int) -> None:
+        """Drain the guard sink at exit, only in the process that created it."""
+        sink = _GUARD_SINKS.get(pid)
+        if sink is not None and os.getpid() == pid:
+            sink.close(_CLOSE_TIMEOUT)
+
+    @classmethod
+    def _for_guard(cls) -> "AuditLog":
+        """Create a fallback with its own primary and borrow the process guard sink when enabled."""
+        instance = cls.__new__(cls)
+        instance._configure(cls._borrow_guard_sink)
+        return instance
 
     @staticmethod
     def _resolve_family(backend: str) -> str:
         """Classify a backend name into a write family."""
         if backend == LOG_BACKEND:
             return "log"
+        if backend == OTEL_BACKEND:
+            return "otel"
         if backend in TIMESERIES_BACKENDS:
             return "timeseries"
         if backend in DOCUMENT_BACKENDS:
@@ -274,7 +533,10 @@ class AuditLog:
     # Logging methods
     # ------------------------------------------------------------------
 
-    async def log(self, answer, status, user, *, tenant: str = None):
+    async def log(
+        self, answer: Any, status: str, user: Any, *,
+        tenant: str | None = None, context: AuditContext | None = None,
+    ) -> None:
         """Record an access decision.
 
         Args:
@@ -284,7 +546,28 @@ class AuditLog:
             tenant: Optional tenant identifier persisted with the record so the
                 entry can later be read back per tenant via :meth:`query`.
                 Backwards-compatible: existing callers omit it.
+            context: Optional structured metadata for the OTLP copy only.
         """
+        if self._otel is not None:
+            self._offer_decision(answer, status, user, tenant, context)
+        await self._log_primary(answer, status, user, tenant=tenant)
+
+    def _offer_decision(self, answer, status, user, tenant, context) -> None:
+        """Queue the allowlisted copy of a decision. Never raises into the primary write."""
+        try:
+            event = _DECISIONS.get(status) if isinstance(status, str) else None
+            if event is None:
+                self._otel._reject()
+                return
+            body, severity = event
+            self._otel.offer(body, severity, _decision_attributes(answer, status, user, tenant, context))
+        except Exception:  # noqa: BLE001 - telemetry must not skip the primary write
+            _diagnose("decision_export_failed")
+
+    async def _log_primary(self, answer, status, user, *, tenant: str = None) -> None:
+        """Run the single configured primary writer, if any."""
+        if self._family == "otel":
+            return
         if self._family == "log":
             self._log_to_logger(answer, status, user, tenant=tenant)
             return
@@ -325,6 +608,8 @@ class AuditLog:
                 }
                 await conn.write(data, bucket=AUDIT_CREDENTIALS["bucket"])
             except (TypeError, AttributeError, ValueError, DriverError) as ex:
+                if isinstance(answer, _LoginRecord):
+                    raise
                 logger.error(f"InfluxDB: Error saving Audit Log: {ex}")
 
     async def _log_to_document(self, answer, status, user, *, tenant: str = None):
@@ -336,6 +621,8 @@ class AuditLog:
             try:
                 await conn.insert(AUDIT_TABLE, record)
             except (TypeError, AttributeError, ValueError, DriverError) as ex:
+                if isinstance(answer, _LoginRecord):
+                    raise
                 logger.error(f"{self._backend}: Error saving Audit Log: {ex}")
 
     async def _log_to_db(self, answer, status, user, *, tenant: str = None):
@@ -347,7 +634,158 @@ class AuditLog:
             try:
                 await conn.execute(sql, *values)
             except (TypeError, AttributeError, ValueError, DriverError) as ex:
+                if isinstance(answer, _LoginRecord):
+                    raise
                 logger.error(f"{self._backend}: Error saving Audit Log: {ex}")
+
+    # ------------------------------------------------------------------
+    # Login outcomes
+    # ------------------------------------------------------------------
+
+    async def log_login_failure(
+        self, *, method: str, status_code: int, kind: str, peer_ip: str | None = None,
+    ) -> None:
+        """Record one terminal failed login.
+
+        Args:
+            method: ``GET`` or ``POST``.
+            status_code: HTTP status, 400 to 599.
+            kind: ``rejected``, ``invalid_request``, ``rate_limited``,
+                ``mfa_refused`` or ``service_error``.
+            peer_ip: Transport peer address, exported only on opt-in.
+
+        Invalid input is dropped. Audit errors are isolated; cancellation propagates.
+        """
+        if not self._login_failures:
+            return
+        if not (
+            isinstance(method, str) and method in ("GET", "POST")
+            and isinstance(kind, str) and kind in _FAILURE_SEVERITIES
+            and _integer(status_code) is not None and 400 <= status_code <= 599
+        ):
+            self._reject_login()
+            return
+        method, kind, status_code = str(method), str(kind), int(status_code)
+        self._offer_login(
+            "Login failed",
+            _FAILURE_SEVERITIES[kind],
+            {
+                "event.name": "auth.login.failed",
+                "auth.source": "login",
+                "auth.failure.kind": kind,
+                "http.request.method": method,
+                "http.route": _LOGIN_ROUTE,
+                "http.response.status_code": status_code,
+            },
+            peer_ip,
+        )
+        await self._write_login(
+            _LoginRecord(
+                response=f"Login failed {method} {_LOGIN_ROUTE} {status_code} {kind}",
+                rule="auth.login.failed",
+            ),
+            "DENY",
+            "anonymous",
+        )
+
+    async def log_login_success(
+        self, *, method: str, route: str, peer_ip: str | None = None,
+    ) -> None:
+        """Record one completed login.
+
+        Args:
+            method: HTTP method of the completing request.
+            route: Canonical route: ``/api/v1/login`` (GET, POST) or
+                ``/auth/mfa/verify`` (POST).
+            peer_ip: Transport peer address, exported only on opt-in.
+
+        Invalid input is dropped. Audit errors are isolated; cancellation propagates.
+        """
+        if not self._login_successes:
+            return
+        if not (
+            isinstance(method, str) and isinstance(route, str)
+            and (method, route) in _LOGIN_SUCCESS_ROUTES
+        ):
+            self._reject_login()
+            return
+        method, route = str(method), str(route)
+        self._offer_login(
+            "Login succeeded",
+            9,
+            {
+                "event.name": "auth.login.succeeded",
+                "auth.source": "login",
+                "http.request.method": method,
+                "http.route": route,
+                "http.response.status_code": 200,
+            },
+            peer_ip,
+        )
+        await self._write_login(
+            _LoginRecord(response=f"Login succeeded {method} {route} 200", rule="auth.login.succeeded"),
+            "ALLOW",
+            "authenticated",
+        )
+
+    def _reject_login(self) -> None:
+        """Count and report a login event the projection refused."""
+        _diagnose("login_event_rejected")
+        if self._otel is None:
+            return
+        try:
+            self._otel._reject()
+        except Exception:  # noqa: BLE001 - audit must not change the login result
+            _diagnose("login_export_failed")
+
+    def _offer_login(self, body: str, severity: int, attributes: dict, peer_ip: Any) -> None:
+        """Queue a login event before the primary write is awaited."""
+        if self._otel is None:
+            return
+        try:
+            address = _peer_ip(peer_ip)
+            if address is not None:
+                attributes["client.address"] = address
+            self._otel.offer(body, severity, attributes)
+        except Exception:  # noqa: BLE001 - audit must not change the login result
+            _diagnose("login_export_failed")
+
+    async def _write_login(self, record: _LoginRecord, status: str, subject: str) -> None:
+        """Write the redacted login record to the primary within a bounded time."""
+        user = SimpleNamespace(username=subject, id=None)
+        try:
+            await asyncio.wait_for(
+                self._log_primary(record, status, user, tenant=None),
+                _LOGIN_PRIMARY_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            _diagnose("login_primary_timeout")
+        except Exception:  # noqa: BLE001 - CancelledError is not an Exception and propagates
+            _diagnose("login_primary_failed")
+
+    # ------------------------------------------------------------------
+    # Telemetry lifecycle
+    # ------------------------------------------------------------------
+
+    def otel_stats(self) -> dict[str, int]:
+        """Return local delivery counters without creating a worker."""
+        if self._otel is None:
+            return dict.fromkeys(_OTEL_COUNTERS, 0)
+        return self._otel.stats()
+
+    async def aclose(self) -> None:
+        """Drain only owned telemetry off-loop. Leave storage and borrowed sinks alone."""
+        if self._otel is None or not self._owns_sink:
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(self._otel.close, _CLOSE_TIMEOUT),
+                _CLOSE_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            _diagnose("shutdown_timeout")
+        except Exception:  # noqa: BLE001 - shutdown is best effort
+            _diagnose("shutdown_failed")
 
     # ------------------------------------------------------------------
     # Read / query API
