@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-135 — BasicAuth — hard cut of plaintext GET and encrypted credentials
 **Spec**: `sdd/specs/basicauth-hardcut-get-encrypted-credentials.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1-2h)
 **Depends-on**: TASK-320, TASK-321, TASK-322
@@ -193,10 +193,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-323
+- Feature: basicauth-hardcut-get-encrypted-credentials
+- Implementation SHA: 664ce914fc18860815d42bf5a463f489cef06f9a
+- Closed at (UTC): 2026-12-26T16:59:15+00:00
+- Fix commits: 664ce914fc18860815d42bf5a463f489cef06f9a
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| host_deferred | AC21 minimum Postman desktop version :: command=run examples/postman/basic_login_prerequest.js in the Postman app :: prerequisite=Postman desktop app |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: n/a · Tokens: n/a |
