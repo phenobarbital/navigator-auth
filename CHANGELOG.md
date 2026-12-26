@@ -1,10 +1,22 @@
-# Unreleased
+# 1.0.0
 
-- **Breaking change in 0.31.0** — OAuth2 registrations move to `auth.oauth_clients`.
-  Install 0.31.0, run `navauth self upgrade`, then restart. Migration 002 removes
+- **Breaking — TrocToken v2; every v1 credential is refused.** TrocToken is now a compact JWE with AES-256-GCM
+  and a key ring (`TROCTOKEN_KEYRING`). There is no dual reader, grace period or downgrade. See
+  `wiki/users/troctoken-v2.md` before upgrading.
+- **Breaking — transports.** Send the token in `Authorization: TrocToken <token>`. `?auth=`, `X-Token` and
+  `redirect_uri` on a TrocToken login answer `403`. `/api/v2/user/gen_token/{userid}` is `POST` only, for a
+  superuser, and returns `token` and `expires_at`.
+- **Breaking — settings.** `AUTH_TOKEN_SECRET` no longer falls back to `PARTNER_KEY`, which is retired. Device
+  API keys need their own `AUTH_DEVICE_API_KEY` (32 ASCII bytes). Ticket issuance needs
+  `TROCTOKEN_ISSUE_BUDGET`. `TROCTOKEN_MAX_AGE` is now `1`-`300` (default `300`); a larger value fails
+  startup. `CYPHER_TYPE`, `TROCTOKEN_REQUIRE_JTI` and `TROCTOKEN_REDIRECT_URI` are removed.
+- **Breaking** — OAuth2 registrations move to `auth.oauth_clients`.
+  Install 1.0.0, run `navauth self upgrade`, then restart. Migration 002 removes
   twelve OAuth2 fields from tenants and deletes DCR-created tenant rows. It purges
   refresh tokens, access tokens, device codes, grants and access-gate records.
   Recreate credentials with `navauth oauth2 client create`. No credentials migrate.
+
+# Unreleased
 
 - **Security — failed password logins are counted and locked.** After `AUTH_LOGIN_MAX_ATTEMPTS` (20) failed
   logins for one user within `AUTH_LOGIN_ATTEMPTS_WINDOW` (900 s), one warning is logged on

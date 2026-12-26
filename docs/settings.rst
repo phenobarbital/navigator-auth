@@ -113,34 +113,49 @@ bytes (never the value).
 ``AUTH_SECRET_KEY``
    Session/token signing key (``SECRET_KEY``). Minimum 32 bytes.
 
-``AUTH_TOKEN_SECRET`` / ``PARTNER_KEY``
-   OAuth2 token signing key; falls back to ``PARTNER_KEY`` when unset.
-   Minimum 32 bytes.
+``AUTH_TOKEN_SECRET``
+   Partner JWT and OAuth2 token signing key. Minimum 32 bytes. There is no
+   fallback: partner JWT consumers fail closed when it is missing or shares a
+   value with another secret.
+
+``AUTH_DEVICE_API_KEY``
+   Encrypts device API keys and device credentials. Exactly 32 ASCII bytes,
+   shared with no other setting; they fail closed otherwise.
+
+``PARTNER_KEY``
+   Retired in 1.0.0. It grants no authority and is read only to refuse another
+   secret that equals it.
 
 Generate a key with::
 
    python -c "import secrets; print(secrets.token_urlsafe(48))"
 
-``TROCTOKEN_MAX_AGE``
-   Maximum age, in seconds, of a TrocToken (``?auth=``), counted from the
-   ``iat`` claim (UNIX epoch, seconds) in its payload. Default ``2592000``
-   (30 days). A token without ``iat`` is rejected as expired; an ``iat``
-   more than 60 seconds in the future is rejected as invalid.
+TrocToken v2
+------------
 
-``TROCTOKEN_REQUIRE_JTI``
-   Reject at login a TrocToken without a ``jti`` claim. Default ``false``.
-   A ``jti`` (random string, at most 256 characters, e.g.
-   ``secrets.token_urlsafe(16)``) is always single-use at login when present;
-   its use is recorded in Redis until the token expires, and the login answers
-   ``503`` when Redis is unavailable. The middlewares accept the same token on
-   every request and do not spend it.
+The wire contract, the key ring document, rotation and cutover are described in
+``wiki/users/troctoken-v2.md``. A TrocToken is accepted only in the
+``Authorization: TrocToken <token>`` header.
+
+``TROCTOKEN_KEYRING``
+   Secret JSON document with the key ring. Required when the ``TrocToken``
+   backend is enabled. Inject it from a secret manager.
+
+``TROCTOKEN_ISSUE_BUDGET``
+   Encryptions this process may perform, from ``1`` to ``4294967295``. It needs
+   a fresh allocation on every start. Unset disables issuance.
+
+``TROCTOKEN_MAX_AGE``
+   Lifetime of a credential in seconds, from ``1`` to ``300``. Default ``300``.
+   With ``TrocToken`` enabled, a larger value fails startup.
 
 ``TROCTOKEN_ALLOWED_CLAIMS``
-   Comma-separated claims of a TrocToken payload that are copied to the user
-   session. Default ``firstName,lastName,timestamp``. Other claims are dropped,
-   and an allowed claim never replaces a value of the user record. Do not add
-   authorization data (``superuser``, ``is_superuser``, ``groups``,
-   ``programs``...) unless every holder of ``PARTNER_KEY`` may grant it.
+   Comma-separated display claims that may reach the user session. Default
+   ``firstName,lastName,timestamp``; the v2 codec projects no other claim. An
+   allowed claim never replaces a value of the user record.
+
+Every token carries a ``jti``. A login ticket is single-use, recorded in Redis,
+and the login answers ``503`` when Redis is unavailable.
 
 Backend-Based Password Recovery (FEAT-098)
 --------------------------------------------

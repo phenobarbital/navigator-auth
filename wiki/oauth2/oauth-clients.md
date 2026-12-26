@@ -61,7 +61,7 @@ for each one.
 
 ## Usage Examples
 
-This release is a hard cut. Install version `0.31.0` before changing the
+This release is a hard cut. Install version `1.0.0` before changing the
 database, take a database backup, and inspect `auth.clients` for platform
 columns that collide with the OAuth2 column list. The managed migration purges
 these five tables because their old client keys cannot be migrated safely:
@@ -91,7 +91,7 @@ Run the managed upgrade, never the historical SQL by hand:
 The first check should show the OAuth2 migration as pending. The upgrade is
 transactional and checks its postconditions. The final check should show it as
 applied and print no `missing access` line (the command lists only the runtime
-privileges that are missing). Deploy the `0.31.0` code before the migration, complete the
+privileges that are missing). Deploy the `1.0.0` code before the migration, complete the
 upgrade, then restart every application process so no old process runs against
 the new schema.
 
@@ -129,7 +129,7 @@ never sent as the OAuth `client_id`.
   DCR row of `auth.clients` being deleted, makes migration
   `002_oauth_clients.sql` fail and roll back. Remove or repair the dependency
   and retry the managed upgrade. Do not add `CASCADE` and do not bypass the postcondition checks.
-- The deployment order is code (`0.31.0`), backup and preflight, managed
+- The deployment order is code (`1.0.0`), backup and preflight, managed
   upgrade, post-upgrade check, then application restart. Running old code on
   the new schema can break the tenant model and OAuth2 storage.
 - This release does not migrate credentials, tokens, grants, device codes, or
