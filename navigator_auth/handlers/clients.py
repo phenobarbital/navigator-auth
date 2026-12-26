@@ -9,6 +9,7 @@ from navigator.views.model import NotSet
 
 from ..abac.required_policies import require_policy
 from ..conf import AUTH_TENANT_CLIENT_MODEL
+from ..decorators import first_party_only
 from ..exclusions import exclude_methods
 from ..models import TenantClient
 from .guard_hooks import GuardedModelViewHooks
@@ -125,9 +126,25 @@ class ClientManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
                     self.error(response={"error": "Invalid filter"}, status=400)
         return [args, meta, clean_qp, fields]
 
+    @first_party_only()
+    async def _require_first_party(self) -> None:
+        """Refuse an OAuth2 client's token; the public collection never calls this."""
+
+    @first_party_only()
+    async def put(self) -> web.Response:
+        """Create through the guarded base view, first-party only."""
+        return await super().put()
+
+    @first_party_only()
+    async def post(self) -> web.Response:
+        """Write through the guarded base view, first-party only."""
+        return await super().post()
+
     async def _pre_get(self, *args, **kwargs) -> bool:
         """Collection: public. By id: any authenticated user. :meta: superuser rule."""
         params = self.get_args()
+        if params.get("meta") or params.get("id"):
+            await self._require_first_party()
         if params.get("meta"):
             return await super()._pre_get(*args, **kwargs)
         if params.get("id"):
@@ -143,6 +160,7 @@ class ClientManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
             return self.json_response(redact_schema(self.model.schema(as_dict=True), self.credential_columns))
         return await super()._get_meta_info(meta, fields)
 
+    @first_party_only()
     async def head(self) -> web.Response:
         """Keep the credential columns out of ``X-Columns``."""
         response = await super().head()
@@ -150,6 +168,7 @@ class ClientManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
         response.headers["X-Columns"] = f"{list(schema['properties'])!r}"
         return response
 
+    @first_party_only()
     async def patch(self) -> web.Response:
         """Keep the credential columns out of the ``PATCH :meta`` column list."""
         if self.get_args().get("meta") == ":meta":

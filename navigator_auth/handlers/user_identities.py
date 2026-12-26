@@ -123,6 +123,7 @@ class BaseIdentityView(web.View, CorsViewMixin):
             _json_error(502, f"Provider refresh failed: {err}")
 
 
+@first_party_only()
 @user_session()
 class UserIdentitiesHandler(OwnerOrSuperuserGuard, BaseIdentityView):
     """
@@ -227,6 +228,7 @@ class UserIdentitiesHandler(OwnerOrSuperuserGuard, BaseIdentityView):
         )
 
 
+@first_party_only()
 @user_session()
 class IdentityCredentialHandler(BaseIdentityView):
     """

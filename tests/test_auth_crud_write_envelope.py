@@ -584,6 +584,7 @@ class TestLegitimateAdministration:
             match_info={"userid": "123"},
             app={"authdb": MagicMock(acquire=AsyncMock(return_value=db.conn))},
         )
+        request["authenticated"] = True
         handler.json_data = AsyncMock(return_value={"password": "S3cret!pass"})
         conn = FakeTransitionConn(stored="")  # created without a password
         revoker = MagicMock(revoke_user=AsyncMock(return_value=0))
@@ -667,12 +668,14 @@ class TestPasswordPathsUnchanged:
 
     @staticmethod
     def _request(path, match, db):
-        return make_mocked_request(
+        request = make_mocked_request(
             "POST",
             path,
             match_info=match,
             app={"authdb": MagicMock(acquire=AsyncMock(return_value=db.conn))},
         )
+        request["authenticated"] = True
+        return request
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("row_present", [True, False])
