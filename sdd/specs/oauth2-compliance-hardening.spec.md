@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-137
 **Date**: 2026-12-26
 **Author**: Codex
-**Status**: draft
+**Status**: approved
 **Target version**: 0.31.0 (proposed, coordinated with FEAT-136)
 
 ## 1. Motivation & Business Requirements
