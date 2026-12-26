@@ -63,11 +63,6 @@ async def open_session_app():
     `extra`/`expiration`, returning the resulting dict and the session's
     `max_age` for assertions.
     """
-    import navigator_auth.conf as conf
-
-    original_backends = conf.AUTHENTICATION_BACKENDS
-    conf.AUTHENTICATION_BACKENDS = ("navigator_auth.backends.BasicAuth",)
-
     from navigator_auth import AuthHandler
     from navigator_auth.conf import SECRET_KEY, AUTH_JWT_ALGORITHM
     from navigator_auth.responses import JSONResponse
@@ -76,7 +71,7 @@ async def open_session_app():
     app = web.Application()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        auth = AuthHandler(secure_cookies=False)
+        auth = AuthHandler(secure_cookies=False, backends=("navigator_auth.backends.BasicAuth",))
         auth.setup(app)
 
     backend = auth.backends["BasicAuth"]
@@ -122,7 +117,6 @@ async def open_session_app():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         await client.close()
-    conf.AUTHENTICATION_BACKENDS = original_backends
 
 
 def _decode(token: str, secret, algorithm: str) -> dict:

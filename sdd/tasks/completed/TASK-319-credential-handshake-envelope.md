@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-135 — BasicAuth — hard cut of plaintext GET and encrypted credentials
 **Spec**: `sdd/specs/basicauth-hardcut-get-encrypted-credentials.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -443,10 +443,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-319
+- Feature: basicauth-hardcut-get-encrypted-credentials
+- Implementation SHA: 6915fcc3a552f7332ff7567605d340ef994f9d8e
+- Closed at (UTC): 2026-12-26T16:40:58+00:00
+- Fix commits: 6915fcc3a552f7332ff7567605d340ef994f9d8e
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 3 · Duration: 782s · Tokens: n/a |

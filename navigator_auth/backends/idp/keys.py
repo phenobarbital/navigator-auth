@@ -19,12 +19,13 @@ Keys are declared as PEM file paths (``private_key_file`` / ``public_key_file``)
 or inline PEM (``private_key`` / ``public_key``).
 """
 
-from base64 import urlsafe_b64encode
 from pathlib import Path
 from typing import Optional
 import logging
 
 from pydantic import BaseModel, Field, SecretStr
+
+from ...libs.b64url import b64url_encode
 
 __all__ = (
     "ASYMMETRIC_ALGORITHMS",
@@ -76,15 +77,10 @@ class SigningKey(BaseModel):
             return None
 
 
-def _b64u(value: bytes) -> str:
-    """base64url without padding (RFC 7515 §2)."""
-    return urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
-
-
 def _int_to_b64u(value: int) -> str:
     """Encode a positive integer as a base64url big-endian octet string."""
     length = (value.bit_length() + 7) // 8 or 1
-    return _b64u(value.to_bytes(length, "big"))
+    return b64url_encode(value.to_bytes(length, "big"))
 
 
 def _public_pem_to_jwk(pem: str, kid: str, algorithm: str) -> dict:
@@ -126,8 +122,8 @@ def _public_pem_to_jwk(pem: str, kid: str, algorithm: str) -> dict:
             "kid": kid,
             "alg": algorithm,
             "crv": curve,
-            "x": _b64u(numbers.x.to_bytes(size, "big")),
-            "y": _b64u(numbers.y.to_bytes(size, "big")),
+            "x": b64url_encode(numbers.x.to_bytes(size, "big")),
+            "y": b64url_encode(numbers.y.to_bytes(size, "big")),
         }
 
     raise ValueError(f"Unsupported public key type: {type(key).__name__}")
