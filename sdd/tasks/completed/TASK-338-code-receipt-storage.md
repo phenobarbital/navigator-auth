@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-137 — OAuth2 delegation, credential lifecycle and code reuse
 **Spec**: `sdd/specs/oauth2-compliance-hardening.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-337
@@ -394,10 +394,16 @@ See the CREATE block. Use a disposable Redis (for example a local `redis:7-alpin
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-338
+- Feature: oauth2-compliance-hardening
+- Implementation SHA: 15c300e4cbb700e74eb990c0d302dc09919fd90a
+- Closed at (UTC): 2026-12-26T16:10:09+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_oauth2_code_reuse.py (3 skipped) :: command=OAUTH_TEST_REDIS_URL=<isolated redis> pytest tests/test_oauth2_code_reuse.py -q :: prerequisite=isolated Redis via OAUTH_TEST_REDIS_URL |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 389s · Tokens: n/a |
