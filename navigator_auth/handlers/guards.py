@@ -17,7 +17,8 @@ from typing import Any, Iterable, Mapping, Optional
 
 from navigator_session import get_session
 
-from ..abac.audit import AuditLog
+from ..abac.audit import AuditContext, AuditLog
+from ..abac.context import _resolve_tenant
 from ..abac.policies import PolicyEffect
 from ..abac.policies.abstract import PolicyResponse
 from ..conf import AUTH_PROTECTED_GROUPS, AUTH_SESSION_OBJECT
@@ -34,6 +35,26 @@ _GRANT_ROLE_ACTION = "users:grant_role"
 def protected_groups() -> frozenset[str]:
     """Return the effective protected group set."""
     return frozenset(AUTH_PROTECTED_GROUPS) | {SUPERUSER_GROUP}
+
+
+def _audit_context(request: Any, source: str, **values: Any) -> AuditContext:
+    """Build bounded request metadata without allowing extraction to escape."""
+    context: AuditContext = {"source": source}
+    try:
+        context.update({key: value for key, value in values.items() if value is not None})
+        context["method"] = getattr(request, "method", None)
+        context["peer_ip"] = getattr(request, "remote", None)
+        match_info = getattr(request, "match_info", None)
+        route = getattr(match_info, "route", None)
+        resource = getattr(route, "resource", None)
+        route_template = getattr(resource, "canonical", None)
+        if route_template is None:
+            route_template = getattr(resource, "raw_match", None)
+        if route_template is not None:
+            context["route"] = route_template
+    except Exception:  # noqa: BLE001 - telemetry context is best effort
+        return {"source": source}
+    return context
 
 
 class OwnerOrSuperuserGuard:
@@ -448,7 +469,11 @@ class OwnerOrSuperuserGuard:
         """
         try:
             session, userinfo, user = await self._session_info()
-            actor = userinfo.get("username") or userinfo.get("user_id")
+            actor = userinfo.get("user_id") if isinstance(userinfo, Mapping) else None
+            if action == _GRANT_ROLE_ACTION:
+                policy_name = _GRANT_ROLE_POLICY
+            else:
+                policy_name = self.action_policies.get(action, self.policy_name)
             answer = PolicyResponse(
                 effect=PolicyEffect.ALLOW if allowed else PolicyEffect.DENY,
                 response=(
@@ -456,12 +481,29 @@ class OwnerOrSuperuserGuard:
                     f"action={action} target_owner={owner_id} "
                     f"reason={reason}"
                 ),
-                rule=self.policy_name,
+                rule=policy_name,
                 actions=[action],
             )
             app = self.request.app
             pdp = app.get("abac") or getattr(app.get("security"), "pdp", None)
-            auditlog = getattr(pdp, "_auditlog", None) or AuditLog()
-            await auditlog.log(answer, "ALLOW" if allowed else "DENY", user or actor)
+            auditlog = getattr(pdp, "_auditlog", None) or AuditLog._for_guard()
+            try:
+                context: AuditContext = _audit_context(
+                    self.request,
+                    "guard",
+                    actor_id=actor,
+                    action=action,
+                    policy=policy_name,
+                    resource_type="uri",
+                )
+            except Exception:  # noqa: BLE001 - telemetry context is best effort
+                context = {"source": "guard"}
+            try:
+                org_id, client_id = _resolve_tenant(self.request, userinfo, None, None)
+                context["org_id"] = org_id
+                context["client_id"] = client_id
+            except Exception:  # noqa: BLE001 - telemetry context is best effort
+                pass
+            await auditlog.log(answer, "ALLOW" if allowed else "DENY", user or actor, context=context)
         except Exception as exc:  # noqa: BLE001 - audit must never break a request
-            logger.warning("Error saving guard audit record: %s", exc)
+            logger.warning("Error saving guard audit record: %s", type(exc).__name__)
