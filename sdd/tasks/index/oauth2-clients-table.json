@@ -89,7 +89,7 @@
       "feature_id": "FEAT-136",
       "feature": "oauth2-clients-table",
       "spec": "sdd/specs/oauth2-clients-table.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -99,8 +99,9 @@
       "parallelism_notes": "TASK-325 supplies OAUTH_CLIENTS_FILE and the check_postconditions dispatch exercised by the fake catalog.",
       "assigned_to": null,
       "started_at": "2026-12-26T16:20:32+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-326-oauth-clients-runtime-grants.md"
+      "completed_at": "2026-12-26T16:51:37+00:00",
+      "file": "sdd/tasks/completed/TASK-326-oauth-clients-runtime-grants.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-327",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-136 — OAuth2 clients in their own table (hard cut from auth.clients)
 **Spec**: `sdd/specs/oauth2-clients-table.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-325
@@ -185,4 +185,15 @@ Use one fake per case. Check multiple violations together and assert no writes d
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-326
+- Feature: oauth2-clients-table
+- Implementation SHA: 7d8037c4ea0c4afb3b028dc246f2aaebe0e92d5e
+- Closed at (UTC): 2026-12-26T16:51:37+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 258.392s · Tokens: n/a |
