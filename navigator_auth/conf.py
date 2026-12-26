@@ -768,6 +768,11 @@ AUTH_MAIL_FROM = config.get("AUTH_MAIL_FROM")
 ## Audit Backend
 # this is the backend for saving Authentication information
 ENABLE_AUDIT_LOG = config.getboolean("ENABLE_AUDIT_LOG", fallback=True)
+# OTLP audit destination. Raw and inert: validated only when an enabled sink is built.
+AUDIT_OTEL_TARGET: str = config.get("AUDIT_OTEL_TARGET", fallback="otlp")
+AUDIT_GRAFANA_OTLP_ENDPOINT: str | None = config.get("AUDIT_GRAFANA_OTLP_ENDPOINT")
+AUDIT_GRAFANA_INSTANCE_ID: str | None = config.get("AUDIT_GRAFANA_INSTANCE_ID")
+AUDIT_GRAFANA_API_TOKEN: str | None = config.get("AUDIT_GRAFANA_API_TOKEN")
 # Supported values:
 #   "log"    — Python logger only (no external dependency).
 #   "influx" — InfluxDB (time-series point write).
