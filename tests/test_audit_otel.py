@@ -1334,3 +1334,83 @@ async def test_pdp_drain_runs_before_other_cleanups(monkeypatch: pytest.MonkeyPa
     pdp = PDP(storage=AsyncMock(), evaluator=_ProducerEvaluator())
     pdp.setup(app)
     assert list(app.on_cleanup).index(pdp.on_cleanup) < list(app.on_cleanup).index(failing)
+
+
+class _SwallowingDriver(_Driver):
+    """asyncdb-like ``execute`` that returns from ``finally``, eating the cancellation."""
+
+    async def connection(self):
+        class _Connection:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def execute(self, *_args):
+                try:
+                    await asyncio.sleep(5)
+                finally:
+                    return [None, None]  # noqa: B012 - mirrors asyncdb's pg driver
+
+        return _Connection()
+
+
+@pytest.mark.asyncio
+async def test_timeout_is_reported_when_driver_swallows_cancellation(monkeypatch, caplog) -> None:
+    """An aborted insert is never reported as written."""
+    _configure(monkeypatch, AUDIT_BACKEND="pg", AUDIT_OTEL_ENABLED=True)
+    monkeypatch.setattr(audit_module, "_DECISION_PRIMARY_TIMEOUT", 0.05)
+    monkeypatch.setattr(audit_module, "_LOGIN_WRITE_TIMEOUT", 0.05)
+    audit = AuditLog()
+    audit._login_primary = audit
+    audit._driver = _SwallowingDriver()
+    with pytest.raises(asyncio.TimeoutError):
+        await audit.log(SimpleNamespace(response="ok", rule="r"), "ALLOW", "alice")
+    await audit.log_login_failure(method="POST", status_code=401, kind="rejected")
+    assert "login_primary_timeout" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_pg_insert_errors_are_reported(monkeypatch, caplog) -> None:
+    """The pg insert goes to asyncpg, so constraint errors surface without their text."""
+    _configure(monkeypatch, AUDIT_BACKEND="pg")
+
+    class _Raw:
+        async def execute(self, *_args):
+            raise ValueError("synthetic-secret")
+
+    class _Connection:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def engine(self):
+            return _Raw()
+
+    audit = AuditLog()
+    audit._driver = SimpleNamespace(connection=AsyncMock(return_value=_Connection()))
+    await audit.log(SimpleNamespace(response="ok", rule="r"), "ALLOW", "alice")
+    assert "audit insert failed" in caplog.text and "synthetic-secret" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_influx_threads_are_shared_between_instances(monkeypatch) -> None:
+    """Short-lived owners, such as the guard fallback, do not each start threads."""
+    _configure(monkeypatch, AUDIT_BACKEND="influx", ENVIRONMENT="production")
+
+    class _Slow:
+        async def connection(self):
+            time.sleep(0.02)
+            raise ConnectionError("down")
+
+    monkeypatch.setattr(AuditLog, "_init_influx", lambda self: setattr(self, "_driver", _Slow()))
+    monkeypatch.setattr(audit_module, "_EXECUTORS", {})
+    answer = SimpleNamespace(response="ok", rule="r")
+    await asyncio.gather(*(AuditLog().log(answer, "ALLOW", "a") for _ in range(20)), return_exceptions=True)
+    (executor,) = audit_module._EXECUTORS.values()
+    assert len(executor._threads) <= audit_module._DRIVERS
+    executor.shutdown()
+

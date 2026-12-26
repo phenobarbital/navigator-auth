@@ -233,6 +233,7 @@ _LOGIN_PRIMARY_TIMEOUT = 0.25
 _LOGIN_WRITE_TIMEOUT = 10.0  # a login write that outlives its request
 _LOGIN_BACKLOG = 1000  # unfinished login writes kept per owner
 _DECISION_PRIMARY_TIMEOUT = 5.0
+_EXECUTORS: dict[tuple[int, str], ThreadPoolExecutor] = {}
 _DRIVERS = 4  # concurrent primary writes per owner, one driver each
 _CLOSE_TIMEOUT = 5.0
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
@@ -314,6 +315,43 @@ def _due(seen: dict[str, float], key: str) -> bool:
         return False
     seen[key] = now
     return True
+
+
+def _retrieve(task: Any) -> None:
+    """Mark an abandoned write's error as seen."""
+    if not task.cancelled():
+        task.exception()
+
+
+async def _bounded(write: Any, timeout: float) -> None:
+    """Await a write for at most ``timeout``, then report it even if the driver ignores cancellation.
+
+    asyncdb drivers return from ``finally`` blocks, which swallows ``CancelledError``,
+    so ``asyncio.wait_for`` would report an aborted insert as written.
+    """
+    task = asyncio.ensure_future(write)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+    except asyncio.CancelledError:
+        task.cancel()
+        task.add_done_callback(_retrieve)
+        raise
+    if not done:
+        task.cancel()
+        task.add_done_callback(_retrieve)
+        raise asyncio.TimeoutError
+    task.result()
+
+
+def _blocking_executor(kind: str) -> ThreadPoolExecutor:
+    """Threads for blocking drivers: one bounded pool per process and kind of write."""
+    key = (os.getpid(), kind)
+    executor = _EXECUTORS.get(key)
+    if executor is None:
+        executor = _EXECUTORS.setdefault(
+            key, ThreadPoolExecutor(max_workers=_DRIVERS, thread_name_prefix=f"audit-{kind}")
+        )
+    return executor
 
 
 def _field(obj: Any, name: str) -> Any:
@@ -456,7 +494,7 @@ class AuditLog:
     _login_primary = None
     _login_pending = None
     _slots = None
-    _executor = None
+    _writes = "decision"
 
     def __init__(self) -> None:
         """Resolve the mode and validate enabled telemetry without connecting."""
@@ -562,7 +600,7 @@ class AuditLog:
         from asyncdb.exceptions import DriverError
 
         try:
-            self._driver = AsyncDB("influx", params=AUDIT_CREDENTIALS)
+            self._driver = AsyncDB("influx", params=AUDIT_CREDENTIALS, timeout=_DECISION_PRIMARY_TIMEOUT)
         except DriverError as ex:
             raise ConfigError(
                 f"Unable to start Audit Backend (influx): {ex}"
@@ -605,10 +643,7 @@ class AuditLog:
         """
         if self._otel is not None:
             self._offer_decision(answer, status, user, tenant, context)
-        await asyncio.wait_for(
-            self._log_primary(answer, status, user, tenant=tenant),
-            _DECISION_PRIMARY_TIMEOUT,
-        )
+        await _bounded(self._log_primary(answer, status, user, tenant=tenant), _DECISION_PRIMARY_TIMEOUT)
 
     def _offer_decision(self, answer, status, user, tenant, context) -> None:
         """Queue the allowlisted copy of a decision. Never raises into the primary write."""
@@ -643,12 +678,10 @@ class AuditLog:
 
         # The influx driver connects with a blocking HTTP call: keep it off the event loop.
         def blocking() -> None:
-            asyncio.run(asyncio.wait_for(call(), _DECISION_PRIMARY_TIMEOUT))
+            asyncio.run(_bounded(call(), _DECISION_PRIMARY_TIMEOUT))
 
-        if self._executor is None:
-            self._executor = ThreadPoolExecutor(max_workers=_DRIVERS, thread_name_prefix="audit-influx")
         try:
-            future = asyncio.get_running_loop().run_in_executor(self._executor, blocking)
+            future = asyncio.get_running_loop().run_in_executor(_blocking_executor(self._writes), blocking)
         except BaseException:
             self._return_driver(primary, driver)
             raise
@@ -691,11 +724,16 @@ class AuditLog:
             future.exception()  # retrieved here when the caller is already gone
 
     def _init_primary(self) -> None:
-        """Create the driver of the configured family."""
-        if self._family == "timeseries":
-            self._init_influx()
-        else:
-            self._init_driver()
+        """Create the driver of the configured family, keeping the application's loop handler."""
+        loop = asyncio.get_running_loop()
+        handler = loop.get_exception_handler()
+        try:  # asyncdb driver constructors replace the loop's exception handler
+            if self._family == "timeseries":
+                self._init_influx()
+            else:
+                self._init_driver()
+        finally:
+            loop.set_exception_handler(handler)
 
     def _log_to_logger(self, answer, status, user, *, tenant: str = None):
         username = user.username if hasattr(user, "username") else user
@@ -751,7 +789,7 @@ class AuditLog:
         sql, values = build_insert(AUDIT_TABLE, record, self._paramstyle)
         async with await (driver or self._driver).connection() as conn:
             try:
-                result = await conn.execute(sql, *values)
+                result = await self._execute_insert(conn, sql, values)
                 # asyncdb returns [result, error] instead of raising.
                 if isinstance(result, (list, tuple)) and len(result) == 2 and result[1]:
                     raise DriverError("audit insert failed")
@@ -763,6 +801,20 @@ class AuditLog:
     # ------------------------------------------------------------------
     # Login outcomes
     # ------------------------------------------------------------------
+
+    async def _execute_insert(self, conn: Any, sql: str, values: list) -> Any:
+        """Run the insert so that errors and cancellation propagate."""
+        engine = getattr(conn, "engine", None) if self._backend in ("pg", "postgres") else None
+        if engine is None:
+            return await conn.execute(sql, *values)
+        # asyncdb's pg execute() swallows both; use the asyncpg connection underneath.
+        from asyncdb.exceptions import DriverError
+
+        try:
+            await engine().execute(sql, *values)
+        except Exception:  # noqa: BLE001 - the server's text may carry record values
+            raise DriverError("audit insert failed") from None
+        return None
 
     async def log_login_failure(
         self, *, method: str, status_code: int, kind: str, peer_ip: str | None = None,
@@ -892,10 +944,7 @@ class AuditLog:
         """Write one login record, reporting failures without their text."""
         try:
             writer = self if self._family in ("log", "otel") else self._login_writer()
-            await asyncio.wait_for(
-                writer._log_primary(record, status, user, tenant=None),
-                _LOGIN_WRITE_TIMEOUT,
-            )
+            await _bounded(writer._log_primary(record, status, user, tenant=None), _LOGIN_WRITE_TIMEOUT)
         except asyncio.TimeoutError:
             _diagnose("login_primary_timeout")
         except Exception:  # noqa: BLE001 - audit must not change the login result
@@ -905,7 +954,8 @@ class AuditLog:
         """Return the login-only writer: its drivers are apart from the decision writes."""
         if self._login_primary is None:
             writer = copy.copy(self)
-            writer._slots = writer._executor = writer._login_pending = None
+            writer._slots = writer._login_pending = None
+            writer._writes = "login"
             writer._init_primary()
             self._login_primary = writer
         return self._login_primary
@@ -927,12 +977,8 @@ class AuditLog:
             if late:
                 for task in late:
                     task.cancel()
-                await asyncio.wait(late)
+                await asyncio.wait(late, timeout=_CLOSE_TIMEOUT)
                 _diagnose("shutdown_timeout")
-        for owner in (self, self._login_primary):
-            if owner is not None and owner._executor is not None:
-                owner._executor.shutdown(wait=False, cancel_futures=True)
-                owner._executor = None
         if self._otel is None or not self._owns_sink:
             return
         try:

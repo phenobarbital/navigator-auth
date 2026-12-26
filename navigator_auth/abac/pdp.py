@@ -765,7 +765,10 @@ class PDP:
     ## Audit Log
     async def on_cleanup(self, app: web.Application) -> None:
         """Close the PDP audit sink after requests drain."""
-        await self._auditlog.aclose()
+        try:
+            await self._auditlog.aclose()
+        except Exception as exc:  # runs first: never skip the cleanups registered after it
+            self.logger.warning("Audit cleanup failed: %s", type(exc).__name__)
 
     async def auditlog(
         self,
