@@ -208,7 +208,8 @@ async def test_cookie_unsafe_request_with_csrf_is_allowed(mechanism_app, session
 async def test_cookie_session_cannot_opt_out_with_junk_apikey(mechanism_app, session_id):
     """A cookie session must not skip the CSRF check by appending ``?apikey=``.
 
-    With ``APIKeyAuth`` registered the junk key is rejected even earlier (401);
+    With ``APIKeyAuth`` registered the junk key is rejected even earlier (403, this
+    route did not opt in);
     here no API-key backend is loaded, so the request reaches the CSRF
     middleware as a cookie session and is refused there.
     """

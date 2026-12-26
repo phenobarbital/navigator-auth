@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-138 — Disallow authentication using API keys
 **Spec**: `sdd/specs/disallow-auth-using-apikeys.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-346
@@ -277,10 +277,15 @@ The scaffolds for `tests/test_apikey_authorization.py` are in the blueprint abov
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-347
+- Feature: disallow-auth-using-apikeys
+- Implementation SHA: b3799a2c28485abaf54aced5dcf758acbd62345e
+- Closed at (UTC): 2026-12-26T18:33:48+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 323s · Tokens: n/a |
