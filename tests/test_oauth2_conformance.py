@@ -338,6 +338,7 @@ class TestResourceIndicator:
         import inspect
 
         source = inspect.getsource(Oauth2Provider._handle_authorization_code)
+        source += inspect.getsource(Oauth2Provider._issue_code_tokens)
         # Mismatch between the code's resource and the request's is refused.
         assert "invalid_target" in source
         assert "_resource_audience" in source

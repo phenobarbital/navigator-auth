@@ -476,6 +476,7 @@ def _refresh_token(client):
     rt = MagicMock()
     rt.refresh_token = "rt-1"
     rt.public_device = False
+    rt.issuance_id = None
     rt.resource = None
     rt.revoked = False
     rt.revoked_reason = None

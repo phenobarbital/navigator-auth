@@ -1,13 +1,17 @@
 """Authorization code reuse: receipt, issuance index and scoped revocation (FEAT-137, AC 7-9)."""
 
 import asyncio
+import json
 import os
 import secrets
 from datetime import datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
+import redis.asyncio as aioredis
 
+from navigator_auth.backends.oauth2.backend import Oauth2Provider
 from navigator_auth.backends.oauth2.code_backend import (
     AccessTokenStorage,
     AuthorizationCodeStorage,
@@ -17,7 +21,18 @@ from navigator_auth.backends.oauth2.models import (
     OAuthClient,
     OauthAccessTokenRecord,
     OauthAuthorizationCode,
+    OauthCodeReceipt,
     OauthRefreshToken,
+)
+from navigator_auth.backends.oauth2.pkce import generate_challenge
+from navigator_auth.exceptions import ConfigError
+from tests.test_oauth2_unknown_resource_owner import (
+    CLIENT_UID,
+    REDIRECT_URI,
+    VERIFIER,
+    _auth_code,
+    _code_payload,
+    _grant_provider,
 )
 
 CALLBACK = "https://app.example/cb"
@@ -217,3 +232,225 @@ async def test_redis_failure_propagates(caplog):
     assert "receipt_key=oauth2:code-receipt:" in caplog.text
     assert "error_type=ValidationError" in caplog.text
     assert "error_code=json_invalid" in caplog.text
+
+
+# --- Handler cases (no Redis) -----------------------------------------------------------------
+SECRET = "s" * 40
+
+
+@pytest.fixture
+def provider():
+    prov = Oauth2Provider(user_model=MagicMock(), identity=MagicMock())
+    prov.logger = MagicMock()
+    return prov
+
+
+def _receipt(**changes) -> OauthCodeReceipt:
+    values = {
+        "issuance_id": "issuance-1",
+        "client_id": CLIENT_UID,
+        "user_id": 35,
+        "generation": 0,
+        "redirect_uri": REDIRECT_URI,
+        "redirect_uri_supplied": True,
+        "code_challenge": generate_challenge(VERIFIER),
+        "code_challenge_method": "S256",
+        "expires_at": datetime.now() + timedelta(seconds=60),
+    }
+    values.update(changes)
+    return OauthCodeReceipt(**values)
+
+
+def _codes(*reads, receipt=None, claimable=True, consumed=True) -> MagicMock:
+    """Code storage double; ``reads`` are the successive ``get_code`` results."""
+    codes = MagicMock()
+    codes.get_code = AsyncMock(side_effect=list(reads))
+    codes.get_receipt = AsyncMock(return_value=receipt)
+    codes.claim_code = AsyncMock(return_value=claimable)
+    codes.release_claim = AsyncMock()
+    codes.consume_with_receipt = AsyncMock(return_value=consumed)
+    codes.delete_code = AsyncMock()
+    return codes
+
+
+async def _token_provider(provider, codes):
+    await _grant_provider(provider, {"return_value": {}})
+    provider.code_storage = codes
+    provider.access_token_storage = MagicMock()
+    provider.access_token_storage.save_grant_token = AsyncMock(return_value=True)
+    provider.access_token_storage.revoke_code_family = AsyncMock()
+    provider.refresh_token_storage = MagicMock()
+    provider.refresh_token_storage.save_token = AsyncMock(return_value=True)
+    return provider
+
+
+async def _make_confidential(provider):
+    await provider.client_storage.save_client(
+        OAuthClient(
+            client_id=CLIENT_UID,
+            client_name="App",
+            client_type="confidential",
+            client_secret=SECRET,
+            redirect_uris=[REDIRECT_URI],
+            allowed_grant_types=["authorization_code", "refresh_token"],
+            enforce_access_gate=False,
+        )
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "receipt, payload, confidential",
+    [
+        ({"client_id": "other"}, {}, False),
+        ({}, {"client_id": "other"}, False),
+        ({}, {"client_secret": "wrong"}, True),
+        ({}, {"redirect_uri": "https://evil.example/cb"}, False),
+        ({}, {"redirect_uri": None}, False),
+        ({}, {"code_verifier": "w" * 50}, False),
+        ({}, {"code_verifier": None}, False),
+        ({"code_challenge": None, "code_challenge_method": None}, {}, False),
+        ({"generation": 1}, {}, False),
+        ({"code_challenge": VERIFIER, "code_challenge_method": "plain"}, {}, False),
+        ({"code_challenge": None, "code_challenge_method": None}, {"code_verifier": None}, False),
+        (None, {}, False),
+    ],
+    ids=[
+        "receipt_other_client",
+        "wrong_client",
+        "wrong_secret",
+        "wrong_redirect_uri",
+        "missing_redirect_uri",
+        "wrong_verifier",
+        "missing_verifier",
+        "unexpected_verifier",
+        "stale_generation",
+        "public_plain",
+        "public_without_pkce",
+        "expired_or_unknown",
+    ],
+)
+async def test_unproven_replay_revokes_nothing(provider, receipt, payload, confidential):
+    """Wrong client, secret, redirect URI, verifier, generation, or a non-S256 public proof: refused, no revocation."""
+    stored = None if receipt is None else _receipt(**receipt)
+    await _token_provider(provider, _codes(None, receipt=stored))
+    if confidential:
+        await _make_confidential(provider)
+    request = MagicMock()
+    request.headers = {}
+
+    response = await provider._handle_authorization_code({**_code_payload(), **payload}, request)
+
+    assert response.status in (400, 401)
+    assert json.loads(response.body)["error"] in ("invalid_grant", "invalid_client")
+    provider.access_token_storage.revoke_code_family.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["missing_at_read", "claim_lost", "consume_lost"])
+@pytest.mark.parametrize("confidential", [False, True], ids=["public", "confidential"])
+async def test_proven_replay_revokes_the_issuance(provider, path, confidential):
+    """The same proof revokes the bound issuance once and answers invalid_grant."""
+    codes = {
+        "missing_at_read": lambda: _codes(None, receipt=_receipt()),
+        "claim_lost": lambda: _codes(_auth_code(), None, receipt=_receipt(), claimable=False),
+        "consume_lost": lambda: _codes(_auth_code(), receipt=_receipt(), consumed=False),
+    }[path]()
+    await _token_provider(provider, codes)
+    payload = _code_payload()
+    if confidential:
+        await _make_confidential(provider)
+        payload["client_secret"] = SECRET
+
+    response = await provider._handle_authorization_code(payload, MagicMock())
+
+    assert response.status == 400
+    body = json.loads(response.body)
+    assert body["error"] == "invalid_grant"
+    assert "access_token" not in body
+    provider.access_token_storage.revoke_code_family.assert_awaited_once_with(35, CLIENT_UID, "issuance-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["consume", "mint", "save_token", "save_grant_token", "revoke_code_family"])
+async def test_failure_at_each_step(provider, step):
+    """No token leaves; before consumption the claim is released, after it the partial issuance is revoked."""
+    auth_code = _auth_code()
+    auth_code.scope = "default offline_access"
+    codes = _codes(auth_code)
+    await _token_provider(provider, codes)
+    access, refresh = provider.access_token_storage, provider.refresh_token_storage
+    failure = aioredis.ConnectionError("down")
+    if step == "consume":
+        codes.consume_with_receipt.side_effect = failure
+    elif step == "mint":
+        provider._idp.create_token.side_effect = ValueError("cannot sign")
+    elif step == "save_token":
+        refresh.save_token.side_effect = failure
+    else:
+        access.save_grant_token.side_effect = failure
+        if step == "revoke_code_family":
+            access.revoke_code_family.side_effect = ValueError("cannot revoke")
+    provider.get_payload = AsyncMock(return_value={**_code_payload(), "grant_type": "authorization_code"})
+    request = MagicMock()
+    request.method = "POST"
+    request.headers = {}
+
+    response = await provider.token_request(request)
+
+    assert response.status == 503
+    body = json.loads(response.body)
+    assert body["error"] == "temporarily_unavailable"
+    assert "access_token" not in body and "refresh_token" not in body
+    codes.delete_code.assert_not_awaited()
+    if step == "consume":
+        codes.release_claim.assert_awaited_once()
+        access.revoke_code_family.assert_not_awaited()
+    else:
+        codes.release_claim.assert_not_awaited()
+        issuance_id = codes.consume_with_receipt.await_args.args[2]
+        access.revoke_code_family.assert_awaited_once_with(35, CLIENT_UID, issuance_id)
+
+
+@pytest.mark.asyncio
+async def test_issuance_id_follows_the_code_and_its_rotation(provider):
+    """Both tokens of an exchange, and of a later rotation, carry the same issuance_id (AC 7)."""
+    auth_code = _auth_code()
+    auth_code.scope = "default offline_access"
+    codes = _codes(auth_code)
+    await _token_provider(provider, codes)
+    access, refresh = provider.access_token_storage, provider.refresh_token_storage
+
+    response = await provider._handle_authorization_code(_code_payload(), MagicMock())
+
+    assert response.status == 200
+    issuance_id = codes.consume_with_receipt.await_args.args[2]
+    first = refresh.save_token.await_args.args[0]
+    assert first.issuance_id == issuance_id
+    assert access.save_grant_token.await_args.args[0].issuance_id == issuance_id
+
+    refresh.get_token = AsyncMock(return_value=first)
+    refresh.revoke_token = AsyncMock()
+    rotated = await provider._handle_refresh_token(
+        {"refresh_token": first.refresh_token, "client_id": CLIENT_UID}, MagicMock()
+    )
+
+    assert rotated.status == 200
+    assert refresh.save_token.await_args.args[0].parent_token == first.refresh_token
+    assert refresh.save_token.await_args.args[0].issuance_id == issuance_id
+    assert access.save_grant_token.await_args.args[0].issuance_id == issuance_id
+
+
+@pytest.mark.parametrize(
+    "store, missing",
+    [("code_storage", "consume_with_receipt"), ("access_token_storage", "revoke_code_family")],
+)
+def test_startup_refuses_incomplete_stores(provider, store, missing):
+    """_require_code_reuse_support raises ConfigError naming the missing method."""
+    provider.code_storage = MagicMock(spec=["get_receipt", "consume_with_receipt"])
+    provider.access_token_storage = MagicMock(spec=["save_grant_token", "revoke_code_family"])
+    provider._require_code_reuse_support()
+    delattr(getattr(provider, store), missing)
+
+    with pytest.raises(ConfigError, match=missing):
+        provider._require_code_reuse_support()
