@@ -61,7 +61,7 @@
       "started_at": null,
       "completed_at": "2026-12-26T18:19:33+00:00",
       "file": "sdd/tasks/completed/TASK-342-api-keys-expiration-migration.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-343",

@@ -269,3 +269,8 @@ The scaffolds for `tests/unit/migrations/test_catalog.py`, `tests/unit/migration
 | fix_commits | 0 |
 | host_deferred | identity/009 live run and CHECK 90-730 enforcement :: command=navauth self upgrade :: prerequisite=PostgreSQL with auth.api_keys |
 | seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 53s · Tokens: n/a |
+
+**Host run (2026-12-26, development database)** — the deferred check ran and passed:
+- `navauth self upgrade --set identity --fail-fast`: exit 0, `identity/009_api_keys_expiration.sql` applied; `--check` afterwards: 9 applied, 0 pending.
+- 16 existing keys got `duration_days = 180` and `expires_at` 180 days after the migration.
+- `api_keys_duration_days_range` refused 89 and 731, and accepted 90 and 730 (each update rolled back).
