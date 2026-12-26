@@ -38,7 +38,7 @@ def verify(code_verifier: str, code_challenge: str, method: str = "S256") -> boo
         # Reject plain and any unknown method.
         return False
 
-    if not code_verifier or not code_challenge:
+    if not code_verifier or not code_challenge or not code_verifier.isascii() or not code_challenge.isascii():
         return False
 
     computed = _s256(code_verifier)

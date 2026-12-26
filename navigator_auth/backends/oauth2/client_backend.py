@@ -21,6 +21,7 @@ import json
 import logging
 import secrets
 from aiohttp import web
+from asyncdb.exceptions import NoDataFound
 from .models import OAuthClient
 from navigator_auth.models import Client as ClientModel
 
@@ -129,9 +130,8 @@ class RedisClientStorage(ClientStorage):
             try:
                 client_data = json.loads(data)
                 return OAuthClient(**client_data)
-            except Exception as e:
-                logging.error(f"Error decoding client data from Redis: {e}")
-                return None
+            except (TypeError, ValueError) as exc:
+                raise web.HTTPServiceUnavailable(reason="Client registry unavailable.") from exc
         return None
 
     async def save_client(
@@ -189,10 +189,7 @@ class PostgresClientStorage(ClientStorage):
             db = request.app.get("authdb")
 
         if not db:
-            logging.warning(
-                "PostgresClientStorage: No DB connection found."
-            )
-            return None
+            raise web.HTTPServiceUnavailable(reason="Client registry unavailable.")
 
         async with await db.acquire() as conn:
             ClientModel.Meta.connection = conn
@@ -248,9 +245,10 @@ class PostgresClientStorage(ClientStorage):
                         data.pop(k, None)
 
                 return OAuthClient(**data)
-        except Exception as e:
-            logging.error(f"Error fetching client from DB: {e}")
+        except NoDataFound:
             return None
+        except Exception as exc:
+            raise web.HTTPServiceUnavailable(reason="Client registry unavailable.") from exc
         return None
 
     async def save_client(

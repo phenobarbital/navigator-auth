@@ -163,7 +163,7 @@ class ClientRegistrationRequest(BaseModel):
 
     redirect_uris: list[str] = Field()
     client_name: Optional[str] = Field(default=None)
-    grant_types: list[str] = Field(default_factory=lambda: ["authorization_code", "refresh_token"])
+    grant_types: list[str] = Field(default_factory=lambda: ["authorization_code"])
     response_types: list[str] = Field(default_factory=lambda: ["code"])
     token_endpoint_auth_method: str = Field(default="client_secret_post")
     scope: Optional[str] = Field(default=None)
@@ -224,6 +224,7 @@ class OauthAuthorizationCode(BaseModel):
     code: str = Field()
     nonce: Optional[str] = Field(default=None)
     redirect_uri: str = Field()
+    redirect_uri_supplied: bool = True  # Require it for outstanding pre-upgrade codes.
     response_type: str = Field(default="code")
     scope: str = Field()
     state: str = Field()

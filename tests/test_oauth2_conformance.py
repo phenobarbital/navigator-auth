@@ -10,7 +10,6 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from aiohttp import web
 
 from navigator_auth.backends.oauth2.backend import (
     Oauth2Provider,
@@ -139,14 +138,14 @@ class TestClientSecretBasic:
         assert merged["client_secret"] == "s3cret"
         assert merged["grant_type"] == "refresh_token"
 
-    def test_body_credentials_win_over_basic(self, provider):
-        """A Basic header must not override explicit body credentials."""
+    def test_body_credentials_conflict_with_basic(self, provider):
+        """RFC 6749 §2.3 permits a single authentication method."""
         request = _post_request(headers=_basic("from_header", "header_secret"))
         merged = provider._merge_basic_auth(
             request, {"client_id": "from_body", "client_secret": "body_secret"}
         )
-        assert merged["client_id"] == "from_body"
-        assert merged["client_secret"] == "body_secret"
+        assert merged.status == 400
+        assert json.loads(merged.body)["error"] == "invalid_request"
 
     def test_basic_credentials_are_not_corrupted(self, provider):
         """A raw secret containing '+' or '%' must survive verbatim.
@@ -165,7 +164,7 @@ class TestClientSecretBasic:
         merged = provider._merge_basic_auth(
             _post_request(headers=_basic("cli%40app", "x")), {}
         )
-        assert merged["client_id"] == "cli%40app"
+        assert merged["client_id"] == "cli@app"
 
     @pytest.mark.parametrize(
         "stored,sent",
@@ -203,16 +202,16 @@ class TestClientSecretBasic:
     @pytest.mark.parametrize(
         "header",
         [
-            {},
             {"Authorization": "Bearer sometoken"},
             {"Authorization": "Basic !!!not-base64!!!"},
             {"Authorization": "Basic " + base64.b64encode(b"nocolon").decode()},
         ],
     )
-    def test_non_basic_or_malformed_headers_are_ignored(self, provider, header):
-        """A malformed header is simply not credentials — never a crash."""
-        payload = {"grant_type": "x"}
-        assert provider._merge_basic_auth(_post_request(headers=header), payload) == payload
+    def test_non_basic_or_malformed_headers_are_rejected(self, provider, header):
+        """Malformed credentials must fail even if the body names a client."""
+        response = provider._merge_basic_auth(_post_request(headers=header), {"client_id": "cli"})
+        assert response.status == 401
+        assert response.headers["WWW-Authenticate"].startswith("Basic")
 
     def test_basic_is_wired_into_token_introspect_revoke(self):
         """All three endpoints RFC 8414 advertises must accept Basic."""
@@ -302,7 +301,10 @@ class TestResourceIndicator:
 
     @pytest.mark.asyncio
     async def test_authorize_rejects_bad_resource(self, provider):
-        """Bad values ⇒ invalid_target, before any client lookup."""
+        """Report invalid_target only to the registered callback."""
+        client = MagicMock(redirect_uris=["https://app.example/callback"])
+        provider.client_storage = MagicMock()
+        provider.client_storage.get_client = AsyncMock(return_value=client)
         provider.get_payload = AsyncMock(
             return_value={
                 "response_type": "code",
@@ -312,8 +314,8 @@ class TestResourceIndicator:
         )
         response = await provider.authorize(MagicMock())
 
-        assert response.status == 400
-        assert json.loads(response.body)["error"] == "invalid_target"
+        assert response.status == 302
+        assert response.headers["Location"] == "https://app.example/callback?error=invalid_target"
 
     def test_resource_survives_the_consent_hop(self):
         """The consent form must round-trip it, like the PKCE challenge."""

@@ -287,3 +287,30 @@ async def test_3lo_foreign_session_forces_login(example_client):
     assert login["client_id"] == example.CLIENT_ID
     assert login["state"] == state
     assert login["code_challenge"] == authorize["code_challenge"]
+
+
+@pytest.mark.asyncio
+async def test_3lo_revoke_refresh_invalidates_both_access_tokens(example_client):
+    """The protected resource must observe revocation immediately after rotation."""
+    client, example = example_client
+    initial = await _login_and_get_tokens(client, example)
+    form = {"client_id": example.CLIENT_ID, "grant_type": "refresh_token", "refresh_token": initial["refresh_token"]}
+    response = await client.post("/oauth2/token", data=form)
+    assert response.status == 200
+    rotated = await response.json()
+    assert rotated["refresh_token"] != initial["refresh_token"]
+    for token in (initial, rotated):
+        response = await client.get("/api/v1/me", headers={"Authorization": f"Bearer {token['access_token']}"})
+        assert response.status == 200
+
+    response = await client.post(
+        "/oauth2/revoke",
+        data={"client_id": example.CLIENT_ID, "token": rotated["refresh_token"], "token_type_hint": "access_token"},
+    )
+    assert response.status == 200
+    for token in (initial, rotated):
+        response = await client.get("/api/v1/me", headers={"Authorization": f"Bearer {token['access_token']}"})
+        assert response.status == 401
+    response = await client.post("/oauth2/token", data={**form, "refresh_token": rotated["refresh_token"]})
+    assert response.status == 400
+    assert (await response.json())["error"] == "invalid_grant"

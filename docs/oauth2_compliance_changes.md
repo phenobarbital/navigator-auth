@@ -1,5 +1,9 @@
 # OAuth2: cambios de seguridad y brechas de cumplimiento
 
+> **Informe histórico del PR #697.** Las marcas de esta matriz describen el código
+> de `8c66970`. Para decidir el despliegue, consultar la
+> [revisión posterior, correcciones y riesgos pendientes](oauth2_compliance_review.md).
+
 Documento de trabajo para evaluar un refactor del servidor OAuth2 de navigator-auth
 contra **RFC 6749**, **RFC 7009** y **OAuth 2.1**.
 
@@ -68,8 +72,8 @@ token, y la sesión es compartida por todos los tokens de la misma identidad.
 | Secreto vacío | Un secreto guardado vacío autenticaba | Nunca autentica, en ningún grant ni en introspección | RFC 6749 §2.3.1, §3.2.1 |
 | `client_credentials` y cliente público | Permitido | `unauthorized_client` | RFC 6749 §4.4 |
 | Tipo de cliente | `client_type != "public"` literal | Normalizado; lo que no es `public` se trata como confidencial | RFC 6749 §2.1 |
-| `allowed_grant_types` | No se aplicaba | Se aplica en `/authorize`, `/token` y `/device_authorization` | RFC 6749 §5.2 (`unauthorized_client`) |
-| Cliente sin grants registrados | Cualquier grant | Solo `authorization_code` y `refresh_token` | RFC 7591 §2 |
+| `allowed_grant_types` | No se aplicaba | Se aplica en `/authorize`, `/token` y `/device_authorization`, con la excepción de refresh descrita en §5.3 | RFC 6749 §5.2 (`unauthorized_client`) |
+| Cliente sin grants registrados | Cualquier grant | Solo `authorization_code` y `refresh_token` | Compatibilidad local. RFC 7591 §2 solo incluye `authorization_code` |
 | Scope en `client_credentials` | Arbitrario | Subconjunto de los scopes del cliente y de `OAUTH_SCOPES` | RFC 6749 §3.3 |
 | Scope con cliente sin scopes | Cualquiera de `OAUTH_SCOPES` | Solo `default` | RFC 6749 §3.3 |
 | `state` | Se aceptaba cualquier valor y se devolvía `state=` vacío | ASCII imprimible; obligatorio sin PKCE; se devuelve solo si se envió | RFC 6749 §4.1.1, §4.1.2, §10.12, Apéndice A.5 |
@@ -178,7 +182,7 @@ Límites de la verificación:
 | Solo `POST` | §3.2 | Cumple | Ruta registrada solo para POST |
 | Cuerpo `application/x-www-form-urlencoded` | §4.1.3 | Cumple | 415 para JSON |
 | Código de un solo uso | §4.1.2 | Cumple | `claim_code` y `mark_used` |
-| Revocar los tokens ya emitidos si un código se reutiliza | §4.1.2 (SHOULD) | Brecha | Se borra el código; no se revocan los tokens emitidos con él |
+| Revocar los tokens ya emitidos si un código se reutiliza | §4.1.2 (SHOULD) | Brecha | Se borra el código, no se revocan los tokens emitidos con él |
 | El código pertenece al cliente que lo canjea | §4.1.3 | Cumple | Comparación de `client_id` |
 | `redirect_uri` idéntica si se envió en la autorización | §4.1.3 | Brecha | Solo se compara si la petición de token la trae; si se omite, no se comprueba |
 | `client_credentials` solo para confidenciales | §4.4 | Corregido | |
@@ -202,11 +206,11 @@ Límites de la verificación:
 | Autenticar al cliente (confidenciales) o identificarlo | §2.1 | Brecha | No se comprueba `client_id` ni secreto |
 | Verificar que el token fue emitido a ese cliente | §2.1 | Brecha | Cualquiera que tenga un token puede revocarlo; no se compara el cliente |
 | Aceptar `token` y `token_type_hint` | §2.1 | Cumple | |
-| Buscar en ambos tipos si la pista falla | §2.1 | Cumple | Sin pista prueba refresh y access |
+| Buscar en ambos tipos si la pista falla | §2.1 | Brecha | Una pista reconocida pero equivocada impedía consultar el otro tipo |
 | Al revocar un refresh, invalidar los access tokens del mismo grant | §2.1 (SHOULD) | Brecha | `revoke_chain` solo revoca refresh tokens |
-| Al revocar un access token, revocar su refresh | §2.1 (MAY) | Brecha (opcional) | No se hace |
+| Al revocar un access token, revocar su refresh | §2.1 (MAY) | Opcional | No se hace |
 | 200 también para tokens inválidos o desconocidos | §2.2 | Cumple | |
-| `unsupported_token_type` para pistas no soportadas | §2.2.1 | Brecha | Una pista desconocida se trata como "sin pista" |
+| Ignorar pistas desconocidas | §2.2 | Cumple | `unsupported_token_type` se refiere al tipo del token presentado (§2.2.1) |
 | 503 si el servidor no puede revocar | §2.2.1 | Brecha | Los errores del almacén se capturan y se responde 200: el cliente cree revocado un token que sigue vivo |
 | Cuerpo `application/x-www-form-urlencoded` | §2.1 | Brecha | Acepta también JSON |
 | `invalid_client` cuando falla la autenticación | §2.2.1 | Brecha | Depende del primer punto |
@@ -251,8 +255,8 @@ Capacidades que ya existen y sirven para cerrar estas brechas:
 
 1. **`refresh_token` no se valida contra `allowed_grant_types`.** Se dejó así para no
    romper clientes que solo listan `authorization_code` y ya tienen refresh emitidos.
-2. **Cliente sin grants registrados → `authorization_code` + `refresh_token`.** Es el
-   valor por defecto de RFC 7591, aplicado también a clientes estáticos antiguos.
+2. **Cliente sin grants registrados → `authorization_code` + `refresh_token`.** Es una
+   política local. [RFC 7591 §2](https://www.rfc-editor.org/rfc/rfc7591.html#section-2) solo incluye `authorization_code` cuando se omite `grant_types`.
 3. **Cliente sin scopes registrados → solo `default`.**
 4. **`state` obligatorio solo cuando no hay PKCE.**
 5. **Cliente `public` con secreto guardado** se sigue tratando como público.
@@ -300,7 +304,7 @@ OAuth2 explícitamente fuera de su alcance.
 ## 7. Orden sugerido para el refactor
 
 1. **RFC 7009 completo en `/oauth2/revoke`**: autenticación de cliente, pertenencia del
-   token, cascada refresh → access, `unsupported_token_type`, 503 real.
+   token, cascada refresh → access, tratamiento correcto de pistas y errores de almacenamiento.
 2. **Respuestas de token con `Cache-Control: no-store`** y rechazo de parámetros
    repetidos y de doble método de autenticación.
 3. **Errores de `/authorize` por redirección** con `state`, incluida la denegación del
@@ -313,6 +317,6 @@ OAuth2 explícitamente fuera de su alcance.
 7. **Política del registro dinámico** para `client_credentials` y scopes.
 8. **Separación de `auth.oauth_clients`** con secretos con hash y rotación.
 
-Los puntos 1 a 3 son cambios locales en `backend.py`. Los puntos 4 y 7 cambian el
+La cascada del punto 1 requiere también soporte del almacén de tokens. Los puntos 4 y 7 cambian el
 contrato con clientes existentes. El punto 8 es una migración de esquema y conviene
 tratarlo como un spec propio.

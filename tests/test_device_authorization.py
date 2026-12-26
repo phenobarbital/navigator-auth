@@ -6,15 +6,13 @@ Tests:
   test_device_public_requires_pkce      — D4 — public client without code_challenge rejected
 """
 
-import asyncio
 import secrets
-from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 import json
 
 import pytest
 
-from navigator_auth.backends.oauth2.models import OAuthClient, OauthUser
+from navigator_auth.backends.oauth2.models import OAuthClient
 from navigator_auth.backends.oauth2.code_backend import MemoryDeviceCodeStorage
 
 
@@ -127,10 +125,13 @@ async def test_device_authorization_confidential_client_no_pkce():
     store = MemoryDeviceCodeStorage()
     provider = _make_provider(client, device_store=store)
 
-    request = _make_post_request({
-        "client_id": client.client_id,
-        "scope": "default",
-    })
+    request = _make_post_request(
+        {
+            "client_id": client.client_id,
+            "client_secret": client.client_secret,
+            "scope": "default",
+        }
+    )
     resp = await provider.device_authorization(request)
     assert resp.status == 200
 

@@ -18,9 +18,7 @@ import json
 import logging
 from typing import Optional
 
-logger = logging.getLogger(__name__)
-
-from ...conf import REDIS_URL, OAUTH_CODE_TTL, OAUTH_CODE_CLAIM_TTL
+from ...conf import REDIS_URL, OAUTH_CODE_TTL, OAUTH_CODE_CLAIM_TTL, OAUTH_ACCESS_TOKEN_TTL
 
 try:
     import redis.asyncio as redis
@@ -28,6 +26,9 @@ except ImportError:
     raise ImportError(
         "redis>=4.2.0 with asyncio support is required. " "Install it with: pip install 'redis[asyncio]>=4.2'"
     )
+
+
+logger = logging.getLogger(__name__)
 
 
 def _now() -> datetime:
@@ -172,16 +173,16 @@ class RefreshTokenStorage:
         remaining = token.expires_at - _now()
         ttl = max(int(remaining.total_seconds()), 1)
 
-        data = token.model_dump_json()
-        await self.redis.set(key, data, ex=ttl)
-
-        # Maintain user -> token index.
+        # Issuance holds the user's lock. A short-lived refresh must not
+        # shorten the index lifetime of a longer-lived sibling.
         user_key = f"{self.user_index_prefix}{token.user_id}"
-        await self.redis.sadd(user_key, token.refresh_token)
-        # Keep index entry for at least as long as the absolute TTL.
         abs_remaining = token.absolute_expires_at - _now()
-        abs_ttl = max(int(abs_remaining.total_seconds()), ttl)
-        await self.redis.expire(user_key, abs_ttl)
+        abs_ttl = max(int(abs_remaining.total_seconds()), ttl, await self.redis.ttl(user_key))
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.set(key, token.model_dump_json(), ex=ttl)
+            pipe.sadd(user_key, token.refresh_token)
+            pipe.expire(user_key, abs_ttl)
+            await pipe.execute()
 
         return True
 
@@ -195,9 +196,8 @@ class RefreshTokenStorage:
             try:
                 token_data = json.loads(data)
                 return OauthRefreshToken(**token_data)
-            except Exception as e:
-                logger.error("Error decoding refresh token from Redis: %s", e)
-                return None
+            except ValueError as exc:
+                raise RuntimeError("Unreadable refresh token record") from exc
         return None
 
     async def delete_token(self, refresh_token: str):
@@ -244,15 +244,16 @@ class RefreshTokenStorage:
         # Identify the client owning this token (None-safe).
         root_client = getattr(getattr(root, "client", None), "client_id", None)
 
+        # Do not rely on the secondary index to find the presented token.
+        # Revoke it last so a partial failure remains retryable.
         for obj in await self.list_tokens(root.user_id):
             obj_client = getattr(getattr(obj, "client", None), "client_id", None)
-            # Revoke same-client tokens; when client is unknown, fall back to
-            # the originally requested token to avoid skipping it.
-            same_family = (root_client is not None and obj_client == root_client) or (
-                obj.refresh_token == refresh_token
-            )
-            if same_family and not obj.revoked:
+            if obj.refresh_token == refresh_token or obj.revoked:
+                continue
+            if root_client is not None and obj_client == root_client:
                 await self.revoke_token(obj.refresh_token, "cascade")
+        if not root.revoked:
+            await self.revoke_token(refresh_token, "cascade")
 
     async def list_tokens(self, user_id: int) -> list:
         """Return all non-expired OauthRefreshToken objects for a user.
@@ -366,6 +367,30 @@ class AccessTokenStorage:
         ttl = max(int(remaining.total_seconds()), 1)
         await self.redis.set(key, record.model_dump_json(), ex=ttl)
         return True
+
+    async def save_grant_token(self, record) -> bool:
+        """Index OAuth user tokens separately from first-party login records."""
+        now = _now()
+        ttl = max(int((record.expires_at - now).total_seconds()) + 31, 1)
+        index = f"oauth2:grant-jtis:{record.user_id}:{record.client_id}"
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.set(f"{self.prefix}{record.jti}", record.model_dump_json(), ex=ttl)
+            pipe.zremrangebyscore(index, "-inf", now.timestamp())
+            pipe.zadd(index, {str(record.jti): now.timestamp() + ttl})
+            pipe.expire(index, max(ttl, OAUTH_ACCESS_TOKEN_TTL + 31))
+            await pipe.execute()
+        return True
+
+    async def revoke_grant_tokens(self, user_id: int, client_id: str) -> None:
+        """Revoke one user/client grant under the provider's issuance lock."""
+        index = f"oauth2:grant-jtis:{user_id}:{client_id}"
+        now = _now().timestamp()
+        entries = await self.redis.zrangebyscore(index, now, "+inf", withscores=True)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            for jti, expiry in entries:
+                pipe.set(f"{self.revoked_prefix}{jti}", "1", ex=int(expiry - now) + 1)
+            pipe.delete(index)
+            await pipe.execute()
 
     async def get(self, jti: str):
         """Fetch an OauthAccessTokenRecord by jti."""

@@ -1001,6 +1001,10 @@ OAUTH_DCR_REDIRECT_ALLOWLIST: list[str] = [s.strip() for s in _oauth_dcr_allowli
 _oauth_dcr_default_scopes_raw = config.get("OAUTH_DCR_DEFAULT_SCOPES", fallback="")
 OAUTH_DCR_DEFAULT_SCOPES: list[str] = [s.strip() for s in _oauth_dcr_default_scopes_raw.split(",") if s.strip()]
 
+# Restrict both new registrations and future issuances for existing DCR clients.
+_oauth_dcr_allowed_raw = config.get("OAUTH_DCR_ALLOWED_SCOPES", fallback=_oauth_dcr_default_scopes_raw or "default")
+OAUTH_DCR_ALLOWED_SCOPES: list[str] = [s.strip() for s in _oauth_dcr_allowed_raw.split(",") if s.strip()]
+
 # DCR-registered clients are born with enforce_access_gate = True.
 OAUTH_DCR_GATE_NEW_CLIENTS = config.getboolean("OAUTH_DCR_GATE_NEW_CLIENTS", fallback=True)
 

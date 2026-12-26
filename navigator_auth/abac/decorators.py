@@ -15,7 +15,7 @@ import inspect
 from navigator_session import get_session
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 from navigator_auth.decorators import _apply_decorator
-from navigator_auth.scopes import SCOPES_ATTRIBUTE, ScopeRequirement
+from navigator_auth.scopes import SCOPES_ATTRIBUTE, ScopeRequirement, insufficient_scope
 
 from navigator_auth.abac.context import EvalContext, effective_userinfo
 from navigator_auth.abac.policies.resources import ResourceType
@@ -207,13 +207,7 @@ async def _check_scopes_and_call(
     if required_scopes.issubset(token_scopes):
         return await handler(*args, **kwargs)
 
-    raise web.HTTPForbidden(
-        reason="insufficient_scope",
-        headers={
-            hdrs.CONTENT_TYPE: content_type,
-            hdrs.CONNECTION: "keep-alive",
-        },
-    )
+    raise insufficient_scope(required_scopes, content_type)
 
 
 def requires_permission(resource_type: ResourceType, action: str, resource_name_param: str = None):
