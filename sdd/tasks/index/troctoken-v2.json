@@ -46,14 +46,14 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "First task: defines the settings every later task reads (navigator_auth/conf.py). No dependencies.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:56:26+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-309-independent-secrets.md"
     },
@@ -64,7 +64,7 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -73,7 +73,7 @@
       "parallel": true,
       "parallelism_notes": "Needs conf.TROCTOKEN_KEYRING, conf.TROCTOKEN_ISSUE_BUDGET and conf.AUTH_DEVICE_API_KEY from TASK-309 (navigator_auth/conf.py); both modify tests/test_hmac_key_strength.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:56:26+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-310-troc-key-ring.md"
     },
@@ -84,7 +84,7 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -93,7 +93,7 @@
       "parallel": true,
       "parallelism_notes": "Imports TrocKeyRing, _strict_json and _b64url_decode from TASK-310 (navigator_auth/libs/troc_keys.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:56:26+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-311-troctoken-v2-codec.md"
     },
@@ -104,7 +104,7 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -113,7 +113,7 @@
       "parallel": true,
       "parallelism_notes": "Imports TrocTokenCodec from TASK-311 (navigator_auth/libs/troctoken.py); also modifies tests/test_troctoken_iat.py after it.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:56:26+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-312-troc-backend-v2.md"
     },
@@ -124,7 +124,7 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -133,7 +133,7 @@
       "parallel": true,
       "parallelism_notes": "Imports extract_troc_v2 from TASK-312 (navigator_auth/backends/troc.py) and relies on its InvalidAuth/503 outcomes.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:56:26+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-313-terminal-login-dispatch.md"
     },
@@ -144,7 +144,7 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -153,7 +153,7 @@
       "parallel": true,
       "parallelism_notes": "Uses extract_troc_v2 from TASK-312 (navigator_auth/backends/troc.py); the codec it injects is created before that task.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:56:26+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-314-standalone-access-middleware.md"
     },
@@ -164,7 +164,7 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -173,7 +173,7 @@
       "parallel": true,
       "parallelism_notes": "Reads TrocToken.codec from TASK-312 (navigator_auth/backends/troc.py); both modify tests/test_troctoken_jti.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:56:26+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-315-post-ticket-issuance.md"
     },
@@ -184,7 +184,7 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -195,7 +195,7 @@
       "parallel": true,
       "parallelism_notes": "Removes conf names whose last importers go in TASK-314 (middlewares/troc.py) and TASK-315 (handlers/users/session.py); its hard-cut test drives api_login from TASK-313 and edits tests/test_troctoken_jti.py after TASK-315.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:56:26+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-316-release-cut-1-0-0.md"
     },
@@ -206,7 +206,7 @@
       "feature_id": "FEAT-134",
       "feature": "troctoken-v2",
       "spec": "sdd/specs/troctoken-v2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -215,7 +215,7 @@
       "parallel": true,
       "parallelism_notes": "Documents the final settings and the 1.0.0 version from TASK-316 (navigator_auth/conf.py, navigator_auth/version.py) and, through it, every earlier symbol.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T15:56:26+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-317-troctoken-v2-guide.md"
     }
