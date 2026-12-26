@@ -107,7 +107,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -115,8 +115,9 @@
       "parallelism_notes": "Independent: adds one entry to the auth_model_admin_access.yaml pack and its contract test.",
       "assigned_to": null,
       "started_at": "2026-12-26T17:58:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-345-api-keys-admin-policy.md"
+      "completed_at": "2026-12-26T18:08:51+00:00",
+      "file": "sdd/tasks/completed/TASK-345-api-keys-admin-policy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-346",
