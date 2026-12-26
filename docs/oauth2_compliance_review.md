@@ -27,6 +27,18 @@ Los números de línea corresponden a esta revisión.
 
 ## Matriz de comprobaciones y cambios
 
+> **Actualización 2026-12-26 (FEAT-137)** — `issue:1136afe39222`: corregido en
+> [`7bf463e`](https://github.com/phenobarbital/navigator-auth/commit/7bf463edb64194c88a96c2b256ae5c44e8e30913)
+> con evidencia en
+> [`5bca982`](https://github.com/phenobarbital/navigator-auth/commit/5bca9827f44b91482c766961e77add0c070a7ec7).
+> `issue:8bece5210561`: corregido en
+> [`8b2fb70`](https://github.com/phenobarbital/navigator-auth/commit/8b2fb70c303e302fc8c87406e583b75d472dbb59)
+> con evidencia de carrera en
+> [`870cc19`](https://github.com/phenobarbital/navigator-auth/commit/870cc196335147cc239cbc163cd2078bcce4ded3).
+> `issue:be2e72bc3e64`: los grants ya no guardan el cliente
+> ([`36386cb`](https://github.com/phenobarbital/navigator-auth/commit/36386cbc68f86f2307c3541407b8058a10242546));
+> la rotación de credenciales y la aceptación operacional siguen pendientes.
+
 | Prioridad y control | Resultado tras la revisión | Evidencia |
 |---|---|---|
 | Alta · Revocación | Formulario, identificación del cliente público permitido, autenticación del confidencial, titularidad, rechazo de token ajeno, 200 idempotente para desconocidos o expirados, 503 en indisponibilidad. Se ignora la pista y se distingue JWT de refresh opaco según los formatos emitidos. | `backends/oauth2/backend.py:3340–3410`, `client_backend.py:124,184` |
