@@ -1,0 +1,450 @@
+"""Bounded best-effort audit delivery independent of the host telemetry pipeline."""
+
+import base64
+import logging
+import os
+import queue
+import threading
+import time
+from urllib.parse import urlsplit
+
+from navigator_auth import conf
+from navigator_auth.exceptions import ConfigError
+
+
+_CAPACITY = 2048
+_BATCH_SIZE = 256
+_FLUSH_SECONDS = 1.0
+_COUNTER_NAMES = (
+    "enqueued",
+    "rejected",
+    "dropped_full",
+    "failed_batches",
+    "shutdown_timeouts",
+)
+_SEVERITIES = {9: "INFO", 13: "WARN", 17: "ERROR"}
+
+
+def _sdk_imports():
+    """Load optional SDK dependencies only when an audit sink is requested."""
+    from opentelemetry import context, trace
+    from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
+    from opentelemetry.logs import LogRecord, SeverityNumber
+    from opentelemetry.sdk.logs import ReadableLogRecord
+    from opentelemetry.sdk.logs.export import LogRecordExportResult
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+    from requests import Session
+
+    return (
+        context,
+        trace,
+        LogRecord,
+        SeverityNumber,
+        ReadableLogRecord,
+        LogRecordExportResult,
+        Resource,
+        InstrumentationScope,
+        OTLPLogExporter,
+        Session,
+    )
+
+
+def _setting(logs_name: str, common_name: str, default: str | None = None) -> str | None:
+    """Return the signal-specific setting before its common counterpart."""
+    return os.environ.get(logs_name) or os.environ.get(common_name, default)
+
+
+def _config_error(name: str) -> ConfigError:
+    """Return a setting-only configuration error without exposing its value."""
+    return ConfigError(f"Invalid {name} configuration.")
+
+
+def _valid_url(value: str, name: str, *, secure: bool = False) -> str:
+    """Validate an endpoint without retaining credentials or query content."""
+    try:
+        parsed = urlsplit(value)
+        _ = parsed.port
+    except (TypeError, ValueError):
+        raise _config_error(name) from None
+    if (
+        parsed.scheme not in ({"https"} if secure else {"http", "https"})
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise _config_error(name)
+    return value
+
+
+def _headers(value: str | None, name: str) -> dict[str, str]:
+    """Parse the standard comma-separated OTLP header setting safely."""
+    if not value:
+        return {}
+    headers: dict[str, str] = {}
+    for item in value.split(","):
+        key, separator, header_value = item.partition("=")
+        if (
+            not separator
+            or not key
+            or "\r" in key
+            or "\n" in key
+            or "\r" in header_value
+            or "\n" in header_value
+        ):
+            raise _config_error(name)
+        headers[key.strip()] = header_value.strip()
+    return headers
+
+
+class _OtelAuditSink:
+    """Own one bounded queue and exporter. Never install global telemetry state."""
+
+    def __init__(self) -> None:
+        """Validate local settings and imports. Raise sanitized ConfigError on invalid setup."""
+        try:
+            (
+                self._context,
+                self._trace,
+                self._LogRecord,
+                self._SeverityNumber,
+                self._ReadableLogRecord,
+                self._LogRecordExportResult,
+                Resource,
+                InstrumentationScope,
+                self._Exporter,
+                self._Session,
+            ) = _sdk_imports()
+        except ImportError:
+            raise ConfigError("OTLP audit extra is required.") from None
+
+        self.logger = logging.getLogger(__name__)
+        self._target = conf.AUDIT_OTEL_TARGET
+        self._timeout = self._timeout_setting()
+        self._ca_file = _setting(
+            "OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE",
+            "OTEL_EXPORTER_OTLP_CERTIFICATE",
+        )
+        self._is_cloud = self._target == "grafana_cloud"
+        if self._target == "otlp":
+            self._endpoint, self._headers = self._otlp_profile()
+        elif self._is_cloud:
+            self._endpoint, self._headers = self._grafana_profile()
+        else:
+            raise _config_error("AUDIT_OTEL_TARGET")
+
+        self._resource = Resource(
+            {
+                "service.name": os.environ.get("OTEL_SERVICE_NAME", "navigator-auth"),
+                "deployment.environment.name": conf.ENVIRONMENT,
+            }
+        )
+        self._scope = InstrumentationScope("navigator_auth.abac.audit")
+        self._pid = os.getpid()
+        self._reset_state()
+
+    def _timeout_setting(self) -> float:
+        """Resolve the OTLP timeout without accepting non-finite values."""
+        value = _setting(
+            "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT",
+            "OTEL_EXPORTER_OTLP_TIMEOUT",
+            "3",
+        )
+        try:
+            timeout = float(value)
+        except (TypeError, ValueError):
+            raise _config_error("OTEL_EXPORTER_OTLP_LOGS_TIMEOUT") from None
+        if timeout <= 0 or timeout != timeout or timeout == float("inf"):
+            raise _config_error("OTEL_EXPORTER_OTLP_LOGS_TIMEOUT")
+        return timeout
+
+    def _otlp_profile(self) -> tuple[str, dict[str, str]]:
+        """Resolve the standard collector profile."""
+        protocol = _setting(
+            "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+            "OTEL_EXPORTER_OTLP_PROTOCOL",
+            "http/protobuf",
+        )
+        if protocol != "http/protobuf":
+            raise _config_error("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL")
+
+        signal_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
+        if signal_endpoint:
+            endpoint = _valid_url(signal_endpoint, "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
+        else:
+            base = _setting(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://localhost:4318",
+            )
+            base = _valid_url(base, "OTEL_EXPORTER_OTLP_ENDPOINT")
+            endpoint = base.rstrip("/")
+            if not endpoint.endswith("/v1/logs"):
+                endpoint = f"{endpoint}/v1/logs"
+        headers_value = _setting(
+            "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+            "OTEL_EXPORTER_OTLP_HEADERS",
+        )
+        return endpoint, _headers(headers_value, "OTEL_EXPORTER_OTLP_LOGS_HEADERS")
+
+    def _grafana_profile(self) -> tuple[str, dict[str, str]]:
+        """Resolve the isolated Grafana Cloud profile."""
+        endpoint = conf.AUDIT_GRAFANA_OTLP_ENDPOINT
+        if not isinstance(endpoint, str):
+            raise _config_error("AUDIT_GRAFANA_OTLP_ENDPOINT")
+        endpoint = _valid_url(endpoint, "AUDIT_GRAFANA_OTLP_ENDPOINT", secure=True)
+        if not endpoint.rstrip("/").endswith("/otlp"):
+            raise _config_error("AUDIT_GRAFANA_OTLP_ENDPOINT")
+        base = endpoint.rstrip("/")
+
+        instance_id = conf.AUDIT_GRAFANA_INSTANCE_ID
+        if (
+            not isinstance(instance_id, str)
+            or not instance_id.isascii()
+            or not instance_id.isdecimal()
+        ):
+            raise _config_error("AUDIT_GRAFANA_INSTANCE_ID")
+        token = conf.AUDIT_GRAFANA_API_TOKEN
+        if (
+            not isinstance(token, str)
+            or not token.strip()
+            or any(ord(character) < 32 or ord(character) == 127 for character in token)
+        ):
+            raise _config_error("AUDIT_GRAFANA_API_TOKEN")
+        credential = base64.b64encode(f"{instance_id}:{token}".encode()).decode()
+        return f"{base}/v1/logs", {"Authorization": f"Basic {credential}"}
+
+    def _reset_state(self) -> None:
+        """Replace inherited synchronization primitives after a fork."""
+        self._queue: queue.Queue = queue.Queue(maxsize=_CAPACITY)
+        self._lock = threading.RLock()
+        self._thread: threading.Thread | None = None
+        self._closed = False
+        self._close_deadline: float | None = None
+        self._shutdown_timeout_recorded = False
+        self._exporter = None
+        self._sentinel = object()
+        self._counters = {name: 0 for name in _COUNTER_NAMES}
+        self._warnings: dict[str, float] = {}
+
+    def _ensure_process(self) -> None:
+        """Discard parent process state before touching inherited locks."""
+        process_id = os.getpid()
+        if process_id != self._pid:
+            self._pid = process_id
+            self._reset_state()
+
+    def _increment(self, name: str) -> int:
+        """Increment one counter while the caller owns the state lock."""
+        self._counters[name] += 1
+        return self._counters[name]
+
+    def _warn(self, category: str, *, exception: BaseException | None = None) -> None:
+        """Emit one bounded diagnostic per category without request data."""
+        now = time.monotonic()
+        previous = self._warnings.get(category)
+        if previous is not None and now - previous < 60:
+            return
+        self._warnings[category] = now
+        if exception is None:
+            self.logger.warning("OTLP audit delivery %s", category)
+        else:
+            self.logger.warning(
+                "OTLP audit delivery %s (%s)", category, type(exception).__name__
+            )
+
+    @staticmethod
+    def _valid_event(body: str, severity: int, attributes: dict[str, str | int]) -> bool:
+        """Accept only the projected scalar shape retained by the transport."""
+        if not isinstance(body, str) or any(ord(character) < 32 for character in body):
+            return False
+        if isinstance(severity, bool) or severity not in _SEVERITIES:
+            return False
+        if not isinstance(attributes, dict):
+            return False
+        for key, value in attributes.items():
+            if not isinstance(key, str) or not key or any(ord(character) < 32 for character in key):
+                return False
+            if isinstance(value, bool) or not isinstance(value, (str, int)):
+                return False
+            if isinstance(value, str) and any(ord(character) < 32 for character in value):
+                return False
+        return True
+
+    def offer(self, body: str, severity: int, attributes: dict[str, str | int]) -> None:
+        """Snapshot a validated §2 event, time and span IDs. Count drops without waiting."""
+        self._ensure_process()
+        if not self._valid_event(body, severity, attributes):
+            with self._lock:
+                self._increment("rejected")
+            return
+
+        event_attributes = dict(attributes)
+        current = self._trace.get_current_span().get_span_context()
+        event_context = None
+        if current.is_valid:
+            span_context = self._trace.SpanContext(
+                trace_id=current.trace_id,
+                span_id=current.span_id,
+                is_remote=False,
+                trace_flags=current.trace_flags,
+            )
+            event_context = self._trace.set_span_in_context(
+                self._trace.NonRecordingSpan(span_context), self._context.Context()
+            )
+        timestamp = time.time_ns()
+        record = self._ReadableLogRecord(
+            self._LogRecord(
+                timestamp=timestamp,
+                observed_timestamp=timestamp,
+                context=event_context,
+                severity_text=_SEVERITIES[severity],
+                severity_number=self._SeverityNumber(severity),
+                body=body,
+                attributes=event_attributes,
+                event_name=event_attributes.get("event.name"),
+                exception=None,
+            ),
+            self._resource,
+            instrumentation_scope=self._scope,
+        )
+        with self._lock:
+            if self._closed:
+                self._increment("rejected")
+                return
+            try:
+                self._queue.put_nowait(record)
+            except queue.Full:
+                self._increment("dropped_full")
+                self._warn("queue_full")
+                return
+            self._increment("enqueued")
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(
+                    target=self._run,
+                    name="navigator-auth-otlp-audit",
+                    daemon=True,
+                )
+                self._thread.start()
+
+    def stats(self) -> dict[str, int]:
+        """Return a thread-safe copy of the five counters in §2."""
+        self._ensure_process()
+        with self._lock:
+            return dict(self._counters)
+
+    def close(self, timeout: float = 5.0) -> None:
+        """Request final drain once and wait within budget off the event loop."""
+        self._ensure_process()
+        try:
+            requested_timeout = max(0.0, float(timeout))
+        except (TypeError, ValueError):
+            requested_timeout = 0.0
+        with self._lock:
+            if self._close_deadline is None:
+                self._close_deadline = time.monotonic() + requested_timeout
+            self._closed = True
+            thread = self._thread
+            try:
+                self._queue.put_nowait(self._sentinel)
+            except queue.Full:
+                pass
+            deadline = self._close_deadline
+        if thread is None or thread is threading.current_thread():
+            return
+        thread.join(max(0.0, deadline - time.monotonic()))
+        if thread.is_alive():
+            with self._lock:
+                if not self._shutdown_timeout_recorded:
+                    self._shutdown_timeout_recorded = True
+                    self._increment("shutdown_timeouts")
+                    self._warn("shutdown_timeout")
+
+    def _make_session(self):
+        """Create a per-worker session that never reads proxy or netrc settings."""
+        session = self._Session()
+        session.trust_env = False
+        if not self._is_cloud:
+            return session
+
+        basic_header = self._headers["Authorization"]
+        original_send = session.send
+
+        def send(request, **kwargs):
+            allowed = {
+                key: value
+                for key, value in request.headers.items()
+                if key.lower() in {"content-type", "content-encoding", "user-agent"}
+            }
+            allowed["Authorization"] = basic_header
+            request.headers.clear()
+            request.headers.update(allowed)
+            return original_send(request, **kwargs)
+
+        session.send = send
+        return session
+
+    def _is_closed(self) -> bool:
+        with self._lock:
+            return self._closed
+
+    def _record_failed_batch(self, exception: BaseException | None = None) -> None:
+        with self._lock:
+            self._increment("failed_batches")
+            self._warn("export_failed", exception=exception)
+
+    def _run(self) -> None:
+        """Create, use and close the dedicated exporter on its worker thread."""
+        exporter = None
+        try:
+            exporter = self._Exporter(
+                endpoint=self._endpoint,
+                certificate_file=self._ca_file,
+                headers=self._headers,
+                timeout=self._timeout,
+                session=self._make_session(),
+            )
+            with self._lock:
+                self._exporter = exporter
+            while True:
+                try:
+                    first = self._queue.get(timeout=_FLUSH_SECONDS)
+                except queue.Empty:
+                    if self._is_closed():
+                        break
+                    continue
+                batch = [] if first is self._sentinel else [first]
+                deadline = time.monotonic() + _FLUSH_SECONDS
+                while batch and len(batch) < _BATCH_SIZE:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        item = self._queue.get(timeout=remaining)
+                    except queue.Empty:
+                        break
+                    if item is not self._sentinel:
+                        batch.append(item)
+                if batch:
+                    try:
+                        result = exporter.export(batch)
+                    except Exception as exc:  # exporter failures are best effort
+                        self._record_failed_batch(exc)
+                    else:
+                        if result != self._LogRecordExportResult.SUCCESS:
+                            self._record_failed_batch()
+                if self._is_closed() and self._queue.empty():
+                    break
+        except Exception as exc:  # exporter construction must not affect callers
+            self._record_failed_batch(exc)
+        finally:
+            if exporter is not None:
+                try:
+                    exporter.shutdown(timeout_millis=0)
+                except Exception as exc:  # shutdown is worker-owned best effort
+                    with self._lock:
+                        self._warn("shutdown_failed", exception=exc)
+            with self._lock:
+                self._exporter = None
