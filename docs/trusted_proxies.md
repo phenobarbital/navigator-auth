@@ -6,7 +6,7 @@ addresses the security warnings leave alone:
 
 | Setting | Accepts | Where to set it | Used by |
 |---------|---------|-----------------|---------|
-| `ALLOWED_IP_TRUSTED_PROXIES` | Exact IPs only (no CIDR) | `env/.env`, or the `[auth]` section of `etc/navigator.ini` (the INI value wins) | IP allowlist and PowerBI authorization, User-Agent geo-fence, OAuth2 client-registration rate limit, repeated-probe warning |
+| `ALLOWED_IP_TRUSTED_PROXIES` | IPs and CIDR ranges, IPv4 or IPv6 | `env/.env`, or the `[auth]` section of `etc/navigator.ini` (the INI value wins) | IP allowlist and PowerBI authorization, User-Agent geo-fence, OAuth2 client-registration rate limit, repeated-probe warning |
 | `AUTH_PROBE_IGNORE_IPS` | IPs and CIDR ranges, IPv4 or IPv6 | `env/.env` (environment) only, not the INI file | Repeated-probe warning only |
 
 Both are comma-separated lists; spaces around entries are fine. An invalid
@@ -63,8 +63,10 @@ ALLOWED_IP_TRUSTED_PROXIES: 10.0.8.15,10.0.8.47,10.0.9.22
 
 Rules:
 
-- **Exact addresses only.** A range such as `10.0.8.0/24` is rejected with a
-  warning.
+- **Addresses or ranges.** An entry is a single address (`10.0.8.15`) or a
+  CIDR range (`10.0.8.0/24`, `2001:db8::/48`). Keep a range as narrow as the
+  proxies it covers: every address inside it is trusted. A range that covers
+  every address (`0.0.0.0/0`, `::/0`) is rejected with a warning.
 - **List every hop you control.** With `ALB → nginx on the same host →
   aiohttp`, the peer is `127.0.0.1` and nginx appends the ALB's address to
   `X-Forwarded-For`; list both `127.0.0.1` and the ALB node IPs.
@@ -88,11 +90,18 @@ aws ec2 describe-network-interfaces \
 `app/<lb-name>/<lb-id>` is the end of the load balancer's ARN
 (`arn:aws:elasticloadbalancing:<region>:<account>:loadbalancer/app/<lb-name>/<lb-id>`).
 
-Because only exact addresses are accepted, refresh the list after the ALB
-changes, for example from the deploy script. Traffic through a node that is
-missing from the list resolves to the node's own IP. The symptom is a log
-line or warning that names an address from the ALB's subnets instead of a
-real client.
+Listing single addresses means refreshing the list after the ALB changes.
+To avoid that, list the ALB's **subnets** instead, when nothing else that
+can reach the server directly lives in them:
+
+```ini
+ALLOWED_IP_TRUSTED_PROXIES=10.0.8.0/24,10.0.9.0/24
+```
+
+Traffic through a node that is missing from the list resolves to the node's
+own IP. The symptom is a log line or warning that names an address from the
+ALB's subnets instead of a real client: the failed-login lockout, for
+example, then locks a username for everyone behind the balancer.
 
 A Network Load Balancer works at TCP level and adds no `X-Forwarded-For`.
 With client IP preservation on (the default for instance targets), the server
@@ -169,7 +178,8 @@ Pitfalls:
 - **The load balancer is not in `ALLOWED_IP_TRUSTED_PROXIES` but its subnets
   are ignored.** Every request through it resolves to the load balancer's IP,
   so detection is off for all of that traffic. Set both, or neither.
-- **The trusted list is stale.** Traffic through the new nodes resolves to
+- **The trusted list is stale** (single addresses only; a subnet range does
+  not go stale). Traffic through the new nodes resolves to
   their own IPs, inside the ignored subnets, and goes unreported (last row
   above). The IP allowlist and the OAuth2 rate limit see the node IP too.
 - **The ignored ranges are too wide.** Ignoring the whole VPC
@@ -181,7 +191,8 @@ Pitfalls:
 - Look for these warnings at startup:
 
   ```
-  authz: ignoring invalid trusted proxy IP at position 3 of ALLOWED_IP_TRUSTED_PROXIES
+  authz: ignoring invalid trusted proxy IP or CIDR range at position 3 of ALLOWED_IP_TRUSTED_PROXIES
+  authz: ignoring trusted proxy range at position 1 of ALLOWED_IP_TRUSTED_PROXIES: it covers every address
   ignoring invalid IP or CIDR range at position 2 of AUTH_PROBE_IGNORE_IPS
   ```
 

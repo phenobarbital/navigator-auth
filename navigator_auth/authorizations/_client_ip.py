@@ -7,6 +7,7 @@ place.
 
 import ipaddress
 import logging
+from collections.abc import Iterable
 from aiohttp import web
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
@@ -39,23 +40,83 @@ def parse_networks(entries: list[str], setting: str) -> tuple[IPNetwork, ...]:
     return tuple(networks)
 
 
-def parse_proxies(entries: list[str]) -> set[IPAddress]:
-    """Build a set of proxy IP addresses, skipping (and logging) invalid ones.
+class TrustedProxies(set):
+    """Trusted proxy addresses: a set of single IPs plus CIDR ranges.
+
+    The set itself holds the single addresses, so it compares equal to a plain
+    set when no range is configured. ``address in proxies`` is also true for an
+    address inside one of the ``networks`` ranges, and the collection is truthy
+    when it holds either kind of entry.
+
+    Args:
+        addresses: Single proxy addresses.
+        networks: CIDR ranges every address of which is a trusted proxy.
+    """
+
+    def __init__(
+        self,
+        addresses: Iterable[IPAddress] = (),
+        networks: Iterable[IPNetwork] = (),
+    ) -> None:
+        super().__init__(addresses)
+        self.networks: tuple[IPNetwork, ...] = tuple(networks)
+
+    def __contains__(self, address: object) -> bool:
+        if super().__contains__(address):
+            return True
+        if not isinstance(address, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
+            return False
+        return any(address in network for network in self.networks)
+
+    def __bool__(self) -> bool:
+        return len(self) > 0 or bool(self.networks)
+
+    def __repr__(self) -> str:
+        entries = sorted(str(address) for address in self) + [str(network) for network in self.networks]
+        return f"TrustedProxies({', '.join(entries)})"
+
+
+def parse_proxies(entries: list[str]) -> TrustedProxies:
+    """Build the trusted proxies from IPs or CIDR ranges, skipping invalid entries.
+
+    An entry is a single address (``10.0.8.15``) or a range (``10.0.8.0/24``,
+    IPv4 or IPv6). A range that covers every address (prefix length 0) is
+    rejected: it would let any client set its own address through
+    ``X-Forwarded-For``.
 
     Trusted proxies are read from configuration, which is also where secrets
     live, so a rejected entry is identified by its position only — no part of
     its value (not even a prefix) is ever written to the logs.
+
+    Args:
+        entries: IP addresses or CIDR ranges.
+
+    Returns:
+        The valid entries; ``address in result`` tells whether a peer is trusted.
     """
-    proxies: set[IPAddress] = set()
+    addresses: set[IPAddress] = set()
+    networks: list[IPNetwork] = []
     for position, entry in enumerate(entries, start=1):
         try:
-            proxies.add(ipaddress.ip_address(entry))
+            network = ipaddress.ip_network(entry, strict=False)
         except ValueError:
             logging.warning(
-                "authz: ignoring invalid trusted proxy IP at position %d " "of ALLOWED_IP_TRUSTED_PROXIES",
+                "authz: ignoring invalid trusted proxy IP or CIDR range at position %d "
+                "of ALLOWED_IP_TRUSTED_PROXIES",
                 position,
             )
-    return proxies
+            continue
+        if network.prefixlen == 0:
+            logging.warning(
+                "authz: ignoring trusted proxy range at position %d of "
+                "ALLOWED_IP_TRUSTED_PROXIES: it covers every address",
+                position,
+            )
+        elif network.num_addresses == 1:
+            addresses.add(network.network_address)
+        elif network not in networks:
+            networks.append(network)
+    return TrustedProxies(addresses, networks)
 
 
 def _cf_connecting_ip(request: web.Request) -> str | None:
@@ -79,7 +140,7 @@ def _cf_connecting_ip(request: web.Request) -> str | None:
 
 def get_client_ip(
     request: web.Request,
-    proxies: set[IPAddress] | None = None,
+    proxies: set[IPAddress] | TrustedProxies | None = None,
 ) -> str | None:
     """Extract the real client IP, respecting trusted proxies.
 
@@ -134,7 +195,7 @@ def get_client_ip(
 
 def limiter_client_ip(
     request: web.Request,
-    proxies: set[IPAddress] | None = None,
+    proxies: set[IPAddress] | TrustedProxies | None = None,
 ) -> str:
     """Return the identity an IP rate limiter keys on.
 

@@ -17,6 +17,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from navigator_auth import conf
 from navigator_auth.auth import AuthHandler
+from navigator_auth.authorizations._client_ip import parse_proxies
 from navigator_auth.backends.basic import BasicAuth
 from navigator_auth.backends.idp import IdentityProvider
 from navigator_auth.exceptions import (
@@ -37,8 +38,9 @@ LOGIN = "/api/v1/login"
 BASIC = {"X-Auth-Method": "BasicAuth"}
 
 
-def _req(remote: str = "203.0.113.7") -> SimpleNamespace:
-    return SimpleNamespace(remote=remote, headers={})
+def _req(remote: str = "203.0.113.7", forwarded: str = "") -> SimpleNamespace:
+    headers = {"X-Forwarded-For": forwarded} if forwarded else {}
+    return SimpleNamespace(remote=remote, headers=headers)
 
 
 @pytest_asyncio.fixture
@@ -97,6 +99,26 @@ async def test_lock_is_per_client_and_username_is_normalized(pool, user):
     await guard.check(_req("198.51.100.9"), user)  # another client is not locked
     with pytest.raises(TooManyAttempts):
         await guard.check(_req("203.0.113.7"), f"  {user.upper()} ")
+
+
+async def test_lock_follows_forwarded_client_behind_trusted_proxy(pool, user):
+    """Behind a load balancer the lock is on the forwarded client, not the balancer."""
+    guard = _guard(pool, proxies=parse_proxies(["10.0.8.0/24"]))
+    for _ in range(3):
+        await guard.failure(_req("10.0.8.15", "203.0.113.7"), user)
+    # Same balancer, another client: not locked.
+    await guard.check(_req("10.0.8.15", "198.51.100.9"), user)
+    # The locked client stays locked through another node of the balancer.
+    with pytest.raises(TooManyAttempts):
+        await guard.check(_req("10.0.8.47", "203.0.113.7"), user)
+
+
+async def test_untrusted_peer_cannot_dodge_the_lock_with_forwarded_header(pool, user):
+    guard = _guard(pool, proxies=parse_proxies(["10.0.8.0/24"]))
+    for attempt in range(3):
+        await guard.failure(_req("203.0.113.7", f"192.0.2.{attempt}"), user)
+    with pytest.raises(TooManyAttempts):
+        await guard.check(_req("203.0.113.7", "192.0.2.99"), user)
 
 
 async def test_success_resets_the_client_counter(pool, user):
