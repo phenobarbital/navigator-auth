@@ -191,6 +191,12 @@ Evaluate once a minute, no pending delay, five-minute range, threshold strictly 
 - Access decisions in one environment. Send ten authorize denials for actor 42 in `2:7`, one in `3:7`, an allow, an anonymous denial and a guard denial. Only the eleventh matching `2:7` denial should fire. Verify recovery after expiry and missing-series resolution.
 - Login failures for one service. Compare ten production failures plus one staging failure against the panel. Add one production failure. Verify only production fires at eleven, then recovers below eleven. Verify all five kinds count, challenges are silent, and completed MFA sessions and denials appear separately.
 
+## Facts from review (document these as current behaviour)
+
+- The export session ignores `HTTP(S)_PROXY`, `NO_PROXY`, `REQUESTS_CA_BUNDLE` and netrc for both targets
+  (`trust_env=False`, issue:5c46c39bcc6b). Use the OTLP certificate settings for a custom CA.
+- An unexpected backend error during login keeps its HTTP 400 and is audited as `service_error`.
+
 ## Agent Instructions
 
 1. Use the FEAT-139 worktree provisioned by `$sdd-start TASK-358`. Read the approved spec and confirm dependencies are done in `sdd/tasks/index/audit-log-otel.json`.
