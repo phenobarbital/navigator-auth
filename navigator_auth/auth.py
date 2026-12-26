@@ -305,7 +305,6 @@ class AuthHandler:
                 try:
                     await backend.on_cleanup(app)
                 except Exception as err:
-                    print(err)
                     logging.exception(f"Error on Cleanup Auth Backend {name} init: {err.message}")
                     raise AuthException(f"Error on Cleanup Auth Backend {name} init: {err.message}") from err
         finally:

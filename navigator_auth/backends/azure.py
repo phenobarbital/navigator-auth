@@ -209,8 +209,8 @@ class AzureAuth(ExternalAuth):
                 else:
                     if 65001 in result.get("error_codes", []):
                         # AAD requires user consent for U/P flow
-                        print(
-                            "Visit this to consent:",
+                        self.logger.warning(
+                            "Azure: user consent required, visit: %s",
                             app.get_authorization_request_url(Default_SCOPE),
                         )
                     else:

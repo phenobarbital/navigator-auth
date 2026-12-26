@@ -128,8 +128,6 @@ class ObjectPolicy(AbstractPolicy):
             scope_condition = True
 
         # If all conditions are true, set is_allowed to True
-        # print('EVALUATION > ')
-        # print(groups_condition, environment_condition, context_condition, subject_condition)
         if (groups_condition and environment_condition
             and context_condition and subject_condition and scope_condition):
             return PolicyResponse(
@@ -180,7 +178,6 @@ class ObjectPolicy(AbstractPolicy):
             # Actions are covered by policy
             # Check if the requested object matches any of the policy's resources
             for obj in ctx.objects:
-                # print('OBJ > ', obj, type(obj))
                 # Check for positive matches
                 positive_match = any(
                     res.match(obj.value) for res in self.resources

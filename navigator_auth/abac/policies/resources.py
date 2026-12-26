@@ -266,9 +266,7 @@ class Resource:
         else:
             ## converting "resource_parts" to objects
             elements = []
-            # print(' EVAL ', self.resource_type, self.namespace, self.resource_parts)
             for el in self.resource_parts:
-                # print('EL > ', el)
                 if el:
                     if (obj := is_parseable(el)):
                         try:
