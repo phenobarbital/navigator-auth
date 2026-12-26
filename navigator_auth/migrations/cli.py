@@ -136,7 +136,8 @@ async def _create_oauth_client(conn: Any, args: argparse.Namespace) -> int:
         print(f"navauth: {error}", file=sys.stderr)
         return EXIT_FAILED
     except Exception as error:  # pylint: disable=W0718
-        raise RuntimeError("oauth client insertion failed") from None
+        # Only the class name: the database detail can echo the row, secret included.
+        raise RuntimeError(f"oauth client insertion failed ({type(error).__name__})") from None
 
     client = args.oauth_client
     print(f"client_id: {client.client_id}")
