@@ -84,7 +84,7 @@
       "feature": "audit-log-otel",
       "feature_id": "FEAT-139",
       "spec": "sdd/specs/audit-log-otel.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -95,8 +95,9 @@
       "parallelism_notes": "Extends navigator_auth/conf.py after TASK-352. Uses _OtelAuditSink and appends to tests/test_audit_otel.py created by TASK-353.",
       "assigned_to": null,
       "started_at": "2026-12-26T18:18:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-354-audit-otel-routing.md"
+      "completed_at": "2026-12-26T18:51:34+00:00",
+      "file": "sdd/tasks/completed/TASK-354-audit-otel-routing.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-355",

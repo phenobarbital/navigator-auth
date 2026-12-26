@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-139 - Audit access decisions and failed logins with OpenTelemetry and Grafana
 **Spec**: `sdd/specs/audit-log-otel.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-352, TASK-353
@@ -342,4 +342,18 @@ Run the final node separately in a clean base install with optional modules bloc
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-354
+- Feature: audit-log-otel
+- Implementation SHA: 8e90c716030ea0a65d46cf5a3764e5ef730b459d
+- Closed at (UTC): 2026-12-26T18:51:34+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | real base install without the otel extra :: command=pytest tests/test_audit_otel.py::test_base_install in a clean venv :: prerequisite=PyPI access and a writable environment |
+| lint | ruff not configured; black formatted tests only (audit.py out of authorized scope) |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 315s · Tokens: 161849 total |
+| unchecked | live Influx, Mongo and SQL primaries; real atexit and fork behaviour |
