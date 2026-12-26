@@ -13,6 +13,13 @@
 
 # Unreleased
 
+- **Breaking — API keys no longer log in (FEAT-138).** A key authorizes one request on a route that opted in with
+  `@allow_apikeys()` or `AllowAPIKeysMixin`; every other route answers `403`. Login with a key is refused, no session
+  or bearer token is issued, the device JWT stored with a key is rejected, and keys expire (90–730 days, default 180;
+  existing keys get 180 days from the upgrade). A key must also equal the `api_key` stored in its row,
+  when the row has one. No grace period. Run `navauth self upgrade` before serving: without it
+  every API-key request answers `503`. New endpoint `/api/v1/api_keys`. See `wiki/users/api-keys.md`.
+
 - **Security — failed password logins are counted and locked.** After `AUTH_LOGIN_MAX_ATTEMPTS` (20) failed
   logins for one user within `AUTH_LOGIN_ATTEMPTS_WINDOW` (900 s), one warning is logged on
   `navigator_auth.security`; when they come from the same client IP, that client gets `429` with `Retry-After`

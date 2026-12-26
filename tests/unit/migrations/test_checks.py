@@ -6,7 +6,7 @@ import pytest
 
 from navigator_auth.conf import AUTH_DB_SCHEMA, AUTH_USERS_TABLE
 from navigator_auth.mfa.migrations import MFA_TABLES
-from navigator_auth.migrations.catalog import MigrationFile
+from navigator_auth.migrations.catalog import MigrationFile, set_dir
 from navigator_auth.migrations.checks import (
     OAUTH2_INDEXES,
     OAUTH2_TABLES,
@@ -145,6 +145,40 @@ async def test_identity_007_postcondition(fake_conn):
     fake_conn.relations = {"public.api_keys"}
     fake_conn.respond("pg_attribute", {"attnotnull": True})
     await check_postconditions(fake_conn, file)
+
+
+@pytest.mark.asyncio
+async def test_api_keys_expiration_postcondition(fake_conn):
+    """Identity 009 fails only when the table exists without expires_at."""
+    file = _file("identity", "009_api_keys_expiration.sql")
+
+    # Table present, column absent: the file stays pending with a clear error.
+    fake_conn.relations = {"auth.api_keys"}
+    with pytest.raises(MigrationError, match="auth.api_keys.expires_at is missing"):
+        await check_postconditions(fake_conn, file)
+
+    # Table absent: a completed no-op, the table belongs to the platform.
+    fake_conn = type(fake_conn)()
+    await check_postconditions(fake_conn, file)
+
+    # Table present with the column: passes.
+    fake_conn = type(fake_conn)()
+    fake_conn.relations = {"auth.api_keys"}
+    fake_conn.respond("pg_attribute", {"attnotnull": True})
+    await check_postconditions(fake_conn, file)
+
+
+def test_api_keys_expiration_migration_sql():
+    """The file guards the absent table and the second run, and adds both columns."""
+    sql = (set_dir("identity") / "009_api_keys_expiration.sql").read_text()
+    code = "\n".join(ln for ln in sql.splitlines() if not ln.lstrip().startswith("--"))
+
+    assert "to_regclass('auth.api_keys') IS NULL" in code
+    assert "attname = 'expires_at'" in code
+    assert "ADD COLUMN duration_days integer NOT NULL DEFAULT 180" in code
+    assert "BETWEEN 90 AND 730" in code
+    assert "ADD COLUMN expires_at timestamptz NOT NULL" in code
+    assert "interval '180 days'" in code
 
 
 @pytest.mark.asyncio

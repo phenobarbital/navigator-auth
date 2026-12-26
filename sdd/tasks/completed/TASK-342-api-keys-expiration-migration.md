@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-138 — Disallow authentication using API keys
 **Spec**: `sdd/specs/disallow-auth-using-apikeys.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -38,6 +38,8 @@ Implements spec §3 Module 1. API keys never expire today; the key lookup (TASK-
 | `docs/migrations/README.md` | MODIFY | index row |
 | `tests/unit/migrations/test_catalog.py` | MODIFY | released checksum |
 | `tests/unit/migrations/test_checks.py` | MODIFY | postcondition test |
+| `tests/unit/identity/test_identity_migrations.py` | MODIFY | the identity set now has 9 files |
+| `tests/test_identity_id_token.py` | MODIFY | the identity set now has 9 files |
 
 ---
 
@@ -92,6 +94,14 @@ async def check_postconditions(conn: Any, file: MigrationFile) -> None:  # raise
     },
     {
       "path": "tests/unit/migrations/test_checks.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/unit/identity/test_identity_migrations.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/test_identity_id_token.py",
       "action": "MODIFY"
     }
   ],
@@ -193,6 +203,14 @@ def test_api_keys_expiration_migration_sql():
 ```
 **Why**: Copy the shape of the `007` test directly above.
 
+### Existing tests that count the identity set (amendment approved by the owner, 2026-12-26)
+`navigator_auth/identity/migrations.py:23` discovers every file of the set, so 009 makes 9 files.
+- `tests/unit/identity/test_identity_migrations.py`: every expected count goes from 8 to 9
+  (`await_count`, `1 of 9`, `6 of 9`, `9 of 9`, and the comments that say eight); add the ninth
+  statement to the unpacking near line 189 and assert `"ALTER TABLE auth.api_keys"` is in it.
+- `tests/test_identity_id_token.py`: `len(executed_sql) == 9` and assert `"auth.api_keys"` is in
+  `executed_sql[8]`.
+
 ### FILL IN checklist
 - [ ] `test_catalog.py` — sha256sum of the SQL file — bounded by the file bytes
 - [ ] `test_checks.py` — the three cases of test_identity_007_postcondition with relations {"auth.api_keys"} and
@@ -214,6 +232,8 @@ def test_api_keys_expiration_migration_sql():
 - `pytest tests/unit/migrations/test_checks.py -q`
 - `pytest tests/unit/migrations/test_catalog.py -q`
 - `pytest tests/unit/migrations/test_docs_index.py -q`
+- `pytest tests/unit/identity/test_identity_migrations.py -q`
+- `pytest tests/test_identity_id_token.py -q`
 
 ---
 
@@ -236,10 +256,21 @@ The scaffolds for `tests/unit/migrations/test_catalog.py`, `tests/unit/migration
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-342
+- Feature: disallow-auth-using-apikeys
+- Implementation SHA: 27e4431334463a2d210582d67d46553c3594ba26
+- Closed at (UTC): 2026-12-26T18:19:33+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | identity/009 live run and CHECK 90-730 enforcement :: command=navauth self upgrade :: prerequisite=PostgreSQL with auth.api_keys |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 53s · Tokens: n/a |
+
+**Host run (2026-12-26, development database)** — the deferred check ran and passed:
+- `navauth self upgrade --set identity --fail-fast`: exit 0, `identity/009_api_keys_expiration.sql` applied; `--check` afterwards: 9 applied, 0 pending.
+- 16 existing keys got `duration_days = 180` and `expires_at` 180 days after the migration.
+- `api_keys_duration_days_range` refused 89 and 731, and accepted 90 and 730 (each update rolled back).
