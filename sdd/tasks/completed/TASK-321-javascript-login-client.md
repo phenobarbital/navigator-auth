@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-135 — BasicAuth — hard cut of plaintext GET and encrypted credentials
 **Spec**: `sdd/specs/basicauth-hardcut-get-encrypted-credentials.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-3h)
 **Depends-on**: TASK-319
@@ -386,10 +386,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-321
+- Feature: basicauth-hardcut-get-encrypted-credentials
+- Implementation SHA: 47a0ed73a4e1b44f923d9bff125063e12a126b1c
+- Closed at (UTC): 2026-12-26T16:48:51+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | AC19 built wheel contains assets/js/basic_login.js :: command=python -m build --wheel :: prerequisite=built wheel not produced by the worker |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 345s · Tokens: n/a |
