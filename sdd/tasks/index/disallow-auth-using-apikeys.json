@@ -169,7 +169,7 @@
       "feature_id": "FEAT-138",
       "feature": "disallow-auth-using-apikeys",
       "spec": "sdd/specs/disallow-auth-using-apikeys.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -180,8 +180,9 @@
       "parallelism_notes": "TASK-342: inserts into duration_days and expires_at of auth.api_keys, added by identity/009_api_keys_expiration.sql. TASK-345: APIKeyHandler.policy_name is api_keys_admin_access, the entry that task adds to auth_model_admin_access.yaml.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-348-api-keys-management-endpoint.md"
+      "completed_at": "2026-12-26T18:27:58+00:00",
+      "file": "sdd/tasks/completed/TASK-348-api-keys-management-endpoint.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-349",
