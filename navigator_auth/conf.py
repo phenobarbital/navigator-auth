@@ -1008,6 +1008,9 @@ OAUTH_DCR_ALLOWED_SCOPES: list[str] = [s.strip() for s in _oauth_dcr_allowed_raw
 # DCR-registered clients are born with enforce_access_gate = True.
 OAUTH_DCR_GATE_NEW_CLIENTS = config.getboolean("OAUTH_DCR_GATE_NEW_CLIENTS", fallback=True)
 
+# Owning tenant for registrations created through RFC 7591.
+OAUTH_DCR_DEFAULT_CLIENT_ID = config.getint("OAUTH_DCR_DEFAULT_CLIENT_ID", fallback=1)
+
 # Per-source-IP registration rate limit, "<count>/<window>" where window is
 # one of second | minute | hour | day.
 OAUTH_DCR_RATE_LIMIT = config.get("OAUTH_DCR_RATE_LIMIT", fallback="10/hour")

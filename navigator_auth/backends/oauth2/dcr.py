@@ -297,6 +297,7 @@ def to_oauth_client(
     default_scopes: Optional[list] = None,
     gate_new_clients: bool = False,
     client_uid: Optional[str] = None,
+    tenant_id: Optional[int] = None,
 ) -> OAuthClient:
     """Map validated registration metadata onto a persistable client.
 
@@ -307,6 +308,8 @@ def to_oauth_client(
         gate_new_clients: ``OAUTH_DCR_GATE_NEW_CLIENTS`` — DCR clients are born
             gated by default, so registration alone grants nobody access.
         client_uid: pre-minted identifier (tests); generated when omitted.
+        tenant_id: owning tenant, chosen by the server
+            (``OAUTH_DCR_DEFAULT_CLIENT_ID``); never taken from the request.
 
     Returns:
         An :class:`OAuthClient` with ``registration_source='dcr'``.
@@ -323,6 +326,7 @@ def to_oauth_client(
 
     return OAuthClient(
         client_id=uid,
+        tenant_id=tenant_id,
         client_name=reg.client_name or f"dcr-client-{uid[:8]}",
         # Never issue a secret to a public client (RFC 6749 §2.1).
         client_secret=None if is_public else generate_client_secret(),
