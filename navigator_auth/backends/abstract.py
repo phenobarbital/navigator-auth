@@ -356,7 +356,7 @@ class BaseAuthBackend(ABC):
                 try:
                     await session.save_encoded_data(request, "user", user)
                 except RuntimeError as ex:
-                    print("Error Saving User ", ex)
+                    self.logger.error(f"Error saving user in session: {ex}")
                 try:
                     fields = self._login_fields(userdata, record)
                     if fields:

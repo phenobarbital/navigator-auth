@@ -19,10 +19,7 @@ from navigator_auth import AuthHandler
 @user_session()
 class TestHandler(BaseView):
     async def get(self):
-        session = self.request.session
-        print('SESSION > ', session)
         user = self.request.user
-        print('USER > ', user.username)
         name = self.request.match_info.get('name', user.first_name)
         text = "Hello, " + name
         return web.Response(text=text)
