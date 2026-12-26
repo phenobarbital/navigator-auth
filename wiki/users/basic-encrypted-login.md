@@ -76,7 +76,7 @@ These are the rules `/api/v1/login` applies to the credentials in the request.
 
 | Request | `AUTH_BASIC_SECURITY` | Result |
 |---|---|---|
-| `GET` with `username` or `password` in the query string | on or off | `400`. Refused every time; the server logs one warning without any credential value. |
+| `GET` with `password` in the query string | on or off | `400`. Refused every time; the server logs one warning without any credential value. |
 | `GET` with `credentials` only | on | The envelope is opened and the login continues. |
 | `GET` with `credentials` only | off | The field is ignored: `401` "Missing Credentials". |
 | `GET` with neither | on or off | `401` "Missing Credentials". |
