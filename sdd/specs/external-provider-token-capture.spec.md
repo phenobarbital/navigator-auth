@@ -1063,7 +1063,8 @@ Callers that MUST keep working with the unchanged 3-arg signature:
   **Q1 outcome (attempt 2, 2026-12-27):** on an interactive login
   (`prompt=login`) `max_age` does not set the Graph token's lifetime — 5140 s
   at `max_age=120`, 4729 s at `max_age=36000` — and the 419 s token was not
-  reproduced; what produces it is still unknown (§8 Q1).
+  reproduced, with or without `prompt=login` (5513 s at `max_age=120`, no
+  prompt); what produces it is still unknown (§8 Q1).
 - **Provider tokens are reused across logins** (`issue:3fd80396c685`,
   discovered while running the Q1 experiment). Navigator's logout ends only the
   Navigator session; Entra's SSO/KMSI session survives, so the next
@@ -1201,6 +1202,7 @@ Callers that MUST keep working with the unchanged 3-arg signature:
       |---|---|---|---|---|---|---|---|
       | A | 120 | 00:33:36Z | 00:29:13Z | 01:54:53Z | 5140 s | `["p1","pfdr"]` | `exp` + 24 h |
       | B | 36000 | 00:35:49Z | 00:31:09Z | 01:49:58Z | 4729 s | `["p1","pfdr"]` | `exp` + 24 h |
+      | C | 120, `AZURE_LOGIN_PROMPT` unset | 00:39:21Z | 00:34:41Z | 02:06:34Z | 5513 s | `["p1","pfdr"]` | `exp` + 24 h |
 
       **Outcome: `max_age` is not the lever.** A 300-fold change in `max_age`
       left the lifetime in the same 79-86 min band, inside Microsoft's
@@ -1224,13 +1226,21 @@ Callers that MUST keep working with the unchanged 3-arg signature:
       - `exp - iat` overstates the usable lifetime by the backdate: arms A and
         B give a client about 4840 s and 4429 s.
 
-      **Untested hypothesis for the 419 s token.** 419 s − 300 s = 119 s, almost
-      exactly `max_age=120`. The §6 sample came from a login without
-      `prompt=login`; a silent SSO round-trip under a short `max_age` may be
-      what yields the short token. Testing it needs a third arm:
-      `AZURE_SESSION_TIMEOUT=120` with `AZURE_LOGIN_PROMPT` unset. Not run.
-      Also not checked: whether a login-path refresh fired on either arm (with
-      more than 4400 s remaining, the 120 s leeway should not have triggered it).
+      **Arm C — the "no `prompt`" hypothesis, tested and not supported.**
+      419 s − 300 s = 119 s, almost exactly `max_age=120`, and the §6 sample
+      came from a login without `prompt=login`, so a third arm ran
+      `AZURE_SESSION_TIMEOUT=120` with `AZURE_LOGIN_PROMPT` unset. It returned
+      5513 s — the longest of the three. Dropping `prompt=login` is therefore
+      not, by itself, what yields the short token. Limit of this arm: the
+      previous login was about 3.5 min old, beyond `max_age=120`, so Entra may
+      have re-prompted anyway; whether the round-trip was silent was not
+      recorded. A genuinely silent re-login inside the `max_age` window is
+      still untested.
+
+      Arm C was read with the corrected instrument: 301 s after `iat`, 1 s
+      after the estimated issue, verdict "usable" — a fourth sample of the
+      backdate. Not checked on any arm: whether a login-path refresh fired
+      (with more than 4400 s remaining, the 120 s leeway should not trigger it).
 - [x] **Q2** — Should `expires_in` change in place or be deprecated over a
       release? — *Resolved, 2026-10-22, by in-repo precedent rather than by
       preference*: **change it in place.** This was never an open product
@@ -1361,6 +1371,6 @@ the reviewer's word:
 | 0.1 | 2026-10-22 | Jesus Lara | Initial draft — token capture, vaulting, on-demand refresh, `expires_in` contract fix |
 | 0.2 | 2026-10-22 | Codex | Review fixes: complete MSAL normalization, preserve login scopes on refresh, bind capture/refresh to the verified external account, and add regression criteria |
 | 0.3 | 2026-10-22 | Claude | Added Module 0: the `auth.user_identities` base table predates the `UserIdentity` model, so `IdentityStore` cannot write and G2 was unreachable. Evidence from a real token exchange (§1 (e), §6, Q5) |
-| 0.6 | 2026-12-27 | Claude | §8 Q1 experiment attempt 2: **conforming** — paired arms with `prompt=login` gave 5140 s (`max_age=120`) and 4729 s (`max_age=36000`), so `max_age` does not set the Graph token lifetime; the 419 s token was not reproduced. Found that Entra backdates `iat` by ~300 s, which made the instrument reject fresh tokens (fixed in the example server) and probably invalidates attempt 1's "cached token" reading. §5 Q1 criterion checked; §7 note added |
+| 0.6 | 2026-12-27 | Claude | §8 Q1 experiment attempt 2: **conforming** — paired arms with `prompt=login` gave 5140 s (`max_age=120`) and 4729 s (`max_age=36000`), so `max_age` does not set the Graph token lifetime; the 419 s token was not reproduced, nor in a third arm without `prompt` (5513 s). Found that Entra backdates `iat` by ~300 s, which made the instrument reject fresh tokens (fixed in the example server) and probably invalidates attempt 1's "cached token" reading. §5 Q1 criterion checked; §7 note added |
 | 0.5 | 2026-10-23 | Claude | §8 Q1 experiment attempt 1: **inconclusive** — Entra served a cached token, so the reading could not be attributed to the `max_age` arm under test; revised protocol recorded. Corrected a 0.4 assumption: the §6 419 s figure is a genuine `exp - iat`, **not** a measurement error, and a second real sample shows the lifetime varies (419 s vs 5457 s) under an otherwise identical configuration. New §7 risk + `issue:3fd80396c685`: provider tokens are reused across logins, so a fresh session can hold a nearly-expired credential. G2 verified live on a real Entra login against the legacy-shaped table (§5, §6). Added `GET /api/v1/demo/token-claims` to the example server as the Q1 instrument |
 | 0.4 | 2026-10-22 | Claude | Resolved §8 Q1-Q4. Q2 settled by the in-repo **B1** precedent (`oauth2/backend.py:9`) rather than by preference, and extended to `usr.expires_in` (G5). New Module 8 — split `AZURE_SESSION_TIMEOUT` (G7, Q4). New Module 9 — `load_session` merge in the `navigator-session` repo plus its `1.1.1` bump (G8, Q3). Q1 reduced to a bounded `max_age` experiment with the leeway decision taken independently. Corrected a 0.1 error: the `load_session` discard is **not** the cause of the stale `auth_token` |
