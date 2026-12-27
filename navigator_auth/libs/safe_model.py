@@ -27,6 +27,8 @@ from datamodel.exceptions import ValidationError
 
 _NULL = frozenset({"null", "NULL", "None"})
 _NOT_NULL = frozenset({"!null", "!NULL"})
+# Declared as text, but an integer user id in some deployments. Never a lookup key.
+_AUDIT_COLUMNS = frozenset({"created_by", "updated_by", "modified_by"})
 _INTEGER = re.compile(r"[+-]?[0-9]{1,19}")
 _NUMBER = re.compile(r"[+-]?[0-9]+(\.[0-9]+)?|true|false", re.IGNORECASE)
 _BOOLEANS = {"true": True, "t": True, "1": True, "false": False, "f": False, "0": False}
@@ -109,6 +111,8 @@ def build_where(model: type[Model], filters: dict, *, operators: bool = False) -
         if get_origin(datatype) is Union and {str, UUID} <= set(get_args(datatype)):
             # VARCHAR or UUID, depending on the deployment: compare the text.
             column, datatype = f"{name}::text", str
+        elif datatype is str and name in _AUDIT_COLUMNS:
+            column = f"{name}::text"
         if value is None or (operators and isinstance(value, str) and value in _NULL):
             parts.append(f"{name} IS NULL")
         elif operators and isinstance(value, str) and value in _NOT_NULL:
