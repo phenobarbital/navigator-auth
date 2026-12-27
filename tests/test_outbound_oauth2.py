@@ -998,14 +998,10 @@ async def _round_trip(harness, monkeypatch, caplog, users: tuple[int, int]) -> N
     assert linked["account_id"] == "A"
     started = await manager.start_device_authorization(user_id=user, binding="device-binding")
     clock["now"] += started["interval"]
-    pending = await manager.complete_device_authorization(
-        started["handle"], user_id=user, binding="device-binding"
-    )
+    pending = await manager.complete_device_authorization(started["handle"], user_id=user, binding="device-binding")
     assert pending == {"status": "pending", "interval": started["interval"]}
     clock["now"] += started["interval"]
-    device = await manager.complete_device_authorization(
-        started["handle"], user_id=user, binding="device-binding"
-    )
+    device = await manager.complete_device_authorization(started["handle"], user_id=user, binding="device-binding")
     assert device["status"] == "completed"
     assert device["account_id"] == "B"
 
