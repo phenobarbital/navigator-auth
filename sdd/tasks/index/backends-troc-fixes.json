@@ -38,14 +38,14 @@
       "feature_id": "FEAT-141",
       "feature": "backends-troc-fixes",
       "spec": "sdd/specs/backends-troc-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Changes authenticate and auth_middleware in navigator_auth/backends/troc.py and appends tests to tests/test_troctoken_claims.py; needs no other task.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-27T00:55:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-359-troc-login-local-user-id.md"
     },
@@ -56,7 +56,7 @@
       "feature_id": "FEAT-141",
       "feature": "backends-troc-fixes",
       "spec": "sdd/specs/backends-troc-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -65,7 +65,7 @@
       "parallel": true,
       "parallelism_notes": "Modifies the same files as TASK-359 (navigator_auth/backends/troc.py, tests/test_troctoken_claims.py), so it runs after it.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-27T00:55:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-360-troc-merge-claims-protocol-fields.md"
     }
