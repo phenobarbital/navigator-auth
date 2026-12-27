@@ -1,9 +1,7 @@
 import time
-from typing import Any, Union
+from typing import Any, Optional, Union
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
-import hashlib
-import base64
 import secrets
 import importlib
 import jwt
@@ -21,10 +19,6 @@ from ...conf import (
     USER_MAPPING,
     AUTH_USER_VIEW,
     AUTH_USER_MODEL,
-    AUTH_PWD_ALGORITHM,
-    AUTH_PWD_SALT_LENGTH,
-    AUTH_PWD_DIGEST,
-    AUTH_PWD_LENGTH,
     AUTH_CODE_EXPIRATION,
     AUTH_JWT_ALGORITHM,
     SECRET_KEY,
@@ -49,6 +43,14 @@ from ...exceptions import (
 )
 from ...libs import DefaultEncoder
 from ...libs.safe_model import get_exact
+from navigator_auth.conf import AUTH_DB_SCHEMA, AUTH_USERS_TABLE
+from navigator_auth.libs.passwords import (
+    hash_password,
+    hash_with_overrides,
+    needs_rehash,
+    run_password_work,
+    verify_password,
+)
 
 
 class IdentityProvider:
@@ -230,7 +232,8 @@ class IdentityProvider:
         except (KeyError, ValidationError, TypeError, ValueError) as ex:
             raise InvalidAuth("Invalid credentials for User") from ex
         try:
-            if self.check_password(pwd, password, login=login):
+            if await run_password_work(self.check_password, pwd, password, login=login):
+                await self.upgrade_password_hash(user, pwd, password)
                 # return the user Object
                 return user
             else:
@@ -241,45 +244,56 @@ class IdentityProvider:
         except Exception as err:
             raise InvalidAuth(f"Unknown Error: {err}") from err
 
-    def check_password(self, current_password, password, login: str = None):
-        who = f" for user {login}" if login else ""
+    async def upgrade_password_hash(self, user: Identity, stored: str, password: str) -> None:
+        """Upgrade a verified legacy hash conditionally. Only cancellation propagates."""
         try:
-            if current_password is None:
-                raise InvalidAuth(f"User: Password cannot be null{who}.", status=412)
-            algorithm, iterations, salt, _ = current_password.split("$", 3)
-        except ValueError as ex:
-            if str(ex).startswith("not enough values to unpack"):
-                raise InvalidAuth(
-                    f"Invalid Password{who}: stored password doesn't match " "algorithm requirements"
-                ) from ex
-            raise InvalidAuth(f"Basic Auth: Invalid Credentials{who}: {ex}") from ex
-        assert algorithm == AUTH_PWD_ALGORITHM
-        compare_hash = self.set_password(
-            password,
-            iterations=int(iterations),
-            salt=salt,
-            token_num=AUTH_PWD_SALT_LENGTH,
-        )
-        return secrets.compare_digest(current_password, compare_hash)
+            if not needs_rehash(stored):
+                return
+            # The row is keyed by user_id; userid_attribute may name another field.
+            for name in ("user_id", self.userid_attribute):
+                user_id = user.get(name) if isinstance(user, dict) else getattr(user, name, None)
+                if user_id is not None:
+                    break
+            new_hash = await run_password_work(hash_password, password)
+            async with await self.app["authdb"].acquire() as conn:
+                updated = await conn.fetchval(
+                    f"UPDATE {AUTH_DB_SCHEMA}.{AUTH_USERS_TABLE} SET password = $3 "
+                    "WHERE user_id = $1 AND password = $2 RETURNING user_id",
+                    user_id,
+                    stored,
+                    new_hash,
+                )
+                # Set inside the block: releasing the connection may fail after the commit.
+                if updated is not None:
+                    try:
+                        user[self.pwd_atrribute] = new_hash
+                    except TypeError:
+                        if hasattr(user, "set"):
+                            user.set(self.pwd_atrribute, new_hash)
+                        else:
+                            setattr(user, self.pwd_atrribute, new_hash)
+        except Exception as err:
+            self.logger.warning("Password upgrade failed: %s", type(err).__name__)
+
+    def check_password(self, current_password: Optional[str], password: str, login: Optional[str] = None) -> bool:
+        """Verify the stored password, raising InvalidAuth for absent or invalid data."""
+        who = f" for user {login}" if login else ""
+        if current_password is None:
+            raise InvalidAuth(f"User: Password cannot be null{who}.", status=412)
+        try:
+            return verify_password(current_password, password)
+        except AuthException as exc:
+            raise InvalidAuth(f"Invalid Password{who}: stored password is unusable") from exc
 
     def set_password(
         self,
         password: str,
         token_num: int = 6,
-        iterations: int = 80000,
-        salt: str = None,
-    ):
-        if not salt:
-            salt = secrets.token_hex(token_num)
-        key = hashlib.pbkdf2_hmac(
-            AUTH_PWD_DIGEST,
-            password.encode("utf-8"),
-            salt.encode("utf-8"),
-            iterations,
-            dklen=AUTH_PWD_LENGTH,
-        )
-        hst = base64.b64encode(key).decode("utf-8").strip()
-        return f"{AUTH_PWD_ALGORITHM}${iterations}${salt}${hst}"
+        iterations: Optional[int] = None,
+        salt: Optional[str] = None,
+    ) -> str:
+        """Use PBKDF2 for explicit iterations or salt, otherwise the configured writer."""
+        return hash_with_overrides(password, token_num, iterations, salt)
 
     def generate_authorization_code(self, client_id, redirect_uri):
         ## TODO: add Client and Redirect URI Validation

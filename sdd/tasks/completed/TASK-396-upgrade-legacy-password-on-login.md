@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-143 - Argon2id password hashing alongside PBKDF2
 **Spec**: `sdd/specs/argon2id-password-hashing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-394, TASK-395
@@ -285,4 +285,10 @@ Use a synthetic legacy row and a distinct object returned by the IdP. Model fetc
 
 ## Completion Note
 
-Reserved for task finalization.
+Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 476s · Tokens: n/a
+
+Review fixes: none. Closed as `partial`: the merge-tier check (handle `02c0c30e:chunk3:merge`) timed out at the engine's 60 s pytest runner limit with only passes and skips printed. Database-backed tests are pending host verification (prerequisites: Redis, Postgres).
+
+Final review fix e06c286 (supersedes `Review fixes: none`): the AC4 assertions could not fail; they now check the recorded DB statements and a session-revoker spy. `tests/test_password_hashing.py`: 13 passed. Feedback: coder-feedback:ff05636b1855f81b36643bf2.
+
+Full check rerun (supersedes `partial`): handle `364d2ae5:full:merge` on HEAD 0eb9467 with the pytest runner limit raised to 600 s: 341 passed, 6 skipped, 0 failed. Verification set to `verified`.

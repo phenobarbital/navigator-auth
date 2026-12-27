@@ -15,7 +15,7 @@ docs:
 **Date**: 2026-12-27
 **Author**: Jesus Lara
 **Status**: approved
-**Target version**: 1.2.0
+**Target version**: 1.1.0
 
 ---
 
@@ -77,7 +77,7 @@ Stored formats:
 
 | Algorithm | Format | Length |
 |---|---|---|
-| PBKDF2 (legacy, up to 1.1.1) | `pbkdf2_sha256$80000$<salt>$<base64>` | 77 |
+| PBKDF2 (legacy, up to 1.0.0) | `pbkdf2_sha256$80000$<salt>$<base64>` | 77 |
 | PBKDF2 (when selected) | `pbkdf2_sha256$600000$<salt>$<base64>` | 78 |
 | Argon2id | `$argon2id$v=19$m=47104,t=1,p=1$<salt>$<hash>` (PHC string) | 97 |
 
@@ -259,7 +259,7 @@ New file `tests/test_password_hashing.py`.
 | Test | Module | Description |
 |---|---|---|
 | `test_argon2id_format_and_roundtrip` | M1 | Prefix, parameters, 97 characters, right and wrong password |
-| `test_pbkdf2_fixed_vector_verifies` | M1 | A literal hash created by 1.1.1 still verifies |
+| `test_pbkdf2_fixed_vector_verifies` | M1 | A literal hash created by 1.0.0 still verifies |
 | `test_unusable_stored_values_raise` | M1 | Unknown prefix, truncated PHC and empty string raise `AuthException` without echoing the value |
 | `test_empty_password_never_matches` | M1 | Both algorithms |
 | `test_algorithm_setting` | M1 | The default is `argon2id`; `pbkdf2_sha256` writes 600,000 iterations and disables the upgrade; an unknown value raises `ConfigError` |
@@ -295,7 +295,7 @@ markers: none
 
 ### Test Data / Fixtures
 
-A literal PBKDF2 hash of a synthetic password, generated with the 1.1.1 code. `tests/test_password_recovery.py:51`
+A literal PBKDF2 hash of a synthetic password, generated with the 1.0.0 code. `tests/test_password_recovery.py:51`
 asserts a length of 77 for a new hash and must change to 97.
 
 ---
@@ -414,12 +414,12 @@ Verified against: `5806d6c`
   with a plain function.
 
 ### Known Risks / Gotchas
-- **Rolling deployment and rollback.** Versions up to 1.1.1 cannot read Argon2id and refuse those users. Deploy to
+- **Rolling deployment and rollback.** Versions up to 1.0.0 cannot read Argon2id and refuse those users. Deploy to
   every node with `AUTH_PWD_ALGORITHM=pbkdf2_sha256`, then switch to `argon2id`. After the switch, a rollback below
-  1.2.0 locks out upgraded users until they reset their password. The changelog and wiki page must say so.
+  1.1.0 locks out upgraded users until they reset their password. The changelog and wiki page must say so.
 - **An existing `AUTH_PWD_ALGORITHM=pbkdf2_sha256`** in an environment keeps PBKDF2 for new passwords.
 - **PBKDF2 at 600,000 iterations** takes about 221 ms, against 29 ms at 80,000. During the first rollout step, nodes
-  still on 1.1.1 can verify those hashes but do it on their event loop, so keep that step short.
+  still on 1.0.0 can verify those hashes but do it on their event loop, so keep that step short.
 - **Pending MFA challenges.** The challenge digest contains the hash. If a user has a challenge open on one device and
   logs in on another, the upgrade makes the first one `stale_challenge`. It happens at most once per user and is
   solved by logging in again.
@@ -454,7 +454,7 @@ Verified against: `5806d6c`
 - [x] How is the event loop protected? — *Resolved by the user*: move the work to a thread with `asyncio.to_thread`.
 - [x] Does any deployment require FIPS? — *Resolved by the user*: no. PBKDF2 still moves to 600,000 iterations for new
       hashes when it is selected.
-- [x] Which algorithm does 1.2.0 write by default? — *Resolved by the user*: Argon2id. The two-step rollout and the
+- [x] Which algorithm does 1.1.0 write by default? — *Resolved by the user*: Argon2id. The two-step rollout and the
       rollback limit are documented instead of delaying the change by one release.
 
 ---
@@ -498,3 +498,4 @@ Status: skipped (no accepted exploration document)
 |---|---|---|---|
 | 0.1 | 2026-12-27 | Jesus Lara | Initial draft |
 | 0.2 | 2026-12-27 | Jesus Lara | Open questions resolved: Argon2id by default, PBKDF2 at 600,000 iterations when selected |
+| 0.3 | 2026-12-28 | Jesus Lara | Post-review fixes: a dedicated 4-thread executor replaces `asyncio.to_thread` behind a semaphore (removes the M1 known shortcut); `hash_with_overrides` is shared by both password helpers |

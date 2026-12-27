@@ -12,6 +12,7 @@ from cryptography import fernet
 from navconfig import config, BASE_DIR
 from navconfig.logging import logging
 from navigator_session import SESSION_TIMEOUT
+from navigator_auth.exceptions import ConfigError
 
 ## Disable aiohttp Logging
 logging.getLogger(name="aiohttp.access").setLevel(logging.WARNING)
@@ -386,7 +387,9 @@ AUTH_SESSION_OBJECT = config.get("AUTH_SESSION_OBJECT", fallback="session")
 
 ## Basic Password Auth
 AUTH_PWD_DIGEST = config.get("AUTH_PWD_DIGEST", fallback="sha256")
-AUTH_PWD_ALGORITHM = config.get("AUTH_PWD_ALGORITHM", fallback="pbkdf2_sha256")
+AUTH_PWD_ALGORITHM = config.get("AUTH_PWD_ALGORITHM", fallback="argon2id")
+if AUTH_PWD_ALGORITHM not in ("argon2id", "pbkdf2_sha256"):
+    raise ConfigError("Invalid AUTH_PWD_ALGORITHM")
 AUTH_PWD_LENGTH = config.get("AUTH_PWD_LENGTH", fallback=32)
 AUTH_JWT_ALGORITHM = config.get("JWT_ALGORITHM", fallback="HS256")
 AUTH_PWD_SALT_LENGTH = config.get("AUTH_PWD_SALT_LENGTH", fallback=6)
