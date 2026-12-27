@@ -344,8 +344,7 @@ class LoginAttemptGuard:
                     else:
                         code_hash, stored_device = "", None
                     if hmac.compare_digest(code_hash, candidate_hash) and (
-                        stored_device is None
-                        or hmac.compare_digest(stored_device, candidate_device)
+                        stored_device is None or hmac.compare_digest(stored_device, candidate_device)
                     ):
                         trusted_device = candidate_device
 
@@ -642,9 +641,7 @@ class LoginAttemptGuard:
         from ..invitations.mail import send_login_unlock
 
         minutes = max(1, (ttl + 59) // 60)
-        task = asyncio.create_task(
-            send_login_unlock({"email": recipient}, code, minutes)
-        )
+        task = asyncio.create_task(send_login_unlock({"email": recipient}, code, minutes))
         self._unlock_tasks.add(task)
 
         def unlock_done(completed: asyncio.Task) -> None:
