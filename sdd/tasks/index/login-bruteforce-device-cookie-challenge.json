@@ -123,7 +123,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -135,8 +135,9 @@
       "parallelism_notes": "TASK-361 supplies AUTH_LOGIN_DEVICE_COOKIE, challenge threshold and difficulty. TASK-362 supplies decode_device_cookie, DEVICE_COOKIE and owner_tag. TASK-363 supplies issue_challenge, POW_TTL and verify_solution.",
       "assigned_to": null,
       "started_at": "2026-12-27T10:13:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-365-login-device-admission.md"
+      "completed_at": "2026-12-27T10:36:45+00:00",
+      "file": "sdd/tasks/completed/TASK-365-login-device-admission.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-366",
