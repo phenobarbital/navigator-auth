@@ -11,6 +11,10 @@ Covers:
 import contextlib
 from unittest.mock import MagicMock
 
+import pytest
+
+from navigator_auth.abac.policies.resources import CredentialSubjectError, SubjectSpec
+
 
 def _make_mock_request():
     """Build a minimal MagicMock of a web.Request for EvalContext."""
@@ -235,6 +239,129 @@ class TestObjectPolicyScopeCondition:
 # ---------------------------------------------------------------------------
 # Cache-key regression: s11.4 -- same user, different scopes -> different keys
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["apikey", "bearer", "cookie", "django", "partner", "token"])
+def test_credential_selectors(method: str) -> None:
+    """Check normalized selectors, invalid inputs and safe diagnostics."""
+    from navigator_auth.abac.policies.abstract import PolicyEffect
+    from navigator_auth.abac.policies.resource_policy import ResourcePolicy
+
+    device_a = "a7b3c9d2-1234-5678-abcd-123456789abc"
+    device_b = "b7b3c9d2-1234-5678-abcd-123456789abc"
+    sentinel = "credential-must-not-appear-in-errors"
+
+    parsed = SubjectSpec.from_dict({"auth_methods": [method, method]})
+    direct = SubjectSpec(auth_methods={method})
+    assert parsed.auth_methods == {method}
+    assert direct.matches_user("alice", set(), auth_mechanism=method)
+
+    pairs = SubjectSpec.from_dict(
+        {
+            "auth_methods": ["apikey", "apikey"],
+            "api_keys": [
+                {"user_id": 42, "device_id": device_a.upper()},
+                {"user_id": 43, "device_id": device_b},
+            ],
+        }
+    )
+    assert pairs.api_keys == {(42, device_a), (43, device_b)}
+    assert pairs.matches_user(
+        "alice",
+        set(),
+        auth_mechanism="apikey",
+        api_key_identity=(42, device_a),
+    )
+    assert not pairs.matches_user(
+        "alice",
+        set(),
+        auth_mechanism="apikey",
+        api_key_identity=(42, device_b),
+    )
+    assert not pairs.matches_user(
+        "alice",
+        set(),
+        authenticated=False,
+        auth_mechanism="apikey",
+        api_key_identity=(42, device_a),
+    )
+
+    owner_only = SubjectSpec(api_keys={(42, None)})
+    assert owner_only.matches_user(
+        "alice",
+        set(),
+        auth_mechanism="apikey",
+        api_key_identity=(42, device_a),
+    )
+    assert owner_only.matches_user(
+        "alice",
+        set(),
+        auth_mechanism="apikey",
+        api_key_identity=(42, device_b),
+    )
+    assert not owner_only.matches_user(
+        "alice",
+        set(),
+        auth_mechanism="apikey",
+        api_key_identity=(43, device_b),
+    )
+
+    restricted = SubjectSpec(users={"alice"}, auth_methods={"token"})
+    assert restricted.matches_user("alice", set(), auth_mechanism="token")
+    assert not restricted.matches_user("bob", set(), auth_mechanism="token")
+    excluded = SubjectSpec(groups={"*"}, exclude_users={"alice"}, auth_methods={"token"})
+    assert not excluded.matches_user("alice", set(), auth_mechanism="token")
+    wildcard = SubjectSpec(groups={"*"}, api_keys={(42, device_a)})
+    assert not wildcard.matches_user(
+        "alice",
+        set(),
+        auth_mechanism="apikey",
+        api_key_identity=(42, device_b),
+    )
+
+    class Context:
+        def __init__(self, authenticated, auth_mechanism, api_key_identity, userinfo=None):
+            self.is_authenticated = authenticated
+            self.auth_mechanism = auth_mechanism
+            self.api_key_identity = api_key_identity
+            self.userinfo = userinfo or {"username": "alice", "groups": None, "roles": None}
+            self.user = None
+
+    policy = ResourcePolicy(
+        name="credential-rule",
+        effect=PolicyEffect.ALLOW,
+        subjects={"api_keys": [{"user_id": 42, "device_id": device_a}]},
+    )
+    assert policy.matches_subject(Context(True, "apikey", (42, device_a)))
+    assert not policy.matches_subject(Context(False, "apikey", (42, device_a)))
+    assert not policy.matches_subject(Context(True, MagicMock(), (42, device_a)))
+    assert not policy.matches_subject(Context(True, "apikey", (True, device_a)))
+    assert not policy.matches_subject(Context(True, "apikey", (42, "not-a-uuid")))
+
+    invalid = [
+        lambda: SubjectSpec(auth_methods=set()),
+        lambda: SubjectSpec(auth_methods={"*"}),
+        lambda: SubjectSpec(api_keys=set()),
+        lambda: SubjectSpec(api_keys={(True, device_a)}),
+        lambda: SubjectSpec(api_keys={(2 ** 63, device_a)}),
+        lambda: SubjectSpec(api_keys={(-2 ** 63 - 1, device_a)}),
+        lambda: SubjectSpec(api_keys={(42, "{" + device_a + "}")}),
+        lambda: SubjectSpec(api_keys={(42, f" {device_a}")}),
+        lambda: SubjectSpec(auth_methods={"token"}, api_keys={(42, device_a)}),
+        lambda: SubjectSpec.from_dict({"auth_methods": None}),
+        lambda: SubjectSpec.from_dict({"auth_methods": []}),
+        lambda: SubjectSpec.from_dict({"api_keys": None}),
+        lambda: SubjectSpec.from_dict({"api_keys": []}),
+        lambda: SubjectSpec.from_dict({"api_keys": [{"device_id": device_a}]}),
+        lambda: SubjectSpec.from_dict({"api_keys": [{"user_id": 42, "device_id": None}]}),
+        lambda: SubjectSpec.from_dict({"api_keys": [{"user_id": 42, "unknown": sentinel}]}),
+        lambda: SubjectSpec.from_dict({"api_keys": [{"user_id": sentinel}]}),
+    ]
+    for build in invalid:
+        with pytest.raises(CredentialSubjectError) as error:
+            build()
+        assert sentinel not in str(error.value)
+
 
 class TestCacheKeyRegression:
     """_make_cache_key includes scope_key and client_uid as distinct components."""
