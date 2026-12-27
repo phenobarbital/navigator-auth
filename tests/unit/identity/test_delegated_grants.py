@@ -430,7 +430,7 @@ async def test_refresh_core_rejects_unsafe_provider_response(rotated, message):
         return rotated
 
     with pytest.raises(ConfigError, match=message):
-        await _refresh_locked(store, refresher, _refresh_row(), leeway=60)
+        await _refresh_locked(store, refresher, _refresh_row(), leeway=60, enforce_scopes=True)
 
     assert calls == ["old-refresh"]
     assert store.writes == []
@@ -738,3 +738,17 @@ async def test_delegated_disconnect(lifecycle, monkeypatch: pytest.MonkeyPatch):
     }
     assert session.calls == []
     assert await read_row("E") is None
+
+
+@pytest.mark.asyncio
+async def test_refresh_core_keeps_renamed_scopes_for_linked_identities():
+    """Login providers rename scopes on refresh: the rotation must still be persisted."""
+    current = _refresh_row()
+    rotated = _refresh_token(access_token="new-access", scopes=["https://provider.example/auth/read"])
+    store = _RefreshCoreStore(current, _refresh_token())
+
+    async def refresher(refresh_token: str) -> TokenResponse:
+        return rotated
+
+    assert await _refresh_locked(store, refresher, current, leeway=60) == (current, rotated)
+    assert store.writes

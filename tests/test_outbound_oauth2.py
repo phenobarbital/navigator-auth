@@ -18,6 +18,7 @@ from navigator_auth.identity.crypto import IdentityCipher
 from navigator_auth.identity.flow_store import IdentityFlowStore
 from navigator_auth.identity.refresh import refresh_linked_identity
 from navigator_auth.identity.store import IdentityStore
+from navigator_auth.identity.types import TokenResponse
 from navigator_auth.models import UserIdentity
 from navigator_auth.oauth2 import (
     OAuth2ClientError,
@@ -1113,3 +1114,18 @@ async def test_delegated_round_trip_live(monkeypatch, caplog):
             await harness.cleanup(owner)
         await pool.close()
         await redis_pool.aclose()
+
+
+@pytest.mark.asyncio
+async def test_delegated_read_without_refresh_token_until_expiry(monkeypatch):
+    """A credential inside the leeway with no refresh token is still usable until it expires."""
+    manager = _delegated_manager(_VaultHarness(), _Provider())
+    stored = TokenResponse(access_token="short-lived", expires_at=datetime.now(timezone.utc) + timedelta(seconds=30))
+
+    async def get_for_provider_account(*args):
+        return object()
+
+    monkeypatch.setattr(manager._store, "get_for_provider_account", get_for_provider_account)
+    monkeypatch.setattr(manager._store, "decrypt_credential", lambda identity: stored)
+
+    assert await manager.get_valid_token(user_id=41, account_id="A", leeway=60) is stored

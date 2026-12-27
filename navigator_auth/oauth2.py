@@ -765,11 +765,15 @@ class StandardOAuth2Manager:
             if identity is None:
                 raise OAuth2ClientError("relink_required", "no grant for this account")
             token = self._store.decrypt_credential(identity)
-            if not token.is_expiring(leeway=leeway):
+            # without a refresh token, a credential that is still valid is all there is
+            if not token.is_expiring(leeway=leeway) or not (token.refresh_token or token.is_expiring()):
                 return token
             async with self._store.refresh_lock(self.provider_id, user_id, account_id):
-                _, token = await _refresh_locked(self._store, refresher, identity, leeway=leeway)
-            return token
+                row, _ = await _refresh_locked(
+                    self._store, refresher, identity, leeway=leeway, enforce_scopes=True
+                )
+            # the stored row, so a waiting worker and this one see the same credential
+            return self._store.decrypt_credential(row)
         except OAuth2ClientError:
             raise
         except IdentityRefreshBusy:

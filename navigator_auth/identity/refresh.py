@@ -13,6 +13,7 @@ async def _refresh_locked(
     identity: Any,
     *,
     leeway: Optional[int] = None,
+    enforce_scopes: bool = False,
 ) -> tuple[Any, TokenResponse]:
     """Reread one grant and refresh it if still needed.
 
@@ -23,12 +24,15 @@ async def _refresh_locked(
         refresher: Performs the refresh grant for a refresh token.
         identity: The row as the caller read it before waiting for the guard.
         leeway: As in ``refresh_linked_identity``.
+        enforce_scopes: Reject a scope set broader than the stored one. Only for
+            delegated grants: login providers rename scopes on refresh, and
+            rejecting there would discard an already rotated token.
 
     Raises:
         UserNotFound: The grant was unlinked, disabled or re-bound while the
             caller waited.
         ConfigError: No refresh token is stored, or the provider answered for
-            another account or with a broader scope.
+            another account or, with ``enforce_scopes``, a broader scope.
     """
     provider = identity.auth_provider
     current = await store.get_one(identity.user_id, identity.identity_id)
@@ -55,7 +59,7 @@ async def _refresh_locked(
     if rotated.provider_user_id and rotated.provider_user_id != current.provider_user_id:
         raise ConfigError(f"{provider}: refresh returned a different external account")
     stored_scopes = getattr(current, "scopes", token.scopes)
-    if stored_scopes and rotated.scopes and not set(rotated.scopes).issubset(set(stored_scopes)):
+    if enforce_scopes and stored_scopes and rotated.scopes and not set(rotated.scopes).issubset(set(stored_scopes)):
         raise ConfigError(f"{provider}: refresh returned broader scopes")
     current = await store.update_tokens(current, rotated)
     return current, rotated
