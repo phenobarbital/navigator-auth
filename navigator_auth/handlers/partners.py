@@ -3,17 +3,18 @@ from typing import Any, Optional
 from uuid import UUID
 from datetime import datetime
 import jwt
-from asyncdb.models import Model, Column
+from asyncdb.models import Column
 from ..conf import AUTH_DB_SCHEMA, AUTH_TOKEN_ISSUER, AUTH_JWT_ALGORITHM
 from ..decorators import first_party_only
 from ..exceptions import ConfigError
 from ..libs.hmac_keys import _independent_secret
+from ..libs.safe_model import SafeModel
 from .model import ModelHandler
 from .guards import OwnerOrSuperuserGuard
 from .redaction import redact_rows, redact_schema, safe_fields, scrub_payload
 
 
-class PartnerKey(Model):
+class PartnerKey(SafeModel):
     partner_id: UUID = Column(required=True, primary_key=True, db_default="auto", repr=False)
     name: str = Column(required=True)
     partner: str = Column(required=True)

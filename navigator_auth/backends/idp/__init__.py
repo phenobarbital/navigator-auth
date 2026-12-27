@@ -48,6 +48,7 @@ from ...exceptions import (
     TokenNotYetValid,
 )
 from ...libs import DefaultEncoder
+from ...libs.safe_model import get_exact
 
 
 class IdentityProvider:
@@ -151,12 +152,12 @@ class IdentityProvider:
         try:
             if conn is not None:
                 self.user_search.Meta.connection = conn
-                user = await self.user_search.get(**search)
+                user = await get_exact(self.user_search, conn, **search)
             else:
                 db = self.app["authdb"]
                 async with await db.acquire() as own:
                     self.user_search.Meta.connection = own
-                    user = await self.user_search.get(**search)
+                    user = await get_exact(self.user_search, own, **search)
         except NoDataFound as ex:
             raise UserNotFound(f"Invalid credentials for User {search!s}") from ex
         except ValidationError as ex:
@@ -174,14 +175,24 @@ class IdentityProvider:
         return user
 
     async def get_user(self, login: str) -> Identity:
-        """Getting User Object."""
+        """Return the user whose username is exactly ``login``.
+
+        ``login`` is client input: it is bound to the query, never written into it.
+
+        Raises:
+            UserNotFound: No such user, or ``login`` is not a single value.
+            ValidationError: The stored row does not fit the user model.
+            IdentityStoreUnavailable: Any other storage failure.
+        """
         user = None
+        if login is None or isinstance(login, (dict, list, tuple, set)):
+            raise UserNotFound("Invalid Credentials")
         try:
             db = self.app["authdb"]
             async with await db.acquire() as conn:
                 search = {self.username_attribute: login}
                 self.user_search.Meta.connection = conn
-                user = await self.user_search.get(**search)
+                user = await get_exact(self.user_search, conn, **search)
                 if user:
                     return user
                 raise UserNotFound(f"Invalid Credentials for {search!s}")
