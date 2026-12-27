@@ -142,6 +142,7 @@ from ...security_state.store import (
     stamp_generation,
 )
 from .models import (
+    OAuthClient,
     OauthUser,
     OauthRefreshToken,
     OauthGrant,
@@ -3711,15 +3712,69 @@ class Oauth2Provider(BaseAuthBackend):
     # introspect (FEAT-094 TASK-033, RFC 7662)
     # ------------------------------------------------------------------
 
+    async def _authorized_resource(
+        self,
+        request: web.Request,
+        caller: OAuthClient,
+        claims: Mapping[str, Any],
+    ) -> str | None:
+        """Return the exact registered resource only after tenant, token and audience checks."""
+        entry = getattr(self, "_introspection_resources", {}).get(str(caller.client_id))
+        if entry is None:
+            return None
+        tenant_id, resource = entry
+        caller_tenant = caller.tenant_id
+        if (
+            caller.registration_source != "static"
+            or self._is_public_client(caller)
+            or type(caller_tenant) is not int
+            or caller_tenant <= 0
+            or caller_tenant != tenant_id
+        ):
+            return None
+        if (
+            not is_oauth_user_token(claims)
+            or str(claims.get("token_type", "")).lower() == "refresh_token"
+            or not claims.get("iss")
+            or claims.get("aud") != ["user", resource]
+        ):
+            return None
+
+        token_client_id = str(claims["client_id"])
+        try:
+            token_client = await self.client_storage.get_client(token_client_id, request=request)
+        except Exception as exc:  # pylint: disable=W0703
+            self.logger.warning(
+                "OAuth2 foreign introspection inactive: caller=%s token_client=%s "
+                "reason=token_client_lookup error_type=%s error_code=%s",
+                caller.client_id,
+                token_client_id,
+                type(exc).__name__,
+                getattr(exc, "code", "unknown"),
+            )
+            return None
+        if token_client is None:
+            return None
+        token_tenant = token_client.tenant_id
+        if (
+            type(token_tenant) is not int
+            or token_tenant <= 0
+            or token_tenant != tenant_id
+            or (not OAUTH_ALLOW_PUBLIC_CLIENTS and self._is_public_client(token_client))
+        ):
+            return None
+        return resource
+
     async def introspect(self, request: web.Request):
         """POST /oauth2/introspect — RFC 7662 token introspection.
 
         Caller authentication: confidential client (client_id + client_secret).
-        Same-client-only: the caller's client_uid must equal the token's client_id.
+        Foreign access: disabled unless the caller is a registered resource for the exact audience.
         Revocation truth is real-time (no cache).
 
         Response:
           200 {"active": true, ...RFC 7662 claims...} for active own-client tokens.
+          200 with a limited active projection for an authorized foreign resource.
           200 {"active": false}                        for everything else.
           400 {"error": "invalid_request"}             on missing/duplicate token.
           401 {"error": "invalid_client"} + WWW-Authenticate on bad client creds.
@@ -3810,7 +3865,7 @@ class Oauth2Provider(BaseAuthBackend):
         if not active:
             return JSONResponse({"active": False}, status=200)
 
-        # --- Same-client-only enforcement (RFC 7662 §2.2) ---
+        # --- Caller authorization boundary (RFC 7662 §2.2) ---
         # For opaque refresh tokens, derive client_id from the stored record.
         if token_payload:
             token_client_id = token_payload.get("client_id", "")
@@ -3819,7 +3874,84 @@ class Oauth2Provider(BaseAuthBackend):
         else:
             token_client_id = ""
         if not hmac.compare_digest(str(caller.client_id), str(token_client_id)):
-            return JSONResponse({"active": False}, status=200)
+            inactive = JSONResponse({"active": False}, status=200)
+            if not (is_access and token_payload):
+                self.logger.info(
+                    "OAuth2 foreign introspection outcome=inactive caller=%s token_client=%s",
+                    caller.client_id,
+                    token_client_id,
+                )
+                return inactive
+            resource = await self._authorized_resource(request, caller, token_payload)
+            if resource is None:
+                self.logger.info(
+                    "OAuth2 foreign introspection outcome=inactive caller=%s token_client=%s",
+                    caller.client_id,
+                    token_client_id,
+                )
+                return inactive
+
+            try:
+                record = await self.access_token_storage.get(str(token_payload["jti"]))
+                if (
+                    record is None
+                    or record.revoked
+                    or record.expires_at <= _now()
+                    or str(record.user_id) != str(token_payload["user_id"])
+                    or record.client_id != token_client_id
+                    or record.scope != token_payload.get("scope", "")
+                ):
+                    self.logger.info(
+                        "OAuth2 foreign introspection outcome=inactive caller=%s token_client=%s",
+                        caller.client_id,
+                        token_client_id,
+                    )
+                    return inactive
+            except Exception as exc:  # pylint: disable=W0703
+                self.logger.warning(
+                    "OAuth2 foreign introspection inactive: caller=%s token_client=%s "
+                    "reason=access_record_lookup error_type=%s error_code=%s",
+                    caller.client_id,
+                    token_client_id,
+                    type(exc).__name__,
+                    getattr(exc, "code", "unknown"),
+                )
+                return inactive
+
+            try:
+                await self._resolve_resource_owner(token_payload["user_id"])
+            except (UserNotFound, FailedAuth, IdentityStoreUnavailable) as exc:
+                self.logger.info(
+                    "OAuth2 foreign introspection outcome=inactive caller=%s token_client=%s "
+                    "error_type=%s error_code=%s",
+                    caller.client_id,
+                    token_client_id,
+                    type(exc).__name__,
+                    getattr(exc, "code", "unknown"),
+                )
+                return inactive
+
+            tenant_id = getattr(self, "_introspection_resources", {})[str(caller.client_id)][0]
+            self.logger.info(
+                "OAuth2 foreign introspection outcome=active caller=%s token_client=%s",
+                caller.client_id,
+                token_client_id,
+            )
+            return JSONResponse(
+                {
+                    "active": True,
+                    "iss": token_payload["iss"],
+                    "aud": token_payload["aud"],
+                    "sub": str(token_payload["user_id"]),
+                    "client_id": token_client_id,
+                    "tenant_id": tenant_id,
+                    "scope": token_payload.get("scope", ""),
+                    "exp": int(token_payload["exp"]),
+                    "token_type": "Bearer",
+                },
+                status=200,
+                headers={"Cache-Control": "no-store"},
+            )
 
         # --- Owner re-check (FEAT-108, issue:3ae0de8a2704) ---
         # Only after the same-client check, so a foreign caller never triggers a
