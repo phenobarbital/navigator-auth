@@ -121,8 +121,7 @@ class PolicyAdapter:
         """
         subjects = policy_dict.get("subjects")
         return any(
-            key in policy_dict or (isinstance(subjects, Mapping) and key in subjects)
-            for key in _CREDENTIAL_KEYS
+            key in policy_dict or (isinstance(subjects, Mapping) and key in subjects) for key in _CREDENTIAL_KEYS
         )
 
     @staticmethod
@@ -747,10 +746,7 @@ class PolicyAdapter:
                 could not be adapted. No partial batch is returned.
         """
         policy_dicts = list(policy_dicts)
-        constrained = [
-            isinstance(d, Mapping) and PolicyAdapter._has_credential_selectors(d)
-            for d in policy_dicts
-        ]
+        constrained = [isinstance(d, Mapping) and PolicyAdapter._has_credential_selectors(d) for d in policy_dicts]
         # Preflight every constrained row, so nothing is converted for a bad batch.
         for d, is_constrained in zip(policy_dicts, constrained):
             if is_constrained:
