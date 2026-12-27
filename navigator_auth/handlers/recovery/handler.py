@@ -317,9 +317,7 @@ class PasswordRecoveryHandler(BaseView):
                 return self.error(reason="Invalid or expired confirmation token", status=400)
             captured_hash = _field(user, "password")
         user_id = _field(user, "user_id")
-        violations = await run_password_work(
-            self._policy.validate, password, current_hash=captured_hash
-        )
+        violations = await run_password_work(self._policy.validate, password, current_hash=captured_hash)
         if violations:
             return self.json_response(
                 response={"violations": [{"rule": v.rule, "message": v.message} for v in violations]},

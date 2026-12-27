@@ -120,9 +120,7 @@ class InvitationHandler(BaseView):
                 return await self._page(410)
             captured_hash = _field(user, "password")
 
-        violations = await run_password_work(
-            self._validate, password, confirm_password, captured_hash
-        )
+        violations = await run_password_work(self._validate, password, confirm_password, captured_hash)
         if violations:
             return await self._page(422, valid=True, violations=violations)
 
