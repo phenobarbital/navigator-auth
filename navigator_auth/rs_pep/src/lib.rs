@@ -5,7 +5,7 @@
 //! which resources are allowed/denied.
 
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyBool, PyDict};
 use rayon::prelude::*;
 use regex::Regex;
 use serde::Deserialize;
@@ -50,6 +50,15 @@ fn default_tenant() -> i64 {
     1
 }
 
+/// One accepted API key: an owner, optionally narrowed to a single device.
+#[derive(Debug, Deserialize, Clone)]
+struct ApiKeySpec {
+    user_id: i64,
+    /// Absent means any device of that owner.
+    #[serde(default)]
+    device_id: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Clone, Default)]
 struct SubjectSpec {
     #[serde(default)]
@@ -62,6 +71,12 @@ struct SubjectSpec {
     exclude_groups: HashSet<String>,
     #[serde(default)]
     exclude_users: HashSet<String>,
+    // Credential constraints (FEAT-118). `None` means unconstrained; a present
+    // but empty array stays `Some` and matches nothing.
+    #[serde(default)]
+    auth_methods: Option<HashSet<String>>,
+    #[serde(default)]
+    api_keys: Option<Vec<ApiKeySpec>>,
 }
 
 #[derive(Debug, Deserialize, Clone, Default)]
@@ -84,6 +99,14 @@ struct UserContext {
     /// Absent means false: the `"*"` group of an allow policy never matches.
     #[serde(default)]
     authenticated: bool,
+    /// Mechanism verified for this request (FEAT-118).
+    #[serde(default)]
+    auth_mechanism: Option<String>,
+    /// Verified API-key owner; only meaningful together with the device.
+    #[serde(default)]
+    api_key_user_id: Option<i64>,
+    #[serde(default)]
+    api_key_device_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -191,6 +214,40 @@ fn policy_covers_action(policy: &PolicyDef, action: &str) -> bool {
     policy.actions.iter().any(|a| a == "*" || a == action)
 }
 
+/// Check the policy's credential constraints against the request evidence.
+///
+/// A policy without `auth_methods` and `api_keys` always passes. A constrained
+/// policy, allow or deny, needs an authenticated subject that satisfies every
+/// supplied constraint; `api_keys` needs one entry matching the complete
+/// verified pair of an `apikey` request.
+fn matches_credentials(spec: &SubjectSpec, user: &UserContext) -> bool {
+    if spec.auth_methods.is_none() && spec.api_keys.is_none() {
+        return true;
+    }
+    if !user.authenticated {
+        return false;
+    }
+    let mechanism = user.auth_mechanism.as_deref();
+    if let Some(methods) = &spec.auth_methods {
+        if !mechanism.is_some_and(|m| methods.contains(m)) {
+            return false;
+        }
+    }
+    if let Some(keys) = &spec.api_keys {
+        let (Some("apikey"), Some(owner), Some(device)) = (
+            mechanism,
+            user.api_key_user_id,
+            user.api_key_device_id.as_deref(),
+        ) else {
+            return false;
+        };
+        return keys.iter().any(|key| {
+            key.user_id == owner && key.device_id.as_deref().is_none_or(|d| d == device)
+        });
+    }
+    true
+}
+
 /// Check if a user matches the policy's subject specification.
 fn matches_subject(policy: &PolicyDef, user: &UserContext) -> bool {
     let spec = &policy.subjects;
@@ -205,6 +262,12 @@ fn matches_subject(policy: &PolicyDef, user: &UserContext) -> bool {
         .iter()
         .any(|g| user_groups.contains(g.as_str()))
     {
+        return false;
+    }
+
+    // Credential constraints (FEAT-118): checked before any inclusion, so no
+    // wildcard or fallback can bypass them.
+    if !matches_credentials(spec, user) {
         return false;
     }
 
@@ -418,6 +481,63 @@ fn evaluate_resource(
 }
 
 // ---------------------------------------------------------------------------
+// PyO3 input parsing
+// ---------------------------------------------------------------------------
+
+/// True for a lowercase, hyphenated, 36-character UUID string.
+fn is_canonical_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => matches!(b, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
+/// Parse authenticated request evidence for either PyO3 entry point.
+///
+/// The API-key owner and device are accepted only as a complete, well-typed
+/// pair; anything else clears both.
+fn parse_user_context(user_context: &Bound<'_, PyDict>) -> PyResult<UserContext> {
+    // Python `bool` subclasses `int`, so it is refused before extracting i64.
+    let owner = match user_context.get_item("api_key_user_id")? {
+        Some(v) if !v.is_instance_of::<PyBool>() => v.extract::<i64>().ok(),
+        _ => None,
+    };
+    let device = user_context
+        .get_item("api_key_device_id")?
+        .and_then(|v| v.extract::<String>().ok())
+        .filter(|d| is_canonical_uuid(d));
+    let (api_key_user_id, api_key_device_id) = match (owner, device) {
+        (Some(owner), Some(device)) => (Some(owner), Some(device)),
+        _ => (None, None),
+    };
+
+    Ok(UserContext {
+        username: user_context
+            .get_item("username")?
+            .map(|v| v.extract::<String>().unwrap_or_default())
+            .unwrap_or_default(),
+        groups: user_context
+            .get_item("groups")?
+            .map(|v| v.extract::<Vec<String>>().unwrap_or_default())
+            .unwrap_or_default(),
+        roles: user_context
+            .get_item("roles")?
+            .map(|v| v.extract::<Vec<String>>().unwrap_or_default())
+            .unwrap_or_default(),
+        authenticated: user_context
+            .get_item("authenticated")?
+            .map(|v| v.extract::<bool>().unwrap_or(false))
+            .unwrap_or(false),
+        auth_mechanism: user_context
+            .get_item("auth_mechanism")?
+            .and_then(|v| v.extract::<String>().ok()),
+        api_key_user_id,
+        api_key_device_id,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // PyO3 exposed function
 // ---------------------------------------------------------------------------
 
@@ -428,6 +548,8 @@ fn evaluate_resource(
 ///     resources: List of resource strings (e.g. ["tool:jira_create", "tool:github_pr"]).
 ///     user_context: Dict with username, groups, roles and authenticated (bool;
 ///         absent means false, so the "*" group of an allow policy does not match).
+///         Optional auth_mechanism, api_key_user_id and api_key_device_id carry
+///         the verified credential; without them constrained policies never match.
 ///     environment: Dict with hour, dow, is_business_hours, is_weekend, day_segment.
 ///
 /// Returns:
@@ -447,24 +569,7 @@ fn filter_resources_batch(
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid policies JSON: {e}")))?;
 
     // Parse user context
-    let user = UserContext {
-        username: user_context
-            .get_item("username")?
-            .map(|v| v.extract::<String>().unwrap_or_default())
-            .unwrap_or_default(),
-        groups: user_context
-            .get_item("groups")?
-            .map(|v| v.extract::<Vec<String>>().unwrap_or_default())
-            .unwrap_or_default(),
-        roles: user_context
-            .get_item("roles")?
-            .map(|v| v.extract::<Vec<String>>().unwrap_or_default())
-            .unwrap_or_default(),
-        authenticated: user_context
-            .get_item("authenticated")?
-            .map(|v| v.extract::<bool>().unwrap_or(false))
-            .unwrap_or(false),
-    };
+    let user = parse_user_context(user_context)?;
 
     // Parse environment
     let env = EnvironmentContext {
@@ -571,24 +676,7 @@ fn evaluate_single(
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid policies JSON: {e}")))?;
 
     // Parse user context
-    let user = UserContext {
-        username: user_context
-            .get_item("username")?
-            .map(|v| v.extract::<String>().unwrap_or_default())
-            .unwrap_or_default(),
-        groups: user_context
-            .get_item("groups")?
-            .map(|v| v.extract::<Vec<String>>().unwrap_or_default())
-            .unwrap_or_default(),
-        roles: user_context
-            .get_item("roles")?
-            .map(|v| v.extract::<Vec<String>>().unwrap_or_default())
-            .unwrap_or_default(),
-        authenticated: user_context
-            .get_item("authenticated")?
-            .map(|v| v.extract::<bool>().unwrap_or(false))
-            .unwrap_or(false),
-    };
+    let user = parse_user_context(user_context)?;
 
     // Parse environment
     let env = EnvironmentContext {
@@ -658,6 +746,8 @@ fn evaluate_single(
 fn rs_pep(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(filter_resources_batch, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_single, m)?)?;
+    // Lets the Python loader refuse constrained policies on an older build.
+    m.add("CREDENTIAL_SUBJECTS_V1", true)?;
     Ok(())
 }
 
@@ -791,6 +881,9 @@ mod tests {
             groups: vec!["engineering".into()],
             roles: vec![],
             authenticated: true,
+            auth_mechanism: None,
+            api_key_user_id: None,
+            api_key_device_id: None,
         };
 
         let env = EnvironmentContext {
@@ -839,6 +932,9 @@ mod tests {
             groups: vec!["engineering".into()],
             roles: vec![],
             authenticated: true,
+            auth_mechanism: None,
+            api_key_user_id: None,
+            api_key_device_id: None,
         };
         let env = EnvironmentContext {
             hour: 10,
@@ -958,6 +1054,9 @@ mod tests {
             groups: vec!["engineering".into()],
             roles: vec![],
             authenticated: true,
+            auth_mechanism: None,
+            api_key_user_id: None,
+            api_key_device_id: None,
         };
         let env = EnvironmentContext {
             hour: 10,
@@ -1004,6 +1103,9 @@ mod tests {
             groups: vec![],
             roles: vec![],
             authenticated,
+            auth_mechanism: None,
+            api_key_user_id: None,
+            api_key_device_id: None,
         }
     }
 
@@ -1044,5 +1146,138 @@ mod tests {
     fn test_user_context_authenticated_defaults_to_false() {
         let user: UserContext = serde_json::from_str(r#"{"username": "alice"}"#).unwrap();
         assert!(!user.authenticated);
+    }
+
+    // -----------------------------------------------------------------------
+    // Credential constraints (FEAT-118)
+    // -----------------------------------------------------------------------
+
+    const DEVICE_A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const DEVICE_B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+    /// Build a policy from the literal wire JSON of its `subjects` mapping.
+    fn wire_policy(effect: &str, subjects: &str) -> PolicyDef {
+        serde_json::from_str(&format!(
+            r#"{{"name": "p", "effect": "{effect}", "resources": ["uri:*"],
+                 "actions": ["uri:read"], "subjects": {subjects}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn method_request(method: &str) -> UserContext {
+        UserContext {
+            auth_mechanism: Some(method.into()),
+            ..subject("alice", true)
+        }
+    }
+
+    fn key_request(owner: i64, device: &str) -> UserContext {
+        UserContext {
+            api_key_user_id: Some(owner),
+            api_key_device_id: Some(device.into()),
+            ..method_request("apikey")
+        }
+    }
+
+    #[test]
+    fn test_native_credential_contract() {
+        // Absent selectors stay `None`; explicit empty arrays stay `Some`.
+        let legacy = wire_policy("allow", "{}");
+        assert!(legacy.subjects.auth_methods.is_none());
+        assert!(legacy.subjects.api_keys.is_none());
+        assert!(matches_subject(&legacy, &subject("anonymous", false)));
+
+        for empty in [r#"{"auth_methods": []}"#, r#"{"api_keys": []}"#] {
+            for effect in ["allow", "deny"] {
+                let policy = wire_policy(effect, empty);
+                assert!(!matches_subject(&policy, &key_request(42, DEVICE_A)), "{empty}");
+            }
+        }
+
+        // Method only.
+        let method = wire_policy("allow", r#"{"auth_methods": ["bearer", "cookie"]}"#);
+        assert!(matches_subject(&method, &method_request("bearer")));
+        assert!(matches_subject(&method, &method_request("cookie")));
+        assert!(!matches_subject(&method, &method_request("token")));
+        assert!(!matches_subject(&method, &subject("alice", true)));
+
+        // Paired entries: crossed owner/device combinations fail.
+        let paired = wire_policy(
+            "allow",
+            &format!(
+                r#"{{"api_keys": [{{"user_id": 42, "device_id": "{DEVICE_A}"}},
+                                  {{"user_id": 43, "device_id": "{DEVICE_B}"}}]}}"#
+            ),
+        );
+        assert!(matches_subject(&paired, &key_request(42, DEVICE_A)));
+        assert!(matches_subject(&paired, &key_request(43, DEVICE_B)));
+        assert!(!matches_subject(&paired, &key_request(42, DEVICE_B)));
+        assert!(!matches_subject(&paired, &key_request(43, DEVICE_A)));
+        assert!(!matches_subject(&paired, &method_request("apikey")));
+        let pair_over_bearer = UserContext {
+            auth_mechanism: Some("bearer".into()),
+            ..key_request(42, DEVICE_A)
+        };
+        assert!(!matches_subject(&paired, &pair_over_bearer));
+
+        // Owner only: every device of that owner, but only with complete evidence.
+        let owner = wire_policy("allow", r#"{"api_keys": [{"user_id": 42}]}"#);
+        assert!(matches_subject(&owner, &key_request(42, DEVICE_A)));
+        assert!(matches_subject(&owner, &key_request(42, DEVICE_B)));
+        assert!(!matches_subject(&owner, &key_request(43, DEVICE_A)));
+        let no_device = UserContext {
+            api_key_device_id: None,
+            ..key_request(42, DEVICE_A)
+        };
+        assert!(!matches_subject(&owner, &no_device));
+
+        // A method list and a pair are conjunctive.
+        let both = wire_policy(
+            "allow",
+            r#"{"auth_methods": ["apikey", "bearer"], "api_keys": [{"user_id": 42}]}"#,
+        );
+        assert!(matches_subject(&both, &key_request(42, DEVICE_A)));
+        assert!(!matches_subject(&both, &method_request("bearer")));
+
+        // Anonymous subjects never satisfy a constrained rule of either effect.
+        let anonymous = UserContext {
+            authenticated: false,
+            ..key_request(42, DEVICE_A)
+        };
+        for effect in ["allow", "deny"] {
+            let policy = wire_policy(effect, r#"{"groups": ["*"], "auth_methods": ["apikey"]}"#);
+            assert!(!matches_subject(&policy, &anonymous));
+            // Wildcard cannot bypass the constraint.
+            assert!(!matches_subject(&policy, &method_request("bearer")));
+            assert!(matches_subject(&policy, &key_request(42, DEVICE_A)));
+        }
+
+        // Inclusions still apply, and exclusions veto a satisfied constraint.
+        let scoped = wire_policy("allow", r#"{"users": ["bob"], "auth_methods": ["apikey"]}"#);
+        assert!(!matches_subject(&scoped, &key_request(42, DEVICE_A)));
+        let excluded = wire_policy(
+            "allow",
+            r#"{"exclude_users": ["alice"], "api_keys": [{"user_id": 42}]}"#,
+        );
+        assert!(!matches_subject(&excluded, &key_request(42, DEVICE_A)));
+
+        // The whole decision follows the predicate under a deny default.
+        let policies = vec![paired];
+        let decide = |user: &UserContext| {
+            evaluate_resource(&policies, "uri:/x", "uri:read", user, &morning(), None, None, "deny", 1, 1)
+                .allowed
+        };
+        assert!(decide(&key_request(42, DEVICE_A)));
+        assert!(!decide(&key_request(42, DEVICE_B)));
+    }
+
+    #[test]
+    fn test_canonical_uuid() {
+        assert!(is_canonical_uuid(DEVICE_A));
+        assert!(!is_canonical_uuid(""));
+        assert!(!is_canonical_uuid(&DEVICE_A.to_uppercase()));
+        assert!(!is_canonical_uuid(&DEVICE_A.replace('-', "")));
+        assert!(!is_canonical_uuid(&format!(" {DEVICE_A}")));
+        assert!(!is_canonical_uuid("aaaaaaaaaaaaa-4aaa-8aaa-aaaaaaaaaaaa"));
     }
 }
