@@ -202,7 +202,7 @@
       "feature_id": "FEAT-142",
       "feature": "oauth2-outbound-identity",
       "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -210,8 +210,9 @@
       "parallelism_notes": "No dependency: adds one setting to navigator_auth/conf.py and its validation to the provider constructor. First writer of navigator_auth/backends/oauth2/backend.py and tests/test_oauth2_resource_introspection.py for this feature.",
       "assigned_to": null,
       "started_at": "2026-12-27T10:12:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-391-introspection-resource-registry.md"
+      "completed_at": "2026-12-27T10:20:37+00:00",
+      "file": "sdd/tasks/completed/TASK-391-introspection-resource-registry.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-392",
