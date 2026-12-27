@@ -130,8 +130,8 @@ envelope because each handshake key is single-use.
 The dependency-free `navigator_auth/assets/js/basic_login.js` module exports `solveChallenge` and `basicLogin`.
 `solveChallenge(challenge)` uses WebCrypto SHA-256 and returns the solution string. `basicLogin` solves one
 `challenge_required` response, performs one new handshake, retries once with `pow`, and then propagates any second
-challenge or other error. Set `options.unlockCode` to send `unlock_code` in the retry body. It does not fall back to a
-plaintext password.
+challenge or other error. Set `options.unlockCode` to send `unlock_code` in the body of the first request and of the
+retry. It does not fall back to a plaintext password.
 
 ### OAuth2 login form
 
