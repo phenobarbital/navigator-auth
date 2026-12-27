@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-142 — Shared outbound OAuth2 manager, identity grants and resource server introspection
 **Spec**: `sdd/specs/oauth2-outbound-identity.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -343,10 +343,15 @@ Cover: valid minimal mapping; each rejected mapping (secret key, unknown key, `h
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-383
+- Feature: oauth2-outbound-identity
+- Implementation SHA: 98929f0693cf9d8cabad41a8a8bc16eb24ebf1f7
+- Closed at (UTC): 2026-12-27T10:20:30+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 389s · Tokens: n/a |
