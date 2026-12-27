@@ -46,9 +46,9 @@ class TestRecoveryConfig:
 
 class TestUserPasswordWidth:
     def test_user_password_column_fits_hash(self):
-        """A real PBKDF2 hash (77 chars) must fit the declared max."""
+        """A default Argon2id hash (97 chars) must fit the declared max."""
         h = set_basic_password("correct horse battery staple")
-        assert len(h) == 77
+        assert len(h) == 97
         col = User.get_columns()["password"]
         assert col.metadata.get("max", 0) >= len(h)
 
