@@ -228,7 +228,7 @@
       "feature_id": "FEAT-118",
       "feature": "abac-auth-methods",
       "spec": "sdd/specs/abac-auth-methods.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -239,8 +239,9 @@
       "parallelism_notes": "TASK-373 adds selector tests in tests/test_scope_abac.py and the Python predicate. TASK-378 supplies wire serialization, optional cache arguments and credential-aware decisions on the rebuilt engine.",
       "assigned_to": null,
       "started_at": "2026-12-27T10:13:32+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-381-abac-credential-matrix.md"
+      "completed_at": "2026-12-27T13:25:55+00:00",
+      "file": "sdd/tasks/completed/TASK-381-abac-credential-matrix.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-382",
