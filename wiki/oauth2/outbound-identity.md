@@ -189,7 +189,8 @@ Each `complete_device_authorization` call polls the provider at most once per du
 earlier call returns `pending` without contacting the provider. A `slow_down` response adds five
 seconds to the interval. Transport failures and 429 or 5xx responses return `pending` with a
 longer wait. `completed` carries the same fields as a callback summary. The handle is spent after
-`completed`, `denied` or `expired`, and after a persistence failure.
+`completed`, `denied` or `expired`, and after any raised error except an owner or binding mismatch,
+which leaves it usable by its real owner.
 
 ### Account selection, refresh and revocation
 
@@ -209,8 +210,9 @@ request, and persists any rotated refresh token before returning it.
 
 ### Error handling
 
-Every failure raises `OAuth2ClientError`. Read `code` and `retryable`; the message never contains
-tokens, codes, verifiers or device codes.
+Provider, grant and input failures raise `OAuth2ClientError`. Read `code` and `retryable`; the message
+never contains tokens, codes, verifiers or device codes. A Redis failure in the flow store is not
+wrapped and reaches the caller as raised.
 
 | `code` | Meaning | `retryable` | What the caller should do |
 |---|---|---|---|
@@ -265,7 +267,7 @@ An exception other than `OAuth2ClientError` raised by the hook becomes `invalid_
 - **Explicit account only.** There is no "latest account" fallback. `get_valid_token` and `revoke` fail with `relink_required` for an unknown account and never switch to another one.
 - **Switching accounts leaves the old one linked.** Linking account B replaces credentials only for B. Account A stays linked until it is disconnected explicitly.
 - **One refresh owner.** Renewal takes the same per-account guard as `refresh_linked_identity`, which is `IdentityStore.refresh_lock`: a Postgres advisory lock keyed by provider, local user and external account. Workers that share one database therefore take turns on the same grant. The wait is bounded by `IDENTITY_REFRESH_LOCK_TIMEOUT` (default 30 seconds), after which the call fails with a retryable `temporary` error. The lock is not a substitute for a shared database: workers on separate databases do not coordinate.
-- **Spent credentials are terminal.** A callback state or device code is consumed before the exchange. Any later failure in that operation is terminal, so retrying it can only return `invalid_state` or `expired`.
+- **Spent credentials are terminal.** A callback state is consumed before the exchange, so any later failure in that callback is terminal. A device code survives pending and temporary provider answers; it is spent once the provider issues a token, and a failure after that point is terminal.
 - **Local disconnect first.** `revoke` removes the local grant under the account lock, then makes a best-effort RFC 7009 call with the refresh token (or the access token when no refresh token exists). `local` is `disconnected` or `already_disconnected`; `remote` is `confirmed`, `failed` or `skipped`. A failed remote call never restores the grant, and a failed local commit never contacts the provider. Remote revocation is provider-wide: depending on the provider it can end the grant at the provider for every application that holds it, not only this copy.
 - **`relink_required` versus `temporary`.** `relink_required` means this grant is no longer usable and the user must link again. `temporary` means the same grant may work later. Do not relink on `temporary`.
 - **Duplicate grant writes are refused.** If an exact account matches more than one stored row, `IdentityStore.save_delegated_grant` raises `NoDataFound` and stores nothing. The manager reports that save as `persistence`.

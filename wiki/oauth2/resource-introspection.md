@@ -119,7 +119,7 @@ body, so a caller cannot tell which check failed.
 - **Introspection is not authorization.** The projection returns `aud` and `scope`, but the resource server still enforces audience, scope and policy for each operation.
 - **Tenant isolation fails closed.** A caller in another tenant, a token issued by a client in another tenant, a missing tenant, or an unregistered or DCR caller all get `active: false`. Public issuing clients are refused when `OAUTH_ALLOW_PUBLIC_CLIENTS` is false.
 - **A registered resource is exact.** `https://mcp.example.com/` and `https://mcp.example.com` are different resources. Register the value the public client sends as `resource`.
-- **Logs carry outcomes, not tokens.** Each foreign decision is logged with the caller, the token's issuing client and the outcome. Tokens and secrets are not logged.
+- **Logs carry outcomes, not tokens.** Foreign decisions are logged with the caller, the token's issuing client and the outcome. A token already rejected as revoked, expired or unreadable is answered before that point and is not logged. Tokens and secrets are not logged.
 - **Rollout.** Start with an empty registry. Provision one confidential resource client per resource and tenant, add its record, and restart the workers.
 - **Rollback.** Remove the entries and restart the workers. Resource servers must evict their positive decisions, since Navigator will answer `active: false` from then on.
 
