@@ -7,7 +7,7 @@ from navconfig.logging import logger
 from navigator_auth.conf import AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
 from .errors import PreconditionFailed, AccessDenied
 from .policies import PolicyEffect, Environment
-from .context import EvalContext, effective_userinfo
+from .context import EvalContext, effective_userinfo, snapshot_request_credentials
 from .decorators import groups_protected
 from .policies.resources import ResourceType
 
@@ -227,6 +227,9 @@ class Guardian:
         ctx.store["user"] = user
         ctx.store["userinfo"] = userinfo if isinstance(userinfo, dict) else {}
         ctx.store["session"] = session
+        ctx.store["auth_mechanism"], ctx.store["api_key_identity"] = snapshot_request_credentials(
+            request, user, userinfo
+        )
         ctx._columns = list(ctx.store.keys())
 
         return evaluator.filter_resources(

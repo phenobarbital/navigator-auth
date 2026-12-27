@@ -1,6 +1,7 @@
 from typing import Any, Optional
 from collections.abc import Mapping, MutableMapping, Iterator
 from types import MappingProxyType
+from uuid import UUID
 from aiohttp import web
 from datamodel import BaseModel
 
@@ -214,6 +215,81 @@ def subject_is_authenticated(ctx: Any) -> bool:
     return False
 
 
+def snapshot_request_credentials(
+    request: Any, user: Any, userinfo: Any
+) -> tuple[Optional[str], Optional[tuple[int, str]]]:
+    """Read verified request evidence and check every available owner."""
+    from navigator_auth.conf import (  # noqa: PLC0415 — lazy, like _load_tenant_conf
+        AUTH_API_KEY_IDENTITY_KEY,
+        AUTH_MECHANISM_APIKEY,
+        AUTH_MECHANISM_BEARER,
+        AUTH_MECHANISM_COOKIE,
+        AUTH_MECHANISM_DJANGO,
+        AUTH_MECHANISM_KEY,
+        AUTH_MECHANISM_PARTNER,
+        AUTH_MECHANISM_TOKEN,
+    )
+
+    getter = getattr(request, "get", None)
+    if not callable(getter) or getter("authenticated", False) is not True:
+        return None, None
+
+    auth_mechanism = getter(AUTH_MECHANISM_KEY)
+    valid_mechanisms = (
+        AUTH_MECHANISM_APIKEY,
+        AUTH_MECHANISM_BEARER,
+        AUTH_MECHANISM_COOKIE,
+        AUTH_MECHANISM_DJANGO,
+        AUTH_MECHANISM_PARTNER,
+        AUTH_MECHANISM_TOKEN,
+    )
+    if not isinstance(auth_mechanism, str) or auth_mechanism not in valid_mechanisms:
+        return None, None
+    if auth_mechanism != AUTH_MECHANISM_APIKEY:
+        return auth_mechanism, None
+
+    identity = getter(AUTH_API_KEY_IDENTITY_KEY)
+    if type(identity) is not tuple or len(identity) != 2:
+        return auth_mechanism, None
+    owner_id, device_id = identity
+    if (
+        isinstance(owner_id, bool)
+        or not isinstance(owner_id, int)
+        or owner_id < -(2**63)
+        or owner_id > 2**63 - 1
+        or not isinstance(device_id, str)
+        or len(device_id) != 36
+    ):
+        return auth_mechanism, None
+    try:
+        normalized_device_id = str(UUID(device_id))
+    except (ValueError, AttributeError):
+        return auth_mechanism, None
+    if device_id.lower() != normalized_device_id:
+        return auth_mechanism, None
+
+    def owner_matches(value: Any) -> bool:
+        if value is None:
+            return True
+        if isinstance(value, (bool, float)) or not isinstance(value, (int, str)):
+            return False
+        try:
+            return int(value) == owner_id
+        except (TypeError, ValueError):
+            return False
+
+    if isinstance(userinfo, Mapping) and not owner_matches(userinfo.get("user_id")):
+        return auth_mechanism, None
+    if user is not None:
+        try:
+            user_owner_id = getattr(user, "user_id", None)
+        except Exception:  # noqa: BLE001 — malformed identity evidence fails closed
+            return auth_mechanism, None
+        if not owner_matches(user_owner_id):
+            return auth_mechanism, None
+    return auth_mechanism, (owner_id, normalized_device_id)
+
+
 class EvalContext(dict, MutableMapping):
     """EvalContext.
 
@@ -288,6 +364,9 @@ class EvalContext(dict, MutableMapping):
         self.store["client_id"] = resolved_client
 
         self.update(*args, **kwargs)
+        self.store["auth_mechanism"], self.store["api_key_identity"] = snapshot_request_credentials(
+            request, user, userinfo
+        )
         self._columns = list(self.store.keys())
 
     def __missing__(self, key):

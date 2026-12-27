@@ -21,6 +21,7 @@ from ..libs.sanitize import header_safe
 from ..exceptions import AuthException, InvalidAuth, FailedAuth, AuthExpired, UserNotFound
 from ..conf import (
     ALLOWED_IP_TRUSTED_PROXIES,
+    AUTH_API_KEY_IDENTITY_KEY,
     AUTH_MECHANISM_APIKEY,
     AUTH_USERID_ATTRIBUTE,
     AUTH_SESSION_OBJECT,
@@ -257,6 +258,7 @@ class APIKeyAuth(BaseAuthBackend):
         userdata[AUTH_USERID_ATTRIBUTE] = row["user_id"]
         userdata[self.session_key_property] = device_id
         userdata["auth_method"] = "apikey"
+        request[AUTH_API_KEY_IDENTITY_KEY] = (int(row["user_id"]), str(row["device_id"]).lower())
         return userdata
 
     async def authenticate(self, request):
