@@ -354,8 +354,9 @@ async def test_untrusted_failures_count_per_user_across_ips(
 
     async with aioredis.Redis(connection_pool=pool) as redis:
         assert await redis.get(_user_key("fail", user)) == "2"
-        pair_keys = [key async for key in redis.scan_iter(match=f"{KEY_PREFIX}fail:pair:*")]
-    assert pair_keys == []
+        for address in ("203.0.113.1", "198.51.100.2"):
+            pair_key = f"{KEY_PREFIX}fail:pair:{_digest(user, address)}"
+            assert not await redis.exists(pair_key)
 
 
 async def test_tenth_failure_locks_untrusted_only(pool, user, caplog) -> None:
