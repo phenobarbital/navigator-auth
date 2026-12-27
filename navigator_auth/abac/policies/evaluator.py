@@ -29,7 +29,11 @@ from navigator_auth.conf import ABAC_DEFAULT_EFFECT
 from navigator_auth.abac.context import EvalContext, subject_is_authenticated
 from navigator_auth.abac.policies.environment import Environment
 from navigator_auth.abac.policies import PolicyEffect
-from navigator_auth.abac.policies.resources import ResourceType
+from navigator_auth.abac.policies.resources import (
+    CredentialSubjectError,
+    ResourceType,
+    SubjectSpec,
+)
 from navigator_auth.abac.policies.resource_policy import ResourcePolicy
 from navigator_auth.abac.policies.adapter import PolicyAdapter
 
@@ -220,22 +224,51 @@ class PolicyLoader:
     @staticmethod
     def load_from_dict(data: dict) -> List[ResourcePolicy]:
         """Load policies from parsed YAML dict."""
+        from navigator_auth.abac.storages.yaml_storage import YAMLStorage
+
         policies = []
         default_effect = data.get('defaults', {}).get('effect', 'deny')
 
         for policy_data in data.get('policies', []):
+            constrained = False
             try:
+                if not isinstance(policy_data, dict):
+                    raise TypeError("policy entry must be a mapping")
+
+                subjects_data = policy_data.get('subjects', {})
+                constrained = isinstance(subjects_data, dict) and any(
+                    key in subjects_data for key in ('auth_methods', 'api_keys')
+                )
+                if constrained:
+                    if YAMLStorage._infer_type(policy_data) != 'resource':
+                        raise CredentialSubjectError(
+                            "Credential subject selectors require a resource policy"
+                        )
+                    if not policy_data.get('name'):
+                        raise CredentialSubjectError(
+                            "Credential subject policy requires a name"
+                        )
+                    if (
+                        'conditions' in policy_data
+                        and policy_data['conditions'] is None
+                    ):
+                        raise CredentialSubjectError(
+                            "Credential subject policy conditions must be a mapping"
+                        )
+                    SubjectSpec.from_dict(subjects_data)
+
                 # Parse effect
                 effect_str = policy_data.get('effect', default_effect)
                 effect = PolicyEffect.ALLOW if effect_str == 'allow' else PolicyEffect.DENY
-
-                # Parse subjects
-                subjects_data = policy_data.get('subjects', {})
 
                 stored, enforced = PolicyLoader._stored_form(policy_data)
                 environment, restriction_error = PolicyAdapter._stored_restriction_error(stored)
                 if restriction_error:
                     if effect == PolicyEffect.ALLOW:
+                        if constrained:
+                            raise CredentialSubjectError(
+                                "Credential subject policy cannot be skipped"
+                            )
                         logger.error(
                             "Pre-loaded ALLOW policy '%s' was not loaded: %s",
                             policy_data['name'], restriction_error
@@ -262,12 +295,25 @@ class PolicyLoader:
                     conditions=enforced,
                     environment=environment,
                     priority=policy_data.get('priority', 0),
-                    enforcing=policy_data.get('enforcing', False)
+                    enforcing=policy_data.get('enforcing', False),
+                    org_id=policy_data.get('org_id', 1),
+                    client_id=policy_data.get('client_id', 1),
                 )
                 policies.append(policy)
                 logger.debug("Loaded policy: %s", policy.name)
 
+            except CredentialSubjectError:
+                raise
             except Exception as e:
+                if constrained:
+                    logger.error(
+                        "Failed to load constrained policy '%s' (%s)",
+                        policy_data.get('name', 'unknown'),
+                        type(e).__name__,
+                    )
+                    raise CredentialSubjectError(
+                        "Invalid credential subject policy"
+                    ) from None
                 logger.error("Failed to load policy %s: %s", policy_data.get('name', 'unknown'), e)
                 # We log but continue loading other policies
                 pass

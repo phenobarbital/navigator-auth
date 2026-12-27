@@ -12,6 +12,7 @@ from typing import Optional
 
 import yaml
 
+from navigator_auth.abac.policies.resources import CredentialSubjectError, SubjectSpec
 from navigator_auth.exceptions import ConfigError
 
 from .abstract import AbstractStorage
@@ -44,7 +45,7 @@ class YAMLStorage(AbstractStorage):
             policy_type, etc. Extra YAML ``conditions`` keys are retained so
             PolicyAdapter can evaluate whether the engine supports them.
         """
-        self._policies = []
+        staged: list[dict] = []
         if not self._directory.exists():
             logger.warning(
                 f"YAML policy directory does not exist: {self._directory}"
@@ -56,12 +57,15 @@ class YAMLStorage(AbstractStorage):
                 continue
             try:
                 policies = self._parse_file(path)
-                self._policies.extend(policies)
+                staged.extend(policies)
                 logger.debug(f"Loaded {len(policies)} policies from {path.name}")
+            except CredentialSubjectError:
+                raise
             except Exception as exc:
                 logger.error(f"Failed to load YAML policy file {path}: {exc}")
                 continue
 
+        self._policies = staged
         self._loaded = True
         logger.info(
             f"YAMLStorage loaded {len(self._policies)} policies "
@@ -246,16 +250,40 @@ class YAMLStorage(AbstractStorage):
             raise
 
         for position, policy_data in enumerate(data.get('policies', []), 1):
+            constrained = False
             try:
                 if not isinstance(policy_data, dict):
                     raise TypeError("policy entry must be a mapping")
+
+                raw_subjects_value = policy_data.get('subjects', {})
+                constrained = isinstance(raw_subjects_value, dict) and any(
+                    key in raw_subjects_value for key in ('auth_methods', 'api_keys')
+                )
+                policy_type = YAMLStorage._infer_type(policy_data)
+                if constrained:
+                    if policy_type != 'resource':
+                        raise CredentialSubjectError(
+                            "Credential subject selectors require a resource policy"
+                        )
+                    if not policy_data.get('name'):
+                        raise CredentialSubjectError(
+                            "Credential subject policy requires a name"
+                        )
+                    if (
+                        'conditions' in policy_data
+                        and policy_data['conditions'] is None
+                    ):
+                        raise CredentialSubjectError(
+                            "Credential subject policy conditions must be a mapping"
+                        )
+                    SubjectSpec.from_dict(raw_subjects_value)
+
                 if not policy_data.get('name'):
                     raise ValueError("policy entry must have a name")
                 effect_str = policy_data.get('effect', default_effect)
                 effect = 'ALLOW' if effect_str.lower() == 'allow' else 'DENY'
 
-                policy_type = YAMLStorage._infer_type(policy_data)
-                raw_subjects = policy_data.get('subjects') or {}
+                raw_subjects = raw_subjects_value or {}
                 unreadable_subjects = None
                 if not isinstance(raw_subjects, dict):
                     # Not a mapping: nothing can be read from it, so report it as a lost restriction.
@@ -264,6 +292,14 @@ class YAMLStorage(AbstractStorage):
                     field: YAMLStorage._union(raw_subjects.get(field), policy_data.get(flat))
                     for field, flat in YAMLStorage._SUBJECT_KEYS.items()
                 }
+                if constrained:
+                    subjects.update(
+                        {
+                            key: raw_subjects[key]
+                            for key in ('auth_methods', 'api_keys')
+                            if key in raw_subjects
+                        }
+                    )
                 resources = YAMLStorage._union(policy_data.get('resources'), policy_data.get('resource'))
                 conditions = policy_data.get('conditions') or {}
                 context = conditions.get('context') or policy_data.get('context') or {}
@@ -321,6 +357,9 @@ class YAMLStorage(AbstractStorage):
                 # the adapter skips an ALLOW and keeps a DENY.
                 # A blank field with nobody else included would mean "everyone".
                 included = subjects['groups'] or subjects['users'] or subjects['roles']
+                recognized_subject_keys = set(YAMLStorage._SUBJECT_KEYS)
+                if constrained:
+                    recognized_subject_keys.update(('auth_methods', 'api_keys'))
                 if unreadable_subjects is not None:
                     extra['subjects'] = unreadable_subjects
                 extra.update(
@@ -334,7 +373,8 @@ class YAMLStorage(AbstractStorage):
                     {
                         f'subjects.{key}': value
                         for key, value in raw_subjects.items()
-                        if (value and key not in YAMLStorage._SUBJECT_KEYS) or (value is None and not included)
+                        if (value and key not in recognized_subject_keys)
+                        or (value is None and not included)
                     }
                 )
                 for key, used in (('context', context), ('environment', environment)):
@@ -347,7 +387,19 @@ class YAMLStorage(AbstractStorage):
                         context = {'context': context}
                     policy_dict['conditions'] = {**context, **extra}
                 policies.append(policy_dict)
+            except CredentialSubjectError:
+                raise
             except Exception as exc:
+                if constrained:
+                    logger.error(
+                        "Failed to parse constrained policy '%s' in %s (%s)",
+                        policy_data.get('name', 'unknown'),
+                        path,
+                        type(exc).__name__,
+                    )
+                    raise CredentialSubjectError(
+                        "Invalid credential subject policy"
+                    ) from None
                 if strict:
                     errors.append(f"{path}: policy entry {position}: {exc}")
                     continue
