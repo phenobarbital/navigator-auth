@@ -1,5 +1,6 @@
 """Exercise device protection through the BasicAuth HTTP surface."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -152,6 +153,7 @@ async def test_api_login_lock_and_unlock_flow(login_app, pool, monkeypatch) -> N
     right = await _post(login_app, "good", proof=solve(right_challenge))
     assert right.status == 429
     assert await right.json() == wrong_body
+    await asyncio.gather(*guard._unlock_tasks)
     send_unlock.assert_awaited_once()
     unlock_code = send_unlock.await_args.args[1]
 
@@ -226,7 +228,6 @@ async def test_api_login_flag_off_no_cookie_no_challenge(login_app) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="module")
-@pytest.mark.filterwarnings("ignore:Changing state of started:DeprecationWarning")
 async def test_api_login_challenge_with_encrypted_credentials(secure_app, monkeypatch) -> None:
     """Honor proof beside a fresh encrypted credentials envelope."""
     backend = secure_app.backend

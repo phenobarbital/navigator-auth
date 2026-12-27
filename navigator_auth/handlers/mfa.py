@@ -148,6 +148,9 @@ class MfaHandler:
         session = result.session
         if result.device is not None:
             session[MFA_DEVICE_TOKEN_KEY] = result.device
+        guard = getattr(services.backend, "_login_guard", None)
+        if guard is not None:
+            await guard.second_factor_completed(body["challenge"])
         return await request.app["auth"].finalize_login(request, session)
 
     async def _session_user(self, request: web.Request, services: Optional[MfaServices]) -> tuple[Any, Any, Any]:
