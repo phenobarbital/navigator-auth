@@ -12,6 +12,10 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
+from navigator_session import SESSION_OBJECT, SessionData
+from navigator_session.middleware import session_middleware
+from navigator_session.storages.abstract import AbstractStorage
+
 from navigator_auth.auth import AuthHandler
 from navigator_auth.backends.idp import IdentityProvider
 from navigator_auth.backends.oauth2.backend import Oauth2Provider
@@ -329,6 +333,45 @@ def _logout_auth(claims: Optional[dict], token: Optional[str] = "token") -> Auth
     return auth
 
 
+class _CookieStorage(AbstractStorage):
+    """Cookie-writing storage that records saves instead of reaching Redis."""
+
+    def __init__(self) -> None:
+        super().__init__(use_cookies=True)
+        self._redis = object()
+        self.saved: list = []
+
+    async def on_startup(self, app: web.Application) -> None:
+        """Nothing to open."""
+
+    async def on_cleanup(self, app: web.Application) -> None:
+        """Nothing to close."""
+
+    async def new_session(self, request: web.Request, data: Optional[dict] = None) -> SessionData:
+        """Not used by these tests."""
+        raise NotImplementedError
+
+    async def load_session(self, request: web.Request, *args: object, **kwargs: object) -> SessionData:
+        """Not used by these tests."""
+        raise NotImplementedError
+
+    async def get_session(self, request: web.Request) -> SessionData:
+        """Not used by these tests."""
+        raise NotImplementedError
+
+    async def invalidate(self, request: web.Request, session: SessionData) -> None:
+        """Not used by these tests."""
+        raise NotImplementedError
+
+    async def save_session(
+        self, request: web.Request, response: Optional[web.StreamResponse], session: SessionData
+    ) -> None:
+        """Record the save; write the cookie when a response is given, as RedisStorage does."""
+        self.saved.append(response)
+        if response is not None:
+            self.save_cookie(response, cookie_data='{"session_id": "sid-1"}', max_age=3600)
+
+
 def _logout_request(method: str = "GET", body: Optional[bytes] = None) -> web.Request:
     """A logout request; a body makes it readable as a POST payload."""
     request = make_mocked_request(method, "/api/v1/logout", headers={"Authorization": "Bearer token"})
@@ -368,6 +411,34 @@ async def test_revoke_with_ttl_needs_no_record() -> None:
     assert await storage.revoke("jti-2") is True
     storage.redis.get.assert_awaited_once_with("oauth2:jti:jti-2")
     storage.redis.set.assert_awaited_once_with("oauth2:jti:revoked:jti-2", "1", ex=3600)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [True, False])
+async def test_bearer_logout_cookie_survives_session_middleware(changed: bool) -> None:
+    """The expired cookie reaches the browser even when the session was modified.
+
+    The session middleware saves a changed session onto the response after the
+    handler, which used to write the live cookie over the deletion: the browser
+    kept its session and needed a second logout.
+    """
+    claims = {"jti": "jti-1", "user_id": 42, "exp": time.time() + 600}
+    auth = _logout_auth(claims)
+    storage = _CookieStorage()
+    auth._session = SimpleNamespace(storage=storage)
+    session = SessionData(data={"user_id": 42}, id="sid-1", new=changed, max_age=3600)
+    assert session.is_changed is changed
+    request = _logout_request()
+    request[SESSION_OBJECT] = session
+    with patch("redis.asyncio.Redis", return_value=_FakeRedis({})):
+        response = await session_middleware(app=None, storage=storage)(request, auth.api_logout)
+    assert response.status == 202
+    cookie = response.cookies[storage.cookie_name]
+    assert cookie.value == ""
+    assert str(cookie["max-age"]) == "0"
+    # Pending changes were stored without a response, so no cookie was written.
+    assert storage.saved == ([None] if changed else [])
+    assert session.is_changed is False
 
 
 @pytest.mark.asyncio
