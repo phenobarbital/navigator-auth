@@ -121,8 +121,8 @@ class _OtelAuditSink:
         self._target = conf.AUDIT_OTEL_TARGET
         self._timeout = self._timeout_setting()
         self._ca_file = _setting(
-            "OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE",
-            "OTEL_EXPORTER_OTLP_CERTIFICATE",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_CERTIFICATE",
         )
         self._is_cloud = self._target == "grafana_cloud"
         if self._target == "otlp":
@@ -130,11 +130,11 @@ class _OtelAuditSink:
         elif self._is_cloud:
             self._endpoint, self._headers = self._grafana_profile()
         else:
-            raise _config_error("AUDIT_OTEL_TARGET")
+            raise _config_error("NAVAUTH_AUDIT_OTEL_TARGET")
 
         self._resource = Resource(
             {
-                "service.name": os.environ.get("OTEL_SERVICE_NAME", "navigator-auth"),
+                "service.name": os.environ.get("NAVAUTH_OTEL_SERVICE_NAME", "navigator-auth"),
                 "deployment.environment.name": conf.ENVIRONMENT,
             }
         )
@@ -145,67 +145,67 @@ class _OtelAuditSink:
     def _timeout_setting(self) -> float:
         """Resolve the OTLP timeout without accepting non-finite values."""
         value = _setting(
-            "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT",
-            "OTEL_EXPORTER_OTLP_TIMEOUT",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_TIMEOUT",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_TIMEOUT",
             "3",
         )
         try:
             timeout = float(value)
         except (TypeError, ValueError):
-            raise _config_error("OTEL_EXPORTER_OTLP_LOGS_TIMEOUT") from None
+            raise _config_error("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_TIMEOUT") from None
         if timeout <= 0 or timeout != timeout or timeout == float("inf"):
-            raise _config_error("OTEL_EXPORTER_OTLP_LOGS_TIMEOUT")
+            raise _config_error("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_TIMEOUT")
         return timeout
 
     def _otlp_profile(self) -> tuple[str, dict[str, str]]:
         """Resolve the standard collector profile."""
         protocol = _setting(
-            "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
-            "OTEL_EXPORTER_OTLP_PROTOCOL",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_PROTOCOL",
             "http/protobuf",
         )
         if protocol != "http/protobuf":
-            raise _config_error("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL")
+            raise _config_error("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_PROTOCOL")
 
-        signal_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
+        signal_endpoint = os.environ.get("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
         if signal_endpoint:
-            endpoint = _valid_url(signal_endpoint, "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
+            endpoint = _valid_url(signal_endpoint, "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
         else:
             base = _setting(
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT",
+                "NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT",
                 "http://localhost:4318",
             )
-            base = _valid_url(base, "OTEL_EXPORTER_OTLP_ENDPOINT")
+            base = _valid_url(base, "NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT")
             endpoint = base.rstrip("/")
             if not endpoint.endswith("/v1/logs"):
                 endpoint = f"{endpoint}/v1/logs"
         headers_value = _setting(
-            "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
-            "OTEL_EXPORTER_OTLP_HEADERS",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_HEADERS",
         )
-        return endpoint, _headers(headers_value, "OTEL_EXPORTER_OTLP_LOGS_HEADERS")
+        return endpoint, _headers(headers_value, "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_HEADERS")
 
     def _grafana_profile(self) -> tuple[str, dict[str, str]]:
         """Resolve the isolated Grafana Cloud profile."""
         endpoint = conf.AUDIT_GRAFANA_OTLP_ENDPOINT
         if not isinstance(endpoint, str):
-            raise _config_error("AUDIT_GRAFANA_OTLP_ENDPOINT")
-        endpoint = _valid_url(endpoint, "AUDIT_GRAFANA_OTLP_ENDPOINT", secure=True)
+            raise _config_error("NAVAUTH_AUDIT_GRAFANA_OTLP_ENDPOINT")
+        endpoint = _valid_url(endpoint, "NAVAUTH_AUDIT_GRAFANA_OTLP_ENDPOINT", secure=True)
         if not endpoint.rstrip("/").endswith("/otlp"):
-            raise _config_error("AUDIT_GRAFANA_OTLP_ENDPOINT")
+            raise _config_error("NAVAUTH_AUDIT_GRAFANA_OTLP_ENDPOINT")
         base = endpoint.rstrip("/")
 
         instance_id = conf.AUDIT_GRAFANA_INSTANCE_ID
         if not isinstance(instance_id, str) or not instance_id.isascii() or not instance_id.isdecimal():
-            raise _config_error("AUDIT_GRAFANA_INSTANCE_ID")
+            raise _config_error("NAVAUTH_AUDIT_GRAFANA_INSTANCE_ID")
         token = conf.AUDIT_GRAFANA_API_TOKEN
         if (
             not isinstance(token, str)
             or not token.strip()
             or any(ord(character) < 32 or ord(character) == 127 for character in token)
         ):
-            raise _config_error("AUDIT_GRAFANA_API_TOKEN")
+            raise _config_error("NAVAUTH_AUDIT_GRAFANA_API_TOKEN")
         credential = base64.b64encode(f"{instance_id}:{token}".encode()).decode()
         return f"{base}/v1/logs", {"Authorization": f"Basic {credential}"}
 
@@ -367,17 +367,16 @@ class _OtelAuditSink:
 
         session = self._Session()
         session.trust_env = False
-        basic_header = self._headers["Authorization"] if self._is_cloud else None
         original_send = session.send
 
         def send(request, **kwargs):
             # trust_env stays off for netrc's sake, so apply proxy and CA settings here.
             kwargs["proxies"] = kwargs.get("proxies") or get_environ_proxies(request.url)
             bundle = os.environ.get("REQUESTS_CA_BUNDLE")
-            if bundle and kwargs.get("verify", True) is True:
-                kwargs["verify"] = bundle
-            if basic_header is not None:
-                _restrict(request)
+            # The SDK falls back to the host's OTEL_* settings: keep only our own TLS and headers.
+            kwargs["verify"] = self._ca_file or bundle or True
+            kwargs["cert"] = None
+            _restrict(request)
             kwargs["allow_redirects"] = False
             response = original_send(request, **kwargs)
             # The SDK counts any status below 400 as delivered; a redirect delivers nothing.
@@ -392,7 +391,7 @@ class _OtelAuditSink:
                 for key, value in request.headers.items()
                 if key.lower() in {"content-type", "content-encoding", "user-agent"}
             }
-            allowed["Authorization"] = basic_header
+            allowed.update(self._headers)
             request.headers.clear()
             request.headers.update(allowed)
 
@@ -412,8 +411,11 @@ class _OtelAuditSink:
         """Create, use and close the dedicated exporter on its worker thread."""
         exporter = None
         try:
+            from opentelemetry.exporter.otlp.proto.http import Compression
+
             exporter = self._Exporter(
                 endpoint=self._endpoint,
+                compression=Compression.NoCompression,  # explicit, or the SDK reads the host's OTEL_* value
                 certificate_file=self._ca_file,
                 headers=self._headers,
                 timeout=self._timeout,

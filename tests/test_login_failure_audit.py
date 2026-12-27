@@ -756,16 +756,16 @@ async def test_login_outcome_wire(monkeypatch: pytest.MonkeyPatch) -> None:
     port = site._server.sockets[0].getsockname()[1]
     try:
         for name in (
-            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
-            "OTEL_EXPORTER_OTLP_ENDPOINT",
-            "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
-            "OTEL_EXPORTER_OTLP_PROTOCOL",
-            "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
-            "OTEL_EXPORTER_OTLP_HEADERS",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_PROTOCOL",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+            "NAVAUTH_OTEL_EXPORTER_OTLP_HEADERS",
         ):
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setattr(conf, "AUDIT_OTEL_TARGET", "otlp")
-        monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", f"http://127.0.0.1:{port}/v1/logs")
+        monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", f"http://127.0.0.1:{port}/v1/logs")
         sink = _OtelAuditSink()
 
         driver = CaptureDriver()

@@ -436,7 +436,7 @@ class OwnerOrSuperuserGuard:
         """Record one admin / cross-user decision through ``AuditLog``.
 
         Never raises: an audit backend is remote (influx / mongo / SQL via
-        ``AUDIT_DSN``), and a failure to write the record must not turn an
+        ``NAVAUTH_AUDIT_DSN``), and a failure to write the record must not turn an
         authorized request into a 500 — the same guard the PDP itself applies
         at abac/pdp.py:483-487.
 

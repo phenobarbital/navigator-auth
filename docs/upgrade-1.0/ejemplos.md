@@ -319,8 +319,8 @@ navigator-auth audita sin código adicional. El destino lo eligen las variables 
 | Login fallido | `auth.login.failed` | `auth.failure.kind` |
 | Login completado | `auth.login.succeeded` | `http.route` |
 
-Los logins se auditan solos cuando OTEL está activo. Sin OTEL, ponga `AUDIT_LOGIN_FAILURES=true` y
-`AUDIT_LOGIN_SUCCESSES=true`.
+Los logins se auditan solos cuando OTEL está activo. Sin OTEL, ponga `NAVAUTH_AUDIT_LOGIN_FAILURES=true` y
+`NAVAUTH_AUDIT_LOGIN_SUCCESSES=true`.
 
 ### Registrar una decisión propia
 

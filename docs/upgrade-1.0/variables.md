@@ -30,16 +30,16 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 | `ALLOWED_UA` | texto | `*` |
 | `API_HOST` | texto | `localhost:5000` |
 | `APP_VERSION` | texto | `_PKG_VERSION` |
-| `AUDIT_BACKEND` | texto | `influx` |
-| `AUDIT_DSN` | texto | — |
-| `AUDIT_GRAFANA_API_TOKEN` | texto | — |
-| `AUDIT_GRAFANA_INSTANCE_ID` | texto | — |
-| `AUDIT_GRAFANA_OTLP_ENDPOINT` | texto | — |
-| `AUDIT_OTEL_ENABLED` | booleano | `False` |
-| `AUDIT_OTEL_INCLUDE_CLIENT_IP` | booleano | `False` |
-| `AUDIT_OTEL_TARGET` | texto | `otlp` |
-| `AUDIT_PARAMSTYLE` | texto | `format` |
-| `AUDIT_TABLE` | texto | `audit_log` |
+| `NAVAUTH_AUDIT_BACKEND` | texto | `influx` |
+| `NAVAUTH_AUDIT_DSN` | texto | — |
+| `NAVAUTH_AUDIT_GRAFANA_API_TOKEN` | texto | — |
+| `NAVAUTH_AUDIT_GRAFANA_INSTANCE_ID` | texto | — |
+| `NAVAUTH_AUDIT_GRAFANA_OTLP_ENDPOINT` | texto | — |
+| `NAVAUTH_AUDIT_OTEL_ENABLED` | booleano | `False` |
+| `NAVAUTH_AUDIT_OTEL_INCLUDE_CLIENT_IP` | booleano | `False` |
+| `NAVAUTH_AUDIT_OTEL_TARGET` | texto | `otlp` |
+| `NAVAUTH_AUDIT_PARAMSTYLE` | texto | `format` |
+| `NAVAUTH_AUDIT_TABLE` | texto | `audit_log` |
 | `AUTHENTICATION_BACKENDS` | texto | vacío |
 | `AUTHORIZATION_BACKENDS` | texto | vacío |
 | `AUTHZ_DEBUG` | booleano | `False` |
@@ -158,7 +158,7 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 | `DJANGO_SESSION_DB` | texto | `REDIS_SESSION_DB` |
 | `DJANGO_SESSION_PREFIX` | texto | `f'{CACHE_PREFIX}_session'` |
 | `DOMAIN` | texto | `dev.local` |
-| `ENABLE_AUDIT_LOG` | booleano | `True` |
+| `NAVAUTH_ENABLE_AUDIT_LOG` | booleano | `True` |
 | `ENABLE_CSRF_PROTECTION` | booleano | `True` |
 | `ENABLE_SERVER_HEADERS` | booleano | `True` |
 | `ENABLE_VERSION_HEADERS` | booleano | `True` |
@@ -310,10 +310,10 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 | `SESSION_TIMEOUT` | `360000` | Duración de la sesión, en segundos (navigator-session) |
 | `SESSION_COOKIE_SECURE` | `true` | Cookie solo por HTTPS (navigator-session) |
 | `SESSION_PREFIX`, `APP_TITLE` | `navigator`, `NAVIGATOR` | Prefijo y nombre de la cookie de sesión (navigator-session) |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | Collector; se le añade `/v1/logs` |
-| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | — | URL completa de logs; tiene prioridad |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | Único protocolo admitido |
-| `OTEL_SERVICE_NAME` | `navigator-auth` | Nombre del servicio en los registros |
-| `AUDIT_LOGIN_FAILURES`, `AUDIT_LOGIN_SUCCESSES` | siguen a OTEL | Auditar logins fallidos y correctos: `true` o `false` |
+| `NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | Collector; se le añade `/v1/logs` |
+| `NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | — | URL completa de logs; tiene prioridad |
+| `NAVAUTH_OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | Único protocolo admitido |
+| `NAVAUTH_OTEL_SERVICE_NAME` | `navigator-auth` | Nombre del servicio en los registros |
+| `NAVAUTH_AUDIT_LOGIN_FAILURES`, `NAVAUTH_AUDIT_LOGIN_SUCCESSES` | siguen a OTEL | Auditar logins fallidos y correctos: `true` o `false` |
 | `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_USERNAME`, `EMAIL_SMTP_PASSWORD` | `localhost`, `25`, —, — | Servidor de correo para invitaciones y avisos |
-| `OTEL_EXPORTER_OTLP_HEADERS` | — | Cabeceras del exportador |
+| `NAVAUTH_OTEL_EXPORTER_OTLP_HEADERS` | — | Cabeceras del exportador |

@@ -233,7 +233,7 @@ La auditoría de accesos, logins y API keys no requiere código. Revise solo est
 
 - Si crea su propio `AuditLog`, llame a `aclose()` al parar y pase `tenant=` ([ejemplo](ejemplos.md#auditoría-auditlog-y-opentelemetry)).
 - Si usa un backend SQL, la tabla es suya: compruebe que tiene la columna `tenant`.
-- Si su proyecto ya usa `AUDIT_DSN` para otra cosa, renómbrela: navigator-auth escribirá ahí con un backend SQL o Mongo.
+- Todas las variables de auditoría llevan el prefijo `NAVAUTH_`. navigator-auth ignora las `AUDIT_*` y `OTEL_*` de su proyecto.
 
 ## 9. Frontend
 

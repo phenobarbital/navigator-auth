@@ -53,7 +53,7 @@ Typical asks:
 Expected depth:
 - explicit audit fields,
 - backend selection logic,
-- configuration requirements (`AUDIT_DSN`, Influx credentials).
+- configuration requirements (`NAVAUTH_AUDIT_DSN`, Influx credentials).
 
 ### D. QA / Support Engineer
 **Primary intent:** rapid diagnosis and reproducibility.
@@ -98,7 +98,7 @@ Recommended response styles:
 
 ### B. Configuration Questions
 - Which environment variables/settings are required per driver?
-- What does `AUDIT_BACKEND` accept?
+- What does `NAVAUTH_AUDIT_BACKEND` accept?
 - What DSN format is expected for a given backend?
 
 ### C. Lifecycle & Runtime Questions
@@ -129,7 +129,7 @@ Recommended response styles:
 | `memory` | OAuth2 client storage option | In-memory backend | Good for tests/dev; not durable. |
 | `influx` | Audit backend | Time-series | Uses dedicated credentials block and asyncdb influx driver. |
 | `mongo` (example) | Audit backend as asyncdb-compatible driver example | Document DB | Supported as an example via generic asyncdb backend path. |
-| `<any asyncdb driver>` | Audit backend generic path | Generic | Requires `AUDIT_DSN`; exact compatibility depends on asyncdb driver availability. |
+| `<any asyncdb driver>` | Audit backend generic path | Generic | Requires `NAVAUTH_AUDIT_DSN`; exact compatibility depends on asyncdb driver availability. |
 
 ---
 
@@ -192,7 +192,7 @@ OAUTH2_CLIENT_STORAGE = "memory"
 **Use case:** audit/event logging in time-series form.
 
 ```python
-AUDIT_BACKEND = "influx"
+NAVAUTH_AUDIT_BACKEND = "influx"
 INFLUX_HOST = "localhost"
 INFLUX_PORT = 8086
 INFLUX_DATABASE = "navigator_audit"
@@ -209,12 +209,12 @@ INFLUX_TOKEN = "<token>"
 **Use case:** audit storage in document DB format.
 
 ```python
-AUDIT_BACKEND = "mongo"
-AUDIT_DSN = "mongodb://user:pass@localhost:27017/audit"
-AUDIT_TABLE = "audit_log"
+NAVAUTH_AUDIT_BACKEND = "mongo"
+NAVAUTH_AUDIT_DSN = "mongodb://user:pass@localhost:27017/audit"
+NAVAUTH_AUDIT_TABLE = "audit_log"
 ```
 
-**Driver behavior:** generic path `AsyncDB(AUDIT_BACKEND, dsn=AUDIT_DSN)`.
+**Driver behavior:** generic path `AsyncDB(NAVAUTH_AUDIT_BACKEND, dsn=NAVAUTH_AUDIT_DSN)`.
 
 ---
 
@@ -223,12 +223,12 @@ AUDIT_TABLE = "audit_log"
 **Use case:** extending audit backend to another asyncdb-compatible provider.
 
 ```python
-AUDIT_BACKEND = "<driver_name>"
-AUDIT_DSN = "<driver_specific_dsn>"
-AUDIT_TABLE = "audit_log"
+NAVAUTH_AUDIT_BACKEND = "<driver_name>"
+NAVAUTH_AUDIT_DSN = "<driver_specific_dsn>"
+NAVAUTH_AUDIT_TABLE = "audit_log"
 ```
 
-**Rule:** if backend is neither `log` nor `influx`, `AUDIT_DSN` must be set.
+**Rule:** if backend is neither `log` nor `influx`, `NAVAUTH_AUDIT_DSN` must be set.
 
 ---
 
@@ -250,9 +250,9 @@ AUDIT_TABLE = "audit_log"
 **A:** Timestamp, environment, domain, host, status, message/rule, and user identity fields (`username`, `user_id`).
 
 ### QA Example
-**Q:** "Why does custom audit backend fail even though `AUDIT_BACKEND` is set?"
+**Q:** "Why does custom audit backend fail even though `NAVAUTH_AUDIT_BACKEND` is set?"
 
-**A:** If backend is not `log`/`influx`, missing `AUDIT_DSN` raises configuration error at initialization.
+**A:** If backend is not `log`/`influx`, missing `NAVAUTH_AUDIT_DSN` raises configuration error at initialization.
 
 ---
 

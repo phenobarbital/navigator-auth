@@ -11,19 +11,19 @@ All settings live in `navigator_auth/conf.py` and are read from the environment.
 
 | Setting             | Default          | Purpose                                                              |
 |---------------------|------------------|----------------------------------------------------------------------|
-| `ENABLE_AUDIT_LOG`  | `true`           | Master switch. When `false`, access decisions fall back to the logger and OTLP/login outcomes are suppressed. |
-| `AUDIT_BACKEND`     | `influx`         | Which backend to use (see below).                                    |
-| `AUDIT_OTEL_ENABLED` | `false`         | Adds best-effort OTLP export alongside the configured primary backend. |
-| `AUDIT_OTEL_TARGET` | `otlp`           | OTLP destination profile: `otlp` or `grafana_cloud`.                 |
-| `AUDIT_LOGIN_FAILURES` | follows OTLP  | Enables terminal failed-login audit records independently.            |
-| `AUDIT_LOGIN_SUCCESSES` | follows OTLP | Enables completed-login audit records independently.                  |
-| `AUDIT_OTEL_INCLUDE_CLIENT_IP` | `false` | Includes a validated transport peer address in OTLP records only.     |
-| `AUDIT_DSN`         | `None`           | Connection DSN for SQL/document drivers. **Required** for those.     |
-| `AUDIT_TABLE`       | `audit_log`      | Destination table (SQL) or collection (document/Mongo).              |
-| `AUDIT_PARAMSTYLE`  | `format`         | SQL placeholder dialect for drivers not auto-detected.               |
+| `NAVAUTH_ENABLE_AUDIT_LOG`  | `true`           | Master switch. When `false`, access decisions fall back to the logger and OTLP/login outcomes are suppressed. |
+| `NAVAUTH_AUDIT_BACKEND`     | `influx`         | Which backend to use (see below).                                    |
+| `NAVAUTH_AUDIT_OTEL_ENABLED` | `false`         | Adds best-effort OTLP export alongside the configured primary backend. |
+| `NAVAUTH_AUDIT_OTEL_TARGET` | `otlp`           | OTLP destination profile: `otlp` or `grafana_cloud`.                 |
+| `NAVAUTH_AUDIT_LOGIN_FAILURES` | follows OTLP  | Enables terminal failed-login audit records independently.            |
+| `NAVAUTH_AUDIT_LOGIN_SUCCESSES` | follows OTLP | Enables completed-login audit records independently.                  |
+| `NAVAUTH_AUDIT_OTEL_INCLUDE_CLIENT_IP` | `false` | Includes a validated transport peer address in OTLP records only.     |
+| `NAVAUTH_AUDIT_DSN`         | `None`           | Connection DSN for SQL/document drivers. **Required** for those.     |
+| `NAVAUTH_AUDIT_TABLE`       | `audit_log`      | Destination table (SQL) or collection (document/Mongo).              |
+| `NAVAUTH_AUDIT_PARAMSTYLE`  | `format`         | SQL placeholder dialect for drivers not auto-detected.               |
 | `INFLUX_*`          | see below        | InfluxDB credentials (host/port/database/org/token).                 |
 
-### InfluxDB credentials (`AUDIT_BACKEND=influx`)
+### InfluxDB credentials (`NAVAUTH_AUDIT_BACKEND=influx`)
 
 | Setting          | Default            |
 |------------------|--------------------|
@@ -38,32 +38,32 @@ All settings live in `navigator_auth/conf.py` and are read from the environment.
 The backend is selected by name and classified into one of five **families**,
 each with its own write mechanism:
 
-| `AUDIT_BACKEND`            | Family       | Write mechanism                          | Extra config    |
+| `NAVAUTH_AUDIT_BACKEND`            | Family       | Write mechanism                          | Extra config    |
 |---------------------------|--------------|------------------------------------------|-----------------|
 | `log`                     | logger       | `logger.info(...)`                       | none            |
 | `otel`                    | OTLP-only    | bounded OTLP/HTTP export; no primary write | `navigator-auth[otel]` |
 | `influx`                  | time-series  | asyncdb point `write()` to `audit`       | `INFLUX_*`      |
-| `mongo` / `documentdb`    | document     | asyncdb `insert(collection, record)`     | `AUDIT_DSN`     |
-| `pg`, `postgres`          | SQL          | `INSERT ... VALUES ($1, $2, ...)`        | `AUDIT_DSN`     |
-| `mysql`, `mysqlclient`, `mariadb` | SQL  | `INSERT ... VALUES (%s, %s, ...)`        | `AUDIT_DSN`     |
-| `mssql`, `sqlite`, `duckdb` | SQL        | `INSERT ... VALUES (?, ?, ...)`          | `AUDIT_DSN`     |
-| `oracle`                  | SQL          | `INSERT ... VALUES (:1, :2, ...)`        | `AUDIT_DSN`     |
-| *any other asyncdb driver*| SQL          | uses `AUDIT_PARAMSTYLE` placeholders      | `AUDIT_DSN`     |
+| `mongo` / `documentdb`    | document     | asyncdb `insert(collection, record)`     | `NAVAUTH_AUDIT_DSN`     |
+| `pg`, `postgres`          | SQL          | `INSERT ... VALUES ($1, $2, ...)`        | `NAVAUTH_AUDIT_DSN`     |
+| `mysql`, `mysqlclient`, `mariadb` | SQL  | `INSERT ... VALUES (%s, %s, ...)`        | `NAVAUTH_AUDIT_DSN`     |
+| `mssql`, `sqlite`, `duckdb` | SQL        | `INSERT ... VALUES (?, ?, ...)`          | `NAVAUTH_AUDIT_DSN`     |
+| `oracle`                  | SQL          | `INSERT ... VALUES (:1, :2, ...)`        | `NAVAUTH_AUDIT_DSN`     |
+| *any other asyncdb driver*| SQL          | uses `NAVAUTH_AUDIT_PARAMSTYLE` placeholders      | `NAVAUTH_AUDIT_DSN`     |
 
 ### OpenTelemetry routing and login outcomes
 
 Install `navigator-auth[otel]` before enabling an OTLP destination. The mode
 matrix is intentionally small:
 
-| `ENABLE_AUDIT_LOG` | `AUDIT_BACKEND` | `AUDIT_OTEL_ENABLED` | Result |
+| `NAVAUTH_ENABLE_AUDIT_LOG` | `NAVAUTH_AUDIT_BACKEND` | `NAVAUTH_AUDIT_OTEL_ENABLED` | Result |
 |---|---|---|---|
 | `false` | any | any | Logger fallback for access decisions; no exporter or login outcome. |
 | `true` | an existing primary | `false` | Current primary behavior only. |
 | `true` | an existing primary | `true` | One primary write plus one best-effort OTLP copy. |
 | `true` | `otel` | either | OTLP only; no driver, DSN, DNS lookup, or primary write. |
 
-When either OTLP mode is effective, unset `AUDIT_LOGIN_FAILURES` and
-`AUDIT_LOGIN_SUCCESSES` each default to enabled. Set either flag explicitly to
+When either OTLP mode is effective, unset `NAVAUTH_AUDIT_LOGIN_FAILURES` and
+`NAVAUTH_AUDIT_LOGIN_SUCCESSES` each default to enabled. Set either flag explicitly to
 control that outcome alone; an explicit `true` also permits that primary audit
 outcome without the OTLP extra. Failed and completed logins are distinct from
 access decisions. A terminal login failure is one of `rejected`,
@@ -76,7 +76,7 @@ OTLP exports only an allowlisted projection: it does not copy request bodies,
 credentials, cookies, raw URLs, query parameters, free-form errors, or
 identity claims. Trace identifiers are snapshotted when an active span exists;
 baggage and the live context are not retained. Client IP is omitted unless
-`AUDIT_OTEL_INCLUDE_CLIENT_IP=true`, and then only a validated transport peer
+`NAVAUTH_AUDIT_OTEL_INCLUDE_CLIENT_IP=true`, and then only a validated transport peer
 address is emitted. Operators must enforce tenant access in their logging
 backend; metadata is not an authorization boundary.
 
@@ -94,8 +94,8 @@ not a receipt from Loki. Applications that create a standalone `AuditLog` must
 await `aclose()` during cleanup so its owned worker can drain. PDP-managed
 instances are closed through aiohttp cleanup.
 
-To roll back, first set `AUDIT_OTEL_ENABLED=false` (or restore the prior
-primary `AUDIT_BACKEND`) and restart the application. Keep SQL selected where
+To roll back, first set `NAVAUTH_AUDIT_OTEL_ENABLED=false` (or restore the prior
+primary `NAVAUTH_AUDIT_BACKEND`) and restart the application. Keep SQL selected where
 durable, tenant-scoped `AuditLog.query(tenant=...)` reads are required: that
 API is SQL-only and always requires a tenant. See the
 [OpenTelemetry and Grafana operator guide](../wiki/abac/audit-log-otel.md)
@@ -103,7 +103,7 @@ for endpoint profiles, Collector routing, privacy, and alert exercises.
 
 ### Development / testing fallback
 
-When `ENVIRONMENT` is `development` or `testing` **and** `AUDIT_BACKEND=influx`,
+When `ENVIRONMENT` is `development` or `testing` **and** `NAVAUTH_AUDIT_BACKEND=influx`,
 the audit log is silently downgraded to the `log` backend to avoid needing a
 live InfluxDB. All other backends are honoured in every environment.
 
@@ -120,13 +120,13 @@ from `SQL_PARAMSTYLES`:
 | `qmark`     | `?`         | `mssql`, `sqlite`, `duckdb`          |
 | `named`     | `:1, :2`    | `oracle`                             |
 
-Any SQL driver **not** in that table falls back to `AUDIT_PARAMSTYLE`
-(default `format`). Set `AUDIT_PARAMSTYLE` explicitly if you point
-`AUDIT_BACKEND` at a driver whose dialect differs from the default.
+Any SQL driver **not** in that table falls back to `NAVAUTH_AUDIT_PARAMSTYLE`
+(default `format`). Set `NAVAUTH_AUDIT_PARAMSTYLE` explicitly if you point
+`NAVAUTH_AUDIT_BACKEND` at a driver whose dialect differs from the default.
 
 > **Note on Oracle / DuckDB:** these drivers have driver-specific bind
 > behaviours in `asyncdb` and may require additional tuning of
-> `AUDIT_PARAMSTYLE` or the target schema. `pg`/`postgres`, `mysql`, `mssql`
+> `NAVAUTH_AUDIT_PARAMSTYLE` or the target schema. `pg`/`postgres`, `mysql`, `mssql`
 > and `sqlite` are the exercised SQL paths.
 
 ## Audit record schema
@@ -191,15 +191,15 @@ rows = await audit.query(
 ### Log only (no external dependency)
 
 ```bash
-AUDIT_BACKEND=log
+NAVAUTH_AUDIT_BACKEND=log
 ```
 
 ### PostgreSQL
 
 ```bash
-AUDIT_BACKEND=pg
-AUDIT_DSN=postgres://user:pass@localhost:5432/navigator
-AUDIT_TABLE=audit_log
+NAVAUTH_AUDIT_BACKEND=pg
+NAVAUTH_AUDIT_DSN=postgres://user:pass@localhost:5432/navigator
+NAVAUTH_AUDIT_TABLE=audit_log
 ```
 
 ```sql
@@ -234,22 +234,22 @@ CREATE INDEX idx_audit_log_tenant_ts ON audit_log (tenant, timestamp DESC);
 ### MySQL / MariaDB
 
 ```bash
-AUDIT_BACKEND=mysql
-AUDIT_DSN=mysql://user:pass@localhost:3306/navigator
+NAVAUTH_AUDIT_BACKEND=mysql
+NAVAUTH_AUDIT_DSN=mysql://user:pass@localhost:3306/navigator
 ```
 
 ### MongoDB
 
 ```bash
-AUDIT_BACKEND=mongo
-AUDIT_DSN=mongodb://user:pass@localhost:27017/navigator
-AUDIT_TABLE=audit_log            # used as the collection name
+NAVAUTH_AUDIT_BACKEND=mongo
+NAVAUTH_AUDIT_DSN=mongodb://user:pass@localhost:27017/navigator
+NAVAUTH_AUDIT_TABLE=audit_log            # used as the collection name
 ```
 
 ### InfluxDB (production default)
 
 ```bash
-AUDIT_BACKEND=influx
+NAVAUTH_AUDIT_BACKEND=influx
 INFLUX_HOST=influx.internal
 INFLUX_PORT=8086
 INFLUX_DATABASE=navigator_audit
@@ -260,9 +260,9 @@ INFLUX_TOKEN=***
 ### Unlisted SQL driver
 
 ```bash
-AUDIT_BACKEND=some_new_sql_driver
-AUDIT_DSN=...
-AUDIT_PARAMSTYLE=qmark           # tell AuditLog which placeholder to emit
+NAVAUTH_AUDIT_BACKEND=some_new_sql_driver
+NAVAUTH_AUDIT_DSN=...
+NAVAUTH_AUDIT_PARAMSTYLE=qmark           # tell AuditLog which placeholder to emit
 ```
 
 ## Implementation notes

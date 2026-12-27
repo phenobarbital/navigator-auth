@@ -1,5 +1,13 @@
 # Unreleased
 
+## Breaking changes
+
+- Every audit and OpenTelemetry variable now has the `NAVAUTH_` prefix, so it cannot clash with other projects:
+  `ENABLE_AUDIT_LOG`, `AUDIT_*` and `OTEL_*` become `NAVAUTH_ENABLE_AUDIT_LOG`, `NAVAUTH_AUDIT_*` and
+  `NAVAUTH_OTEL_*`. The old names are ignored, with no fallback. The names in `navigator_auth.conf` do not change.
+- The audit exporter ignores the host's `OTEL_*` settings, including the headers, certificates and compression that
+  the OpenTelemetry SDK reads by itself.
+
 ## Features
 
 - `AUTH_MFA_MINIMUM_MODE` (`off` by default, `optional` or `enforced`) sets the least strict second-factor mode for
