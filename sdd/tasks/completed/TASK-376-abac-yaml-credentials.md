@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-118 - Credential constraints for ABAC resource policies
 **Spec**: `sdd/specs/abac-auth-methods.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-373
@@ -168,4 +168,15 @@ Check lossless round trips and rejected entries for both YAML paths. Use a valid
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-376
+- Feature: abac-auth-methods
+- Implementation SHA: 1e5e6588020ff3ae54671ab30c7c27e96cc5fbc1
+- Closed at (UTC): 2026-12-27T12:59:53+00:00
+- Fix commits: 4e6920044cb907028c1dc86dd91c6d1b30bccab7
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 347s · Tokens: n/a |

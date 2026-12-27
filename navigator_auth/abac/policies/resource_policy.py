@@ -59,12 +59,11 @@ class ResourcePolicy(AbstractPolicy):
             self._patterns_by_type[pattern.resource_type].append(pattern)
 
         # Parse subjects
-        if isinstance(subjects, dict):
-            self._subjects = SubjectSpec.from_dict(subjects)
-        elif isinstance(subjects, SubjectSpec):
+        if isinstance(subjects, SubjectSpec):
             self._subjects = subjects
         else:
-            self._subjects = SubjectSpec()
+            # Raises on anything but a mapping of known keys or None.
+            self._subjects = SubjectSpec.from_dict(subjects)
 
         # Parse actions
         self._actions: Set[str] = set(actions) if actions else set()
@@ -109,12 +108,29 @@ class ResourcePolicy(AbstractPolicy):
     def matches_subject(self, ctx: EvalContext) -> bool:
         """Check if the context's user matches the policy subjects."""
         try:
-            username = ctx.userinfo.get('username', '')
-            user_groups = set(ctx.userinfo.get('groups', []))
-            user_roles = set(ctx.userinfo.get('roles', []))
+            info = getattr(ctx, "userinfo", None) or {}
+            # Any object with `.get` is accepted: rejecting non-dict mappings would
+            # stop deny policies from matching them.
+            if not callable(getattr(info, "get", None)):
+                return False
+            username = info.get("username", getattr(getattr(ctx, "user", None), "username", ""))
+            user_groups = {name for name in info.get("groups") or () if isinstance(name, str)}
+            user_roles = {name for name in info.get("roles") or () if isinstance(name, str)}
+            verified = subject_is_authenticated(ctx)
+            mech = getattr(ctx, "auth_mechanism", None) if verified else None
+            pair = getattr(ctx, "api_key_identity", None) if verified else None
+            if not isinstance(mech, str):
+                mech = None
             # "*" means any authenticated user; a deny policy still covers everyone.
-            authenticated = self.effect == PolicyEffect.DENY or subject_is_authenticated(ctx)
-            return self._subjects.matches_user(username, user_groups, user_roles, authenticated=authenticated)
+            authenticated = self.effect == PolicyEffect.DENY or verified
+            return self._subjects.matches_user(
+                username,
+                user_groups,
+                user_roles,
+                authenticated=authenticated,
+                auth_mechanism=mech,
+                api_key_identity=pair,
+            )
         except (KeyError, TypeError, AttributeError):
             return False
 

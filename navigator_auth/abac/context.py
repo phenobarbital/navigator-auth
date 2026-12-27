@@ -214,6 +214,69 @@ def subject_is_authenticated(ctx: Any) -> bool:
     return False
 
 
+def snapshot_request_credentials(
+    request: Any, user: Any, userinfo: Any
+) -> tuple[Optional[str], Optional[tuple[int, str]]]:
+    """Read verified request evidence and check every available owner.
+
+    Args:
+        request: The current request.
+        user: The request's user object, if any.
+        userinfo: The session user information, if any.
+
+    Returns:
+        ``(mechanism, (owner_id, device_id))``; each part is None when unverified.
+    """
+    from navigator_auth.conf import (  # noqa: PLC0415 — lazy, like _load_tenant_conf
+        AUTH_API_KEY_IDENTITY_KEY,
+        AUTH_MECHANISM_APIKEY,
+        AUTH_MECHANISM_KEY,
+    )
+    from navigator_auth.abac.policies.resources import (  # noqa: PLC0415 — import cycle
+        _AUTH_METHODS,
+        _normalize_api_key_identity,
+        CredentialSubjectError,
+    )
+
+    getter = getattr(request, "get", None)
+    if not callable(getter) or getter("authenticated", False) is not True:
+        return None, None
+
+    auth_mechanism = getter(AUTH_MECHANISM_KEY)
+    if not isinstance(auth_mechanism, str) or auth_mechanism not in _AUTH_METHODS:
+        return None, None
+    if auth_mechanism != AUTH_MECHANISM_APIKEY:
+        return auth_mechanism, None
+
+    try:
+        owner_id, device_id = _normalize_api_key_identity(getter(AUTH_API_KEY_IDENTITY_KEY))
+    except CredentialSubjectError:
+        return auth_mechanism, None
+    if device_id is None:
+        return auth_mechanism, None
+
+    def owner_matches(value: Any) -> bool:
+        if value is None:
+            return True
+        if isinstance(value, (bool, float)) or not isinstance(value, (int, str)):
+            return False
+        try:
+            return int(value) == owner_id
+        except (TypeError, ValueError):
+            return False
+
+    if isinstance(userinfo, Mapping) and not owner_matches(userinfo.get("user_id")):
+        return auth_mechanism, None
+    if user is not None:
+        try:
+            user_owner_id = getattr(user, "user_id", None)
+        except Exception:  # noqa: BLE001 — malformed identity evidence fails closed
+            return auth_mechanism, None
+        if not owner_matches(user_owner_id):
+            return auth_mechanism, None
+    return auth_mechanism, (owner_id, device_id)
+
+
 class EvalContext(dict, MutableMapping):
     """EvalContext.
 
@@ -288,6 +351,9 @@ class EvalContext(dict, MutableMapping):
         self.store["client_id"] = resolved_client
 
         self.update(*args, **kwargs)
+        self.store["auth_mechanism"], self.store["api_key_identity"] = snapshot_request_credentials(
+            request, user, userinfo
+        )
         self._columns = list(self.store.keys())
 
     def __missing__(self, key):

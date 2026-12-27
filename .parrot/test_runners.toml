@@ -1,0 +1,2 @@
+[runners.cargo]
+crate = "rs_pep"

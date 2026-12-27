@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-118 - Credential constraints for ABAC resource policies
 **Spec**: `sdd/specs/abac-auth-methods.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-373
@@ -135,4 +135,15 @@ Run both adapter regression suites. Check a valid allow followed by a malformed 
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-375
+- Feature: abac-auth-methods
+- Implementation SHA: 5941c075c913991fab3b05ad8b8ec08e40f631e9
+- Closed at (UTC): 2026-12-27T12:59:27+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a |

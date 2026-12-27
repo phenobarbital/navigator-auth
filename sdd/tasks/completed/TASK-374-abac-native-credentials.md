@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-118 - Credential constraints for ABAC resource policies
 **Spec**: `sdd/specs/abac-auth-methods.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -161,7 +161,7 @@ fn test_native_credential_contract() {
 
 ## Validation Commands
 
-- `cargo test --manifest-path navigator_auth/rs_pep/Cargo.toml tests::`
+- `cargo test -p rs_pep tests::`
 
 ## Test Specification
 
@@ -177,4 +177,18 @@ Deserialize omitted fields, empty arrays, method-only, owner-only and paired pol
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-374
+- Feature: abac-auth-methods
+- Implementation SHA: f11efc15ddc104f1b22c6d9304cf82073e68fa1b
+- Closed at (UTC): 2026-12-27T12:40:12+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | AC5 rebuilt module exposes CREDENTIAL_SUBJECTS_V1 :: command=uv run --no-sync --with 'setuptools-rust>=1.10.2' python setup.py build_ext --inplace :: prerequisite=setuptools-rust |
+| recovery | Attempts 1 and 2 were rejected by engine validation faults (issue:d4c3a19cad50, issue:19e0dadbda5c); runner config 12b1da6 and validation command b654e7a approved by the user |
+| reuse | R7: extended matches_subject, SubjectSpec and UserContext in place; no existing native credential predicate |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 · Duration: 265s · Tokens: n/a |

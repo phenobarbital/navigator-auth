@@ -123,6 +123,7 @@ AUTH_MECHANISM_DJANGO = "django"
 # assurance (mfa/amr/auth_method) and identity of the VALIDATED bearer token. ABAC
 # uses it instead of the identity-shared session for bearer requests.
 AUTH_BEARER_CONTEXT_KEY = "auth_bearer_context"
+AUTH_API_KEY_IDENTITY_KEY = "api_key_identity"
 
 # Version / Deployment Headers:
 import platform  # noqa: E402

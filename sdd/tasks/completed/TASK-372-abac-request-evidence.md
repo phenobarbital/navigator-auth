@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-118 - Credential constraints for ABAC resource policies
 **Spec**: `sdd/specs/abac-auth-methods.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -220,4 +220,16 @@ Run the existing request and Guardian suites. Trace no-key and refusal exits, a 
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-372
+- Feature: abac-auth-methods
+- Implementation SHA: 489d8d0ddc174557110923c86684fef84735c204
+- Closed at (UTC): 2026-12-27T12:51:02+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| coverage | Middleware and PDP behaviour tests are delivered by TASK-379 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 321s · Tokens: n/a |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-118 - Credential constraints for ABAC resource policies
 **Spec**: `sdd/specs/abac-auth-methods.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -201,4 +201,16 @@ Exercise both i64 endpoints and overflow, bool, strings, empty lists/sets, nulls
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-373
+- Feature: abac-auth-methods
+- Implementation SHA: ec8cfacab34b06a2501be1f1894a2a980b1407aa
+- Closed at (UTC): 2026-12-27T12:51:10+00:00
+- Fix commits: 244747439b445e1d84bea05c835d44b91fb76986
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_feedback | coder-feedback:a83a636d5e14e0d38c5c99d1 - non-dict userinfo stopped matching deny rules; fixed in 2447474 with a regression test |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 494s · Tokens: n/a |
