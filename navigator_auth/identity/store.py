@@ -8,6 +8,7 @@ import json
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any, AsyncGenerator, Optional
+from collections.abc import Mapping
 from datetime import datetime, timezone
 
 from asyncdb.exceptions import NoDataFound
@@ -31,9 +32,9 @@ _REFRESH_TRY_LOCK = "SELECT pg_try_advisory_lock(hashtextextended($1, 0))"
 _REFRESH_UNLOCK = "SELECT pg_advisory_unlock(hashtextextended($1, 0))"
 _REFRESH_LOCK_POLL = 0.1  # seconds between attempts while another worker refreshes
 
-# (pool, connection) holding this task's refresh lock. IdentityStore calls made
+# (pool, connection, account lock key) held by this task. IdentityStore calls
 # inside the lock reuse that connection instead of taking a second one.
-_REFRESH_CONNECTION: ContextVar[Optional[tuple[Any, Any]]] = ContextVar(
+_REFRESH_CONNECTION: ContextVar[Optional[tuple[Any, ...]]] = ContextVar(
     "navigator_auth_identity_refresh_connection", default=None
 )
 
@@ -137,6 +138,17 @@ def _user_id_param(value: Any) -> Any:
 
 
 _JSONB_COLUMNS = frozenset({"scopes", "auth_data", "attributes"})
+_GRANT_METADATA_KEYS = frozenset(
+    {
+        "display_name",
+        "email",
+        "cloud_id",
+        "site_url",
+        "grant_origin",
+        "tenant_id",
+        "user_principal_name",
+    }
+)
 
 
 async def _update_identity_row(
@@ -319,7 +331,7 @@ class IdentityStore:
                         f"credential after {timeout:g}s; try again."
                     )
                 await asyncio.sleep(_REFRESH_LOCK_POLL)
-            held = _REFRESH_CONNECTION.set((self._pool, conn))
+            held = _REFRESH_CONNECTION.set((self._pool, conn, key))
             try:
                 yield
             finally:
@@ -674,6 +686,184 @@ class IdentityStore:
                 "for this account; the refreshed credential was not stored."
             )
         return identity
+
+    @asynccontextmanager
+    async def _account_guard(
+        self, provider: str, user_id: Any, provider_user_id: Any
+    ) -> AsyncGenerator[None, None]:
+        """Hold the account lock, or reuse the lock already held for this account."""
+        key = _REFRESH_LOCK_KEY.format(
+            provider=provider,
+            user_id=user_id,
+            provider_user_id=provider_user_id,
+        )
+        held = _REFRESH_CONNECTION.get()
+        if (
+            held is not None
+            and held[0] is self._pool
+            and len(held) > 2
+            and held[2] == key
+        ):
+            yield
+            return
+        async with self.refresh_lock(provider, user_id, provider_user_id):
+            yield
+
+    async def save_delegated_grant(
+        self,
+        user_id: int,
+        provider: str,
+        token: TokenResponse,
+        *,
+        metadata: Mapping[str, str],
+    ) -> UserIdentity:
+        """Save one verified delegated account with newly sealed credentials.
+
+        Raises:
+            ValueError: The account or access token is missing, or metadata is
+                outside the delegated-grant allowlist.
+            NoDataFound: The exact account is ambiguous or changed before the
+                keyed write completed.
+            IdentityRefreshBusy: The exact-account lock remained unavailable.
+        """
+        puid = token.provider_user_id
+        if not puid or not token.access_token:
+            raise ValueError(
+                "save_delegated_grant: a verified account id and an access "
+                "token are required"
+            )
+        unknown = set(metadata) - _GRANT_METADATA_KEYS
+        if unknown:
+            raise ValueError(
+                f"save_delegated_grant: metadata keys not allowed: {sorted(unknown)}"
+            )
+
+        puid = str(puid)
+        async with self._account_guard(provider, user_id, puid):
+            async with self._connection() as conn:
+                rows = await _filter_identities(
+                    conn,
+                    user_id=_user_id_param(user_id),
+                    auth_provider=provider,
+                    provider_user_id=puid,
+                )
+                if len(rows) > 1:
+                    raise NoDataFound(
+                        f"{provider}: delegated account {puid} is ambiguous; "
+                        "the credential was not stored."
+                    )
+
+                now = datetime.now(timezone.utc)
+                values = {
+                    "access_token": self._seal(
+                        token.access_token,
+                        user_id,
+                        provider,
+                        puid,
+                        "access_token",
+                    ),
+                    "refresh_token": (
+                        self._seal(
+                            token.refresh_token,
+                            user_id,
+                            provider,
+                            puid,
+                            "refresh_token",
+                        )
+                        if token.refresh_token
+                        else None
+                    ),
+                    "id_token": (
+                        self._seal(
+                            token.id_token,
+                            user_id,
+                            provider,
+                            puid,
+                            "id_token",
+                        )
+                        if token.id_token
+                        else None
+                    ),
+                    "scopes": list(token.scopes or []),
+                    "token_type": token.token_type,
+                    "expires_at": token.expires_at,
+                    "refreshed_at": now,
+                    "enabled": True,
+                    "key_version": self._cipher.key_id,
+                    "auth_data": dict(metadata),
+                }
+                if rows:
+                    identity = rows[0]
+                    if not await _update_identity_row(
+                        conn,
+                        getattr(identity, "identity_id", None),
+                        getattr(identity, "provider_user_id", None),
+                        values,
+                    ):
+                        raise NoDataFound(
+                            f"{provider}: delegated account {puid} changed while "
+                            "it was being saved; the credential was not stored."
+                        )
+                    for key, value in values.items():
+                        setattr(identity, key, value)
+                    return identity
+
+                UserIdentity.Meta.connection = conn
+                identity = UserIdentity(
+                    user_id=user_id,
+                    auth_provider=provider,
+                    provider_user_id=puid,
+                    **values,
+                )
+                return await identity.insert()
+
+    async def disconnect_grant(
+        self,
+        user_id: int,
+        provider: str,
+        provider_user_id: str,
+    ) -> bool:
+        """Disable and clear only one matching delegated account."""
+        if not provider_user_id:
+            return False
+        provider_user_id = str(provider_user_id)
+        async with self._account_guard(provider, user_id, provider_user_id):
+            async with self._connection() as conn:
+                rows = await _filter_identities(
+                    conn,
+                    user_id=_user_id_param(user_id),
+                    auth_provider=provider,
+                    provider_user_id=provider_user_id,
+                )
+                changed = False
+                for identity in rows:
+                    if not (
+                        getattr(identity, "enabled", False)
+                        or getattr(identity, "access_token", None) is not None
+                        or getattr(identity, "refresh_token", None) is not None
+                        or getattr(identity, "id_token", None) is not None
+                    ):
+                        continue
+                    values = {
+                        "enabled": False,
+                        "access_token": None,
+                        "refresh_token": None,
+                        "id_token": None,
+                    }
+                    if not await _update_identity_row(
+                        conn,
+                        getattr(identity, "identity_id", None),
+                        getattr(identity, "provider_user_id", None),
+                        values,
+                    ):
+                        raise NoDataFound(
+                            f"{provider}: delegated account {provider_user_id} "
+                            "changed while it was being disconnected."
+                        )
+                    for key, value in values.items():
+                        setattr(identity, key, value)
+                    changed = True
+                return changed
 
     def decrypt_credential(self, identity: UserIdentity) -> TokenResponse:
         """Decrypt a stored identity row into a TokenResponse.
