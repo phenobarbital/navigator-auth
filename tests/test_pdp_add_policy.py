@@ -101,14 +101,15 @@ def _evaluator_state(pdp: PDP) -> dict:
 
 @pytest.mark.asyncio
 async def test_credential_policy_activation(
-    pdp_with_storage: PDP, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    pdp_with_storage: PDP,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Confirm invalid credentials cannot publish part of a policy set."""
     pdp = pdp_with_storage
     good = _write_policy_dir(tmp_path / "good", _GOOD_CREDENTIAL_POLICY)
-    bad_selector = {**_GOOD_CREDENTIAL_POLICY, "name": "bad_selector",
-                    "subjects": {"auth_methods": [_SENTINEL]}}
+    bad_selector = {**_GOOD_CREDENTIAL_POLICY, "name": "bad_selector", "subjects": {"auth_methods": [_SENTINEL]}}
     bad = _write_policy_dir(tmp_path / "bad", _GOOD_CREDENTIAL_POLICY, bad_selector)
     legacy = _write_policy_dir(tmp_path / "legacy", _LEGACY_YAML_POLICY)
     db_rows = await good.load_policies()
@@ -159,10 +160,15 @@ async def test_credential_policy_activation(
     pdp.add_policy(Policy(name="legacy_add", resource=["urn:uri:/dashboard/"]))
     assert pdp.evaluator.check_access(_ctx(), ResourceType.URI, "/dashboard/", "uri:read").allowed
     with pytest.raises(CredentialSubjectError) as masked_add:
-        pdp.add_policy(ResourcePolicy(
-            name="masked_add", effect=PolicyEffect.ALLOW, resources=["uri:/api/*"],
-            actions=["uri:read"], subjects={"auth_methods": ["apikey"]},
-        ))
+        pdp.add_policy(
+            ResourcePolicy(
+                name="masked_add",
+                effect=PolicyEffect.ALLOW,
+                resources=["uri:/api/*"],
+                actions=["uri:read"],
+                subjects={"auth_methods": ["apikey"]},
+            )
+        )
     assert str(masked_add.value) == "Native credential subjects are unavailable"
     before = _evaluator_state(pdp)
     pdp.yaml_storage = good
@@ -188,25 +194,27 @@ async def test_credential_policy_activation(
 @pytest.mark.parametrize(
     ("entry", "message"),
     [
-        ({"effect": "allow", "resources": ["uri:/api/*"], "subjects": {"auth_methods": ["apikey"]}},
-         "Credential subject policy requires a name"),
-        ({**_GOOD_CREDENTIAL_POLICY, "conditions": None},
-         "Credential subject policy conditions must be a mapping"),
-        ({**_GOOD_CREDENTIAL_POLICY, "subjects": {"auth_methods": []}},
-         "Invalid credential subject selector"),
-        ({**_GOOD_CREDENTIAL_POLICY, "subjects": {"api_keys": None}},
-         "Invalid credential subject selector"),
-        ({**_GOOD_CREDENTIAL_POLICY, "subjects": {"auth_methods": [_SENTINEL]}},
-         "Invalid credential subject selector"),
-        ({**_GOOD_CREDENTIAL_POLICY, "subjects": {"api_keys": [{"user_id": _SENTINEL}]}},
-         "Invalid credential subject selector"),
-        ({**_GOOD_CREDENTIAL_POLICY, "auth_methods": ["apikey"]},
-         "Credential subject selectors belong under subjects"),
-        ({**_GOOD_CREDENTIAL_POLICY, "policy_type": "policy"},
-         "Credential subject selectors require a resource policy"),
-        ({"name": "classic", "effect": "allow", "resource": "uri:/api/*",
-          "subjects": {"auth_methods": ["apikey"]}},
-         "Credential subject selectors require a resource policy"),
+        (
+            {"effect": "allow", "resources": ["uri:/api/*"], "subjects": {"auth_methods": ["apikey"]}},
+            "Credential subject policy requires a name",
+        ),
+        ({**_GOOD_CREDENTIAL_POLICY, "conditions": None}, "Credential subject policy conditions must be a mapping"),
+        ({**_GOOD_CREDENTIAL_POLICY, "subjects": {"auth_methods": []}}, "Invalid credential subject selector"),
+        ({**_GOOD_CREDENTIAL_POLICY, "subjects": {"api_keys": None}}, "Invalid credential subject selector"),
+        ({**_GOOD_CREDENTIAL_POLICY, "subjects": {"auth_methods": [_SENTINEL]}}, "Invalid credential subject selector"),
+        (
+            {**_GOOD_CREDENTIAL_POLICY, "subjects": {"api_keys": [{"user_id": _SENTINEL}]}},
+            "Invalid credential subject selector",
+        ),
+        ({**_GOOD_CREDENTIAL_POLICY, "auth_methods": ["apikey"]}, "Credential subject selectors belong under subjects"),
+        (
+            {**_GOOD_CREDENTIAL_POLICY, "policy_type": "policy"},
+            "Credential subject selectors require a resource policy",
+        ),
+        (
+            {"name": "classic", "effect": "allow", "resource": "uri:/api/*", "subjects": {"auth_methods": ["apikey"]}},
+            "Credential subject selectors require a resource policy",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -227,12 +235,30 @@ async def test_credential_rejections_are_exact_and_silent(tmp_path, entry, messa
 @pytest.mark.parametrize(
     ("row", "expected"),
     [
-        ({"name": "classic", "effect": "ALLOW", "resource": "uri:/api/*",
-          "auth_methods": ["apikey"]}, "Credential subjects require a resource policy"),
-        ({"name": "file", "policy_type": "file", "effect": "ALLOW", "resource": "uri:/api/*",
-          "subjects": {"auth_methods": ["apikey"]}}, "Credential subjects require a resource policy"),
-        ({"name": "object", "policy_type": "object", "effect": "ALLOW", "objects": ["uri:/api/*"],
-          "subjects": {"auth_methods": ["apikey"]}}, "Credential subjects require a resource policy"),
+        (
+            {"name": "classic", "effect": "ALLOW", "resource": "uri:/api/*", "auth_methods": ["apikey"]},
+            "Credential subjects require a resource policy",
+        ),
+        (
+            {
+                "name": "file",
+                "policy_type": "file",
+                "effect": "ALLOW",
+                "resource": "uri:/api/*",
+                "subjects": {"auth_methods": ["apikey"]},
+            },
+            "Credential subjects require a resource policy",
+        ),
+        (
+            {
+                "name": "object",
+                "policy_type": "object",
+                "effect": "ALLOW",
+                "objects": ["uri:/api/*"],
+                "subjects": {"auth_methods": ["apikey"]},
+            },
+            "Credential subjects require a resource policy",
+        ),
     ],
 )
 def test_adapter_rejects_non_resource_credential_rows(row, expected):
@@ -244,11 +270,27 @@ def test_adapter_rejects_non_resource_credential_rows(row, expected):
 
 def test_adapter_skipped_constrained_allow_fails_batch():
     """A constrained ALLOW that cannot be adapted rejects the whole batch with no partial result."""
-    row = {"name": "skipped", "policy_type": "resource", "effect": "ALLOW", "resources": ["uri:/api/*"],
-           "actions": 5, "subjects": {"auth_methods": ["apikey"]}}
+    row = {
+        "name": "skipped",
+        "policy_type": "resource",
+        "effect": "ALLOW",
+        "resources": ["uri:/api/*"],
+        "actions": 5,
+        "subjects": {"auth_methods": ["apikey"]},
+    }
     with pytest.raises(CredentialSubjectError) as exc:
-        PolicyAdapter.adapt_batch([row, {"name": "plain", "policy_type": "resource", "effect": "ALLOW",
-                                         "resources": ["uri:/plain/*"], "actions": ["uri:read"]}])
+        PolicyAdapter.adapt_batch(
+            [
+                row,
+                {
+                    "name": "plain",
+                    "policy_type": "resource",
+                    "effect": "ALLOW",
+                    "resources": ["uri:/plain/*"],
+                    "actions": ["uri:read"],
+                },
+            ]
+        )
     assert str(exc.value) == "Credential constrained policy could not be adapted"
 
 
