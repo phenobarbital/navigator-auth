@@ -24,7 +24,62 @@
         <input type="hidden" name="resource" value="{{ resource }}">
         <input type="hidden" name="prompt" value="{{ prompt }}">
         <input type="hidden" name="device_user_code" value="{{ device_user_code }}">
-        <input type="submit" value="Sign in">
+        {% if show_unlock %}
+        <label for="unlock_code">Code we e-mailed you</label>
+        <input type="text" name="unlock_code" id="unlock_code" autocomplete="one-time-code">
+        {% endif %}
+        <input type="hidden" name="pow" id="login-pow" value="">
+        <input type="submit" value="Sign in"{% if pow_challenge %} disabled{% endif %}>
+        {% if pow_challenge %}
+        <noscript>This browser cannot complete the check without JavaScript.</noscript>
+        <p id="work-status" role="status" data-challenge="{{ pow_challenge }}" data-bits="{{ pow_bits }}">
+          Checking this sign-in…
+        </p>
+        <script>
+        (async function () {
+          const box = document.getElementById("work-status");
+          const field = document.getElementById("login-pow");
+          const button = field.form.querySelector('input[type="submit"]');
+          field.form.addEventListener("submit", event => { if (!field.value) event.preventDefault(); });
+          if (!globalThis.crypto?.subtle) {
+            box.textContent = "This browser cannot complete the check.";
+            return;
+          }
+          const challenge = box.dataset.challenge;
+          const bits = Number(box.dataset.bits);
+          const failed = "The check could not be completed. Open the sign-in page again.";
+          if (!Number.isInteger(bits) || bits < 1 || bits > 32) {
+            box.textContent = failed;
+            return;
+          }
+          const full = Math.floor(bits / 8);
+          const rest = bits % 8;
+          const solves = digest => {
+            const bytes = new Uint8Array(digest);
+            return bytes.subarray(0, full).every(byte => byte === 0) && (rest === 0 || bytes[full] >> (8 - rest) === 0);
+          };
+          const encoder = new TextEncoder();
+          const deadline = Date.now() + 120000;  // lifetime of a server challenge
+          const batch = 256;
+          try {
+            for (let start = 0; Date.now() < deadline; start += batch) {
+              const digests = await Promise.all(Array.from({ length: batch }, (_, i) =>
+                crypto.subtle.digest("SHA-256", encoder.encode(challenge + "." + (start + i)))));
+              const found = digests.findIndex(solves);
+              if (found !== -1) {
+                field.value = challenge + "." + (start + found);
+                box.textContent = "";
+                button.disabled = false;
+                return;
+              }
+            }
+          } catch (err) {
+            // Reported below.
+          }
+          box.textContent = failed;
+        })();
+        </script>
+        {% endif %}
         {% if not device_user_code %}
         <button type="button" id="passkey-signin" hidden>Sign in with a passkey</button>
         <div id="passkey-error" role="alert" hidden></div>
