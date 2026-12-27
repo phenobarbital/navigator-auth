@@ -239,6 +239,10 @@ class SafeModel(Model):
     async def filter(cls, *args: Any, _connection: Any = None, **kwargs: Any) -> list:
         """Return the rows that match; unknown names are ignored, as in asyncdb."""
         conn = cls._bound_connection(_connection)
+        # asyncdb reads these as a column list and a condition tree. Ignoring
+        # them would return every row of the table.
+        if args or ("where" in kwargs and "where" not in cls.columns(cls)):
+            raise ModelError(f"filter() of {cls.Meta.name} takes column=value pairs only")
         try:
             where, params = build_where(cls, kwargs, operators=True)
         except _Unmatchable:

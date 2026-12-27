@@ -293,3 +293,11 @@ async def test_writes_with_a_plain_key_still_run() -> None:
     assert await row.delete(_connection=conn) == "DELETE 1"
     assert await UserGroup.updating(_connection=conn, _filter={"user_id": "1", "group_id": 2}, created_by="o'b") == []
     assert [sql for sql, _ in conn.calls] == ["UPDATE", "DELETE", "UPDATING"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("args", "kwargs"), [(("username",), {}), ((), {"where": {"user_id": 1}})])
+async def test_filter_refuses_asyncdb_only_arguments(args, kwargs):
+    """A condition that would be ignored must not return the whole table."""
+    with pytest.raises(ModelError):
+        await User.filter(*args, _connection=object(), **kwargs)
