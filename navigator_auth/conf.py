@@ -284,7 +284,7 @@ AUTH_PROBE_IGNORE_IPS = [e.strip() for e in config.get("AUTH_PROBE_IGNORE_IPS", 
 # (HTTP 429 with Retry-After), unless AUTH_LOGIN_LOCKOUT is off. Counters live
 # in Redis (REDIS_AUTH_URL), shared by all workers; a Redis error lets the
 # login through. The client IP honours ALLOWED_IP_TRUSTED_PROXIES. 0 disables it.
-AUTH_LOGIN_MAX_ATTEMPTS = config.getint("AUTH_LOGIN_MAX_ATTEMPTS", fallback=10)   # was 20
+AUTH_LOGIN_MAX_ATTEMPTS = config.getint("AUTH_LOGIN_MAX_ATTEMPTS", fallback=10)  # was 20
 AUTH_LOGIN_ATTEMPTS_WINDOW = config.getint("AUTH_LOGIN_ATTEMPTS_WINDOW", fallback=900)
 AUTH_LOGIN_LOCKOUT = config.getboolean("AUTH_LOGIN_LOCKOUT", fallback=True)
 AUTH_LOGIN_LOCKOUT_TTL = config.getint("AUTH_LOGIN_LOCKOUT_TTL", fallback=300)
