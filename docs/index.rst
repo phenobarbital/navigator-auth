@@ -37,6 +37,7 @@ This project is licensed under the terms of the BSD v3. and Apache 2 Dual licens
    api
    config
    settings
+   upgrade-1.0/README
    trusted_proxies
    token_exchange
    migrations
