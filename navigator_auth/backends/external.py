@@ -913,39 +913,42 @@ class ExternalAuth(BaseAuthBackend):
 
     async def exchange_code_for_tokens(self, request: web.Request, flow: dict) -> "TokenResponse":
         """Generic authorization_code exchange for the identity flow."""
+        from ..oauth2 import OAuth2ClientError, _normalize_token, _token_form  # lazy: avoids an import cycle
+
         code = request.rel_url.query.get("code")
         if not code:
             raise AuthException(f"{self._service_name}: no authorization code in callback")
         client_id, client_secret = self.get_identity_client()
         payload = await self.token_request(
             self._token_uri,
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": flow["redirect_uri"],
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
+            data=_token_form(
+                "authorization_code",
+                client_id=client_id,
+                client_secret=client_secret,
+                code=code,
+                redirect_uri=flow["redirect_uri"],
+            ),
         )
-        return TokenResponse.from_oauth_response(payload, scopes=self.identity_scopes())
+        try:
+            return _normalize_token(payload, scopes=self.identity_scopes())
+        except OAuth2ClientError as err:
+            raise AuthException(f"{self._service_name}: unusable token response ({err.code})") from None
 
     async def refresh_identity_tokens(self, refresh_token: str) -> "TokenResponse":
         """Generic refresh_token grant; providers may rotate the token."""
+        from ..oauth2 import OAuth2ClientError, _normalize_token, _token_form  # lazy: avoids an import cycle
+
         client_id, client_secret = self.get_identity_client()
         payload = await self.token_request(
             self._token_uri,
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
+            data=_token_form(
+                "refresh_token", client_id=client_id, client_secret=client_secret, refresh_token=refresh_token
+            ),
         )
-        token = TokenResponse.from_oauth_response(payload)
-        if not token.refresh_token:
-            # provider did not rotate: keep using the current one
-            token.refresh_token = refresh_token
-        return token
+        try:
+            return _normalize_token(payload, previous_refresh_token=refresh_token)
+        except OAuth2ClientError as err:
+            raise AuthException(f"{self._service_name}: unusable token response ({err.code})") from None
 
     async def refresh_provider_tokens(self, token: "TokenResponse") -> Optional["TokenResponse"]:
         """Refresh a LOGIN grant, preserving what that grant was issued for.
