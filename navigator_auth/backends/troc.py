@@ -220,13 +220,13 @@ class TrocToken(BaseAuthBackend):
                 userdata[AUTH_SESSION_OBJECT] = self._merge_claims(userdata[AUTH_SESSION_OBJECT], data)
             except Exception as err:  # pylint: disable=W0703
                 self.logger.error(f"TrocToken: claim merge failed: {type(err).__name__}")
-            uid = user[self.username_attribute]
+            uid = user[self.userid_attribute]
             username = user[self.username_attribute]
-            userdata[self.session_key_property] = uid
+            userdata[self.session_key_property] = username
             usr = await self.create_user(userdata[AUTH_SESSION_OBJECT])
             usr.id = uid
             usr.set(self.username_attribute, username)
-            session = await self.remember(request, uid, userdata, usr)
+            session = await self.remember(request, username, userdata, usr)
             payload = {
                 self.user_property: user[self.userid_attribute],
                 self.username_attribute: username,
@@ -292,7 +292,7 @@ class TrocToken(BaseAuthBackend):
             data, userid = await self.get_token(token, purpose=ACCESS)
             user, userdata = await self.check_credentials(request, userid, data)
             usr = await self.create_user(userdata[AUTH_SESSION_OBJECT])
-            usr.id = user[self.username_attribute]
+            usr.id = user[self.userid_attribute]
             usr.set(self.username_attribute, user[self.username_attribute])
         except AuthException:
             self.logger.warning("TrocToken: rejected an access credential")
