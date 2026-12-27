@@ -43,7 +43,14 @@ from ...exceptions import (
 )
 from ...libs import DefaultEncoder
 from ...libs.safe_model import get_exact
-from ...libs.passwords import hash_password, hash_pbkdf2, verify_password
+from navigator_auth.conf import AUTH_DB_SCHEMA, AUTH_USERS_TABLE
+from navigator_auth.libs.passwords import (
+    hash_password,
+    hash_pbkdf2,
+    needs_rehash,
+    run_password_work,
+    verify_password,
+)
 
 
 class IdentityProvider:
@@ -225,7 +232,8 @@ class IdentityProvider:
         except (KeyError, ValidationError, TypeError, ValueError) as ex:
             raise InvalidAuth("Invalid credentials for User") from ex
         try:
-            if self.check_password(pwd, password, login=login):
+            if await run_password_work(self.check_password, pwd, password, login=login):
+                await self.upgrade_password_hash(user, pwd, password)
                 # return the user Object
                 return user
             else:
@@ -235,6 +243,35 @@ class IdentityProvider:
             raise
         except Exception as err:
             raise InvalidAuth(f"Unknown Error: {err}") from err
+
+    async def upgrade_password_hash(self, user: Identity, stored: str, password: str) -> None:
+        """Upgrade a verified legacy hash conditionally. Only cancellation propagates."""
+        try:
+            if not needs_rehash(stored):
+                return
+            try:
+                user_id = user[self.userid_attribute]
+            except (KeyError, TypeError):
+                user_id = getattr(user, self.userid_attribute)
+            new_hash = await run_password_work(hash_password, password)
+            async with await self.app["authdb"].acquire() as conn:
+                updated = await conn.fetchval(
+                    f"UPDATE {AUTH_DB_SCHEMA}.{AUTH_USERS_TABLE} SET password = $3 "
+                    "WHERE user_id = $1 AND password = $2 RETURNING user_id",
+                    user_id,
+                    stored,
+                    new_hash,
+                )
+            if updated is not None:
+                try:
+                    user[self.pwd_atrribute] = new_hash
+                except TypeError:
+                    if hasattr(user, "set"):
+                        user.set(self.pwd_atrribute, new_hash)
+                    else:
+                        setattr(user, self.pwd_atrribute, new_hash)
+        except Exception as err:
+            self.logger.warning("Password upgrade failed: %s", type(err).__name__)
 
     def check_password(self, current_password, password, login: str = None) -> bool:
         """Verify the stored password, raising InvalidAuth for absent or invalid data."""
