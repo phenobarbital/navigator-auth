@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-142
 **Date**: 2026-12-27
 **Author**: Jesus Lara (drafted with Codex)
-**Status**: draft
+**Status**: approved
 **Target version**: unreleased
 
 ## 1. Motivation & Business Requirements
