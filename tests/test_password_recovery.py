@@ -1,5 +1,8 @@
+import base64
 import json
 import logging
+import threading
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -7,10 +10,16 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 import redis.asyncio as aioredis
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 from navigator_session import AUTH_SESSION_OBJECT, SESSION_ID, SESSION_KEY
 from navigator_session.conf import SESSION_URL
 
 from navigator_auth.conf import REDIS_AUTH_URL
+from navigator_auth.handlers.users import session
+from navigator_auth.handlers.recovery import handler as recovery
+from navigator_auth.invitations import handler as invitations
+from navigator_auth.libs import passwords
 from navigator_auth.handlers.users.passwd import set_basic_password
 from navigator_auth.handlers.recovery.policy import PasswordPolicy
 from navigator_auth.handlers.recovery.store import (
@@ -57,6 +66,244 @@ class TestUserPasswordWidth:
         u = User(user_id=1, username="t", password=h)
         assert u.password == h
         assert u.is_valid()
+
+
+_WRITER_USER_ID = 1
+_WRITER_ADMIN_ID = 99
+_WRITER_OLD_PASSWORD = "Old-passw0rd-value"
+_WRITER_NEW_PASSWORD = "Fresh-passw0rd-value"
+_WRITER_PHC_PREFIX = "$argon2id$v=19$m=47104,t=1,p=1$"
+_WRITER_EXPECTED = {
+    # flow: (status, transition event, worker callables in call order)
+    "change": (202, "password_change", ["check_password", "set_basic_password"]),
+    "reset": (202, "password_reset", ["set_basic_password"]),
+    "recovery": (202, "recovery_completion", ["validate", "set_basic_password"]),
+    "invitation": (303, "invitation_completion", ["_validate", "set_basic_password"]),
+}
+
+
+def _b64_decode(value: str) -> bytes:
+    """Decode an unpadded PHC base64 field."""
+    return base64.b64decode(value + "=" * (-len(value) % 4), validate=True)
+
+
+class _ReadConnection:
+    """Pooled read connection double that records when it is released."""
+
+    def __init__(self, row: SimpleNamespace) -> None:
+        self.row = row
+        self.released = False
+
+    async def __aenter__(self) -> "_ReadConnection":
+        return self
+
+    async def __aexit__(self, *exc_info) -> bool:
+        self.released = True
+        return False
+
+
+class _Pool:
+    """Pool double whose ``acquire`` hands out the single read connection."""
+
+    def __init__(self, conn: _ReadConnection) -> None:
+        self._conn = conn
+
+    async def acquire(self) -> _ReadConnection:
+        return self._conn
+
+
+class _TransactionConnection:
+    """Transaction double: serves the locked read and captures the UPDATE."""
+
+    def __init__(self, row: SimpleNamespace) -> None:
+        self.row = row
+        self.updates: list[tuple[str, tuple]] = []
+
+    async def fetchval(self, sql: str, *args):
+        if sql.lstrip().upper().startswith("UPDATE"):
+            self.updates.append((sql, args))
+            self.row.password = args[1]
+            return args[0]
+        # COALESCE semantics: a never-set password reads as the empty string.
+        return self.row.password if self.row.password is not None else ""
+
+
+class _WorkerProbe:
+    """Wraps the real ``run_password_work`` to observe each callable at run time."""
+
+    def __init__(self, read_conn: _ReadConnection) -> None:
+        self.read_conn = read_conn
+        self.calls: list[tuple[str, int, bool]] = []
+
+    def wrap(self, real_worker):
+        probe = self
+
+        async def _observed(func, *args, **kwargs):
+            def _callable(*a, **kw):
+                # Runs inside the worker thread: record identity and read state.
+                probe.calls.append((func.__name__, threading.get_ident(), probe.read_conn.released))
+                return func(*a, **kw)
+
+            return await real_worker(_callable, *args, **kwargs)
+
+        return _observed
+
+
+def _assert_argon2id_phc(stored: str) -> None:
+    """Assert the stored value is an Argon2id PHC string with the expected parameters."""
+    assert stored.startswith(_WRITER_PHC_PREFIX), stored[:20]
+    salt_field, hash_field = stored[len(_WRITER_PHC_PREFIX) :].split("$")
+    assert len(_b64_decode(salt_field)) == 16
+    assert len(_b64_decode(hash_field)) == 32
+
+
+async def _writer_change(request):
+    return await session.UserSession().password_change(request)
+
+
+async def _writer_reset(request):
+    return await session.UserSession().password_reset(request)
+
+
+async def _writer_confirm(request):
+    return await recovery.PasswordRecoveryHandler(request)._step3_confirm()
+
+
+async def _writer_invitation(request):
+    return await invitations.InvitationHandler(request)._complete(request.match_info["token"])
+
+
+def _writer_app(pool: _Pool) -> web.Application:
+    """Real aiohttp app that routes each writer to its real handler method."""
+    app = web.Application()
+    app["authdb"] = pool
+    app["auth"] = SimpleNamespace(invitations=None, events=None)
+
+    @web.middleware
+    async def _first_party(request, handler):
+        request["authenticated"] = True
+        return await handler(request)
+
+    app.middlewares.append(_first_party)
+    app.router.add_patch("/api/v1/users/password", _writer_change)
+    app.router.add_put("/api/v1/users/{userid}/password", _writer_reset)
+    app.router.add_post("/api/v1/password-recovery/confirm", _writer_confirm)
+    app.router.add_post("/invitations/{token}", _writer_invitation)
+    return app
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("ignore::aiohttp.web_exceptions.NotAppKeyWarning")
+@pytest.mark.parametrize("flow", ["change", "reset", "recovery", "invitation"])
+async def test_password_writers_store_argon2id(flow: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the stored password and the scheduling of each real writer."""
+    loop_thread = threading.get_ident()
+    expected_status, expected_event, expected_workers = _WRITER_EXPECTED[flow]
+    # Reset and invitation are first-access writes: the stored value is NULL.
+    stored_old = None if flow in ("reset", "invitation") else passwords.hash_password(_WRITER_OLD_PASSWORD)
+    row = SimpleNamespace(
+        user_id=_WRITER_USER_ID,
+        username="writer-user",
+        email="writer@example.test",
+        password=stored_old,
+    )
+    read_conn = _ReadConnection(row)
+    tx = _TransactionConnection(row)
+    transitions: list[tuple[str, int]] = []
+    probe = _WorkerProbe(read_conn)
+
+    async def _user_get(**kwargs):
+        if read_conn.released:
+            raise RuntimeError("user lookup ran after the pooled connection was released")
+        return read_conn.row
+
+    @asynccontextmanager
+    async def _transition(app, user_id, event, **kwargs):
+        transitions.append((event, int(user_id)))
+        yield tx
+
+    async def _get_session(request):
+        actor = _WRITER_USER_ID if flow == "change" else _WRITER_ADMIN_ID
+        return {SESSION_KEY: actor, AUTH_SESSION_OBJECT: {"user_id": actor, "superuser": True}}
+
+    revoker = SimpleNamespace(revoke_user=AsyncMock(return_value=0))
+    store = SimpleNamespace(
+        peek_confirmation=AsyncMock(return_value=SimpleNamespace(user_id=_WRITER_USER_ID)),
+        current_confirmation=AsyncMock(
+            return_value=SimpleNamespace(
+                user_id=_WRITER_USER_ID, issued_at=1_800_000_000.0, recovery_key="recovery-key"
+            )
+        ),
+        drop_pair=AsyncMock(),
+    )
+
+    monkeypatch.setattr(User, "get", _user_get)
+    monkeypatch.setattr(User.Meta, "connection", None, raising=False)
+    monkeypatch.setattr(session, "get_session", _get_session)
+    for module in (session, recovery, invitations):
+        monkeypatch.setattr(module, "security_transition", _transition)
+        monkeypatch.setattr(module, "run_password_work", probe.wrap(passwords.run_password_work))
+    monkeypatch.setattr(session, "increment_generation", AsyncMock())
+    monkeypatch.setattr(recovery, "increment_generation", AsyncMock())
+    monkeypatch.setattr(recovery, "record_confirmation", AsyncMock(return_value=True))
+    monkeypatch.setattr(invitations, "increment_generation", AsyncMock())
+    monkeypatch.setattr(invitations, "invitation_user", AsyncMock(return_value=_WRITER_USER_ID))
+    monkeypatch.setattr(invitations, "consume_invitation", AsyncMock(return_value=_WRITER_USER_ID))
+    monkeypatch.setattr(recovery.PasswordRecoveryHandler, "session_revoker", classmethod(lambda cls: revoker))
+    # A non-None sentinel stops _ensure_resources() from building a live Redis pool.
+    monkeypatch.setattr(recovery.PasswordRecoveryHandler, "_pool", object())
+    monkeypatch.setattr(recovery.PasswordRecoveryHandler, "_store", store)
+    monkeypatch.setattr(
+        recovery.PasswordRecoveryHandler,
+        "_policy",
+        PasswordPolicy(min_length=8, require_letter=True, require_digit=True),
+    )
+
+    app = _writer_app(_Pool(read_conn))
+    async with TestClient(TestServer(app)) as client:
+        if flow == "change":
+            resp = await client.patch(
+                "/api/v1/users/password",
+                json={"password": _WRITER_NEW_PASSWORD, "old_password": _WRITER_OLD_PASSWORD},
+            )
+        elif flow == "reset":
+            resp = await client.put(
+                f"/api/v1/users/{_WRITER_USER_ID}/password", json={"password": _WRITER_NEW_PASSWORD}
+            )
+        elif flow == "recovery":
+            resp = await client.post(
+                "/api/v1/password-recovery/confirm",
+                json={
+                    "token": "confirm-token",
+                    "password": _WRITER_NEW_PASSWORD,
+                    "confirm_password": _WRITER_NEW_PASSWORD,
+                },
+            )
+        else:
+            resp = await client.post(
+                "/invitations/invite-token",
+                data={"password": _WRITER_NEW_PASSWORD, "confirm_password": _WRITER_NEW_PASSWORD},
+                allow_redirects=False,
+            )
+    assert resp.status == expected_status, await resp.text()
+
+    # Worker scheduling: each callable runs off the loop and after the read is released.
+    assert [name for name, _, _ in probe.calls] == expected_workers
+    assert all(thread != loop_thread for _, thread, _ in probe.calls)
+    assert all(released for _, _, released in probe.calls)
+
+    # Exactly one transition, and exactly one committed UPDATE carrying the new hash.
+    assert transitions == [(expected_event, _WRITER_USER_ID)]
+    assert len(tx.updates) == 1
+    _, update_args = tx.updates[0]
+    assert update_args[0] == _WRITER_USER_ID
+    stored = update_args[1]
+    _assert_argon2id_phc(stored)
+    assert tx.row.password == stored
+    assert passwords.verify_password(stored, _WRITER_NEW_PASSWORD)
+    assert not passwords.verify_password(stored, _WRITER_OLD_PASSWORD)
+    if flow == "recovery":
+        store.drop_pair.assert_awaited_once()
 
 
 class TestPasswordPolicy:
