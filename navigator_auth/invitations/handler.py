@@ -24,6 +24,7 @@ from navigator_auth.handlers.recovery.handler import PasswordRecoveryHandler
 from navigator_auth.handlers.recovery.policy import PasswordPolicy
 from navigator_auth.handlers.recovery.types import PolicyViolation
 from navigator_auth.handlers.users.passwd import set_basic_password
+from navigator_auth.libs.passwords import run_password_work
 from navigator_auth.invitations.mail import template_parser
 from navigator_auth.invitations.store import consume_invitation, invitation_user
 from navigator_auth.models import User
@@ -119,11 +120,13 @@ class InvitationHandler(BaseView):
                 return await self._page(410)
             captured_hash = _field(user, "password")
 
-        violations = self._validate(password, confirm_password, captured_hash)
+        violations = await run_password_work(
+            self._validate, password, confirm_password, captured_hash
+        )
         if violations:
             return await self._page(422, valid=True, violations=violations)
 
-        new_hash = set_basic_password(password)
+        new_hash = await run_password_work(set_basic_password, password)
         revoker = PasswordRecoveryHandler.session_revoker()
 
         # Phase 2: ONE connection, ONE transaction, per-user advisory lock.
