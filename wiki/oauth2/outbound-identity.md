@@ -62,25 +62,16 @@ checks raise `OAuth2ClientError` with code `configuration`.
 
 ### Host YAML mapping
 
-The package does not parse YAML. The host loads its own file and validates each mapping:
+The package does not parse YAML. The host loads its own file and passes the mappings to
+`load_descriptors`, which validates each one and refuses a repeated `provider_id`:
 
 ```python
 import yaml
 
-from navigator_auth.oauth2 import OAuth2ProviderDescriptor
+from navigator_auth.oauth2 import load_descriptors
 
-
-def load_descriptors(path: str) -> dict[str, OAuth2ProviderDescriptor]:
-    """Validate each provider mapping and refuse duplicate provider IDs."""
-    with open(path, encoding="utf-8") as handle:
-        entries = yaml.safe_load(handle) or []
-    descriptors: dict[str, OAuth2ProviderDescriptor] = {}
-    for entry in entries:
-        descriptor = OAuth2ProviderDescriptor.model_validate(entry)
-        if descriptor.provider_id in descriptors:
-            raise ValueError(f"duplicate provider_id: {descriptor.provider_id}")
-        descriptors[descriptor.provider_id] = descriptor
-    return descriptors
+with open(path, encoding="utf-8") as handle:
+    descriptors = load_descriptors(yaml.safe_load(handle) or [])
 ```
 
 A provider entry for a public client with a probe:
@@ -221,7 +212,7 @@ wrapped and reaches the caller as raised.
 | `access_denied` | The callback arrived without a code, meaning the user declined. | `False` | Show the denial. |
 | `invalid_grant` | The provider rejected the authorization code. | `False` | Start a new authorization. |
 | `invalid_response` | The provider, probe or hook returned an unusable response, including a missing or non-scalar account ID. | `False` | Report the failure; do not guess an account. |
-| `temporary` | Provider unreachable, 429 or 5xx, or the account lock is busy. | `True` only from `get_valid_token`, `revoke`, `start_device_authorization` and the lock-busy case. | Retry later. Never retry a callback or a spent device code. |
+| `temporary` | Provider unreachable or timed out, 429 or 5xx, or the account lock is busy. | `True` from `get_valid_token`, `revoke` and `start_device_authorization`, except after a refresh that timed out. | Retry later. Never retry a callback or a spent device code. |
 | `persistence` | The grant could not be stored, or a rotated token could not be saved. | `False` | Treat as failed. Do not report success. |
 | `relink_required` | No grant for this account, or the provider rejected the stored grant. | `False` | Ask the user to link the account again. |
 
@@ -270,6 +261,13 @@ An exception other than `OAuth2ClientError` raised by the hook becomes `invalid_
 - **Spent credentials are terminal.** A callback state is consumed before the exchange, so any later failure in that callback is terminal. A device code survives pending and temporary provider answers; it is spent once the provider issues a token, and a failure after that point is terminal.
 - **Local disconnect first.** `revoke` removes the local grant under the account lock, then makes a best-effort RFC 7009 call with the refresh token (or the access token when no refresh token exists). `local` is `disconnected` or `already_disconnected`; `remote` is `confirmed`, `failed` or `skipped`. A failed remote call never restores the grant, and a failed local commit never contacts the provider. Remote revocation is provider-wide: depending on the provider it can end the grant at the provider for every application that holds it, not only this copy.
 - **`relink_required` versus `temporary`.** `relink_required` means this grant is no longer usable and the user must link again. `temporary` means the same grant may work later. Do not relink on `temporary`.
+- **Delegated grants stay apart from linked identities.** A saved grant is marked. The newest-wins
+  lookup, the credential endpoint and login account matching skip it, and a grant and a linked identity
+  never overwrite each other. Use a `provider_id` that is not a login backend name.
+- **Cancellation waits.** Once a refresh or a device exchange has reached the provider, a cancelled
+  caller waits until the result is stored.
+- **Scope changes.** A refresh may not add permissions. Case, resource prefixes and the OpenID scopes
+  `openid`, `profile`, `email` and `offline_access` are ignored.
 - **Duplicate grant writes are refused.** If an exact account matches more than one stored row, `IdentityStore.save_delegated_grant` raises `NoDataFound` and stores nothing. The manager reports that save as `persistence`.
 - **One implementation per grant during migration.** Never let two refresh implementations run over the same grant. Test legacy login and identity linking separately from the new connections.
 

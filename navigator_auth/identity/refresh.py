@@ -1,10 +1,52 @@
 """Serialized refresh of a linked identity's stored credential."""
-from collections.abc import Awaitable, Callable
+import asyncio
+import contextlib
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from typing import Any, Optional
 
 from ..exceptions import ConfigError, UserNotFound
 from .store import IdentityStore
 from .types import TokenResponse
+
+
+# Added by providers to a token response on their own; they grant no API access.
+_RESERVED_SCOPES = frozenset({"openid", "profile", "email", "offline_access"})
+
+
+def _broader_scopes(granted: Iterable[str], stored: Iterable[str]) -> bool:
+    """True when ``granted`` holds a permission that ``stored`` does not.
+
+    Compares without case, splits comma-separated values and matches a
+    resource-qualified name (``https://api/Mail.Read``) with its bare form.
+    """
+
+    def names(scopes: Iterable[str]) -> set[str]:
+        return {name.casefold() for scope in scopes for name in scope.replace(",", " ").split()}
+
+    held = names(stored)
+    bare = {name for name in held if "/" not in name}
+    short = {name.rsplit("/", 1)[-1] for name in held}
+    for name in names(granted) - held - _RESERVED_SCOPES:
+        tail = name.rsplit("/", 1)[-1]
+        # both sides qualified with different resources is not a match
+        if not (tail in bare or ("/" not in name and name in short)):
+            return True
+    return False
+
+
+async def _run_to_completion(work: Coroutine[Any, Any, Any]) -> Any:
+    """Await ``work``; when the caller is cancelled, let it finish first.
+
+    Used where a single-use credential is already spent: the result must be
+    stored, and any lock the caller holds must outlive the write.
+    """
+    task = asyncio.ensure_future(work)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(task)
+        raise
 
 
 async def _refresh_locked(
@@ -55,14 +97,17 @@ async def _refresh_locked(
         raise ConfigError(
             f"{provider}: credential expired and no refresh token stored; the identity must be re-linked."
         )
-    rotated = await refresher(token.refresh_token)
-    if rotated.provider_user_id and rotated.provider_user_id != current.provider_user_id:
-        raise ConfigError(f"{provider}: refresh returned a different external account")
-    stored_scopes = getattr(current, "scopes", token.scopes)
-    if enforce_scopes and stored_scopes and rotated.scopes and not set(rotated.scopes).issubset(set(stored_scopes)):
-        raise ConfigError(f"{provider}: refresh returned broader scopes")
-    current = await store.update_tokens(current, rotated)
-    return current, rotated
+
+    async def rotate(row: Any) -> tuple[Any, TokenResponse]:
+        rotated = await refresher(token.refresh_token)
+        if rotated.provider_user_id and rotated.provider_user_id != row.provider_user_id:
+            raise ConfigError(f"{provider}: refresh returned a different external account")
+        stored_scopes = getattr(row, "scopes", token.scopes)
+        if enforce_scopes and stored_scopes and rotated.scopes and _broader_scopes(rotated.scopes, stored_scopes):
+            raise ConfigError(f"{provider}: refresh returned broader scopes")
+        return await store.update_tokens(row, rotated), rotated
+
+    return await _run_to_completion(rotate(current))
 
 
 async def refresh_linked_identity(

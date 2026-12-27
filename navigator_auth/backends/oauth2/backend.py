@@ -266,8 +266,8 @@ def _introspection_registry(raw: Any) -> dict[str, tuple[int, str]]:
             or not parsed.netloc
             or "@" in resource
             or "*" in resource
-            or parsed.query
-            or parsed.fragment
+            or "?" in resource
+            or "#" in resource
         ):
             raise ConfigError(f"{prefix}.resource: must be an exact HTTPS URI without userinfo, query or fragment")
 

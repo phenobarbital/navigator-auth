@@ -149,6 +149,24 @@ _GRANT_METADATA_KEYS = frozenset(
         "user_principal_name",
     }
 )
+# Set in auth_data by save_delegated_grant. It keeps a delegated grant and a
+# login/link identity of the same name from reading or overwriting each other.
+_DELEGATED_MARKER = "delegated_grant"
+
+
+def is_delegated_grant(identity: Any) -> bool:
+    """True for a row written by ``save_delegated_grant``.
+
+    Its credential is for trusted in-process use through the OAuth2 manager
+    only, never for the newest-wins or HTTP credential paths.
+    """
+    data = getattr(identity, "auth_data", None)
+    return isinstance(data, Mapping) and data.get(_DELEGATED_MARKER) is True
+
+
+def _holds_credential(identity: Any) -> bool:
+    """True for an enabled row that stores an access token."""
+    return bool(getattr(identity, "access_token", None)) and getattr(identity, "enabled", True) is not False
 
 
 async def _update_identity_row(
@@ -156,6 +174,8 @@ async def _update_identity_row(
     identity_id: Any,
     provider_user_id: Any,
     changes: dict[str, Any],
+    *,
+    expected: Optional[dict[str, Any]] = None,
 ) -> bool:
     """Write ``changes`` onto one identity row with a plain, keyed ``UPDATE``.
 
@@ -172,6 +192,8 @@ async def _update_identity_row(
             caller read it. Tokens are sealed for that account, so a row
             re-bound to another account meanwhile is not written.
         changes: ``column=value`` to set. jsonb columns take the Python value.
+        expected: When given, write only a row that is not disabled and whose
+            columns still hold these values.
 
     Returns:
         True when the row was written; False when no row matched.
@@ -196,10 +218,20 @@ async def _update_identity_row(
             params.append(value)
             assignments.append(f"{column} = ${len(params)}")
     params += [identity_id, None if provider_user_id is None else str(provider_user_id)]
+    conditions = [
+        f"identity_id = ${len(params) - 1}",
+        f"provider_user_id IS NOT DISTINCT FROM ${len(params)}::varchar",
+    ]
+    if expected is not None:
+        conditions.append("enabled IS NOT FALSE")
+        for column, value in expected.items():
+            if column not in _IDENTITY_FIELDS:
+                raise ValueError(f"{_IDENTITY_TABLE} has no column {column!r}")
+            params.append(value)
+            conditions.append(f"{column} IS NOT DISTINCT FROM ${len(params)}")
     sql = (
         f"UPDATE {_IDENTITY_TABLE} SET {', '.join(assignments)} "
-        f"WHERE identity_id = ${len(params) - 1} "
-        f"AND provider_user_id IS NOT DISTINCT FROM ${len(params)}::varchar "
+        f"WHERE {' AND '.join(conditions)} "
         "RETURNING identity_id"
     )
     return await conn.fetch_one(sql, *params) is not None
@@ -453,6 +485,11 @@ class IdentityStore:
                 )
             except NoDataFound:
                 existing = None
+            if existing and is_delegated_grant(existing) and _holds_credential(existing):
+                raise NoDataFound(
+                    f"{provider}: this account is held by a delegated grant; "
+                    "the linked identity was not stored."
+                )
             if existing:
                 # D10: a re-save without a new refresh/id token keeps the
                 # previously vaulted one instead of clobbering it with None.
@@ -550,7 +587,9 @@ class IdentityStore:
         rows = [
             row
             for row in rows
-            if getattr(row, "access_token", None) and getattr(row, "enabled", True)
+            if getattr(row, "access_token", None)
+            and getattr(row, "enabled", True)
+            and not is_delegated_grant(row)
         ]
         if not rows:
             return None
@@ -653,6 +692,8 @@ class IdentityStore:
             raise ValueError("update_tokens: identity has no identity_id")
         user_id, provider = identity.user_id, identity.auth_provider
         puid = identity.provider_user_id
+        previous_refresh = getattr(identity, "refreshed_at", None)
+        previous_expiry = getattr(identity, "expires_at", None)
         identity.access_token = self._seal(token.access_token, user_id, provider, puid, "access_token")
         changes: dict[str, Any] = {"access_token": identity.access_token}
         if token.refresh_token:
@@ -664,26 +705,35 @@ class IdentityStore:
             # truth about the account (issue:d73106586c38).
             identity.id_token = self._seal(token.id_token, user_id, provider, puid, "id_token")
             changes["id_token"] = identity.id_token
-        # A refresh that omits token_type / expires_at keeps the stored value,
-        # as the asyncdb model write did (it skipped None columns).
+        # A refresh that omits token_type keeps the stored value.
         if token.token_type is not None:
             identity.token_type = token.token_type
             changes["token_type"] = identity.token_type
-        if token.expires_at is not None:
-            identity.expires_at = token.expires_at
-            changes["expires_at"] = identity.expires_at
-        identity.refreshed_at = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc)
+        expires_at = token.expires_at
+        if expires_at is None and isinstance(previous_expiry, datetime):
+            # No lifetime in the response: reuse the previous one. The stored
+            # instant belongs to the replaced token, so never keep a past one.
+            if isinstance(previous_refresh, datetime) and previous_expiry > previous_refresh:
+                expires_at = now + (previous_expiry - previous_refresh)
+            if expires_at is not None or previous_expiry <= now:
+                identity.expires_at = changes["expires_at"] = expires_at
+        elif expires_at is not None:
+            identity.expires_at = changes["expires_at"] = expires_at
+        identity.refreshed_at = now
         identity.key_version = self._cipher.key_id
         changes.update(refreshed_at=identity.refreshed_at, key_version=identity.key_version)
         if token.scopes:
             identity.scopes = list(token.scopes)
             changes["scopes"] = identity.scopes
         async with self._connection() as conn:
-            written = await _update_identity_row(conn, identity.identity_id, puid, changes)
+            written = await _update_identity_row(
+                conn, identity.identity_id, puid, changes, expected={"refreshed_at": previous_refresh}
+            )
         if not written:
             raise NoDataFound(
-                f"{provider}: identity {identity.identity_id} no longer exists "
-                "for this account; the refreshed credential was not stored."
+                f"{provider}: identity {identity.identity_id} was removed, disabled or "
+                "rewritten; the refreshed credential was not stored."
             )
         return identity
 
@@ -777,10 +827,15 @@ class IdentityStore:
                     "refreshed_at": now,
                     "enabled": True,
                     "key_version": self._cipher.key_id,
-                    "auth_data": dict(metadata),
+                    "auth_data": {**metadata, _DELEGATED_MARKER: True},
                 }
                 if rows:
                     identity = rows[0]
+                    if _holds_credential(identity) and not is_delegated_grant(identity):
+                        raise NoDataFound(
+                            f"{provider}: delegated account {puid} is already a linked identity; "
+                            "the credential was not stored."
+                        )
                     if not await _update_identity_row(
                         conn,
                         getattr(identity, "identity_id", None),
@@ -824,6 +879,8 @@ class IdentityStore:
                 )
                 changed = False
                 for identity in rows:
+                    if not is_delegated_grant(identity):
+                        continue
                     if not (
                         getattr(identity, "enabled", False)
                         or getattr(identity, "access_token", None) is not None
@@ -902,7 +959,7 @@ class IdentityStore:
             "enabled": identity.enabled,
             "has_refresh_token": identity.refresh_token is not None,
             "has_id_token": getattr(identity, "id_token", None) is not None,
-            "profile": identity.auth_data or {},
+            "profile": {k: v for k, v in (identity.auth_data or {}).items() if k != _DELEGATED_MARKER},
         }
 
     async def find_user_by_provider_account(
@@ -922,7 +979,7 @@ class IdentityStore:
                 auth_provider=provider,
                 provider_user_id=str(provider_user_id),
             )
-        rows = [row for row in rows if getattr(row, "enabled", True)]
+        rows = [row for row in rows if getattr(row, "enabled", True) and not is_delegated_grant(row)]
         if not rows:
             return None
         return rows[0].user_id

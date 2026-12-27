@@ -11,23 +11,29 @@ import hashlib
 import hmac
 import secrets
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any, Literal, Optional
 from urllib.parse import urlencode, urlsplit
 
 import aiohttp
 from aiohttp import ClientSession, ClientTimeout
 from navconfig.logging import logging
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .backends.oauth2.pkce import generate_challenge
 from .exceptions import ConfigError, UserNotFound
 from .identity.flow_store import IdentityFlowStore
-from .identity.refresh import _refresh_locked
-from .identity.store import IdentityCredentialError, IdentityRefreshBusy, IdentityStore
+from .identity.refresh import _refresh_locked, _run_to_completion
+from .identity.store import (
+    _GRANT_METADATA_KEYS,
+    IdentityCredentialError,
+    IdentityRefreshBusy,
+    IdentityStore,
+    is_delegated_grant,
+)
 from .identity.types import TokenResponse
 
-__all__ = ("StandardOAuth2Manager", "OAuth2ProviderDescriptor", "OAuth2ClientError")
+__all__ = ("StandardOAuth2Manager", "OAuth2ProviderDescriptor", "OAuth2ClientError", "load_descriptors")
 
 logger = logging.getLogger("navigator.oauth2.outbound")
 
@@ -66,21 +72,13 @@ _DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 _DEVICE_INTERVAL = 5
 _SLOW_DOWN_STEP = 5
 _now = time.time
-_GRANT_METADATA_KEYS = frozenset(
-    {
-        "display_name",
-        "email",
-        "cloud_id",
-        "site_url",
-        "grant_origin",
-        "tenant_id",
-        "user_principal_name",
-    }
-)
 
 
 class OAuth2ClientError(Exception):
     """Expose a stable code and retryable flag without token or response material."""
+
+    #: The request timed out, so the provider may or may not have acted on it.
+    timed_out = False
 
     def __init__(self, code: str, message: str = "", *, retryable: bool = False) -> None:
         if code not in _CODES:
@@ -119,6 +117,22 @@ class OAuth2ProviderDescriptor(BaseModel):
     extra_authorize_params: Mapping[str, str] = Field(default_factory=dict)
     identity_probe: Optional[_IdentityProbe] = None
     post_exchange: Optional[str] = None
+
+    def __init__(self, /, **data: Any) -> None:
+        """Validate, and drop the input from errors: ``errors()``/``json()`` would echo secrets."""
+        try:
+            super().__init__(**data)
+        except ValidationError as error:
+            details = [
+                {
+                    "type": "value_error",
+                    "loc": item["loc"],
+                    "input": None,
+                    "ctx": {"error": ValueError(item["msg"].removeprefix("Value error, "))},
+                }
+                for item in error.errors(include_url=False)
+            ]
+            raise ValidationError.from_exception_data(type(self).__name__, details, hide_input=True) from None
 
     @model_validator(mode="before")
     @classmethod
@@ -163,10 +177,32 @@ def _https_endpoint(url: str, field: str) -> str:
         or not parsed.netloc
         or parsed.username is not None
         or parsed.password is not None
-        or parsed.fragment
+        or "#" in url
     ):
         raise ValueError(f"{field} must be an absolute HTTPS endpoint")
     return url
+
+
+def load_descriptors(entries: Iterable[Mapping[str, Any]]) -> dict[str, OAuth2ProviderDescriptor]:
+    """Validate host provider mappings, keyed by ``provider_id``.
+
+    Args:
+        entries: One mapping per provider, however the host loaded them.
+
+    Returns:
+        The descriptors by ``provider_id``.
+
+    Raises:
+        pydantic.ValidationError: A mapping is invalid.
+        OAuth2ClientError: ``configuration`` for a repeated ``provider_id``.
+    """
+    descriptors: dict[str, OAuth2ProviderDescriptor] = {}
+    for entry in entries:
+        descriptor = OAuth2ProviderDescriptor.model_validate(entry)
+        if descriptor.provider_id in descriptors:
+            raise OAuth2ClientError("configuration", f"duplicate provider_id: {descriptor.provider_id}")
+        descriptors[descriptor.provider_id] = descriptor
+    return descriptors
 
 
 def _json_path(document: Any, path: Optional[str]) -> Any:
@@ -217,6 +253,7 @@ def _normalize_token(
     *,
     scopes: Optional[list] = None,
     previous_refresh_token: Optional[str] = None,
+    require_bearer: bool = True,
 ) -> TokenResponse:
     """Validate a token response, then normalize it before any durable write."""
     if not isinstance(payload, Mapping):
@@ -227,7 +264,7 @@ def _normalize_token(
         raise OAuth2ClientError("invalid_response", "invalid token response")
 
     token_type = payload.get("token_type")
-    if token_type is not None and (
+    if require_bearer and token_type is not None and (
         not isinstance(token_type, str) or (token_type and token_type.casefold() != "bearer")
     ):
         raise OAuth2ClientError("invalid_response", "invalid token response")
@@ -275,7 +312,11 @@ async def _post_form(
                         retryable=True,
                     )
                 return status, {}
-    except (aiohttp.ClientError, asyncio.TimeoutError):
+    except asyncio.TimeoutError:
+        error = OAuth2ClientError("temporary", "provider timed out", retryable=True)
+        error.timed_out = True
+        raise error from None
+    except aiohttp.ClientError:
         raise OAuth2ClientError("temporary", "provider unreachable", retryable=True) from None
     return status, payload
 
@@ -333,6 +374,15 @@ class StandardOAuth2Manager:
         if descriptor.identity_probe is None and self._hook is None:
             raise OAuth2ClientError("configuration", "invalid OAuth2 client configuration")
 
+    def _requested_scopes(self, scopes: Sequence[str] | None) -> list[str]:
+        """The descriptor's scopes, or a requested subset of them."""
+        requested = list(self.descriptor.default_scopes if scopes is None else scopes)
+        if not all(isinstance(scope, str) for scope in requested) or not set(requested).issubset(
+            self.descriptor.default_scopes
+        ):
+            raise OAuth2ClientError("configuration", "requested scopes are not allowed")
+        return requested
+
     async def create_authorization_url(
         self,
         *,
@@ -344,11 +394,7 @@ class StandardOAuth2Manager:
         """Bind state to owner, browser or channel, registration, URI, scopes and optional resource."""
         if not isinstance(binding, str) or not binding.strip():
             raise OAuth2ClientError("configuration", "a session or channel binding is required")
-        requested_scopes = list(self.descriptor.default_scopes if scopes is None else scopes)
-        if not all(isinstance(scope, str) for scope in requested_scopes) or not set(requested_scopes).issubset(
-            self.descriptor.default_scopes
-        ):
-            raise OAuth2ClientError("configuration", "requested scopes are not allowed")
+        requested_scopes = self._requested_scopes(scopes)
 
         if resource is not None:
             try:
@@ -468,11 +514,7 @@ class StandardOAuth2Manager:
         if not isinstance(binding, str) or not binding.strip():
             raise OAuth2ClientError("configuration", "a session or channel binding is required")
 
-        requested_scopes = list(self.descriptor.default_scopes if scopes is None else scopes)
-        if not all(isinstance(scope, str) for scope in requested_scopes) or not set(requested_scopes).issubset(
-            self.descriptor.default_scopes
-        ):
-            raise OAuth2ClientError("configuration", "requested scopes are not allowed")
+        requested_scopes = self._requested_scopes(scopes)
 
         verifier = secrets.token_urlsafe(64) if self.descriptor.device_pkce else None
         form: dict[str, Any] = {
@@ -486,6 +528,8 @@ class StandardOAuth2Manager:
             form["code_challenge_method"] = "S256"
 
         status, payload = await _post_form(self._session, url, form)
+        if status == 429 or status >= 500:
+            raise OAuth2ClientError("temporary", "provider temporarily unavailable", retryable=True)
         if status != 200 or payload.get("error") is not None:
             raise OAuth2ClientError("invalid_response", "invalid device authorization response")
 
@@ -555,7 +599,10 @@ class StandardOAuth2Manager:
             if isinstance(active_claim, Mapping):
                 interval = active_claim.get("interval", _DEVICE_INTERVAL)
                 return {"status": "pending", "interval": interval if isinstance(interval, int) else _DEVICE_INTERVAL}
-            return {"status": "expired"}
+            # another poll may have restored the record between the two reads
+            preview = await self._flows.get(key)
+            if not isinstance(preview, Mapping):
+                return {"status": "expired"}
 
         active_claim = await self._flows.get(claim)
         if isinstance(active_claim, Mapping):
@@ -568,7 +615,8 @@ class StandardOAuth2Manager:
         await self._flows.set(
             claim,
             {"interval": preview_interval},
-            ttl=max(1, preview_interval + int(_TIMEOUT.total or _DEVICE_INTERVAL)),
+            # outlives the token exchange, the account probe and the save
+            ttl=max(1, preview_interval + 3 * int(_TIMEOUT.total or _DEVICE_INTERVAL)),
         )
         record = await self._flows.getdel(key)
         if not isinstance(record, Mapping):
@@ -646,61 +694,64 @@ class StandardOAuth2Manager:
             await restore()
             return {"status": "pending", "interval": interval}
 
-        provider_error = payload.get("error")
-        if provider_error == "authorization_pending":
-            record["next_poll_at"] = _now() + interval
-            await restore()
-            return {"status": "pending", "interval": interval}
-        if provider_error == "slow_down":
-            record["interval"] = interval + _SLOW_DOWN_STEP
-            record["next_poll_at"] = _now() + record["interval"]
-            await restore()
-            return {"status": "pending", "interval": record["interval"]}
-        if provider_error == "access_denied":
-            await self._flows.delete(claim)
-            return {"status": "denied"}
-        if provider_error == "expired_token":
-            await self._flows.delete(claim)
-            return {"status": "expired"}
-        if status == 429 or status >= 500:
-            record["next_poll_at"] = _now() + interval + _SLOW_DOWN_STEP
-            await restore()
-            return {"status": "pending", "interval": interval}
-        if status != 200 or provider_error is not None:
-            await self._flows.delete(claim)
-            raise OAuth2ClientError("invalid_response", "invalid device token response")
+        async def settle() -> dict:
+            provider_error = payload.get("error")
+            if provider_error == "authorization_pending":
+                record["next_poll_at"] = _now() + interval
+                await restore()
+                return {"status": "pending", "interval": interval}
+            if provider_error == "slow_down":
+                record["interval"] = interval + _SLOW_DOWN_STEP
+                record["next_poll_at"] = _now() + record["interval"]
+                await restore()
+                return {"status": "pending", "interval": record["interval"]}
+            if provider_error == "access_denied":
+                await self._flows.delete(claim)
+                return {"status": "denied"}
+            if provider_error == "expired_token":
+                await self._flows.delete(claim)
+                return {"status": "expired"}
+            if status == 429 or status >= 500:
+                record["next_poll_at"] = _now() + interval + _SLOW_DOWN_STEP
+                await restore()
+                return {"status": "pending", "interval": interval}
+            if status != 200 or provider_error is not None:
+                await self._flows.delete(claim)
+                raise OAuth2ClientError("invalid_response", "invalid device token response")
 
-        scope = payload.get("scope")
-        if scope is not None and not isinstance(scope, str):
-            await self._flows.delete(claim)
-            raise OAuth2ClientError("invalid_response", "invalid device token response")
-        try:
-            token = _normalize_token(payload, scopes=None if isinstance(scope, str) else scopes)
-        except OAuth2ClientError:
-            await self._flows.delete(claim)
-            raise
-        except (TypeError, ValueError):
-            await self._flows.delete(claim)
-            raise OAuth2ClientError("invalid_response", "invalid device token response") from None
+            scope = payload.get("scope")
+            if scope is not None and not isinstance(scope, str):
+                await self._flows.delete(claim)
+                raise OAuth2ClientError("invalid_response", "invalid device token response")
+            try:
+                token = _normalize_token(payload, scopes=None if isinstance(scope, str) else scopes)
+            except OAuth2ClientError:
+                await self._flows.delete(claim)
+                raise
+            except (TypeError, ValueError):
+                await self._flows.delete(claim)
+                raise OAuth2ClientError("invalid_response", "invalid device token response") from None
 
-        try:
-            metadata = await self._verified_account(token)
-        except OAuth2ClientError as error:
-            # the device code is spent: release the claim and do not invite a retry
+            try:
+                metadata = await self._verified_account(token)
+            except OAuth2ClientError as error:
+                # the device code is spent: release the claim and do not invite a retry
+                await self._flows.delete(claim)
+                raise OAuth2ClientError(error.code, str(error), retryable=False) from None
+            try:
+                identity = await self._store.save_delegated_grant(
+                    user_id,
+                    self.provider_id,
+                    token,
+                    metadata=metadata,
+                )
+            except Exception:
+                await self._flows.delete(claim)
+                raise OAuth2ClientError("persistence", "unable to persist OAuth2 grant") from None
             await self._flows.delete(claim)
-            raise OAuth2ClientError(error.code, str(error), retryable=False) from None
-        try:
-            identity = await self._store.save_delegated_grant(
-                user_id,
-                self.provider_id,
-                token,
-                metadata=metadata,
-            )
-        except Exception:
-            await self._flows.delete(claim)
-            raise OAuth2ClientError("persistence", "unable to persist OAuth2 grant") from None
-        await self._flows.delete(claim)
-        return {"status": "completed", **self._public(identity, metadata)}
+            return {"status": "completed", **self._public(identity, metadata)}
+
+        return await _run_to_completion(settle())
 
     async def refresh_identity_tokens(self, refresh_token: str) -> TokenResponse:
         """Exchange under the shared account guard and distinguish invalid_grant from temporary failure.
@@ -723,7 +774,13 @@ class StandardOAuth2Manager:
             include_secret=self.descriptor.client_type == "confidential",
             refresh_token=refresh_token,
         )
-        status, payload = await _post_form(self._session, self.descriptor.token_url, form)
+        try:
+            status, payload = await _post_form(self._session, self.descriptor.token_url, form)
+        except OAuth2ClientError as error:
+            if not error.timed_out:
+                raise
+            # the provider may have rotated: an immediate retry could be seen as token reuse
+            raise OAuth2ClientError("temporary", "provider timed out", retryable=False) from None
         provider_error = payload.get("error")
         if provider_error == "invalid_grant":
             raise OAuth2ClientError("relink_required", "the provider rejected the stored grant")
@@ -762,7 +819,7 @@ class StandardOAuth2Manager:
 
         try:
             identity = await self._store.get_for_provider_account(user_id, self.provider_id, account_id)
-            if identity is None:
+            if identity is None or not is_delegated_grant(identity):
                 raise OAuth2ClientError("relink_required", "no grant for this account")
             token = self._store.decrypt_credential(identity)
             # without a refresh token, a credential that is still valid is all there is
@@ -804,7 +861,7 @@ class StandardOAuth2Manager:
             async with self._store.refresh_lock(self.provider_id, user_id, account_id):
                 identity = await self._store.get_for_provider_account(user_id, self.provider_id, account_id)
                 snapshot = None
-                if identity is not None:
+                if identity is not None and is_delegated_grant(identity):
                     try:
                         snapshot = self._store.decrypt_credential(identity)
                     except Exception as error:  # an unreadable grant must still be disconnected

@@ -930,7 +930,7 @@ class ExternalAuth(BaseAuthBackend):
             ),
         )
         try:
-            return _normalize_token(payload, scopes=self.identity_scopes())
+            return _normalize_token(payload, scopes=self.identity_scopes(), require_bearer=False)
         except OAuth2ClientError as err:
             raise AuthException(f"{self._service_name}: unusable token response ({err.code})") from None
 
@@ -946,7 +946,7 @@ class ExternalAuth(BaseAuthBackend):
             ),
         )
         try:
-            return _normalize_token(payload, previous_refresh_token=refresh_token)
+            return _normalize_token(payload, previous_refresh_token=refresh_token, require_bearer=False)
         except OAuth2ClientError as err:
             raise AuthException(f"{self._service_name}: unusable token response ({err.code})") from None
 

@@ -7,6 +7,7 @@ import os
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -1123,7 +1124,7 @@ async def test_delegated_read_without_refresh_token_until_expiry(monkeypatch):
     stored = TokenResponse(access_token="short-lived", expires_at=datetime.now(timezone.utc) + timedelta(seconds=30))
 
     async def get_for_provider_account(*args):
-        return object()
+        return SimpleNamespace(auth_data={"delegated_grant": True})
 
     monkeypatch.setattr(manager._store, "get_for_provider_account", get_for_provider_account)
     monkeypatch.setattr(manager._store, "decrypt_credential", lambda identity: stored)

@@ -89,7 +89,7 @@ def memory_store(monkeypatch: pytest.MonkeyPatch):
         del connection
         return [row for row in rows if all(getattr(row, column, None) == value for column, value in criteria.items())]
 
-    async def update_row(connection, identity_id, provider_user_id, changes):
+    async def update_row(connection, identity_id, provider_user_id, changes, **kwargs):
         del connection
         for row in rows:
             if row.identity_id != identity_id:
@@ -159,7 +159,7 @@ async def test_delegated_account_isolation(memory_store):
     assert credential.access_token == "owner-1-a-new"
     assert credential.refresh_token is None
     assert credential.id_token is None
-    assert replaced.auth_data == {"display_name": "Account A renewed"}
+    assert replaced.auth_data == {"display_name": "Account A renewed", "delegated_grant": True}
     assert all(
         next(row for row in rows if row.identity_id == identity_id).access_token == ciphertext
         for identity_id, ciphertext in other_credentials.items()
@@ -296,7 +296,7 @@ async def test_delegated_grant_io_failures_remain_caller_visible(
         del connection, criteria
         return [row]
 
-    async def fail_write(connection, identity_id, provider_user_id, changes):
+    async def fail_write(connection, identity_id, provider_user_id, changes, **kwargs):
         del connection, identity_id, provider_user_id, changes
         return False
 
@@ -626,7 +626,7 @@ async def test_delegated_rotation(lifecycle, monkeypatch: pytest.MonkeyPatch):
     for answer, code, retryable in (
         ((400, {"error": "invalid_grant"}), "relink_required", False),
         ((503, {}), "temporary", True),
-        (asyncio.TimeoutError(), "temporary", True),
+        (asyncio.TimeoutError(), "temporary", False),  # the provider may have rotated
         ((429, None), "temporary", True),
         ((401, {"error": "invalid_client"}), "invalid_response", False),
         ((200, {"token_type": "Bearer"}), "invalid_response", False),
@@ -641,10 +641,10 @@ async def test_delegated_rotation(lifecycle, monkeypatch: pytest.MonkeyPatch):
         assert (await stored("D")).refresh_token == "D-refresh"
 
     # a failed vault write never returns the rotated secret
-    async def reject_write(connection, identity_id, provider_user_id, changes):
+    async def reject_write(connection, identity_id, provider_user_id, changes, **kwargs):
         return False
 
-    async def broken_write(connection, identity_id, provider_user_id, changes):
+    async def broken_write(connection, identity_id, provider_user_id, changes, **kwargs):
         raise RuntimeError("database unavailable")
 
     for account, write in (("E", reject_write), ("F", broken_write)):
