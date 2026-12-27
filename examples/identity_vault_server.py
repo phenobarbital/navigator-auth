@@ -505,6 +505,13 @@ async def provider_whoami(request: web.Request, *, session=None, user=None) -> w
 #: (``acrs``, ``xms_pftexp``). Everything else in the token is left alone.
 Q1_CLAIMS = ("iat", "exp", "nbf", "auth_time", "acrs", "xms_pftexp", "aud", "appid")
 
+#: Entra ID backdates ``iat`` / ``nbf`` by five minutes to absorb clock skew,
+#: so a token issued this second already reads as 300 s old. Observed twice
+#: on this tenant: 301 s (2026-10-23) and 302 s (2026-12-27) between ``iat``
+#: and the moment the grant was read. Freshness is therefore judged on
+#: ``iat + ENTRA_IAT_BACKDATE``, never on the raw ``iat``.
+ENTRA_IAT_BACKDATE = 300
+
 #: When this process started. A token whose ``iat`` predates it was issued by
 #: an earlier run — Entra reuses its cached token across logins
 #: (``issue:3fd80396c685``), which is what made Q1 attempt 1 inconclusive. Any
@@ -591,7 +598,10 @@ async def token_claims(request: web.Request, *, session=None, user=None) -> web.
     now = datetime.now(timezone.utc)
     # Protocol step 1 (spec §8 Q1): a reading is only attributable to THIS
     # arm when the token was issued after this process started.
-    fresh = isinstance(iat, int) and iat > PROCESS_STARTED.timestamp()
+    # Entra backdates ``iat``, so the comparison uses the estimated issuance.
+    backdate = ENTRA_IAT_BACKDATE if userdata.get("auth_method") == "azure" else 0
+    issued = iat + backdate if isinstance(iat, int) else None
+    fresh = issued is not None and issued > PROCESS_STARTED.timestamp()
     return web.json_response(
         {
             # The arm of the experiment this reading belongs to.
@@ -599,16 +609,24 @@ async def token_claims(request: web.Request, *, session=None, user=None) -> web.
             "auth_method": userdata.get("auth_method"),
             "lifetime_seconds": lifetime,
             "lifetime_minutes": round(lifetime / 60, 1) if lifetime else None,
+            # What the client can actually use: the lifetime minus the backdate.
+            "iat_backdate_seconds": backdate,
+            "effective_lifetime_seconds": lifetime - backdate if lifetime else None,
+            "estimated_issued_at": (
+                datetime.fromtimestamp(issued, timezone.utc).isoformat() if issued is not None else None
+            ),
             # Freshness: without this, Entra's reuse silently invalidates the
             # measurement (issue:3fd80396c685).
             "issued_after_process_start": fresh,
             "process_started": PROCESS_STARTED.isoformat(),
             "token_age_seconds": round(now.timestamp() - iat) if isinstance(iat, int) else None,
+            "seconds_since_issue": round(now.timestamp() - issued) if issued is not None else None,
             "remaining_seconds": round(exp - now.timestamp()) if isinstance(exp, int) else None,
             "verdict": (
-                "usable for Q1: this token was issued by this process"
+                "usable for Q1: this token was issued after this process started"
                 if fresh
-                else "NOT usable for Q1: token predates this process — Entra "
+                else "NOT usable for Q1: token predates this process even after "
+                "allowing for the iat backdate — Entra "
                 "served a cached token; re-login with AZURE_LOGIN_PROMPT=login "
                 "or a fresh IdP session before recording a result"
             ),

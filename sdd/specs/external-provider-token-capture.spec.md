@@ -692,12 +692,15 @@ def msal_result_full():
 - [ ] `AZURE_FLOW_TTL` (`getint`, default 600) governs the Redis TTL of the
       login-flow record, and `AZURE_SESSION_TIMEOUT` is an `int` used only as
       `max_age` (G7, §8 Q4)
-- [ ] The §8 Q1 experiment has been run and its outcome recorded in §7 as a
+- [x] The §8 Q1 experiment has been run and its outcome recorded in §7 as a
       one-line note — either `max_age` affects the Graph token's lifetime, or
       the 7 minutes are tenant policy (§8 Q1). *Attempt 1 (2026-10-23) ran but
       was inconclusive: Entra served a cached token, so the reading could not
       be attributed to the arm under test. Outcome and a revised protocol are
       recorded in §8 Q1 and §7; a conforming attempt is still owed.*
+      *Attempt 2 (2026-12-27) conformed: with `prompt=login`, `max_age=120`
+      gave 5140 s and `max_age=36000` gave 4729 s — `max_age` does not set the
+      lifetime, and the 7 minutes were not reproduced (§8 Q1, §7).*
 - [ ] `navigator-session`'s `load_session` merges fresh `userdata` on the
       opt-in path and is byte-identical to `1.1.0` on the default path;
       `navigator_session.__version__ == "1.1.1"` and this repo's
@@ -1057,6 +1060,10 @@ Callers that MUST keep working with the unchanged 3-arg signature:
   about every 89. Watch for AAD throttling and refresh-token rotation churn
   under load; the leeway is operator-tunable precisely so this can be backed
   off without a release.
+  **Q1 outcome (attempt 2, 2026-12-27):** on an interactive login
+  (`prompt=login`) `max_age` does not set the Graph token's lifetime — 5140 s
+  at `max_age=120`, 4729 s at `max_age=36000` — and the 419 s token was not
+  reproduced; what produces it is still unknown (§8 Q1).
 - **Provider tokens are reused across logins** (`issue:3fd80396c685`,
   discovered while running the Q1 experiment). Navigator's logout ends only the
   Navigator session; Entra's SSO/KMSI session survives, so the next
@@ -1185,6 +1192,45 @@ Callers that MUST keep working with the unchanged 3-arg signature:
       that refresh describes the ROTATED credential: for arm A/B comparison,
       read `iat`/`exp` from the token the attempt actually publishes and
       record whether a login-path refresh fired (it logs a warning).
+
+      **Attempt 2 — 2026-12-27 — conforming.** One sitting, same tenant, same
+      account, interactive Entra login with `AZURE_LOGIN_PROMPT=login` on both
+      arms, read through `GET /api/v1/demo/token-claims` (no raw token):
+
+      | Arm | `max_age` | process start | `iat` | `exp` | `exp - iat` | `acrs` | `xms_pftexp` |
+      |---|---|---|---|---|---|---|---|
+      | A | 120 | 00:33:36Z | 00:29:13Z | 01:54:53Z | 5140 s | `["p1","pfdr"]` | `exp` + 24 h |
+      | B | 36000 | 00:35:49Z | 00:31:09Z | 01:49:58Z | 4729 s | `["p1","pfdr"]` | `exp` + 24 h |
+
+      **Outcome: `max_age` is not the lever.** A 300-fold change in `max_age`
+      left the lifetime in the same 79-86 min band, inside Microsoft's
+      documented 60-90 min; the 411 s gap between the arms runs the wrong way
+      for `max_age` to explain it. The 419 s lifetime of §6 was **not
+      reproduced** in either arm, so "the 7 minutes are tenant policy" is not
+      established either: Q1's experiment is done, its cause question is not.
+
+      **Entra backdates `iat` by about 300 s.** Both readings were taken 302 s
+      after `iat`, seconds after a login typed into a process that had started
+      less than a minute earlier; attempt 1 showed the same gap (301 s). Three
+      samples at ~300 s is a constant, not a cache. Consequences:
+      - The instrument's freshness check compared the raw `iat` with the
+        process start and rejected both readings as "predates this process".
+        It now compares `iat + 300 s` (`ENTRA_IAT_BACKDATE`), under which both
+        arms are fresh (estimated issue 00:34:13Z and 00:36:09Z).
+      - Attempt 1's reason for being inconclusive — "Entra served a cached
+        token" — rested on that same 301 s gap and is **probably wrong**: that
+        token was most likely fresh too. This weakens the evidence behind
+        `issue:3fd80396c685`; it has not been re-examined.
+      - `exp - iat` overstates the usable lifetime by the backdate: arms A and
+        B give a client about 4840 s and 4429 s.
+
+      **Untested hypothesis for the 419 s token.** 419 s − 300 s = 119 s, almost
+      exactly `max_age=120`. The §6 sample came from a login without
+      `prompt=login`; a silent SSO round-trip under a short `max_age` may be
+      what yields the short token. Testing it needs a third arm:
+      `AZURE_SESSION_TIMEOUT=120` with `AZURE_LOGIN_PROMPT` unset. Not run.
+      Also not checked: whether a login-path refresh fired on either arm (with
+      more than 4400 s remaining, the 120 s leeway should not have triggered it).
 - [x] **Q2** — Should `expires_in` change in place or be deprecated over a
       release? — *Resolved, 2026-10-22, by in-repo precedent rather than by
       preference*: **change it in place.** This was never an open product
@@ -1315,5 +1361,6 @@ the reviewer's word:
 | 0.1 | 2026-10-22 | Jesus Lara | Initial draft — token capture, vaulting, on-demand refresh, `expires_in` contract fix |
 | 0.2 | 2026-10-22 | Codex | Review fixes: complete MSAL normalization, preserve login scopes on refresh, bind capture/refresh to the verified external account, and add regression criteria |
 | 0.3 | 2026-10-22 | Claude | Added Module 0: the `auth.user_identities` base table predates the `UserIdentity` model, so `IdentityStore` cannot write and G2 was unreachable. Evidence from a real token exchange (§1 (e), §6, Q5) |
+| 0.6 | 2026-12-27 | Claude | §8 Q1 experiment attempt 2: **conforming** — paired arms with `prompt=login` gave 5140 s (`max_age=120`) and 4729 s (`max_age=36000`), so `max_age` does not set the Graph token lifetime; the 419 s token was not reproduced. Found that Entra backdates `iat` by ~300 s, which made the instrument reject fresh tokens (fixed in the example server) and probably invalidates attempt 1's "cached token" reading. §5 Q1 criterion checked; §7 note added |
 | 0.5 | 2026-10-23 | Claude | §8 Q1 experiment attempt 1: **inconclusive** — Entra served a cached token, so the reading could not be attributed to the `max_age` arm under test; revised protocol recorded. Corrected a 0.4 assumption: the §6 419 s figure is a genuine `exp - iat`, **not** a measurement error, and a second real sample shows the lifetime varies (419 s vs 5457 s) under an otherwise identical configuration. New §7 risk + `issue:3fd80396c685`: provider tokens are reused across logins, so a fresh session can hold a nearly-expired credential. G2 verified live on a real Entra login against the legacy-shaped table (§5, §6). Added `GET /api/v1/demo/token-claims` to the example server as the Q1 instrument |
 | 0.4 | 2026-10-22 | Claude | Resolved §8 Q1-Q4. Q2 settled by the in-repo **B1** precedent (`oauth2/backend.py:9`) rather than by preference, and extended to `usr.expires_in` (G5). New Module 8 — split `AZURE_SESSION_TIMEOUT` (G7, Q4). New Module 9 — `load_session` merge in the `navigator-session` repo plus its `1.1.1` bump (G8, Q3). Q1 reduced to a bounded `max_age` experiment with the leeway decision taken independently. Corrected a 0.1 error: the `load_session` discard is **not** the cause of the stale `auth_token` |

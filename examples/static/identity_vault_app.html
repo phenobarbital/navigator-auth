@@ -502,10 +502,15 @@
                 'max_age (this process)': `${d.max_age} s`,
                 lifetime: d.lifetime_seconds == null
                     ? '—' : `${d.lifetime_seconds} s (${d.lifetime_minutes} min)`,
+                'effective lifetime': d.effective_lifetime_seconds == null
+                    ? undefined
+                    : `${d.effective_lifetime_seconds} s (lifetime minus the ${d.iat_backdate_seconds} s iat backdate)`,
                 iat: utc.iat ?? claims.iat,
+                'estimated issued at': d.estimated_issued_at,
                 exp: utc.exp ?? claims.exp,
                 auth_time: utc.auth_time ?? claims.auth_time,
-                token_age: d.token_age_seconds == null ? '—' : `${d.token_age_seconds} s`,
+                'age since iat': d.token_age_seconds == null ? '—' : `${d.token_age_seconds} s`,
+                'age since issue': d.seconds_since_issue == null ? undefined : `${d.seconds_since_issue} s`,
                 remaining: d.remaining_seconds == null ? '—' : `${d.remaining_seconds} s`,
                 process_started: d.process_started,
                 issued_after_process_start: String(d.issued_after_process_start),
