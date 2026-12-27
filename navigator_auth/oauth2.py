@@ -637,6 +637,7 @@ class StandardOAuth2Manager:
         preview_interval = preview.get("interval", _DEVICE_INTERVAL)
         if not isinstance(preview_interval, int) or isinstance(preview_interval, bool) or preview_interval <= 0:
             preview_interval = _DEVICE_INTERVAL
+
         async def release() -> None:
             """Put the untouched record back and drop the claim."""
             deadline = preview.get("expires_at")
