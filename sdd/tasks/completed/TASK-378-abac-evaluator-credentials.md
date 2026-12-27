@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-118 - Credential constraints for ABAC resource policies
 **Spec**: `sdd/specs/abac-auth-methods.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-372, TASK-374, TASK-376
@@ -207,4 +207,16 @@ Check `navigator_auth.rs_pep.CREDENTIAL_SUBJECTS_V1 is True` in this worktree be
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-378
+- Feature: abac-auth-methods
+- Implementation SHA: e28a7c3cd51231149719ca6477b90d9830305b30
+- Closed at (UTC): 2026-12-27T13:09:28+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | native parity of constrained decisions :: command=uv run --no-sync --with 'setuptools-rust>=1.10.2' python setup.py build_ext --inplace :: prerequisite=setuptools-rust |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a |
