@@ -34,6 +34,7 @@ Settings
 Setting                                  Default            Meaning
 ======================================== ================== ===============================================
 ``AUTH_BASIC_2FA_ENABLED``               ``False``          Global BasicAuth MFA kill switch.
+``AUTH_MFA_MINIMUM_MODE``                ``off``            Least strict mode for everybody: ``off``, ``optional`` or ``enforced``.
 ``AUTH_OTP_SECRET``                      unset              Required HMAC key when enabled; no ``SECRET_KEY`` fallback.
 ``AUTH_OTP_CHALLENGE_TTL``               ``300``            Challenge lifetime in seconds.
 ``AUTH_OTP_MAX_ATTEMPTS``                ``5``              Attempts per challenge; the fifth failed attempt burns it.
@@ -206,11 +207,32 @@ Policy is data in ``auth.tenant_mfa_policy``: ``org_id``, ``mode``
 (``off|optional|enforced``), and ``remember_days``. It is read on every login.
 Membership is read from ``auth.organization_users`` for the authenticated user,
 never from ``X-Org-Id`` or ``X-Client-Id``. Deployments must provide that table,
-as they do ``auth.vw_users``. No membership yields no policy (OFF), not a global
-default.
+as they do ``auth.vw_users``. No membership yields no tenant policy, which is OFF
+unless ``AUTH_MFA_MINIMUM_MODE`` sets a global minimum.
 
 For a user belonging to several organizations, the strictest mode wins and the
 smallest ``remember_days`` among non-OFF organizations wins.
+
+Global minimum: a second factor for everybody
+---------------------------------------------
+
+``AUTH_MFA_MINIMUM_MODE=enforced`` asks every password login for a second factor,
+in both ``/api/v1/login`` and ``/oauth2/login``. It covers what the tenant policy
+does not: users without an organization, organizations without a policy row, and
+users created later. A tenant policy can be stricter than the minimum, never weaker,
+and no user can opt out: somebody who removes their TOTP goes back to e-mail codes.
+
+* It needs ``AUTH_BASIC_2FA_ENABLED=true``. With that switch off nothing is enforced,
+  and startup logs a critical message.
+* An unknown value refuses every BasicAuth login (``mfa_unavailable``).
+* Only the mode is raised. ``remember_days`` comes from the tenant policy, so users
+  without one cannot remember a device.
+* Existing sessions and trusted devices are kept. A login challenge issued before
+  the change is refused as stale.
+* ``DELETE /auth/mfa/{user_id}`` still refuses a target without an organization, so
+  such a user who loses the TOTP device needs a backup code.
+
+Run ``python -m scripts.preflight_mfa --all`` first (see below).
 
 Changing a policy (the transactional recipe)
 --------------------------------------------
@@ -243,7 +265,8 @@ Pre-flight before enforcing
 ---------------------------
 
 Run ``python -m scripts.preflight_mfa --org-id N`` before selecting
-``enforced``. B1 (an active member with no usable e-mail address) and B2 (an
+``enforced``, or ``--all`` (every active user with a password, with or without an
+organization) before ``AUTH_MFA_MINIMUM_MODE=enforced``. B1 (an active member with no usable e-mail address) and B2 (an
 active superuser without a strong factor) both block activation. Exit statuses are
 ``0`` (safe), ``1`` (blocked), and ``2`` (operational error). The check cannot
 identify an address that is wrong because address verification is not part of this

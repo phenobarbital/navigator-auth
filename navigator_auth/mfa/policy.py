@@ -9,6 +9,7 @@ import logging
 from collections.abc import Sequence
 from typing import Any, Optional
 
+from navigator_auth import conf as auth_conf
 from navigator_auth.conf import AUTH_DB_SCHEMA
 from navigator_auth.mfa.exceptions import MfaStorageError
 from navigator_auth.mfa.security import MfaSecurity
@@ -52,6 +53,27 @@ def combine_policies(rows: Sequence[TenantMfaPolicy]) -> TenantMfaPolicy:
         enforced_at=top.enforced_at,
         enforced_by=top.enforced_by,
     )
+
+
+def minimum_mode() -> MfaMode:
+    """Return ``AUTH_MFA_MINIMUM_MODE``; an unknown value is ambiguity -> MfaStorageError (logins fail closed)."""
+    raw = str(auth_conf.AUTH_MFA_MINIMUM_MODE or MfaMode.OFF.value).strip().lower()
+    try:
+        return MfaMode(raw)
+    except ValueError as err:
+        raise MfaStorageError("AUTH_MFA_MINIMUM_MODE must be off, optional or enforced") from err
+
+
+def apply_minimum(policy: TenantMfaPolicy) -> TenantMfaPolicy:
+    """Raise ``policy`` to the global minimum mode; a stricter policy is returned unchanged.
+
+    Only the mode is raised. ``remember_days`` stays the tenant's own, so a user without a tenant
+    policy gets 0 and no device can be remembered.
+    """
+    minimum = minimum_mode()
+    if MODE_STRICTNESS[policy.mode] >= MODE_STRICTNESS[minimum]:
+        return policy
+    return policy.model_copy(update={"mode": minimum})
 
 
 def is_hardening(old: TenantMfaPolicy, new: TenantMfaPolicy) -> bool:
@@ -98,13 +120,13 @@ class MfaPolicyResolver:
     async def effective(
         self, user: Any, *, conn: Any = None, memberships: Optional[tuple[int, ...]] = None
     ) -> TenantMfaPolicy:
-        """Fresh effective policy. Raises MfaStorageError on storage errors —
-        never degrades to OFF (spec M7, AC22, test_policy_read_failure_fails_closed).
+        """Fresh effective policy, never below ``AUTH_MFA_MINIMUM_MODE``. Raises MfaStorageError on
+        storage errors — never degrades to OFF (spec M7, AC22, test_policy_read_failure_fails_closed).
         """
         uid = _user_id(user)
         orgs = memberships if memberships is not None else await self.memberships(uid, conn=conn)
         if not orgs:
-            return NO_TENANT_POLICY
+            return apply_minimum(NO_TENANT_POLICY)
         try:
             async with _scope(self._pool, conn) as db:
                 rows = (
@@ -116,7 +138,7 @@ class MfaPolicyResolver:
                 )
         except Exception as err:  # pylint: disable=W0703
             raise MfaStorageError(f"policy read failed: {type(err).__name__}") from err
-        return combine_policies([_row_to_policy(r) for r in rows])
+        return apply_minimum(combine_policies([_row_to_policy(r) for r in rows]))
 
 
 async def apply_tenant_policy(

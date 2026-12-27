@@ -1,3 +1,12 @@
+# Unreleased
+
+## Features
+
+- `AUTH_MFA_MINIMUM_MODE` (`off` by default, `optional` or `enforced`) sets the least strict second-factor mode for
+  every password login, including users without an organization and organizations without a policy. A tenant policy
+  can only be stricter. It needs `AUTH_BASIC_2FA_ENABLED`; an unknown value refuses BasicAuth logins.
+- `python -m scripts.preflight_mfa --all` checks every active user with a password before the minimum is enforced.
+
 # 1.1.1
 
 ## Fixes

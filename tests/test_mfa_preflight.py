@@ -154,3 +154,38 @@ def test_main_exit_codes(monkeypatch, capsys):
 def test_report_mentions_unverified_addresses(capsys):
     preflight.render_report(_report())
     assert "(R4)" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_preflight_all_checks_password_users_without_organization():
+    """--all reads the users table, needs no membership table, and applies B1 and B2."""
+
+    class _AllConn(_Conn):
+        async def fetch_all(self, sql, *args):
+            assert "organization_users" not in sql and not args
+            assert "password" in sql and "u.is_active" in sql
+            return self.rows
+
+    rows = [_row(1), _row(2, email=None), _row(3, su=True)]
+    report = await run_preflight(_Pool(_AllConn(rows, membership_table=None)), None, state=_State())
+    assert [o.user_id for o in report.missing_email] == [2]
+    assert [o.user_id for o in report.superusers_without_strong_factor] == [3]
+    assert report.org_id is None and report.members == 3 and not report.ok
+
+
+def test_main_all_and_org_id_are_exclusive(monkeypatch, capsys):
+    """--all reaches run_preflight as None; one target is mandatory and two are refused."""
+    seen = []
+
+    async def _clean(_pool, org_id):
+        seen.append(org_id)
+        return PreflightReport(org_id=org_id, members=1, missing_email=(), superusers_without_strong_factor=())
+
+    monkeypatch.setattr(preflight, "AsyncPool", _StubAsyncPool)
+    monkeypatch.setattr(preflight, "run_preflight", _clean)
+    assert preflight.main(["--all"]) == EXIT_OK
+    assert seen == [None]
+    assert "everyone can be enforced" in capsys.readouterr().out
+    for argv in ([], ["--all", "--org-id", "5"]):
+        with pytest.raises(SystemExit):
+            preflight.main(argv)

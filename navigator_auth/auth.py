@@ -58,6 +58,8 @@ from .libs.hmac_keys import warn_short_hmac_keys
 from .libs.sanitize import header_safe
 from .identities import AuthUser
 from .conf import (
+    AUTH_BASIC_2FA_ENABLED,
+    AUTH_MFA_MINIMUM_MODE,
     AUTH_MECHANISM_KEY,
     AUTH_MECHANISM_APIKEY,
     AUTH_PASSWORD_ATTRIBUTE,
@@ -1721,6 +1723,11 @@ class AuthHandler:
             logging.warning(
                 "Auth: AUTH_LOGIN_DEVICE_COOKIE is on but AUTH_MAIL_FROM is not set; "
                 "locked users cannot receive unlock codes."
+            )
+        if not AUTH_BASIC_2FA_ENABLED and str(AUTH_MFA_MINIMUM_MODE or "off").strip().lower() != "off":
+            logging.critical(
+                "Auth: AUTH_MFA_MINIMUM_MODE is set but AUTH_BASIC_2FA_ENABLED is off; "
+                "password logins are NOT asked for a second factor."
             )
         ## Configure Routes
         router = self.app.router

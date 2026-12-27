@@ -1,8 +1,11 @@
-"""MFA enforcement pre-flight for one tenant (FEAT-106, spec §3 Module 12).
+"""MFA enforcement pre-flight for one tenant or for every password user (FEAT-106, spec §3 Module 12).
 
     python -m scripts.preflight_mfa --org-id N [--dsn DSN]
+    python -m scripts.preflight_mfa --all [--dsn DSN]    # before AUTH_MFA_MINIMUM_MODE=enforced
 
-Exit 0 only when the tenant can be switched to ``enforced`` without locking
+``--all`` checks every active user with a password, including users without an organization.
+
+Exit 0 only when the tenant (or everyone, with ``--all``) can be switched to ``enforced`` without locking
 anyone out. Exit 1, listing offenders, on either blocking condition:
 
   B1  active members with no usable e-mail address (they would have NO factor)
@@ -37,6 +40,10 @@ _MEMBERS_SQL = (
     f"FROM {_MEMBERSHIP} ou JOIN {_USERS} u ON u.user_id = ou.user_id "
     "WHERE ou.org_id = $1 AND u.is_active ORDER BY u.user_id"
 )
+_ALL_SQL = (
+    f"SELECT u.user_id, u.username, u.email, u.is_superuser, u.is_active FROM {_USERS} u "
+    "WHERE u.is_active AND COALESCE(u.password, '') <> '' ORDER BY u.user_id"
+)
 
 
 class PreflightError(Exception):
@@ -55,7 +62,7 @@ class PreflightReport(BaseModel):
     """Result of the pre-flight for one tenant."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
-    org_id: int
+    org_id: Optional[int]  # None: every active password user
     members: int
     missing_email: tuple[Offender, ...]  # B1
     superusers_without_strong_factor: tuple[Offender, ...]  # B2
@@ -66,12 +73,14 @@ class PreflightReport(BaseModel):
         return not self.missing_email and not self.superusers_without_strong_factor
 
 
-async def run_preflight(db_pool: Any, org_id: int, *, state: Optional[MfaStateMachine] = None) -> PreflightReport:
-    """Evaluate B1/B2 for every ACTIVE member of ``org_id``.
+async def run_preflight(
+    db_pool: Any, org_id: Optional[int], *, state: Optional[MfaStateMachine] = None
+) -> PreflightReport:
+    """Evaluate B1/B2 for every ACTIVE member of ``org_id``, or every active password user when it is None.
 
     Args:
         db_pool: connected asyncdb pool.
-        org_id: tenant to check (> 0).
+        org_id: tenant to check (> 0), or None for every active user with a password.
         state: injectable state machine (tests); defaults to MfaStateMachine(db_pool).
 
     Returns:
@@ -80,15 +89,18 @@ async def run_preflight(db_pool: Any, org_id: int, *, state: Optional[MfaStateMa
     Raises:
         PreflightError: MFA tables missing, organization_users missing, or a storage error.
     """
-    if org_id <= 0:
+    if org_id is not None and org_id <= 0:
         raise PreflightError("org_id must be a positive integer")
     try:
         if not await mfa_tables_present(db_pool):
             raise PreflightError("MFA tables missing — start the service once with AUTH_BASIC_2FA_ENABLED=true")
         async with await db_pool.acquire() as conn:
-            if await conn.fetchval("SELECT to_regclass($1)", _MEMBERSHIP) is None:
-                raise PreflightError("organization_users not found")
-            rows = await conn.fetch_all(_MEMBERS_SQL, org_id) or []
+            if org_id is None:
+                rows = await conn.fetch_all(_ALL_SQL) or []
+            else:
+                if await conn.fetchval("SELECT to_regclass($1)", _MEMBERSHIP) is None:
+                    raise PreflightError("organization_users not found")
+                rows = await conn.fetch_all(_MEMBERS_SQL, org_id) or []
             state = state or MfaStateMachine(db_pool)
             missing: list[Offender] = []
             weak: list[Offender] = []
@@ -120,7 +132,8 @@ def _emit(line: str = "") -> None:
 
 def render_report(report: PreflightReport) -> None:
     """Human-readable report; offenders listed per blocking condition."""
-    _emit(f"MFA pre-flight for org_id={report.org_id}: {report.members} active member(s)")
+    target = "every password user" if report.org_id is None else f"org_id={report.org_id}"
+    _emit(f"MFA pre-flight for {target}: {report.members} active member(s)")
     _emit("(inactive users cannot log in and are excluded)")
     sections = (
         ("B1 — no usable e-mail address (no factor under enforcement)", report.missing_email),
@@ -133,7 +146,11 @@ def render_report(report: PreflightReport) -> None:
         _emit(f"{title}: {len(offenders)}")
         for off in offenders:
             _emit(f"  - user_id={off.user_id} username={off.username}")
-    _emit("RESULT: OK — tenant can be enforced" if report.ok else "RESULT: BLOCKED")
+    _emit(
+        f"RESULT: OK — {'everyone' if report.org_id is None else 'tenant'} can be enforced"
+        if report.ok
+        else "RESULT: BLOCKED"
+    )
     _emit("Note: addresses are not verified; a wrong address cannot be detected (R4).")
 
 
@@ -142,7 +159,9 @@ def _parse(argv: Optional[Sequence[str]]) -> argparse.Namespace:
         prog="python -m scripts.preflight_mfa",
         description="Refuse MFA enforcement for a tenant that would lock users out.",
     )
-    parser.add_argument("--org-id", type=int, required=True, help="Tenant (organization) id")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--org-id", type=int, help="Tenant (organization) id")
+    target.add_argument("--all", action="store_true", help="Every active user with a password")
     parser.add_argument("--dsn", default=None, help="Postgres DSN (default: navigator_auth.conf.default_dsn)")
     return parser.parse_args(argv)
 
@@ -153,7 +172,7 @@ async def _amain(args: argparse.Namespace) -> int:
     try:
         await pool.connect()
         connected = True
-        report = await run_preflight(pool, args.org_id)
+        report = await run_preflight(pool, None if args.all else args.org_id)
     except PreflightError as err:
         logger.error("MFA pre-flight could not run: %s", err)
         _emit(f"ERROR: {err}")

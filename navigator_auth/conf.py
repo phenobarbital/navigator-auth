@@ -751,6 +751,9 @@ if FORGOT_PASSWORD_CALLBACK and not AUTH_RECOVERY_CALLBACK:
 ## Two-factor authentication for BasicAuth (FEAT-106).
 # Global kill switch. The per-tenant policy is data, not configuration.
 AUTH_BASIC_2FA_ENABLED = config.getboolean("AUTH_BASIC_2FA_ENABLED", fallback=False)
+# Least strict mode any password login may get: off | optional | enforced. It also covers users without an
+# organization and organizations without a policy; a tenant policy can only be stricter.
+AUTH_MFA_MINIMUM_MODE = config.get("AUTH_MFA_MINIMUM_MODE", fallback="off")
 
 ## Encrypted credentials for BasicAuth. When true: POST /auth/basic/handshake exists, and
 ## /api/v1/login requires the "credentials" envelope (a plaintext password is refused).
