@@ -81,7 +81,7 @@
       "feature_id": "FEAT-142",
       "feature": "oauth2-outbound-identity",
       "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -89,8 +89,9 @@
       "parallelism_notes": "No dependency: extends IdentityStore with existing vault primitives only. First writer of tests/unit/identity/test_delegated_grants.py and only writer of navigator_auth/identity/store.py.",
       "assigned_to": null,
       "started_at": "2026-12-27T10:12:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-385-identity-delegated-grant-store.md"
+      "completed_at": "2026-12-27T10:20:36+00:00",
+      "file": "sdd/tasks/completed/TASK-385-identity-delegated-grant-store.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-386",
