@@ -1,5 +1,5 @@
 import time
-from typing import Any, Union
+from typing import Any, Optional, Union
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 import secrets
@@ -46,7 +46,7 @@ from ...libs.safe_model import get_exact
 from navigator_auth.conf import AUTH_DB_SCHEMA, AUTH_USERS_TABLE
 from navigator_auth.libs.passwords import (
     hash_password,
-    hash_pbkdf2,
+    hash_with_overrides,
     needs_rehash,
     run_password_work,
     verify_password,
@@ -249,10 +249,11 @@ class IdentityProvider:
         try:
             if not needs_rehash(stored):
                 return
-            try:
-                user_id = user[self.userid_attribute]
-            except (KeyError, TypeError):
-                user_id = getattr(user, self.userid_attribute)
+            # The row is keyed by user_id; userid_attribute may name another field.
+            for name in ("user_id", self.userid_attribute):
+                user_id = user.get(name) if isinstance(user, dict) else getattr(user, name, None)
+                if user_id is not None:
+                    break
             new_hash = await run_password_work(hash_password, password)
             async with await self.app["authdb"].acquire() as conn:
                 updated = await conn.fetchval(
@@ -262,18 +263,19 @@ class IdentityProvider:
                     stored,
                     new_hash,
                 )
-            if updated is not None:
-                try:
-                    user[self.pwd_atrribute] = new_hash
-                except TypeError:
-                    if hasattr(user, "set"):
-                        user.set(self.pwd_atrribute, new_hash)
-                    else:
-                        setattr(user, self.pwd_atrribute, new_hash)
+                # Set inside the block: releasing the connection may fail after the commit.
+                if updated is not None:
+                    try:
+                        user[self.pwd_atrribute] = new_hash
+                    except TypeError:
+                        if hasattr(user, "set"):
+                            user.set(self.pwd_atrribute, new_hash)
+                        else:
+                            setattr(user, self.pwd_atrribute, new_hash)
         except Exception as err:
             self.logger.warning("Password upgrade failed: %s", type(err).__name__)
 
-    def check_password(self, current_password, password, login: str = None) -> bool:
+    def check_password(self, current_password: Optional[str], password: str, login: Optional[str] = None) -> bool:
         """Verify the stored password, raising InvalidAuth for absent or invalid data."""
         who = f" for user {login}" if login else ""
         if current_password is None:
@@ -283,16 +285,15 @@ class IdentityProvider:
         except AuthException as exc:
             raise InvalidAuth(f"Invalid Password{who}: stored password is unusable") from exc
 
-    def set_password(self, password, token_num=6, iterations=None, salt=None) -> str:
+    def set_password(
+        self,
+        password: str,
+        token_num: int = 6,
+        iterations: Optional[int] = None,
+        salt: Optional[str] = None,
+    ) -> str:
         """Use PBKDF2 for explicit iterations or salt, otherwise the configured writer."""
-        if iterations is not None or salt is not None:
-            return hash_pbkdf2(
-                password,
-                token_num,
-                iterations=600000 if iterations is None else iterations,
-                salt=salt,
-            )
-        return hash_password(password)
+        return hash_with_overrides(password, token_num, iterations, salt)
 
     def generate_authorization_code(self, client_id, redirect_uri):
         ## TODO: add Client and Redirect URI Validation

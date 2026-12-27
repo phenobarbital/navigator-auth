@@ -2,9 +2,12 @@
 
 import asyncio
 import base64
+import contextvars
+import functools
 import hashlib
 import secrets
-from typing import Any, Callable, TypeVar
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Optional, TypeVar
 
 from cryptography.exceptions import InvalidKey
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
@@ -15,7 +18,8 @@ from navigator_auth.exceptions import AuthException
 ARGON2ID = "argon2id"
 PBKDF2_SHA256 = "pbkdf2_sha256"
 T = TypeVar("T")
-_slots = asyncio.Semaphore(4)
+# Not bound to an event loop, so the limit of four holds for the whole process.
+_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="navauth-password")
 
 
 def hash_pbkdf2(
@@ -54,6 +58,18 @@ def hash_password(password: str) -> str:
     raise AuthException("Unsupported password algorithm")
 
 
+def hash_with_overrides(
+    password: str,
+    token_num: int = 6,
+    iterations: Optional[int] = None,
+    salt: Optional[str] = None,
+) -> str:
+    """Use PBKDF2 for explicit iterations or salt, otherwise the configured writer."""
+    if iterations is None and salt is None:
+        return hash_password(password)
+    return hash_pbkdf2(password, token_num, iterations=600000 if iterations is None else iterations, salt=salt)
+
+
 def verify_password(stored: str, password: str) -> bool:
     """Check by stored prefix in constant time. Empty passwords never match.
 
@@ -72,9 +88,10 @@ def verify_password(stored: str, password: str) -> bool:
             decoded_hash = base64.b64decode(encoded_hash, validate=True)
             if algorithm != PBKDF2_SHA256 or iterations <= 0 or not salt or len(decoded_hash) != AUTH_PWD_LENGTH:
                 raise ValueError
-        except (TypeError, ValueError) as exc:
+            # An absurd iteration count only overflows once the key is derived.
+            candidate = hash_pbkdf2(password, iterations=iterations, salt=salt)
+        except (OverflowError, TypeError, ValueError) as exc:
             raise AuthException("Invalid stored password") from exc
-        candidate = hash_pbkdf2(password, iterations=iterations, salt=salt)
         return secrets.compare_digest(stored, candidate)
 
     if stored.startswith(f"${ARGON2ID}$"):
@@ -109,7 +126,7 @@ def verify_password(stored: str, password: str) -> bool:
                 lanes=parameter_values["p"],
                 memory_cost=parameter_values["m"],
             )
-        except (TypeError, ValueError) as exc:
+        except (OverflowError, TypeError, ValueError) as exc:
             raise AuthException("Invalid stored password") from exc
         try:
             Argon2id.verify_phc_encoded(password.encode("utf-8"), stored)
@@ -127,6 +144,5 @@ def needs_rehash(stored: str) -> bool:
 
 async def run_password_work(func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     """Run a hashing function in a thread, at most four at a time per process."""
-    # shortcut: a cancelled request frees its slot before its thread ends, move to a dedicated executor if memory exceeds the bound
-    async with _slots:
-        return await asyncio.to_thread(func, *args, **kwargs)
+    call = functools.partial(contextvars.copy_context().run, func, *args, **kwargs)
+    return await asyncio.get_running_loop().run_in_executor(_workers, call)

@@ -73,8 +73,8 @@ stored_password = await run_password_work(hash_password, password)
   readers cannot read their hashes, so affected users remain locked out until a password reset.
   There is no automatic conversion back to PBKDF2 and no bulk rewrite of inactive users.
 - Four password jobs may run concurrently. At 46 MiB per Argon2id job, reserve 184 MiB nominal
-  process memory for hashing. A cancelled request frees its semaphore slot before its thread
-  stops, so a burst of cancellations can briefly exceed that bound.
+  process memory for hashing. The jobs run in a dedicated pool of four threads, so the limit
+  also holds when requests are cancelled or several event loops run.
 - A password upgrade changes the MFA challenge context digest. A challenge opened on one device
   can therefore return `stale_challenge` after a successful login on another device; retry the
   login to obtain a new challenge.

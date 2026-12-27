@@ -498,3 +498,4 @@ Status: skipped (no accepted exploration document)
 |---|---|---|---|
 | 0.1 | 2026-12-27 | Jesus Lara | Initial draft |
 | 0.2 | 2026-12-27 | Jesus Lara | Open questions resolved: Argon2id by default, PBKDF2 at 600,000 iterations when selected |
+| 0.3 | 2026-12-28 | Jesus Lara | Post-review fixes: a dedicated 4-thread executor replaces `asyncio.to_thread` behind a semaphore (removes the M1 known shortcut); `hash_with_overrides` is shared by both password helpers |

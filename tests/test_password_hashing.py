@@ -6,6 +6,7 @@ import logging
 import subprocess
 import sys
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -62,6 +63,8 @@ def test_unusable_stored_values_raise() -> None:
         "$argon2id$v=18$m=47104,t=1,p=1$c2FsdHNhbHQ$aGFzaA",
         "$argon2id$v=19$m=invalid,t=1,p=1$c2FsdHNhbHQ$aGFzaA",
         "pbkdf2_sha256$80000$salt$not-base64!",
+        "pbkdf2_sha256$99999999999$salt$" + "A" * 43 + "=",
+        "$argon2id$v=19$m=99999999999,t=1,p=1$c2FsdHNhbHRzYWx0$" + "A" * 43,
         None,
         ["not", "a", "stored", "string"],
     )
@@ -473,3 +476,49 @@ async def test_oauth2_form_upgrades_legacy_hash() -> None:
     assert row["password"].startswith("$argon2id$")
     assert len(connection.calls) == 1
     oauth._create_user_session.assert_awaited_once()
+
+
+def test_limit_survives_a_second_event_loop() -> None:
+    """Contended password work runs on one event loop after another."""
+
+    async def contend() -> None:
+        await asyncio.gather(*(passwords.run_password_work(time.sleep, 0.02) for _ in range(8)))
+
+    asyncio.run(contend())
+    asyncio.run(contend())
+
+
+class _FailingReleaseConnection(_PasswordConnection):
+    """Commit the update, then fail while the connection is released."""
+
+    async def __aexit__(self, *_args):
+        raise RuntimeError("release failed")
+
+
+@pytest.mark.asyncio
+async def test_upgrade_updates_user_when_release_fails() -> None:
+    """The request user follows the committed row."""
+    row = {"user_id": 7, "password": _LEGACY_HASH}
+    connection = _FailingReleaseConnection(row)
+    provider = _identity_provider(row, connection)
+    request_user = dict(row)
+
+    await provider.upgrade_password_hash(request_user, _LEGACY_HASH, _PASSWORD)
+
+    assert row["password"].startswith("$argon2id$")
+    assert request_user["password"] == row["password"]
+
+
+@pytest.mark.asyncio
+async def test_upgrade_binds_the_row_id_with_another_userid_attribute() -> None:
+    """The update is keyed by user_id even when logins identify users otherwise."""
+    row = {"user_id": 7, "username": "alice", "password": _LEGACY_HASH}
+    connection = _PasswordConnection(row)
+    provider = _identity_provider(row, connection)
+    provider.userid_attribute = "username"
+    request_user = dict(row)
+
+    await provider.upgrade_password_hash(request_user, _LEGACY_HASH, _PASSWORD)
+
+    assert connection.calls[0][1][0] == 7
+    assert request_user["password"] == row["password"] != _LEGACY_HASH
