@@ -103,7 +103,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -111,8 +111,9 @@
       "parallelism_notes": "Uses the existing mail transport and template parser. No guard import or new configuration is needed.",
       "assigned_to": null,
       "started_at": "2026-12-27T10:13:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-364-login-unlock-mail.md"
+      "completed_at": "2026-12-27T10:20:43+00:00",
+      "file": "sdd/tasks/completed/TASK-364-login-unlock-mail.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-365",
