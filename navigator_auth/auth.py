@@ -73,6 +73,8 @@ from .conf import (
     AUTH_USER_VIEW,
     AUTH_EVENT_SUBSCRIBERS,
     AUTH_INVITATION_TTL,
+    AUTH_LOGIN_DEVICE_COOKIE,
+    AUTH_LOGIN_MAX_ATTEMPTS,
     AUTH_MAIL_FROM,
     AUTH_WELCOME_MAIL_ENABLED,
     AUTH_WELCOME_URL_TEMPLATE,
@@ -1715,6 +1717,11 @@ class AuthHandler:
             )
             if AUTH_WELCOME_MAIL_ENABLED:
                 self.events.subscribe(UserCreated, self.invitations.on_user_created)
+        if AUTH_LOGIN_DEVICE_COOKIE and AUTH_LOGIN_MAX_ATTEMPTS > 0 and not AUTH_MAIL_FROM:
+            logging.warning(
+                "Auth: AUTH_LOGIN_DEVICE_COOKIE is on but AUTH_MAIL_FROM is not set; "
+                "locked users cannot receive unlock codes."
+            )
         ## Configure Routes
         router = self.app.router
         # API Login

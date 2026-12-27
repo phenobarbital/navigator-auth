@@ -42,6 +42,24 @@ to `true`, and `AUTH_LOGIN_LOCKOUT_TTL` defaults to `300` seconds. Use one stabl
 it signs cookies and challenges. Serve login pages and submissions over HTTPS so `Secure` cookies and browser
 WebCrypto work as intended.
 
+### Mail settings for the unlock code
+
+Device mode needs working outgoing mail. The settings are shared with [invitations](first-access-invitation.md):
+
+| Setting | Default | Meaning |
+|---|---:|---|
+| `AUTH_MAIL_FROM` | none | Sender address. **Required:** without it no unlock code can be sent. |
+| `EMAIL_SMTP_HOST` | `localhost` | SMTP server. |
+| `EMAIL_SMTP_PORT` | `25` | SMTP port. Port 465 uses implicit TLS; other ports use STARTTLS when offered. |
+| `EMAIL_SMTP_USERNAME`, `EMAIL_SMTP_PASSWORD` | none | SMTP credentials, when the server needs them. |
+
+At startup the server logs a warning when device mode is on and `AUTH_MAIL_FROM` is missing; it still starts, and it
+does not check the SMTP settings. If `AUTH_MAIL_FROM` is missing or delivery fails, the locked
+client still gets `429` with `"unlock": "email"`, but no message arrives; only the server log shows the failure
+(`SMTP delivery failed` and `Login unlock delivery failed`). The user then has to wait for the lock to expire or use
+a browser that already holds their device cookie. Because one code is reserved per `AUTH_LOGIN_UNLOCK_TTL` before the
+message is sent, a failed delivery is not retried until that period ends, even after the settings are fixed.
+
 ## Decision table
 
 Here `c` is the current untrusted `fail:user` count. The challenge threshold is
@@ -177,7 +195,8 @@ external-provider logins do not set it.
   a reverse proxy. Device mode counts untrusted failures per username, so an incorrect proxy address does not merge
   device-mode counters, but it still affects legacy behavior and other rate limits.
 - **Initial rollout:** Start with device mode off, set the same `AUTH_SECRET_KEY` on every worker, verify HTTPS and
-  cookie delivery, then enable it consistently. During rollout, clients without a cookie are intentionally treated as
+  cookie delivery, set `AUTH_MAIL_FROM` and the SMTP settings and check that a message is delivered, then enable it
+  consistently. During rollout, clients without a cookie are intentionally treated as
   untrusted and may reach the challenge or lock threshold; a successful password login establishes a cookie.
 - **Shared browsers:** The last user who completes a password login owns the browser's one device cookie. A shared
   workstation therefore does not get one cookie per user; use separate browser profiles where that matters.
