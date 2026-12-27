@@ -49,7 +49,7 @@ class ClientManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
     owner_column: Optional[str] = None
     policy_name: str = "clients_admin_access"
     superuser_actions = frozenset({"client:read", "client:create", "client:update"})
-    credential_columns = frozenset({"client_secret"})
+    credential_columns = frozenset()
     public_columns = frozenset(
         {
             "client_id",
@@ -79,7 +79,7 @@ class ClientManager(OwnerOrSuperuserGuard, GuardedModelViewHooks, ModelHandler):
         }
     )
     creatable_by_admin = writable_by_admin | frozenset({"client"})
-    privileged_columns = frozenset({"client_id", "client_uid", "client_secret", "user_id", "created_at", "created_by"})
+    privileged_columns = frozenset({"client_id", "client_uid", "user_id", "created_at", "created_by"})
 
     @classmethod
     def configure(cls, app: Any = None, path: str = "/api/v1/clients", **kwargs) -> None:

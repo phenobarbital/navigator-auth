@@ -202,7 +202,7 @@ class TestClientManager:
         assert "client:read" in ClientManager.superuser_actions
         assert "client:create" in ClientManager.superuser_actions
         assert "client:update" in ClientManager.superuser_actions
-        assert "client_secret" in ClientManager.credential_columns
+        assert ClientManager.credential_columns == frozenset()
         assert "client_id" in ClientManager.public_columns
         assert "client_name" in ClientManager.public_columns
         assert "subdomain_prefix" in ClientManager.public_filters
@@ -404,7 +404,7 @@ class TestClientManager:
         """privileged_columns includes OAuth2 columns that should not be writable."""
         assert "client_id" in ClientManager.privileged_columns
         assert "client_uid" in ClientManager.privileged_columns
-        assert "client_secret" in ClientManager.privileged_columns
+        assert "client_secret" not in ClientManager.privileged_columns
         assert "user_id" in ClientManager.privileged_columns
         assert "created_at" in ClientManager.privileged_columns
         assert "created_by" in ClientManager.privileged_columns

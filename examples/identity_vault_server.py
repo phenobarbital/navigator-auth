@@ -311,6 +311,7 @@ async def example_config(request: web.Request) -> web.StreamResponse:
                 "identities": "/api/v1/user/identities",
                 "manage_page": "/api/v1/user/identities/manage",
                 "whoami": "/api/v1/demo/whoami",
+                "token_claims": "/api/v1/demo/token-claims",
             },
             "demo_user": {
                 "username": DEMO_USER["username"],
