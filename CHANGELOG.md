@@ -107,6 +107,11 @@
 
 ## Fixes
 
+- **Fix — a bearer logout from a browser really drops its session cookie.** `GET|POST /api/v1/logout` with a
+  bearer token expires the caller's session cookie, but the session middleware wrote the cookie again whenever
+  the session had pending changes, so the browser stayed logged in until a second logout. Pending changes are
+  now saved to the store before the cookie is expired. The shared session is still kept for other devices.
+
 - **Fix — login no longer answers 500 (or nothing) on infrastructure errors.** A session store failure answers
   `503`; `/api/v1/login?auth=` without the `TrocToken` backend answers `403`; an error text with line breaks no
   longer drops the connection (`X-AUTH` / `X-ERROR` are sanitized). `IdentityProvider.get_user` raises

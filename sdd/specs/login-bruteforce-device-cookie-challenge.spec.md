@@ -13,7 +13,7 @@ docs:
 **Feature ID**: FEAT-140
 **Date**: 2026-12-27
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 1.1.0
 
 ---

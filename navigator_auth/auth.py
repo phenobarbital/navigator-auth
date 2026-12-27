@@ -476,15 +476,35 @@ class AuthHandler:
             await self._drop_refresh_bindings(request, claims)
             # A browser may hold the session cookie next to the bearer: expire the
             # caller's cookie, but keep the shared session other devices still use.
-            forgot_cookie = getattr(self._session.storage, "forgot_cookie", None)
-            if callable(forgot_cookie):
-                forgot_cookie(response)
+            await self._expire_caller_cookie(request, response)
             if await self._wants_session_end(request):
                 await self._end_token_session(claims)
         except Exception as err:
             self.logger.error(f"Logout: token could not be revoked: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
         return response
+
+    async def _expire_caller_cookie(self, request: web.Request, response: web.StreamResponse) -> None:
+        """Expire the caller's session cookie and keep the stored session.
+
+        The session middleware runs after the handler and writes the cookie again
+        for every session marked as changed, which would undo the deletion. Changes
+        pending on the request's session are therefore saved to the store here,
+        without a response, and the mark is cleared before the cookie is expired.
+
+        Args:
+            request: The logout request.
+            response: The logout response that carries the expired cookie.
+        """
+        storage = self._session.storage
+        forgot_cookie = getattr(storage, "forgot_cookie", None)
+        if not callable(forgot_cookie):
+            return
+        session = request.get(SESSION_OBJECT)
+        if session is not None and getattr(session, "is_changed", False):
+            await storage.save_session(request, None, session)
+            session.is_changed = False
+        forgot_cookie(response)
 
     @staticmethod
     async def _wants_session_end(request: web.Request) -> bool:
