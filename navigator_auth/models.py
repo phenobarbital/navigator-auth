@@ -10,8 +10,9 @@ from enum import Enum
 import jwt
 from slugify import slugify
 from datamodel.types import Text
-from asyncdb.models import Model, Column
+from asyncdb.models import Column
 from .libs.cipher import Cipher
+from .libs.safe_model import SafeModel
 from .libs.hmac_keys import _independent_secret
 from .libs.json import json_encoder
 from .conf import (
@@ -36,7 +37,7 @@ class UserType(Enum):
     ROOT = 10  # , 'superuser'
 
 
-class User(Model):
+class User(SafeModel):
     """Basic User notation."""
 
     user_id: int = Column(
@@ -74,7 +75,7 @@ class User(Model):
         frozen = False
 
 
-class UserIdentity(Model):
+class UserIdentity(SafeModel):
     identity_id: UUID = Column(
         required=False, primary_key=True, db_default="auto", repr=False
     )
@@ -116,7 +117,7 @@ class UserIdentity(Model):
         connection = None
         frozen = False
 
-class VwUserIdentity(Model):
+class VwUserIdentity(SafeModel):
     identity_id: UUID = Column(
         required=False, primary_key=True, db_default="auto", repr=False
     )
@@ -140,7 +141,7 @@ class VwUserIdentity(Model):
         frozen = False
 
 
-class UserDevices(Model):
+class UserDevices(SafeModel):
     """Users can create API Keys or JWT Tokens with expiration for accessing."""
 
     user_id: User = Column(required=True, primary_key=True)
@@ -185,7 +186,7 @@ class UserDevices(Model):
         frozen = False
 
 
-class Group(Model):
+class Group(SafeModel):
     group_id: int = Column(
         required=True, primary_key=True, db_default="auto", repr=False
     )
@@ -206,7 +207,7 @@ class Group(Model):
 
 
 ## User belong to Group:
-class UserGroup(Model):
+class UserGroup(SafeModel):
     user_id: User = Column(required=True, primary_key=True)
     group_id: Group = Column(required=True, primary_key=True)
     created_at: datetime = Column(required=False, default=datetime.now)
@@ -220,7 +221,7 @@ class UserGroup(Model):
         frozen = False
 
 
-class Permission(Model):
+class Permission(SafeModel):
     permission_id: int = Column(required=True, primary_key=True, db_default="auto")
     permission: str = Column(required=False, max=254, label="Permission")
     description: str
@@ -240,7 +241,7 @@ class Permission(Model):
         frozen = False
 
 
-class GroupPermission(Model):
+class GroupPermission(SafeModel):
     """Direct association between a permission and a Group."""
 
     group_id: Group = Column(required=True, primary_key=True)
@@ -256,7 +257,7 @@ class GroupPermission(Model):
         frozen = False
 
 
-class UserPermission(Model):
+class UserPermission(SafeModel):
     """Direct asssociation between an User and a Permission."""
 
     user_id: User = Column(required=True, primary_key=True)
@@ -271,7 +272,7 @@ class UserPermission(Model):
         connection = None
         frozen = False
 
-class UserAttributes(Model):
+class UserAttributes(SafeModel):
     """Example of Extending User Model for adding more properties"""
     user_id: User = Column(required=True, primary_key=True)
     department_code: str = Column(required=False)
@@ -294,7 +295,7 @@ class UserAttributes(Model):
         frozen = False
 
 
-class UserAccount(Model):
+class UserAccount(SafeModel):
     """Social Accounts from User"""
     account_id: UUID = Column(
         required=False, primary_key=True, db_default="auto", repr=False
@@ -316,7 +317,7 @@ class UserAccount(Model):
 def expiration_date(days=365):
     return datetime.now() + timedelta(days=days)
 
-class OAuth2ClientModel(Model):
+class OAuth2ClientModel(SafeModel):
     """One OAuth2 client registration (``auth.oauth_clients``).
 
     ``client_id`` is the owning tenant (``auth.clients.client_id``), not the
@@ -352,7 +353,7 @@ class OAuth2ClientModel(Model):
         frozen = False
 
 
-class TenantClient(Model):
+class TenantClient(SafeModel):
     """A tenant: the ``clients`` table seen by the platform, not by the OAuth2 server.
 
     OAuth2 registrations are stored separately in ``oauth_clients``; this model
@@ -392,7 +393,7 @@ class TenantClient(Model):
         frozen = False
 
 
-class ClientAccess(Model):
+class ClientAccess(SafeModel):
     """Per-(user, client) access grant for the OAuth2 access gate.
 
     FEAT-095 TASK-042 (decisions D3 + D7).

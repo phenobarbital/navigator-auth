@@ -119,9 +119,11 @@ from ...exceptions import (
     InvalidAuth,
     IdentityStoreUnavailable,
     TooManyAttempts,
+    LoginChallengeRequired,
     ConfigError,
 )
-from ...libs.login_attempts import LoginAttemptGuard
+from ...libs.login_attempts import Admission, LoginAttemptGuard, LoginProof, is_credential_text
+from ...libs.login_device import set_device_cookie
 from ...responses import JSONResponse, RedirectResponse
 from ...scopes import enforce_baseline, scope_exempt
 from ..abstract import BaseAuthBackend, user_is_active
@@ -2197,7 +2199,7 @@ class Oauth2Provider(BaseAuthBackend):
                 data = {}
             username = data.get("username")
             password = data.get("password")
-            if not username or not password:
+            if not username or not password or not (is_credential_text(username) and is_credential_text(password)):
                 self.logger.error("Oauth2: Invalid username or password")
                 raise self.auth_error(reason="Oauth2: Invalid username or password", status=400)
             return (username, password, data)
@@ -2275,12 +2277,33 @@ class Oauth2Provider(BaseAuthBackend):
             if not session:
                 raise web.HTTPBadRequest(reason="Auth: unable to create the User session.")
             self._publish_login(fresh)
+            self._set_login_device(response, fresh)
             return response
 
         return _issue
 
-    async def _oauth2_second_factor(self, request: web.Request, user: Any, data: dict, response: web.Response):
-        """2FA-on tail of the password POST: decide through the shared gate (spec M6, D4)."""
+    def _set_login_device(self, response: web.StreamResponse, user: Any) -> None:
+        """Give the browser of a completed password login its device cookie (device mode only)."""
+        guard = getattr(self, "_login_guard", None)
+        if guard is not None and guard.device_mode:
+            attribute = self.username_attribute
+            set_device_cookie(response, user[attribute] if isinstance(user, dict) else getattr(user, attribute))
+
+    async def _oauth2_second_factor(
+        self,
+        request: web.Request,
+        user: Any,
+        data: dict,
+        response: web.Response,
+        *,
+        username: str = "",
+        admission: Optional[Admission] = None,
+    ):
+        """2FA-on tail of the password POST: decide through the shared gate (spec M6, D4).
+
+        ``username`` and ``admission`` tell the login guard which attempt is completed or owes a factor.
+        """
+        guard = getattr(self, "_login_guard", None)
         async with mfa_services_lease(request.app) as services:
             if services is None or not services.available:
                 raise web.HTTPServiceUnavailable(reason="Auth: second factor temporarily unavailable.")
@@ -2301,15 +2324,33 @@ class Oauth2Provider(BaseAuthBackend):
                 response.set_cookie(
                     TRUSTED_COOKIE, result.device["token"], **trusted_cookie_kwargs(result.device["max_age"])
                 )
+            if guard is not None:
+                await guard.login_completed(username, admission)
             return response
+        if guard is not None:
+            await guard.second_factor_owed(username, admission, result.challenge.token)
         return await self._render_mfa_page(request, data, result.challenge)
 
+    async def _render_login_challenge(self, request: web.Request, data: dict, challenge: dict) -> web.Response:
+        """Return a no-store proof-of-work challenge without creating a session."""
+        params = {key: data.get(key) or "" for key in self._MFA_FORM_KEYS}
+        params.update(
+            action_url=str(request.app.router["nav_oauth2_login"].url_for()),
+            upstream_providers=self._upstream_providers(),
+            pow_challenge=challenge["challenge"],
+            pow_bits=challenge["bits"],
+        )
+        page = await self._parser.view(filename="oauth/login.html", params=params, status=401)
+        page.headers["Cache-Control"] = "no-store"
+        return page
+
     async def _render_login_error(
-        self, request: web.Request, data: dict, error: str, *, status: int = 401
+        self, request: web.Request, data: dict, error: str, *, status: int = 401, show_unlock: bool = False
     ) -> web.Response:
         """Render ``oauth/login.html`` with an error (no session, no-store)."""
         params = {key: data.get(key) or "" for key in self._MFA_FORM_KEYS}
         params["error"] = error
+        params["show_unlock"] = show_unlock
         params["action_url"] = str(request.app.router["nav_oauth2_login"].url_for())
         params["upstream_providers"] = self._upstream_providers()
         page = await self._parser.view(filename="oauth/login.html", params=params, status=status)
@@ -2419,6 +2460,9 @@ class Oauth2Provider(BaseAuthBackend):
             response.set_cookie(
                 TRUSTED_COOKIE, result.device["token"], **trusted_cookie_kwargs(result.device["max_age"])
             )
+        guard = getattr(self, "_login_guard", None)
+        if guard is not None:
+            await guard.second_factor_completed(str(data["challenge"]))
         return response
 
     async def auth_login(self, request: web.Request):
@@ -2441,6 +2485,9 @@ class Oauth2Provider(BaseAuthBackend):
                 return await self._start_device_upstream_login(request, provider, str(device_user_code))
             if provider:
                 return await self._start_upstream_login(request, provider, data)
+            # Server-only template arguments: never taken from the query string.
+            for key in ("pow_challenge", "pow_bits", "show_unlock"):
+                data.pop(key, None)
             data["upstream_providers"] = self._upstream_providers()
             # Always server-side: a query-supplied ``action_url`` would let a crafted link
             # point the credential form at another origin (reflected XSS / phishing).
@@ -2453,36 +2500,49 @@ class Oauth2Provider(BaseAuthBackend):
             if device_user_code and not _DEVICE_USER_CODE_RE.fullmatch(str(device_user_code)):
                 raise web.HTTPBadRequest(reason="Invalid device code.")
             guard = getattr(self, "_login_guard", None)
-            if guard is not None:
-                try:
-                    await guard.check(request, username)
-                except TooManyAttempts as exc:
-                    page = await self._render_login_error(request, data, exc.message, status=429)
-                    page.headers["Retry-After"] = str(exc.retry_after)
-                    return page
+            admission = None
+            # A blind refusal (429) can come out of either password outcome, so one
+            # outer handler covers admission, failure and success.
             try:
-                user = await self._idp.authenticate_credentials(login=username, password=password)
-            except IdentityStoreUnavailable as exc:
-                # An outage, not a wrong password: never counted as a failed login.
-                raise web.HTTPServiceUnavailable(reason="Auth: authentication temporarily unavailable.") from exc
-            except (FailedAuth, UserNotFound) as exc:
                 if guard is not None:
-                    await guard.failure(request, username)
-                raise web.HTTPBadRequest(reason=f"Auth: User not Found {exc}")
-            except (ValidationError, InvalidAuth) as exc:
-                raise web.HTTPBadRequest(reason=f"Auth: User Invalid {exc}")
-            except Exception as exc:
-                raise web.HTTPBadRequest(reason=f"Auth: Exception {exc}")
+                    admission = await guard.admit(request, username, LoginProof.from_body(data))
+                try:
+                    user = await self._idp.authenticate_credentials(login=username, password=password)
+                except IdentityStoreUnavailable as exc:
+                    # An outage, not a wrong password: never counted as a failed login.
+                    raise web.HTTPServiceUnavailable(reason="Auth: authentication temporarily unavailable.") from exc
+                except (FailedAuth, UserNotFound) as exc:
+                    if guard is not None:
+                        await guard.failure(request, username, admission, unknown_user=isinstance(exc, UserNotFound))
+                    raise web.HTTPBadRequest(reason=f"Auth: User not Found {exc}")
+                except (ValidationError, InvalidAuth) as exc:
+                    raise web.HTTPBadRequest(reason=f"Auth: User Invalid {exc}")
+                except Exception as exc:
+                    raise web.HTTPBadRequest(reason=f"Auth: Exception {exc}")
 
-            if guard is not None:
-                await guard.success(request, username)
+                if guard is not None:
+                    await guard.success(request, username, admission, user=user)
+            except LoginChallengeRequired as exc:
+                return await self._render_login_challenge(request, data, exc.payload())
+            except TooManyAttempts as exc:
+                page = await self._render_login_error(
+                    request, data, exc.message, status=429, show_unlock=bool(exc.unlock)
+                )
+                page.headers["Retry-After"] = str(exc.retry_after)
+                return page
+            finally:
+                if guard is not None:
+                    # An outcome that was not counted must not keep the attempt in flight.
+                    await guard.release(username, admission)
             if not user_is_active(user):
                 self.logger.warning("Oauth2: rejected login for a disabled user")
                 raise web.HTTPForbidden(reason="Auth: User account is disabled.")
 
             response = self._authorize_redirect(request, data)
             if auth_conf.AUTH_BASIC_2FA_ENABLED:
-                return await self._oauth2_second_factor(request, user, data, response)
+                return await self._oauth2_second_factor(
+                    request, user, data, response, username=username, admission=admission
+                )
 
             # Establish the browser session for the resource owner: the
             # session cookie is written on this redirect, and /oauth2/authorize
@@ -2498,6 +2558,9 @@ class Oauth2Provider(BaseAuthBackend):
                 raise web.HTTPBadRequest(reason=f"Auth: unable to create the User session: {e}") from e
 
             self._publish_login(user)
+            self._set_login_device(response, user)
+            if guard is not None:
+                await guard.login_completed(username, admission)
             return response
         else:
             raise self.auth_error(reason=f"Invalid HTTP Login Method: {request.method}", status=400)

@@ -1,3 +1,33 @@
+# 1.1.0
+
+## Breaking changes
+
+- The default for `AUTH_LOGIN_MAX_ATTEMPTS` falls from 20 to 10 in both modes. Explicitly set it to 20 to retain the
+  former threshold.
+
+## Security
+
+- **Security fix — SQL injection before authentication.** The username of a login and the `client_id` of the OAuth2
+  endpoints were written into the SQL text by the `asyncdb` model filters, so a crafted value could change the
+  query. Every model of this package now binds its filters as parameters, and refuses to update or delete by a key
+  that is not safe to quote. The words `null` and `!null` are plain text in a lookup by value; the query string of
+  list endpoints still accepts them as `IS NULL` and `IS NOT NULL`. A filter value that does not fit a numeric,
+  boolean, date or UUID column is refused before it reaches the database. **Custom models** set through
+  `AUTH_USER_VIEW` are covered at login; derive any other custom model from
+  `navigator_auth.libs.safe_model.SafeModel`.
+
+- With `AUTH_LOGIN_DEVICE_COOKIE` off, parallel logins can no longer pass the per user and IP lock: attempts still
+  being checked count towards `AUTH_LOGIN_MAX_ATTEMPTS`. More than that many simultaneous logins of one user from one
+  address get `429` with `Retry-After: 1`.
+
+- Enable `AUTH_LOGIN_DEVICE_COOKIE` for per-device limits, proof-of-work challenges and e-mail unlock on BasicAuth and
+  OAuth2 password logins. Attempts still being checked count towards the challenge and the lock, so a parallel burst
+  cannot pass them, and an unlock code stays valid until the login, second factor included, is complete.
+
+## Fixes
+
+- The cache of active users no longer adds a key to a running aiohttp application (`DeprecationWarning`).
+
 # 1.0.0
 
 ## Breaking changes

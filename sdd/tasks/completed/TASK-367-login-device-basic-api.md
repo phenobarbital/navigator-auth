@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-140 - Login brute-force protection — device cookie, proof-of-work challenge and e-mail unlock
 **Spec**: `sdd/specs/login-bruteforce-device-cookie-challenge.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-362, TASK-365, TASK-366
@@ -315,4 +315,15 @@ With the fake login_app replace the guard and prepare a verified session result 
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-367
+- Feature: login-bruteforce-device-cookie-challenge
+- Implementation SHA: 6b36f4930858ffea6db2fd35151c8d0319b5f3b4
+- Closed at (UTC): 2026-12-27T11:13:29+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 · Duration: 1020s · Tokens: n/a |

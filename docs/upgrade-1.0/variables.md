@@ -66,7 +66,7 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 | `AUTH_LOGIN_FAILED_URI` | texto | `/login` |
 | `AUTH_LOGIN_LOCKOUT` | booleano | `True` |
 | `AUTH_LOGIN_LOCKOUT_TTL` | entero | `300` |
-| `AUTH_LOGIN_MAX_ATTEMPTS` | entero | `20` |
+| `AUTH_LOGIN_MAX_ATTEMPTS` | entero | `10` (`20` en 1.0.0) |
 | `AUTH_LOGOUT_REDIRECT_URI` | texto | `/oauth2/logout/complete` |
 | `AUTH_MAIL_FROM` | texto | — |
 | `AUTH_MFA_BACKUP_CODE_COUNT` | entero | `10` |

@@ -307,3 +307,14 @@ def test_routes_absent_when_disabled(monkeypatch):
     setup_handlers(app, app.router)
     assert all(not route.resource.canonical.startswith(MFA_PREFIX) for route in app.router.routes())
     assert app[AUTH_EXCLUDE_LIST_KEY] == ["/auth/welcome/*"]  # FEAT-125: no MFA paths
+
+
+@pytest.mark.asyncio
+async def test_only_a_completed_factor_uses_up_the_unlock_code(client):
+    """The password login guard hears about the challenge once its session exists (FEAT-140, AC 22)."""
+    guard = client.mfa_services.backend._login_guard = SimpleNamespace(second_factor_completed=AsyncMock())
+    await _post(client, f"{MFA_PREFIX}/verify", challenge="challenge", provider="email", code="bad")
+    guard.second_factor_completed.assert_not_awaited()
+    response, _ = await _post(client, f"{MFA_PREFIX}/verify", challenge="challenge", provider="email", code="correct")
+    assert response.status == 200
+    guard.second_factor_completed.assert_awaited_once_with("challenge")

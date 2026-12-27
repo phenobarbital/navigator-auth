@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-140 - Login brute-force protection — device cookie, proof-of-work challenge and e-mail unlock
 **Spec**: `sdd/specs/login-bruteforce-device-cookie-challenge.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -174,4 +174,15 @@ Run the existing per-IP lock and disabled-guard tests. Inspect the seven importe
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-361
+- Feature: login-bruteforce-device-cookie-challenge
+- Implementation SHA: 915a43bc99a5f5657f8e41129d73a706193de937
+- Closed at (UTC): 2026-12-27T10:20:42+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 52s · Tokens: n/a |

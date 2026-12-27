@@ -16,6 +16,11 @@ _MAX_ENTRIES = 10000
 logger = logging.getLogger("navigator_auth.security_state")
 
 
+def setup_active_cache(app: Any) -> None:
+    """Create the cache of ``app``. Call it before the app starts: its keys are frozen then."""
+    app[_CACHE_KEY] = {}
+
+
 def forget_user(app: Any, user_id: Any) -> None:
     """Drop the cached state of one user so the next request reads it again."""
     cache = app.get(_CACHE_KEY)
@@ -28,7 +33,8 @@ async def is_user_enabled(app: Any, idp: Any, user_id: Any) -> bool:
 
     Identifiers that are not a numeric ``user_id`` (partner or anonymous tokens) and
     users unknown to the IdP are not judged here. The answer is cached for
-    ``AUTH_ACTIVE_CHECK_TTL`` seconds.
+    ``AUTH_ACTIVE_CHECK_TTL`` seconds, in an app that ran :func:`setup_active_cache`;
+    in any other the store is read every time.
 
     Args:
         app: The aiohttp application.
@@ -55,9 +61,8 @@ async def is_user_enabled(app: Any, idp: Any, user_id: Any) -> bool:
         logger.error(f"Active-user check failed for user_id={key}: {type(err).__name__}")
         raise IdentityStoreUnavailable() from err
     active = user_is_active(user)
-    if AUTH_ACTIVE_CHECK_TTL > 0:
-        if cache is None or len(cache) >= _MAX_ENTRIES:
-            cache = {}
-            app[_CACHE_KEY] = cache
+    if AUTH_ACTIVE_CHECK_TTL > 0 and cache is not None:
+        if len(cache) >= _MAX_ENTRIES:
+            cache.clear()
         cache[key] = (now + AUTH_ACTIVE_CHECK_TTL, active)
     return active
