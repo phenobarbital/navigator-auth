@@ -4,7 +4,7 @@ The package tables are only read, on a read-only session. The write methods run
 against a temporary table that disappears with the connection.
 """
 
-import warnings
+import logging
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
@@ -129,7 +129,7 @@ async def test_get_selects_columns_the_tables_have(connect) -> None:
         drift = set(model.columns(model)) - {row["column_name"] for row in rows or []}
         if drift:
             # asyncdb's own get() selects them too: the database is behind the model.
-            warnings.warn(f"{schema}.{model.Meta.name} has no column {sorted(drift)}", stacklevel=1)
+            logging.getLogger(__name__).warning("%s.%s has no column %s", schema, model.Meta.name, sorted(drift))
             continue
         try:
             await model.get(_connection=conn, **keys)
