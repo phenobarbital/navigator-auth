@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-118 - Credential constraints for ABAC resource policies
 **Spec**: `sdd/specs/abac-auth-methods.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-375, TASK-376
@@ -159,4 +159,15 @@ Run registration, reload and tenant regression cases, including cancellation dur
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-377
+- Feature: abac-auth-methods
+- Implementation SHA: 3666dca42d075e8fd2a4807742ea2f6fa1190dcf
+- Closed at (UTC): 2026-12-27T13:09:27+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 424s · Tokens: n/a |

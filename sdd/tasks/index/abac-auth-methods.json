@@ -137,7 +137,7 @@
       "feature_id": "FEAT-118",
       "feature": "abac-auth-methods",
       "spec": "sdd/specs/abac-auth-methods.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -148,8 +148,9 @@
       "parallelism_notes": "TASK-375 raises CredentialSubjectError from adapt_batch. TASK-376 raises it from YAMLStorage.load_policies and strict reload. Both paths feed PDP publication.",
       "assigned_to": null,
       "started_at": "2026-12-27T10:13:32+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-377-abac-atomic-activation.md"
+      "completed_at": "2026-12-27T13:09:27+00:00",
+      "file": "sdd/tasks/completed/TASK-377-abac-atomic-activation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-378",
