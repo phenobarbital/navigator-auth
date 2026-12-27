@@ -1,6 +1,7 @@
 """PDP.add_policy / PDP(policies=) are enforced by the evaluator (FEAT-109 M2)."""
 
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -8,9 +9,12 @@ import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
+import navigator_auth.rs_pep as rs_pep_module
 from navigator_auth.abac.pdp import PDP
 from navigator_auth.abac.policies import Policy, PolicyEffect
+from navigator_auth.abac.policies.adapter import PolicyAdapter
 from navigator_auth.abac.policies.evaluator import PolicyLoader
+from navigator_auth.abac.policies.resource_policy import ResourcePolicy
 from navigator_auth.abac.policies.resources import CredentialSubjectError, ResourceType
 from navigator_auth.abac.storages.yaml_storage import YAMLStorage
 from navigator_auth.conf import AUTH_SESSION_OBJECT
@@ -53,6 +57,199 @@ def pdp_with_storage(_stub_audit_log):
     pdp = PDP(storage=storage)
     pdp._auditlog = MagicMock(log=AsyncMock())
     return pdp
+
+
+_CREDENTIAL_FAILURE = "Invalid credential subject policy"
+# Planted in invalid selectors: it must never reach an exception, a status or a log.
+_SENTINEL = "SENTINEL-7c1e-not-a-method"
+_GOOD_CREDENTIAL_POLICY = {
+    "name": "keyed_api",
+    "effect": "allow",
+    "resources": ["uri:/api/*"],
+    "actions": ["uri:read"],
+    "subjects": {"groups": ["*"], "auth_methods": ["apikey"]},
+}
+_LEGACY_YAML_POLICY = {
+    "name": "legacy_dashboard",
+    "effect": "allow",
+    "resources": ["uri:/dashboard/"],
+    "actions": ["uri:read"],
+}
+
+
+def _write_policy_dir(directory: Path, *entries: dict) -> YAMLStorage:
+    """Write one YAML file holding ``entries`` and return storage over the directory."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "policies.yaml").write_text(yaml.safe_dump({"version": "1.0", "policies": list(entries)}))
+    return YAMLStorage(directory)
+
+
+def _evaluator_state(pdp: PDP) -> dict:
+    """Capture every structure a failed activation must leave untouched."""
+    evaluator = pdp.evaluator
+    return {
+        "registered": [id(policy) for policy in pdp._registered],
+        "policies": [id(policy) for policy in pdp._policies],
+        "index": [id(policy) for policy in evaluator._index.all()],
+        "policies_json": evaluator._policies_json,
+        "cache": dict(evaluator._cache),
+        "tenant_lru": [(key, id(value)) for key, value in pdp._tenant_evaluators.items()],
+        "generation": pdp._generation,
+        "published": pdp._published,
+    }
+
+
+@pytest.mark.asyncio
+async def test_credential_policy_activation(
+    pdp_with_storage: PDP, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Confirm invalid credentials cannot publish part of a policy set."""
+    pdp = pdp_with_storage
+    good = _write_policy_dir(tmp_path / "good", _GOOD_CREDENTIAL_POLICY)
+    bad_selector = {**_GOOD_CREDENTIAL_POLICY, "name": "bad_selector",
+                    "subjects": {"auth_methods": [_SENTINEL]}}
+    bad = _write_policy_dir(tmp_path / "bad", _GOOD_CREDENTIAL_POLICY, bad_selector)
+    legacy = _write_policy_dir(tmp_path / "legacy", _LEGACY_YAML_POLICY)
+    db_rows = await good.load_policies()
+    pdp.storage.load_policies = AsyncMock(return_value=db_rows)
+
+    # Startup: a valid DB row and a valid constrained YAML row, plus a bad row in the same
+    # YAML file. The whole batch is rejected, so the DB row is not published either.
+    pdp.yaml_storage = bad
+    before = _evaluator_state(pdp)
+    with pytest.raises(CredentialSubjectError) as startup:
+        await pdp._load_policies()
+    assert str(startup.value) == "Invalid credential subject selector"
+    assert _evaluator_state(pdp) == before
+    assert pdp._published is False
+    # Tenant: a cold build with an empty LRU must raise, not fall back to the shared evaluator.
+    with pytest.raises(CredentialSubjectError) as tenant:
+        await pdp._get_tenant_evaluator(5, 7)
+    assert str(tenant.value) == "Invalid credential subject selector"
+    assert _evaluator_state(pdp) == before
+    assert _SENTINEL not in caplog.text
+
+    # Publish the valid set, then seed a known decision (index, cache, LRU) to protect.
+    pdp.storage.load_policies = AsyncMock(return_value=[])
+    pdp.yaml_storage = good
+    assert await pdp.reload_policies() == 1
+    pdp.evaluator.check_access(_ctx(), ResourceType.URI, "/api/x", "uri:read")
+    await pdp._get_tenant_evaluator(5, 7)
+    assert pdp.evaluator._cache and pdp._tenant_evaluators
+    status_before = pdp.reload_status
+    before = _evaluator_state(pdp)
+
+    # Reload: the bad file must leave the live decisions, and the status records only the
+    # fixed failure text.
+    pdp.yaml_storage = bad
+    with pytest.raises(CredentialSubjectError):
+        await pdp.reload_policies()
+    assert _evaluator_state(pdp) == before
+    assert pdp.reload_status.last_error == _CREDENTIAL_FAILURE
+    assert pdp.reload_status.last_success_at == status_before.last_success_at
+    assert pdp.reload_status.policies == status_before.policies
+    assert _SENTINEL not in caplog.text
+
+    # Stale capability: the live index holds only legacy rows, so an old extension keeps
+    # them usable and blocks every constrained addition and reload.
+    pdp.yaml_storage = legacy
+    await pdp.reload_policies()
+    monkeypatch.setattr(rs_pep_module, "CREDENTIAL_SUBJECTS_V1", False)
+    pdp.add_policy(Policy(name="legacy_add", resource=["urn:uri:/dashboard/"]))
+    assert pdp.evaluator.check_access(_ctx(), ResourceType.URI, "/dashboard/", "uri:read").allowed
+    with pytest.raises(CredentialSubjectError) as masked_add:
+        pdp.add_policy(ResourcePolicy(
+            name="masked_add", effect=PolicyEffect.ALLOW, resources=["uri:/api/*"],
+            actions=["uri:read"], subjects={"auth_methods": ["apikey"]},
+        ))
+    assert str(masked_add.value) == "Native credential subjects are unavailable"
+    before = _evaluator_state(pdp)
+    pdp.yaml_storage = good
+    with pytest.raises(CredentialSubjectError) as masked_reload:
+        await pdp.reload_policies()
+    assert str(masked_reload.value) == "Native credential subjects are unavailable"
+    assert _evaluator_state(pdp) == before
+    assert pdp.evaluator.check_access(_ctx(), ResourceType.URI, "/dashboard/", "uri:read").allowed
+
+    # Restore the flag: a valid reload replaces the prior decisions and evicts the caches.
+    monkeypatch.setattr(rs_pep_module, "CREDENTIAL_SUBJECTS_V1", True)
+    generation = pdp._generation
+    await pdp.reload_policies()
+    names = [policy.name for policy in pdp.evaluator._index.all()]
+    assert "keyed_api" in names
+    assert "legacy_dashboard" not in names
+    assert pdp.evaluator._cache == {}
+    assert pdp._tenant_evaluators == {}
+    assert pdp._generation > generation
+    assert pdp.reload_status.last_error is None
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"effect": "allow", "resources": ["uri:/api/*"], "subjects": {"auth_methods": ["apikey"]}},
+         "Credential subject policy requires a name"),
+        ({**_GOOD_CREDENTIAL_POLICY, "conditions": None},
+         "Credential subject policy conditions must be a mapping"),
+        ({**_GOOD_CREDENTIAL_POLICY, "subjects": {"auth_methods": []}},
+         "Invalid credential subject selector"),
+        ({**_GOOD_CREDENTIAL_POLICY, "subjects": {"api_keys": None}},
+         "Invalid credential subject selector"),
+        ({**_GOOD_CREDENTIAL_POLICY, "subjects": {"auth_methods": [_SENTINEL]}},
+         "Invalid credential subject selector"),
+        ({**_GOOD_CREDENTIAL_POLICY, "subjects": {"api_keys": [{"user_id": _SENTINEL}]}},
+         "Invalid credential subject selector"),
+        ({**_GOOD_CREDENTIAL_POLICY, "auth_methods": ["apikey"]},
+         "Credential subject selectors belong under subjects"),
+        ({**_GOOD_CREDENTIAL_POLICY, "policy_type": "policy"},
+         "Credential subject selectors require a resource policy"),
+        ({"name": "classic", "effect": "allow", "resource": "uri:/api/*",
+          "subjects": {"auth_methods": ["apikey"]}},
+         "Credential subject selectors require a resource policy"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_credential_rejections_are_exact_and_silent(tmp_path, entry, message):
+    """Both YAML readers raise the fixed message and never echo the planted value."""
+    storage = _write_policy_dir(tmp_path / "case", entry)
+
+    with pytest.raises(CredentialSubjectError) as yaml_exc:
+        await storage.load_policies()
+    with pytest.raises(CredentialSubjectError) as loader_exc:
+        PolicyLoader.load_from_dict({"policies": [entry]})
+
+    assert str(yaml_exc.value) == message
+    assert str(loader_exc.value) == message
+    assert _SENTINEL not in str(yaml_exc.value) + str(loader_exc.value)
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        ({"name": "classic", "effect": "ALLOW", "resource": "uri:/api/*",
+          "auth_methods": ["apikey"]}, "Credential subjects require a resource policy"),
+        ({"name": "file", "policy_type": "file", "effect": "ALLOW", "resource": "uri:/api/*",
+          "subjects": {"auth_methods": ["apikey"]}}, "Credential subjects require a resource policy"),
+        ({"name": "object", "policy_type": "object", "effect": "ALLOW", "objects": ["uri:/api/*"],
+          "subjects": {"auth_methods": ["apikey"]}}, "Credential subjects require a resource policy"),
+    ],
+)
+def test_adapter_rejects_non_resource_credential_rows(row, expected):
+    """Classic, file and object rows naming a credential selector are refused as a batch."""
+    with pytest.raises(CredentialSubjectError) as exc:
+        PolicyAdapter.adapt_batch([row])
+    assert str(exc.value) == expected
+
+
+def test_adapter_skipped_constrained_allow_fails_batch():
+    """A constrained ALLOW that cannot be adapted rejects the whole batch with no partial result."""
+    row = {"name": "skipped", "policy_type": "resource", "effect": "ALLOW", "resources": ["uri:/api/*"],
+           "actions": 5, "subjects": {"auth_methods": ["apikey"]}}
+    with pytest.raises(CredentialSubjectError) as exc:
+        PolicyAdapter.adapt_batch([row, {"name": "plain", "policy_type": "resource", "effect": "ALLOW",
+                                         "resources": ["uri:/plain/*"], "actions": ["uri:read"]}])
+    assert str(exc.value) == "Credential constrained policy could not be adapted"
 
 
 def test_add_policy_loads_into_evaluator(pdp_with_storage):
