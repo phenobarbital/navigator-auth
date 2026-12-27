@@ -4,7 +4,10 @@ Shared by every place that checks a password (``BasicAuth`` behind
 ``/api/v1/login`` and the OAuth2 login form), so failures against one user add
 up whichever backend receives them.
 
-Two fixed-window counters live in Redis, shared by all worker processes:
+Counters, locks and codes live in Redis, shared by all worker processes, under
+digests: no key or value holds a raw username, address, cookie or code.
+
+**Legacy mode** (``AUTH_LOGIN_DEVICE_COOKIE`` off) keeps two fixed-window counters:
 
 * per **user**: when it reaches ``AUTH_LOGIN_MAX_ATTEMPTS`` a single warning
   is written to the ``navigator_auth.security`` logger. It never locks, so
@@ -12,6 +15,16 @@ Two fixed-window counters live in Redis, shared by all worker processes:
 * per **user and client IP**: when it reaches the same threshold that client
   is refused for ``AUTH_LOGIN_LOCKOUT_TTL`` seconds (:class:`TooManyAttempts`,
   HTTP 429 with ``Retry-After``), unless ``AUTH_LOGIN_LOCKOUT`` is off.
+
+**Device mode** ignores the address and classifies the client instead:
+
+* a **trusted device** (the user's own ``nav_login_device`` cookie, or a mailed
+  unlock code) has its own counter and lock;
+* every other client shares one counter per user. From
+  ``AUTH_LOGIN_CHALLENGE_ATTEMPTS`` failures it owes a proof of work
+  (:class:`LoginChallengeRequired`), and ``AUTH_LOGIN_MAX_ATTEMPTS`` failures lock
+  the user for untrusted clients only. Under that lock a password is checked
+  blindly: the answer is always 429, and a right one mails an unlock code.
 
 The guard fails open: a Redis error is logged and the login goes on.
 """
@@ -32,6 +45,7 @@ from ..authorizations._client_ip import limiter_client_ip, parse_proxies
 from ..backends.abstract import user_is_active
 from ..exceptions import LoginChallengeRequired, TooManyAttempts
 from ..mfa.email_otp import _usable_email
+from .hmac_keys import derived_key
 from .login_device import DEVICE_COOKIE, decode_device_cookie, owner_tag
 from .login_pow import POW_TTL, issue_challenge, verify_solution
 
@@ -119,19 +133,9 @@ def _digest(*parts: Any) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _secret_bytes() -> bytes:
-    """Return the configured authentication secret as bytes."""
-    secret = auth_conf.SECRET_KEY
-    return secret.encode("utf-8") if isinstance(secret, str) else secret
-
-
 def _unlock_digest(label: str, username: str, code: str) -> str:
     """Return a domain-separated digest for private unlock-code state."""
-    key = hmac.new(
-        _secret_bytes(),
-        b"navigator-auth/login-unlock/v1",
-        hashlib.sha256,
-    ).digest()
+    key = derived_key(b"navigator-auth/login-unlock/v1")
     normalized_username = username.strip().lower()
     material = f"{label}|{normalized_username}|{code}".encode("utf-8")
     return hmac.new(key, material, hashlib.sha256).hexdigest()
@@ -150,12 +154,6 @@ def _unlock_device_id(username: str, code: str) -> str:
 def _unlock_stored_value(username: str, code: str) -> str:
     """Return the private value used to verify and later consume a code."""
     return f"{_unlock_code_hash(username, code)}.{_unlock_device_id(username, code)}"
-
-
-def _unlock_stored_parts(value: Any) -> tuple[str, Optional[str]]:
-    """Split a stored unlock value, accepting the earlier hash-only shape."""
-    code_hash, separator, device_id = _redis_text(value).partition(".")
-    return code_hash, device_id if separator else None
 
 
 def _redis_text(value: Any) -> str:
@@ -354,23 +352,9 @@ class LoginAttemptGuard:
                         trusted_device = device_cookie.nonce
 
                 if trusted_device is None and supplied.unlock_code:
-                    stored_hash = await redis.get(f"{KEY_PREFIX}unlock:{user_digest}")
-                    candidate_hash = _unlock_code_hash(
-                        username,
-                        supplied.unlock_code,
-                    )
-                    candidate_device = _unlock_device_id(
-                        username,
-                        supplied.unlock_code,
-                    )
-                    if stored_hash is not None:
-                        code_hash, stored_device = _unlock_stored_parts(stored_hash)
-                    else:
-                        code_hash, stored_device = "", None
-                    if hmac.compare_digest(code_hash, candidate_hash) and (
-                        stored_device is None or hmac.compare_digest(stored_device, candidate_device)
-                    ):
-                        trusted_device = candidate_device
+                    stored = _redis_text(await redis.get(f"{KEY_PREFIX}unlock:{user_digest}") or "")
+                    if hmac.compare_digest(stored, _unlock_stored_value(username, supplied.unlock_code)):
+                        trusted_device = _unlock_device_id(username, supplied.unlock_code)
 
                 if trusted_device is not None:
                     if self.lockout:

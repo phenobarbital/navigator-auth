@@ -41,8 +41,8 @@ from navigator_auth.libs.login_attempts import (
     LoginAttemptGuard,
     LoginProof,
     _digest,
-    _unlock_code_hash,
     _unlock_device_id,
+    _unlock_stored_value,
 )
 from navigator_auth.libs.login_pow import POW_TTL, verify_solution
 
@@ -308,7 +308,7 @@ async def test_unlock_code_admits_as_distinct_trusted_device(pool, user) -> None
     async with aioredis.Redis(connection_pool=pool) as redis:
         await redis.set(
             unlock_key,
-            _unlock_code_hash(user, code),
+            _unlock_stored_value(user, code),
             ex=60,
         )
 
@@ -642,7 +642,7 @@ async def test_unlock_code_admits_as_trusted_and_is_consumed(
 
     unlock_key = f"{KEY_PREFIX}unlock:{_digest(user)}"
     replacement = "replacement-code"
-    replacement_value = f"{_unlock_code_hash(user, replacement)}." f"{_unlock_device_id(user, replacement)}"
+    replacement_value = _unlock_stored_value(user, replacement)
     async with aioredis.Redis(connection_pool=pool) as redis:
         await redis.set(unlock_key, replacement_value, ex=60)
         await redis.set(f"{KEY_PREFIX}fail:device:{admitted.device}", "2", ex=60)
@@ -667,7 +667,7 @@ async def test_expired_unlock_code_is_untrusted(device_guard, pool, user) -> Non
     """An expired keyed code cannot produce a trusted device admission."""
     code = "short-lived-code"
     unlock_key = f"{KEY_PREFIX}unlock:{_digest(user)}"
-    value = f"{_unlock_code_hash(user, code)}.{_unlock_device_id(user, code)}"
+    value = _unlock_stored_value(user, code)
     async with aioredis.Redis(connection_pool=pool) as redis:
         await redis.set(unlock_key, value, px=1)
     await asyncio.sleep(0.01)

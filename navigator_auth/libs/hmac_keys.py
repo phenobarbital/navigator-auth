@@ -8,6 +8,7 @@ naming the setting and its byte length — never the value.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
 from collections.abc import Mapping
@@ -52,6 +53,21 @@ def _secret_bytes(value: str | bytes | None) -> bytes:
     if not value:
         return b""
     return value.encode("utf-8") if isinstance(value, str) else bytes(value)
+
+
+def derived_key(label: bytes) -> bytes:
+    """Return the key that ``AUTH_SECRET_KEY`` yields for one purpose.
+
+    Args:
+        label: Constant that separates this use of the secret from every other.
+
+    Raises:
+        ConfigError: The secret is not configured.
+    """
+    secret = _secret_bytes(conf.SECRET_KEY)
+    if not secret:
+        raise ConfigError("AUTH_SECRET_KEY is not configured")
+    return hmac.new(secret, label, hashlib.sha256).digest()
 
 
 def _independent_secret(name: str) -> str:

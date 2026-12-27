@@ -10,13 +10,13 @@ from aiohttp import web
 from pydantic import BaseModel, ConfigDict
 
 from navigator_auth import conf as auth_conf
-from navigator_auth.libs.b64url import b64url_encode
+from navigator_auth.libs.b64url import b64url_encode, is_b64url
+from navigator_auth.libs.hmac_keys import derived_key
 from navigator_auth.mfa.types import trusted_cookie_kwargs
 
 DEVICE_COOKIE: str = "nav_login_device"
 LOGIN_DEVICE_KEY: str = "_login_device"  #: transient userdata key, popped by finalize_login
 
-_B64URL_ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
 _OWNER_LENGTH = 22
 _NONCE_LENGTH = 22
 _SIGNATURE_LENGTH = 43
@@ -32,21 +32,8 @@ class DeviceCookie(BaseModel):
     expires_at: int
 
 
-def _secret_bytes() -> bytes:
-    secret = auth_conf.SECRET_KEY
-    return secret.encode("utf-8") if isinstance(secret, str) else secret
-
-
 def _login_device_key() -> bytes:
-    return hmac.new(
-        _secret_bytes(),
-        b"navigator-auth/login-device/v1",
-        hashlib.sha256,
-    ).digest()
-
-
-def _is_b64url(value: str, length: int) -> bool:
-    return len(value) == length and all(character in _B64URL_ALPHABET for character in value)
+    return derived_key(b"navigator-auth/login-device/v1")
 
 
 def owner_tag(username: str) -> str:
@@ -86,11 +73,11 @@ def decode_device_cookie(value: Optional[str], *, now: Optional[float] = None) -
         version, owner, nonce, expires_text, signature = parts
         if version != "v1":
             return None
-        if not _is_b64url(owner, _OWNER_LENGTH):
+        if not is_b64url(owner, _OWNER_LENGTH):
             return None
-        if not _is_b64url(nonce, _NONCE_LENGTH):
+        if not is_b64url(nonce, _NONCE_LENGTH):
             return None
-        if not _is_b64url(signature, _SIGNATURE_LENGTH):
+        if not is_b64url(signature, _SIGNATURE_LENGTH):
             return None
         if not expires_text or not expires_text.isdecimal():
             return None

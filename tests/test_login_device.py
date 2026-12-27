@@ -1,8 +1,14 @@
 """Device cookie contract at deterministic times."""
 
+import hashlib
+import hmac
+
+import pytest
 from aiohttp import web
 
 from navigator_auth import conf as auth_conf
+from navigator_auth.exceptions import ConfigError
+from navigator_auth.libs.hmac_keys import derived_key
 from navigator_auth.libs.login_device import (
     DEVICE_COOKIE,
     decode_device_cookie,
@@ -67,3 +73,20 @@ def test_set_device_cookie_attributes() -> None:
     assert morsel["path"] == "/"
     assert morsel["max-age"] == str(auth_conf.AUTH_LOGIN_DEVICE_TTL)
     assert decode_device_cookie(morsel.value) is not None
+
+
+def test_login_keys_are_derived_per_purpose_from_the_secret(monkeypatch) -> None:
+    """The key of each purpose is HMAC(secret, label): a change would void every issued cookie."""
+    keys = {}
+    for secret in ("s" * 40, b"\x00\xff" * 20):
+        monkeypatch.setattr(auth_conf, "SECRET_KEY", secret)
+        raw = secret.encode() if isinstance(secret, str) else secret
+        for purpose in (b"device", b"pow", b"unlock"):
+            label = b"navigator-auth/login-" + purpose + b"/v1"
+            keys[secret, purpose] = derived_key(label)
+            assert keys[secret, purpose] == hmac.new(raw, label, hashlib.sha256).digest()
+    assert len(set(keys.values())) == 6
+
+    monkeypatch.setattr(auth_conf, "SECRET_KEY", "")
+    with pytest.raises(ConfigError):
+        derived_key(b"navigator-auth/login-device/v1")

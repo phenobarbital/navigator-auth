@@ -6,12 +6,26 @@ import secrets
 import time
 from typing import Optional
 
-from navigator_auth import conf as auth_conf
-from navigator_auth.libs.b64url import b64url_encode
+from navigator_auth.libs.b64url import b64url_encode, is_b64url
+from navigator_auth.libs.hmac_keys import derived_key
 
 POW_FIELD: str = "pow"  #: request body field that carries the solution
 POW_TTL: int = 120  #: seconds a challenge can be redeemed
 POW_ALGORITHM: str = "SHA-256"
+
+_ID_LENGTH = 16
+_SIGNATURE_LENGTH = 43
+
+
+def _signature(prefix: str, username: str) -> str:
+    """Sign the challenge fields for one normalized username."""
+    return b64url_encode(
+        hmac.new(
+            derived_key(b"navigator-auth/login-pow/v1"),
+            f"{prefix}|{username.strip().lower()}".encode("utf-8"),
+            hashlib.sha256,
+        ).digest()
+    )
 
 
 def leading_zero_bits(digest: bytes) -> int:
@@ -29,23 +43,8 @@ def issue_challenge(username: str, bits: int, *, now: Optional[float] = None) ->
     expires_at = int(time.time() if now is None else now) + POW_TTL
     challenge_id = b64url_encode(secrets.token_bytes(12))
     prefix = f"v1.{challenge_id}.{difficulty}.{expires_at}"
-    secret = auth_conf.SECRET_KEY
-    secret_bytes = secret.encode("utf-8") if isinstance(secret, str) else secret
-    signing_key = hmac.new(
-        secret_bytes,
-        b"navigator-auth/login-pow/v1",
-        hashlib.sha256,
-    ).digest()
-    normalized_username = username.strip().lower()
-    signature = b64url_encode(
-        hmac.new(
-            signing_key,
-            f"{prefix}|{normalized_username}".encode("utf-8"),
-            hashlib.sha256,
-        ).digest()
-    )
     return {
-        "challenge": f"{prefix}.{signature}",
+        "challenge": f"{prefix}.{_signature(prefix, username)}",
         "algorithm": POW_ALGORITHM,
         "bits": difficulty,
         "expires_in": POW_TTL,
@@ -66,16 +65,7 @@ def verify_solution(username: str, solution: Optional[str], *, now: Optional[flo
     if len(parts) != 6:
         return None
     version, challenge_id, bits_text, expires_text, signature, counter = parts
-    if version != "v1" or len(challenge_id) != 16:
-        return None
-    if any(
-        character not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-        for character in challenge_id
-    ):
-        return None
-    if len(signature) != 43 or any(
-        character not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for character in signature
-    ):
+    if version != "v1" or not is_b64url(challenge_id, _ID_LENGTH) or not is_b64url(signature, _SIGNATURE_LENGTH):
         return None
     if not bits_text.isdecimal() or not expires_text.isdecimal():
         return None
@@ -86,23 +76,8 @@ def verify_solution(username: str, solution: Optional[str], *, now: Optional[flo
     if not 1 <= len(counter) <= 16 or not counter.isdecimal():
         return None
 
-    prefix = ".".join(parts[:4])
-    secret = auth_conf.SECRET_KEY
-    secret_bytes = secret.encode("utf-8") if isinstance(secret, str) else secret
-    signing_key = hmac.new(
-        secret_bytes,
-        b"navigator-auth/login-pow/v1",
-        hashlib.sha256,
-    ).digest()
     try:
-        normalized_username = username.strip().lower()
-        expected_signature = b64url_encode(
-            hmac.new(
-                signing_key,
-                f"{prefix}|{normalized_username}".encode("utf-8"),
-                hashlib.sha256,
-            ).digest()
-        )
+        expected_signature = _signature(".".join(parts[:4]), username)
     except UnicodeError:
         return None
     if not hmac.compare_digest(expected_signature, signature):
