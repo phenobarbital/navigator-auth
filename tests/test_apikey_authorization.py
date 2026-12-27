@@ -824,9 +824,7 @@ async def test_key_decoded_once_per_request(api_key_row, no_session):
 
 
 @pytest.mark.asyncio
-async def test_validated_key_context(
-    api_key_row: dict, no_session: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_validated_key_context(api_key_row: dict, no_session: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
     """Trace verified evidence to both evaluators and refuse the next revoked request."""
     policy = ResourcePolicy(
         name="validated-key",
@@ -932,18 +930,14 @@ async def test_validated_key_context(
     assert AUTH_API_KEY_IDENTITY_KEY not in missing_key
 
     query_handler = marked_handler()
-    query_request = make_request(
-        dict(api_key_row), handler=query_handler, path=f"/resource?apikey={make_key()}"
-    )
+    query_request = make_request(dict(api_key_row), handler=query_handler, path=f"/resource?apikey={make_key()}")
     await make_backend().auth_middleware(query_request, query_handler)
     query_served = query_handler.await_args.args[0]
     assert query_served[AUTH_API_KEY_IDENTITY_KEY] == (7, DEVICE)
     assert not query_served.query
 
     decorated_handler = apikey_required()(AsyncMock(return_value=web.Response()))
-    decorator_request = make_request(
-        dict(api_key_row), handler=decorated_handler, headers={"X-API-KEY": make_key()}
-    )
+    decorator_request = make_request(dict(api_key_row), handler=decorated_handler, headers={"X-API-KEY": make_key()})
     decorator_request.app["auth"] = SimpleNamespace(backends={"APIKeyAuth": make_backend()})
     await decorated_handler(decorator_request)
     assert decorator_request[AUTH_API_KEY_IDENTITY_KEY] == (7, DEVICE)
@@ -968,9 +962,7 @@ async def test_validated_key_context(
 
     def key_rule_allows(candidate: web.Request, user: object, info: dict, state: dict) -> bool:
         candidate_ctx = EvalContext(candidate, user, info, state)
-        return pdp.evaluator.check_access(
-            candidate_ctx, ResourceType.URI, "/resource", "uri:read"
-        ).allowed
+        return pdp.evaluator.check_access(candidate_ctx, ResourceType.URI, "/resource", "uri:read").allowed
 
     assert not key_rule_allows(
         decorator_request,
