@@ -3,12 +3,17 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp.test_utils import make_mocked_request
 from asyncdb.exceptions import NoDataFound
 from pydantic import ValidationError
 
-from navigator_auth.identity.refresh import _broader_scopes, _refresh_locked
+import navigator_auth.oauth2 as outbound
+from navigator_auth.backends.oauth2.backend import _introspection_registry
+from navigator_auth.exceptions import ConfigError
+from navigator_auth.identity.refresh import _broader_scopes, _refresh_locked, _run_to_completion
 from navigator_auth.identity.store import is_delegated_grant
 from navigator_auth.identity.types import TokenResponse
 from navigator_auth.oauth2 import (
@@ -19,7 +24,12 @@ from navigator_auth.oauth2 import (
     load_descriptors,
 )
 
+from tests.test_outbound_oauth2 import _FlowStore, _ManagerResponse, _ManagerSession, _ManagerStore
+from tests.test_outbound_oauth2 import _manager as _outbound_manager
+
 from .test_delegated_grants import OWNER_1, PROVIDER, _save, grant, lifecycle, memory_store  # noqa: F401
+from .test_delegated_grants import _manager as _manager_on
+from .test_external_token_capture import FakeSession, _make, _patched, _store_double
 
 VALID = {
     "provider_id": "acme",
@@ -30,6 +40,17 @@ VALID = {
     "device_authorization_url": "https://idp.example.com/device",
     "identity_probe": {"url": "https://idp.example.com/me", "account_id_path": "id"},
 }
+
+
+MARKED = {"delegated_grant": True}
+
+
+def _device_manager(session, **kwargs):
+    return _outbound_manager(session=session, device_authorization_url="https://idp.example.com/device", **kwargs)
+
+
+def _manager_over(store):
+    return _manager_on(store, _ManagerSession())
 
 
 # issue:d076fba061f4
@@ -172,3 +193,162 @@ def test_non_bearer_tokens_are_accepted_for_linked_identities_only():
     assert _normalize_token(payload, require_bearer=False).token_type == "bot"
     with pytest.raises(OAuth2ClientError):
         _normalize_token(payload)
+
+
+# I1: nothing of a disconnected-but-not-wiped delegated grant moves into a linked identity
+@pytest.mark.asyncio
+async def test_disabled_delegated_row_gives_no_secrets_to_a_linked_identity(lifecycle):  # noqa: F811
+    store, _, _ = lifecycle
+    saved = await _save(store, "A")
+    saved.enabled = False  # a CRUD revoke keeps the token columns
+    token = grant("A", access="login-access", refresh=None)
+    linked = await store.save_linked_identity(OWNER_1, PROVIDER, token)
+    assert not is_delegated_grant(linked)
+    assert linked.refresh_token is None and linked.id_token is None
+
+
+# C2: the login session never reads or spends a delegated grant
+@pytest.mark.asyncio
+async def test_live_provider_token_skips_delegated_rows():
+    backend = _make()
+    backend.refresh_provider_tokens = AsyncMock()
+    session = FakeSession(user_id=35, auth_method="testprovider", external_provider_user_id="acct-A")
+    request = make_mocked_request("GET", "/")
+    request.app["authdb"] = MagicMock()
+    store = _store_double(get_for_provider_account=AsyncMock(return_value=SimpleNamespace(auth_data=MARKED)))
+    with _patched(session, store):
+        assert await backend.get_live_provider_token(request, 35) is None
+    store.decrypt_credential.assert_not_called()
+    backend.refresh_provider_tokens.assert_not_awaited()
+
+
+# I2: a second cancellation must not abandon the write either
+@pytest.mark.asyncio
+async def test_run_to_completion_survives_repeated_cancellation():
+    release, done = asyncio.Event(), []
+
+    async def work():
+        await release.wait()
+        done.append(True)
+
+    task = asyncio.ensure_future(_run_to_completion(work()))
+    for _ in range(3):
+        await asyncio.sleep(0)
+        task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert done == [True]
+
+
+# I3: cancelled while taking the record: the flow stays usable and unclaimed
+@pytest.mark.asyncio
+async def test_device_poll_cancelled_before_the_exchange_keeps_the_flow(monkeypatch):
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(outbound, "_now", lambda: clock["now"])
+    entered = asyncio.Event()
+
+    class Flows(_FlowStore):
+        async def getdel(self, key):
+            record = self.records.pop(key, None)
+            entered.set()
+            await asyncio.sleep(3600)
+            return record
+
+    start = {"device_code": "d", "user_code": "u", "verification_uri": "https://idp.example.com/a", "expires_in": 600}
+    manager = _device_manager(_ManagerSession(responses=[_ManagerResponse(200, start)]))
+    manager._flows = Flows()
+    handle = (await manager.start_device_authorization(user_id=41, binding="b"))["handle"]
+    before = dict(manager._flows.records)
+    clock["now"] += 5
+    poll = asyncio.ensure_future(manager.complete_device_authorization(handle, user_id=41, binding="b"))
+    await entered.wait()
+    poll.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await poll
+    assert set(manager._flows.records) == set(before)
+
+
+# cancelled after the provider issued the token: the grant is stored anyway
+@pytest.mark.asyncio
+async def test_device_poll_cancelled_after_the_exchange_stores_the_grant(monkeypatch):
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(outbound, "_now", lambda: clock["now"])
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class Store(_ManagerStore):
+        async def save_delegated_grant(self, *args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await super().save_delegated_grant(*args, **kwargs)
+
+    start = {"device_code": "d", "user_code": "u", "verification_uri": "https://idp.example.com/a", "expires_in": 600}
+    session = _ManagerSession(
+        responses=[_ManagerResponse(200, start), _ManagerResponse(200, {"access_token": "a", "scope": "read"})]
+    )
+    store = Store()
+    manager = _device_manager(session, store=store)
+    handle = (await manager.start_device_authorization(user_id=41, binding="b"))["handle"]
+    clock["now"] += 5
+    poll = asyncio.ensure_future(manager.complete_device_authorization(handle, user_id=41, binding="b"))
+    await entered.wait()
+    poll.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await poll
+    assert len(store.saved) == 1
+
+
+# a poll that finds the record taken re-reads it, and the claim, before saying "expired"
+@pytest.mark.asyncio
+@pytest.mark.parametrize("returned", [True, False], ids=["record-back", "claimed-again"])
+async def test_device_poll_does_not_report_a_false_expiry(returned):
+    record = {"user_id": 41, "binding": "b", "expires_at": outbound._now() + 600, "next_poll_at": 0, "interval": 5}
+    key, claim = "oauth2out:device:h", "oauth2out:device-claim:h"
+    answers = {key: [None, record if returned else None], claim: [None, None if returned else {"claimed": True}]}
+
+    class Flows(_FlowStore):
+        async def get(self, name):
+            return answers[name].pop(0)
+
+    manager = _device_manager(_ManagerSession())
+    manager._flows = Flows()
+    result = await manager.complete_device_authorization("h", user_id=41, binding="b")
+    assert result["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_manager_ignores_rows_it_did_not_write(lifecycle):  # noqa: F811
+    store, _, _ = lifecycle
+    row = await _save(store, "A", expiring=False)
+    row.auth_data = {}
+    manager = _manager_over(store)
+    with pytest.raises(OAuth2ClientError, match="no grant"):
+        await manager.get_valid_token(user_id=OWNER_1, account_id="A")
+    assert (await manager.revoke(user_id=OWNER_1, account_id="A"))["local"] == "already_disconnected"
+    assert row.access_token is not None
+
+
+@pytest.mark.asyncio
+async def test_login_matching_skips_delegated_rows(lifecycle):  # noqa: F811
+    store, _, _ = lifecycle
+    await _save(store, "A")
+    assert await store.find_user_by_provider_account(PROVIDER, "A") is None
+
+
+@pytest.mark.asyncio
+async def test_login_provider_grants_keep_their_token_type():
+    backend = _make(_token_uri="https://idp.example.com/token")
+    backend.get_identity_client = lambda: ("id", "secret")
+    backend.token_request = AsyncMock(return_value={"access_token": "a", "token_type": "bot"})
+    assert (await backend.refresh_identity_tokens("r")).token_type == "bot"
+
+
+@pytest.mark.parametrize("suffix", ["?", "#", "?a=1"])
+def test_introspection_registry_refuses_query_and_fragment(suffix):
+    entry = {"client_uid": "rs", "tenant_id": 1, "resource": "https://mcp.example.com/" + suffix}
+    with pytest.raises(ConfigError):
+        _introspection_registry([entry])

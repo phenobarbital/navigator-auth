@@ -5,6 +5,7 @@ from asyncdb.exceptions import NoDataFound
 from asyncdb.exceptions import DriverError
 from datamodel.exceptions import ValidationError
 from navigator_session import get_session, AUTH_SESSION_OBJECT
+from ..identity.store import carries_delegated_marker, is_delegated_grant
 from ..decorators import first_party_only
 from ..models import UserAccount, UserIdentity, VwUserIdentity
 from ..conf import AUTH_USER_IDENTITY_MODEL
@@ -631,6 +632,10 @@ class UserIdentityHandler(OwnerOrSuperuserGuard, ModelHandler):
                 if key in self.readonly_columns
             }
         )
+        if any(
+            isinstance(element, dict) and carries_delegated_marker(element.get("auth_data")) for element in elements
+        ):
+            self.error(response={"error": "auth_data may not name a delegated grant"}, status=400)
         if refused:
             self.error(
                 response={
@@ -724,6 +729,9 @@ class UserIdentityHandler(OwnerOrSuperuserGuard, ModelHandler):
             web.HTTPBadRequest: a vault-managed column was named.
         """
         self._reject_readonly(data)
+        if "auth_data" in data and is_delegated_grant(model):
+            # rewriting it would drop the marker that keeps the grant off the other credential paths
+            self.error(response={"error": "auth_data of a delegated grant is read-only"}, status=400)
         owner_col = self.owner_column
         owner_id = getattr(model, owner_col, None)
         user_id, is_superuser = await self.acting_user()

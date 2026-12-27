@@ -264,8 +264,9 @@ An exception other than `OAuth2ClientError` raised by the hook becomes `invalid_
 - **Delegated grants stay apart from linked identities.** A saved grant is marked. The newest-wins
   lookup, the credential endpoint and login account matching skip it, and a grant and a linked identity
   never overwrite each other. Use a `provider_id` that is not a login backend name.
-- **Cancellation waits.** Once a refresh or a device exchange has reached the provider, a cancelled
-  caller waits until the result is stored.
+- **Cancellation.** A cancelled refresh waits until the rotated token is stored. A device poll
+  cancelled before the provider answers leaves the flow usable; one cancelled after it waits until
+  the grant is stored.
 - **Scope changes.** A refresh may not add permissions. Case, resource prefixes and the OpenID scopes
   `openid`, `profile`, `email` and `offline_access` are ignored.
 - **Duplicate grant writes are refused.** If an exact account matches more than one stored row, `IdentityStore.save_delegated_grant` raises `NoDataFound` and stores nothing. The manager reports that save as `persistence`.

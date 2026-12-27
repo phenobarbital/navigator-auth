@@ -1,6 +1,5 @@
 """Serialized refresh of a linked identity's stored credential."""
 import asyncio
-import contextlib
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from typing import Any, Optional
 
@@ -23,13 +22,18 @@ def _broader_scopes(granted: Iterable[str], stored: Iterable[str]) -> bool:
     def names(scopes: Iterable[str]) -> set[str]:
         return {name.casefold() for scope in scopes for name in scope.replace(",", " ").split()}
 
+    def short(name: str) -> str:
+        # only a URI carries a resource prefix; "system/Observation.read" is a whole name
+        return name.rsplit("/", 1)[-1].removeprefix("userinfo.") if "://" in name else name
+
     held = names(stored)
-    bare = {name for name in held if "/" not in name}
-    short = {name.rsplit("/", 1)[-1] for name in held}
+    bare = {name for name in held if "://" not in name}
+    held_short = {short(name) for name in held}
     for name in names(granted) - held - _RESERVED_SCOPES:
-        tail = name.rsplit("/", 1)[-1]
+        if short(name) in _RESERVED_SCOPES:
+            continue
         # both sides qualified with different resources is not a match
-        if not (tail in bare or ("/" not in name and name in short)):
+        if not (short(name) in bare or ("://" not in name and name in held_short)):
             return True
     return False
 
@@ -41,12 +45,17 @@ async def _run_to_completion(work: Coroutine[Any, Any, Any]) -> Any:
     stored, and any lock the caller holds must outlive the write.
     """
     task = asyncio.ensure_future(work)
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        with contextlib.suppress(BaseException):
-            await asyncio.shield(task)
-        raise
+    cancelled: Optional[asyncio.CancelledError] = None
+    while not task.done():
+        try:
+            await asyncio.wait([task])  # never cancels the task
+        except asyncio.CancelledError as error:  # however many times it is asked
+            cancelled = error
+    if cancelled is not None:
+        if not task.cancelled():
+            task.exception()  # retrieved: the cancellation is what the caller sees
+        raise cancelled
+    return task.result()
 
 
 async def _refresh_locked(
@@ -105,7 +114,10 @@ async def _refresh_locked(
         stored_scopes = getattr(row, "scopes", token.scopes)
         if enforce_scopes and stored_scopes and rotated.scopes and _broader_scopes(rotated.scopes, stored_scopes):
             raise ConfigError(f"{provider}: refresh returned broader scopes")
-        return await store.update_tokens(row, rotated), rotated
+        updated = await store.update_tokens(row, rotated)
+        if rotated.expires_at is None:
+            rotated.expires_at = getattr(updated, "expires_at", None)
+        return updated, rotated
 
     return await _run_to_completion(rotate(current))
 

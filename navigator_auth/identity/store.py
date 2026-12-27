@@ -164,6 +164,16 @@ def is_delegated_grant(identity: Any) -> bool:
     return isinstance(data, Mapping) and data.get(_DELEGATED_MARKER) is True
 
 
+def carries_delegated_marker(auth_data: Any) -> bool:
+    """True when a client-supplied ``auth_data`` names the delegated-grant marker."""
+    if isinstance(auth_data, str):
+        try:
+            auth_data = json.loads(auth_data)
+        except ValueError:
+            return False
+    return isinstance(auth_data, Mapping) and _DELEGATED_MARKER in auth_data
+
+
 def _holds_credential(identity: Any) -> bool:
     """True for an enabled row that stores an access token."""
     return bool(getattr(identity, "access_token", None)) and getattr(identity, "enabled", True) is not False
@@ -474,6 +484,7 @@ class IdentityStore:
             "key_version": self._cipher.key_id,
             "auth_data": self._identity_profile(userinfo),
         }
+        token_values = {column: values[column] for column in ("refresh_token", "id_token")}
         async with self._connection() as conn:
             UserIdentity.Meta.connection = conn
             existing = None
@@ -494,6 +505,7 @@ class IdentityStore:
                 # D10: a re-save without a new refresh/id token keeps the
                 # previously vaulted one instead of clobbering it with None.
                 kept: list[str] = []
+                delegated = is_delegated_grant(existing)
                 if token.refresh_token is None:
                     values.pop("refresh_token", None)
                     kept.append("refresh_token")
@@ -501,11 +513,14 @@ class IdentityStore:
                     values.pop("id_token", None)
                     kept.append("id_token")
                 bound_puid = getattr(existing, "provider_user_id", None)
-                if kept and bound_puid != puid:
+                if kept and not delegated and bound_puid != puid:
                     values.update(self._reseal_kept(existing, user_id, provider, puid, tuple(kept)))
                 # A None value keeps the stored column, as the asyncdb model
                 # write did (it skipped None columns).
                 changes = {key: value for key, value in values.items() if value is not None}
+                if delegated:
+                    # the disconnected grant's secrets are cleared, never inherited
+                    changes.update(refresh_token=token_values["refresh_token"], id_token=token_values["id_token"])
                 if not await _update_identity_row(conn, getattr(existing, "identity_id", None), bound_puid, changes):
                     raise NoDataFound(
                         f"{provider}: identity {existing.identity_id} changed while it was "
@@ -959,7 +974,11 @@ class IdentityStore:
             "enabled": identity.enabled,
             "has_refresh_token": identity.refresh_token is not None,
             "has_id_token": getattr(identity, "id_token", None) is not None,
-            "profile": {k: v for k, v in (identity.auth_data or {}).items() if k != _DELEGATED_MARKER},
+            "profile": (
+                {k: v for k, v in identity.auth_data.items() if k != _DELEGATED_MARKER}
+                if isinstance(identity.auth_data, Mapping)
+                else identity.auth_data or {}
+            ),
         }
 
     async def find_user_by_provider_account(

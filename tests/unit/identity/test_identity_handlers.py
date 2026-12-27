@@ -418,3 +418,25 @@ class TestUnreadableCredential:
             await IdentityCredentialHandler(request).get()
         assert exc.value.status == 409
         assert "cannot be read" in exc.value.text
+
+
+class TestRenewDelegatedGrant:
+    @pytest.mark.asyncio
+    async def test_put_refuses_a_delegated_grant(self):
+        from navigator_auth.handlers.user_identities import UserIdentitiesHandler
+
+        identity = _identity()
+        identity.auth_data = {"delegated_grant": True}
+        store = MagicMock()
+        store.get_one = AsyncMock(return_value=identity)
+        store.update_tokens = AsyncMock()
+        p1, p2 = _patch_session(_session_with_user())
+        p3, p4 = _patch_store(store)
+        request = _request(
+            "PUT",
+            f"/api/v1/user/identities/{identity.identity_id}",
+            match_info={"identity_id": identity.identity_id},
+        )
+        with p1, p2, p3, p4, pytest.raises(web.HTTPConflict):
+            await UserIdentitiesHandler(request).put()
+        store.update_tokens.assert_not_awaited()

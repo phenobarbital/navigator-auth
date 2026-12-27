@@ -99,6 +99,25 @@ class _IdentityProbe(BaseModel):
     email_path: Optional[str] = None
 
 
+def _without_input(build: Callable[[], Any]) -> Any:
+    """Run a validation and re-raise its errors without any of the input."""
+    try:
+        return build()
+    except ValidationError as error:
+        title = error.title
+        details = [
+            {
+                "type": "value_error",
+                "loc": item["loc"],
+                "input": None,
+                "ctx": {"error": ValueError(item["msg"].removeprefix("Value error, "))},
+            }
+            for item in error.errors(include_url=False, include_input=False)
+        ]
+    # raised outside the handler, so the original is not kept as __context__
+    raise ValidationError.from_exception_data(title, details, hide_input=True)
+
+
 class OAuth2ProviderDescriptor(BaseModel):
     """Validate the §2 mapping strictly and report field names without input values."""
 
@@ -120,19 +139,20 @@ class OAuth2ProviderDescriptor(BaseModel):
 
     def __init__(self, /, **data: Any) -> None:
         """Validate, and drop the input from errors: ``errors()``/``json()`` would echo secrets."""
-        try:
-            super().__init__(**data)
-        except ValidationError as error:
-            details = [
-                {
-                    "type": "value_error",
-                    "loc": item["loc"],
-                    "input": None,
-                    "ctx": {"error": ValueError(item["msg"].removeprefix("Value error, "))},
-                }
-                for item in error.errors(include_url=False)
-            ]
-            raise ValidationError.from_exception_data(type(self).__name__, details, hide_input=True) from None
+        parent = super()
+        _without_input(lambda: parent.__init__(**data))
+
+    @classmethod
+    def model_validate(cls, obj: Any, **kwargs: Any) -> "OAuth2ProviderDescriptor":
+        """As pydantic's, with no input in the errors."""
+        parent = super()
+        return _without_input(lambda: parent.model_validate(obj, **kwargs))
+
+    @classmethod
+    def model_validate_json(cls, json_data: Any, **kwargs: Any) -> "OAuth2ProviderDescriptor":
+        """As pydantic's, with no input in the errors."""
+        parent = super()
+        return _without_input(lambda: parent.model_validate_json(json_data, **kwargs))
 
     @model_validator(mode="before")
     @classmethod
@@ -604,6 +624,9 @@ class StandardOAuth2Manager:
             # another poll may have restored the record between the two reads
             preview = await self._flows.get(key)
             if not isinstance(preview, Mapping):
+                # or a third poll holds it now
+                if isinstance(await self._flows.get(claim), Mapping):
+                    return {"status": "pending", "interval": _DEVICE_INTERVAL}
                 return {"status": "expired"}
 
         active_claim = await self._flows.get(claim)
@@ -614,87 +637,96 @@ class StandardOAuth2Manager:
         preview_interval = preview.get("interval", _DEVICE_INTERVAL)
         if not isinstance(preview_interval, int) or isinstance(preview_interval, bool) or preview_interval <= 0:
             preview_interval = _DEVICE_INTERVAL
-        await self._flows.set(
-            claim,
-            {"interval": preview_interval},
-            # outlives the token exchange, the account probe and the save
-            ttl=max(1, preview_interval + 3 * int(_TIMEOUT.total or _DEVICE_INTERVAL)),
-        )
-        record = await self._flows.getdel(key)
-        if not isinstance(record, Mapping):
-            return {"status": "pending", "interval": preview_interval}
-
-        expires_at = record.get("expires_at")
-        if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
-            await self._flows.delete(claim)
-            raise OAuth2ClientError("invalid_state", "invalid device authorization state")
-
-        async def restore() -> None:
-            remaining = max(1, int(expires_at - _now()))
-            await self._flows.set(key, dict(record), ttl=remaining)
+        async def release() -> None:
+            """Put the untouched record back and drop the claim."""
+            deadline = preview.get("expires_at")
+            if isinstance(deadline, (int, float)) and deadline > _now():
+                await self._flows.set(key, dict(preview), ttl=max(1, int(deadline - _now())))
             await self._flows.delete(claim)
 
-        if (
-            record.get("provider") != self.provider_id
-            or record.get("user_id") != user_id
-            or not isinstance(binding, str)
-            or not isinstance(record.get("binding"), str)
-            or not hmac.compare_digest(record["binding"], _digest(binding))
-        ):
-            await restore()
-            raise OAuth2ClientError("invalid_state", "invalid device authorization state")
-
-        now = _now()
-        if now >= expires_at:
-            await self._flows.delete(claim)
-            return {"status": "expired"}
-
-        device_code = record.get("device_code")
-        verifier = record.get("verifier")
-        scopes = record.get("scopes")
-        interval = record.get("interval")
-        next_poll_at = record.get("next_poll_at")
-        if (
-            not isinstance(device_code, str)
-            or not device_code
-            or not isinstance(scopes, list)
-            or any(not isinstance(scope, str) for scope in scopes)
-            or not set(scopes).issubset(self.descriptor.default_scopes)
-            or isinstance(interval, bool)
-            or not isinstance(interval, int)
-            or interval <= 0
-            or isinstance(next_poll_at, bool)
-            or not isinstance(next_poll_at, (int, float))
-            or (self.descriptor.device_pkce and (not isinstance(verifier, str) or not verifier))
-            or (not self.descriptor.device_pkce and verifier is not None)
-        ):
-            await self._flows.delete(claim)
-            raise OAuth2ClientError("invalid_state", "invalid device authorization state")
-
-        if now < next_poll_at:
-            await restore()
-            return {"status": "pending", "interval": interval}
-
-        form = _token_form(
-            _DEVICE_GRANT,
-            client_id=self._client_id,
-            client_secret=self._client_secret,
-            include_secret=self.descriptor.client_type == "confidential",
-            device_code=device_code,
-            code_verifier=verifier,
-        )
         try:
-            status, payload = await _post_form(self._session, self.descriptor.token_url, form)
-        except asyncio.CancelledError:
-            await restore()
-            raise
-        except OAuth2ClientError as error:
-            if error.code != "temporary":
+            await self._flows.set(
+                claim,
+                {"interval": preview_interval},
+                # outlives the token exchange, the account probe and the save
+                ttl=max(1, preview_interval + 3 * int(_TIMEOUT.total or _DEVICE_INTERVAL)),
+            )
+            record = await self._flows.getdel(key)
+            if not isinstance(record, Mapping):
+                return {"status": "pending", "interval": preview_interval}
+
+            expires_at = record.get("expires_at")
+            if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
                 await self._flows.delete(claim)
-                raise
-            record["next_poll_at"] = _now() + interval + _SLOW_DOWN_STEP
-            await restore()
-            return {"status": "pending", "interval": interval}
+                raise OAuth2ClientError("invalid_state", "invalid device authorization state")
+
+            async def restore() -> None:
+                remaining = max(1, int(expires_at - _now()))
+                await self._flows.set(key, dict(record), ttl=remaining)
+                await self._flows.delete(claim)
+
+            if (
+                record.get("provider") != self.provider_id
+                or record.get("user_id") != user_id
+                or not isinstance(binding, str)
+                or not isinstance(record.get("binding"), str)
+                or not hmac.compare_digest(record["binding"], _digest(binding))
+            ):
+                await restore()
+                raise OAuth2ClientError("invalid_state", "invalid device authorization state")
+
+            now = _now()
+            if now >= expires_at:
+                await self._flows.delete(claim)
+                return {"status": "expired"}
+
+            device_code = record.get("device_code")
+            verifier = record.get("verifier")
+            scopes = record.get("scopes")
+            interval = record.get("interval")
+            next_poll_at = record.get("next_poll_at")
+            if (
+                not isinstance(device_code, str)
+                or not device_code
+                or not isinstance(scopes, list)
+                or any(not isinstance(scope, str) for scope in scopes)
+                or not set(scopes).issubset(self.descriptor.default_scopes)
+                or isinstance(interval, bool)
+                or not isinstance(interval, int)
+                or interval <= 0
+                or isinstance(next_poll_at, bool)
+                or not isinstance(next_poll_at, (int, float))
+                or (self.descriptor.device_pkce and (not isinstance(verifier, str) or not verifier))
+                or (not self.descriptor.device_pkce and verifier is not None)
+            ):
+                await self._flows.delete(claim)
+                raise OAuth2ClientError("invalid_state", "invalid device authorization state")
+
+            if now < next_poll_at:
+                await restore()
+                return {"status": "pending", "interval": interval}
+
+            form = _token_form(
+                _DEVICE_GRANT,
+                client_id=self._client_id,
+                client_secret=self._client_secret,
+                include_secret=self.descriptor.client_type == "confidential",
+                device_code=device_code,
+                code_verifier=verifier,
+            )
+            try:
+                status, payload = await _post_form(self._session, self.descriptor.token_url, form)
+            except OAuth2ClientError as error:
+                if error.code != "temporary":
+                    await self._flows.delete(claim)
+                    raise
+                record["next_poll_at"] = _now() + interval + _SLOW_DOWN_STEP
+                await restore()
+                return {"status": "pending", "interval": interval}
+        except asyncio.CancelledError:
+            # nothing was issued yet: the flow stays usable
+            await _run_to_completion(release())
+            raise
 
         async def settle() -> dict:
             provider_error = payload.get("error")
@@ -829,6 +861,8 @@ class StandardOAuth2Manager:
                 return token
             async with self._store.refresh_lock(self.provider_id, user_id, account_id):
                 row, _ = await _refresh_locked(self._store, refresher, identity, leeway=leeway, enforce_scopes=True)
+            if not is_delegated_grant(row):
+                raise OAuth2ClientError("relink_required", "no grant for this account")
             # the stored row, so a waiting worker and this one see the same credential
             return self._store.decrypt_credential(row)
         except OAuth2ClientError:
