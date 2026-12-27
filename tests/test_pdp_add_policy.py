@@ -618,13 +618,12 @@ def test_non_string_group_does_not_lift_a_deny() -> None:
     assert not evaluator.check_access(ctx, ResourceType.URI, "/x", "uri:read").allowed
 
 
-@pytest.mark.asyncio
-async def test_check_endpoint_evaluates_resource_policies() -> None:
-    """POST /api/v1/abac/check answers from the evaluator, without caller evidence."""
+def _check_setup(monkeypatch, caller: dict):
+    """A /check handler over a real evaluator, called by ``caller``."""
     evaluator = PolicyEvaluator()
     evaluator.load_policies(
         [
-            ResourcePolicy(name="open", resources=["uri:/open"], actions=["uri:read"], subjects={"users": ["bob"]}),
+            ResourcePolicy(name="open", resources=["uri:/open"], actions=["uri:read"], subjects={"groups": ["staff"]}),
             ResourcePolicy(
                 name="keyed", resources=["uri:/keyed"], actions=["uri:read"], subjects={"auth_methods": ["apikey"]}
             ),
@@ -632,11 +631,88 @@ async def test_check_endpoint_evaluates_resource_policies() -> None:
     )
     handler = PEP.__new__(PEP)
     handler.json_response = lambda response, status: (status, response)
+    handler.get_guardian = MagicMock(side_effect=AssertionError("must not evaluate the caller"))
     request = make_mocked_request("POST", "/api/v1/abac/check", app=web.Application())
     request.app["abac"] = MagicMock(_evaluator=evaluator)
-    request["authenticated"] = False
+    request["authenticated"] = True
+    monkeypatch.setattr(
+        "navigator_auth.abac.guardian.get_session", AsyncMock(return_value={AUTH_SESSION_OBJECT: caller})
+    )
 
-    for resource, allowed in (("uri:/open", True), ("uri:/keyed", False)):
-        handler.data = AsyncMock(return_value={"user": "bob", "resource": resource, "action": "uri:read"})
+    async def ask(**data):
+        handler.data = AsyncMock(return_value={"action": "uri:read", **data})
         status, body = await handler.check(request)
-        assert (status, body["allowed"]) == (200, allowed)
+        return status, body["allowed"]
+
+    return ask
+
+
+@pytest.mark.asyncio
+async def test_check_endpoint_superuser_asks_about_others(monkeypatch) -> None:
+    ask = _check_setup(monkeypatch, {"username": "root", "superuser": True, "groups": ["superuser"]})
+
+    assert await ask(user="bob", resource="uri:/open", groups=["staff"]) == (200, True)
+    assert await ask(user="bob", resource="uri:/open") == (200, False)
+    assert await ask(user="bob", resource="uri:/keyed", groups=["staff"]) == (200, False)
+    assert await ask(user="bob", resource="bogus:x") == (200, False)
+    assert await ask(user="bob", resource="nocolon") == (200, False)
+    assert await ask(user="bob", resource="uri:/open", groups=["staff"], org_id="x") == (400, False)
+
+
+@pytest.mark.asyncio
+async def test_check_endpoint_user_asks_only_about_self(monkeypatch) -> None:
+    ask = _check_setup(monkeypatch, {"username": "alice", "groups": ["users"]})
+
+    assert await ask(user="bob", resource="uri:/open") == (403, False)
+    # Groups named in the body are ignored for a non-superuser.
+    assert await ask(user="alice", resource="uri:/open", groups=["staff"]) == (200, False)
+
+
+@pytest.mark.parametrize("key", ["groups", "exclude_users", "users", "roles", "exclude_groups"])
+def test_scalar_membership_is_one_name(key) -> None:
+    """A scalar is one name, never its characters."""
+    policy = ResourcePolicy(name="p", resources=["uri:/x"], subjects={key: "dev*"})
+    assert getattr(policy._subjects, key) == {"dev*"}
+
+
+@pytest.mark.parametrize("value", [None, 7, [["admin"]], {"admin": True}])
+def test_unreadable_membership_value_is_refused(value) -> None:
+    row = {
+        "name": "p",
+        "policy_type": "resource",
+        "effect": "deny",
+        "resources": ["uri:/x"],
+        "subjects": {"groups": value},
+    }
+    for load in (lambda: PolicyLoader.load_from_dict({"policies": [row]}), lambda: PolicyAdapter.adapt_batch([row])):
+        with pytest.raises(CredentialSubjectError):
+            load()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"Subjects": {"groups": ["admin"]}}, {"subject": {"groups": ["admin"]}}, {"users": ["admin"]}],
+)
+@pytest.mark.asyncio
+async def test_misplaced_subjects_never_load_as_an_open_allow(tmp_path, extra) -> None:
+    row = {"name": "p", "policy_type": "resource", "effect": "allow", "resources": ["uri:/x"], **extra}
+
+    for load in (lambda: PolicyLoader.load_from_dict({"policies": [row]}), lambda: PolicyAdapter.adapt_batch([row])):
+        with pytest.raises(CredentialSubjectError):
+            load()
+    for effect, names in (("allow", []), ("deny", ["p"])):
+        storage = _write_policy_dir(tmp_path / effect, {**row, "effect": effect})
+        adapted, _ = PolicyAdapter.adapt_batch(await storage.load_policies())
+        assert [policy.name for policy in adapted] == names
+        assert all(not policy._subjects.groups for policy in adapted)
+
+
+@pytest.mark.parametrize("groups", [[["admin"]], {"admin": True}, ["bob", 7]])
+@pytest.mark.asyncio
+async def test_yaml_deny_with_unreadable_names_denies_everyone(tmp_path, groups) -> None:
+    row = {"name": "p", "policy_type": "resource", "resources": ["uri:/x"], "subjects": {"groups": groups}}
+    for effect, names in (("allow", []), ("deny", ["p"])):
+        storage = _write_policy_dir(tmp_path / effect, {**row, "effect": effect})
+        adapted, _ = PolicyAdapter.adapt_batch(await storage.load_policies())
+        assert [policy.name for policy in adapted] == names
+        assert all(not policy._subjects.groups and not policy._subjects.users for policy in adapted)

@@ -4,7 +4,12 @@ from aiohttp import web
 from navigator.views import BaseHandler
 from navigator_session import get_session
 from navconfig.logging import logger
-from navigator_auth.conf import AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
+from navigator_auth.conf import (
+    ABAC_TENANT_SQL_FILTERING,
+    AUTH_MECHANISM_APIKEY,
+    AUTH_MECHANISM_KEY,
+    AUTH_SESSION_OBJECT,
+)
 from .errors import PreconditionFailed, AccessDenied
 from .policies import PolicyEffect, Environment
 from .context import EvalContext, effective_userinfo, snapshot_request_credentials
@@ -336,6 +341,92 @@ class PEP(BaseHandler):
             }
             return self.json_response(response=msg, status=403)
 
+    async def _check_subject(
+        self, request: web.Request, pdp, data: dict, env: Environment
+    ) -> web.Response:
+        """Answer a /check request for the named user from the policy evaluator.
+
+        A caller may ask about themselves; only a superuser may ask about anyone
+        else, or name the groups, roles and tenant to evaluate. None of the
+        caller's credential evidence reaches the decision, and nothing here falls
+        back to evaluating the caller.
+
+        Args:
+            request: The caller's request.
+            pdp: The Policy Decision Point.
+            data: The request body.
+            env: The evaluation environment.
+
+        Returns:
+            The decision, or a 400/403 response.
+        """
+        from navigator_auth.decorators import _check_superuser  # noqa: PLC0415 — import cycle
+
+        def refuse(status: int, reason: str) -> web.Response:
+            return self.json_response(
+                response={"allowed": False, "effect": "DENY", "policy": "", "reason": reason}, status=status
+            )
+
+        authenticated = request.get("authenticated", False)
+        caller = {}
+        if authenticated:
+            try:
+                session = await get_session(request, new=False)
+                caller = session.get(AUTH_SESSION_OBJECT, {}) or {}
+            except Exception as exc:  # pylint: disable=W0703
+                logger.warning(f"/check: caller session unavailable: {type(exc).__name__}")
+        user_id = data.get("user", "")
+        own = bool(user_id) and user_id == caller.get("username")
+        superuser = authenticated and _check_superuser(caller, getattr(request, "user", None))
+        if not (own or superuser):
+            return refuse(403, "Only a superuser may check another user")
+
+        # Body values are a superuser's "what if"; a user's own memberships come from the session.
+        source = data if superuser else {}
+        fallback = caller if own else {}
+        userinfo = {"username": user_id}
+        for key in ("groups", "roles"):
+            userinfo[key] = source.get(key) or fallback.get(key, [])
+        try:
+            org_id = int(source.get("org_id") or fallback.get("org_id") or 1)
+            client_id = int(source.get("client_id") or fallback.get("client_id") or 1)
+        except (TypeError, ValueError):
+            return refuse(400, "org_id and client_id must be integers")
+
+        kind, _, name = str(data.get("resource", "")).partition(":")
+        try:
+            resource_type = ResourceType(kind)
+        except ValueError:
+            return refuse(200, "Unsupported resource")
+        if not name:
+            return refuse(200, "Unsupported resource")
+
+        ctx = EvalContext.__new__(EvalContext)
+        # Only the named subject: no evidence from the caller's request.
+        ctx.store = {}
+        ctx.userinfo = userinfo
+        evaluator = pdp._evaluator
+        if ABAC_TENANT_SQL_FILTERING:
+            evaluator = await pdp._get_tenant_evaluator(org_id, client_id)
+        result = evaluator.check_access(
+            ctx=ctx,
+            resource_type=resource_type,
+            resource_name=name,
+            action=data.get("action", ""),
+            env=env,
+            org_id=org_id,
+            client_id=client_id,
+        )
+        return self.json_response(
+            response={
+                "allowed": result.allowed,
+                "effect": result.effect.name,
+                "policy": result.matched_policy or "",
+                "reason": result.reason,
+            },
+            status=200,
+        )
+
     async def check(self, request: web.Request) -> web.Response:
         """POST /api/v1/abac/check — PBAC decision endpoint.
 
@@ -365,68 +456,15 @@ class PEP(BaseHandler):
             if pdp is None:
                 return self.json_response(response={"error": "ABAC system not configured"}, status=503)
 
-            # Build a lightweight EvalContext for the check
-            userinfo = {
-                "username": user_id,
-                "groups": data.get("groups", []),
-                "roles": data.get("roles", []),
-            }
-
-            # If the request is authenticated, enrich from session
-            if request.get("authenticated", False):
-                try:
-                    session = await get_session(request, new=False)
-                    from navigator_auth.conf import AUTH_SESSION_OBJECT
-
-                    session_userinfo = session.get(AUTH_SESSION_OBJECT, {})
-                    if session_userinfo:
-                        # Merge — session data wins for groups/roles if not provided
-                        if not userinfo.get("groups"):
-                            userinfo["groups"] = session_userinfo.get("groups", [])
-                        if not userinfo.get("roles"):
-                            userinfo["roles"] = session_userinfo.get("roles", [])
-                        if not userinfo.get("username"):
-                            userinfo["username"] = session_userinfo.get("username", "")
-                except Exception:
-                    pass
-
             env = Environment()
 
             # Try resource-type based evaluation (ResourcePolicy via PolicyEvaluator)
-            from navigator_auth.abac.policies.resources import ResourceType
             from navigator_auth.abac.policies.evaluator import PolicyEvaluator
 
             # Check if PDP has an evaluator attribute
             evaluator = getattr(pdp, "_evaluator", None)
-            if evaluator and isinstance(evaluator, PolicyEvaluator):
-                # Parse resource type
-                parts = resource.split(":", 1)
-                if len(parts) == 2:
-                    try:
-                        resource_type = ResourceType(parts[0])
-                        resource_name = parts[1]
-                        ctx = EvalContext.__new__(EvalContext)
-                        # Only the named subject: no evidence from the caller's request.
-                        ctx.store = {}
-                        ctx.userinfo = userinfo
-                        result = evaluator.check_access(
-                            ctx=ctx,
-                            resource_type=resource_type,
-                            resource_name=resource_name,
-                            action=action,
-                            env=env,
-                        )
-                        return self.json_response(
-                            response={
-                                "allowed": result.allowed,
-                                "effect": result.effect.name,
-                                "policy": result.matched_policy or "",
-                                "reason": result.reason,
-                            },
-                            status=200,
-                        )
-                    except (ValueError, KeyError):
-                        pass
+            if isinstance(evaluator, PolicyEvaluator):
+                return await self._check_subject(request, pdp, data, env)
 
             # Fallback: use PDP authorize flow
             # Create a mock EvalContext from the provided data

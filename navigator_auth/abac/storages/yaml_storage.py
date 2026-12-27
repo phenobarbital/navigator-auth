@@ -301,6 +301,21 @@ class YAMLStorage(AbstractStorage):
                     field: YAMLStorage._union(raw_subjects.get(field), policy_data.get(flat))
                     for field, flat in YAMLStorage._SUBJECT_KEYS.items()
                 }
+                # Only names can be matched. Anything else is a lost restriction.
+                unreadable_names = {}
+                for field, values in subjects.items():
+                    names = [item for item in values if isinstance(item, str)]
+                    if len(names) != len(values) or isinstance(raw_subjects.get(field), dict):
+                        unreadable_names[f'subjects.{field}'] = True
+                        subjects[field] = names
+                # Keys that look like subjects but are read by nobody (`Subjects`, `users`).
+                misplaced = [
+                    key for key in SubjectSpec.misplaced_keys(policy_data)
+                    if key not in YAMLStorage._SUBJECT_KEYS.values()
+                ]
+                if (unreadable_names or misplaced or unreadable_subjects is not None) and effect == 'DENY':
+                    # What is left could deny less than written: deny everyone instead.
+                    subjects = {field: [] for field in subjects}
                 if constrained:
                     subjects.update(
                         {
@@ -371,6 +386,8 @@ class YAMLStorage(AbstractStorage):
                     recognized_subject_keys.update(('auth_methods', 'api_keys'))
                 if unreadable_subjects is not None:
                     extra['subjects'] = unreadable_subjects
+                extra.update(unreadable_names)
+                extra.update({key: True for key in misplaced})
                 extra.update(
                     {
                         key: None

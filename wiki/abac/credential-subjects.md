@@ -210,6 +210,15 @@ an unrestricted ALLOW:
 - `YAMLStorage` skips such an ALLOW and keeps such a DENY, so it denies more than
   written. If the entry also carries `auth_methods` or `api_keys`, it raises.
 
+Each membership key takes a name or a list of names. A blank value, a number or a
+nested value is refused in the same way, and a DENY that `YAMLStorage` cannot read in
+full applies to everyone. A key that looks like subjects placed outside `subjects`
+(`Subjects`, `subject` or `users` at the top of an entry) is treated the same;
+`PolicyLoader` also refuses a top-level `groups` or `roles`.
+
+`POST /api/v1/abac/check` answers about the caller's own user. Only a superuser may
+ask about another user, or pass `groups`, `roles`, `org_id` and `client_id`.
+
 - Both YAML readers, `YAMLStorage` and `PolicyLoader`, raise `CredentialSubjectError` for a selector outside `subjects`, for a constrained entry without a name, for `conditions: null` on a constrained entry, and for a malformed selector. A constrained entry is never skipped silently.
 - A batch that contains any rejected constrained row publishes nothing. Startup stages the database and YAML rows together, so a credential subject error in YAML keeps the database rows out too.
 - A reload rejected for a credential subject error raises `CredentialSubjectError`. The previous decisions, the index and the tenant evaluators stay in place. The reload status records `Invalid credential subject policy`.

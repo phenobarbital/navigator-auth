@@ -249,6 +249,9 @@ class PolicyLoader:
                     raise TypeError("policy entry must be a mapping")
 
                 constrained = YAMLStorage._check_subjects(policy_data)
+                # This reader takes subjects from one place only.
+                if SubjectSpec.misplaced_keys(policy_data):
+                    raise CredentialSubjectError("Policy subjects belong under subjects")
                 subjects_data = policy_data.get('subjects', {})
 
                 # Parse effect

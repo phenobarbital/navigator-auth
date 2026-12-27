@@ -134,14 +134,26 @@ _I64_MIN = -(2 ** 63)
 _I64_MAX = 2 ** 63 - 1
 _CREDENTIAL_SUBJECT_ERROR = "Invalid credential subject selector"
 _SUBJECTS_SHAPE_ERROR = "Policy subjects must be a mapping of known keys"
-_SUBJECT_KEYS = frozenset(
-    {"groups", "users", "roles", "exclude_groups", "exclude_users", "auth_methods", "api_keys"}
-)
+_MEMBERSHIP_KEYS = ("groups", "users", "roles", "exclude_groups", "exclude_users")
+_SUBJECT_KEYS = frozenset({*_MEMBERSHIP_KEYS, "auth_methods", "api_keys"})
 
 
 def _credential_error() -> CredentialSubjectError:
     """Create the constant error used for invalid credential selectors."""
     return CredentialSubjectError(_CREDENTIAL_SUBJECT_ERROR)
+
+
+def _names(value: Any) -> set[str]:
+    """Read one membership value: a name, or a collection of names.
+
+    A scalar string is one name, never its characters. Anything else, including a
+    blank ``groups:``, raises: reading it as empty would widen an ALLOW or lift a DENY.
+    """
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, (list, tuple, set, frozenset)) and all(isinstance(item, str) for item in value):
+        return set(value)
+    raise CredentialSubjectError(_SUBJECTS_SHAPE_ERROR)
 
 
 def _normalize_api_key_identity(value: tuple) -> tuple[int, Optional[str]]:
@@ -198,8 +210,21 @@ class SubjectSpec:
             raise _credential_error()
 
     @staticmethod
+    def misplaced_keys(entry: Mapping) -> list:
+        """Return the keys of a policy entry that look like subjects put outside ``subjects``.
+
+        Args:
+            entry: A raw policy entry.
+
+        Returns:
+            Flat membership keys and misspellings of ``subjects``, such as ``Subjects``.
+        """
+        near = {"subject", "subjects", *_MEMBERSHIP_KEYS}
+        return [key for key in entry if key != "subjects" and str(key).lower() in near]
+
+    @staticmethod
     def check_shape(data: Any) -> None:
-        """Reject subjects that would be read as narrower than written.
+        """Reject subjects that would not be read as written.
 
         A misspelled key or a list instead of a mapping would leave the rule
         without its restriction, so both are errors. ``None`` means no subjects.
@@ -214,6 +239,9 @@ class SubjectSpec:
             return
         if not isinstance(data, Mapping) or set(data) - _SUBJECT_KEYS:
             raise CredentialSubjectError(_SUBJECTS_SHAPE_ERROR)
+        for key in _MEMBERSHIP_KEYS:
+            if key in data:
+                _names(data[key])
 
     @classmethod
     def from_dict(cls, data: dict) -> 'SubjectSpec':
@@ -251,11 +279,11 @@ class SubjectSpec:
                 )
 
         return cls(
-            groups=set(data.get('groups', [])),
-            users=set(data.get('users', [])),
-            roles=set(data.get('roles', [])),
-            exclude_groups=set(data.get('exclude_groups', [])),
-            exclude_users=set(data.get('exclude_users', [])),
+            groups=_names(data.get('groups', ())),
+            users=_names(data.get('users', ())),
+            roles=_names(data.get('roles', ())),
+            exclude_groups=_names(data.get('exclude_groups', ())),
+            exclude_users=_names(data.get('exclude_users', ())),
             auth_methods=auth_methods,
             api_keys=api_keys,
         )

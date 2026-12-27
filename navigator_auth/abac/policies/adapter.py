@@ -304,10 +304,14 @@ class PolicyAdapter:
         raw_subject = policy_dict.get("subject") or []
         if isinstance(raw_subject, str):
             raw_subject = [raw_subject]
-        subjects_data = {"groups": set(policy_dict.get("groups") or []), "users": set(raw_subject)}
+        def names(value) -> set:
+            items = [value] if isinstance(value, str) else value or []
+            return {item for item in items if isinstance(item, str)}
+
+        subjects_data = {"groups": names(policy_dict.get("groups")), "users": names(raw_subject)}
         # Only YAML policies carry these: the DB table has no columns for them.
         for key in ("roles", "exclude_groups", "exclude_users"):
-            subjects_data[key] = set(policy_dict.get(key) or [])
+            subjects_data[key] = names(policy_dict.get(key))
         subjects = SubjectSpec.from_dict(subjects_data)
 
         # 5. Conditions: none reach the engine; adapt() handles policies that carry them.
@@ -751,6 +755,9 @@ class PolicyAdapter:
         for d in policy_dicts:
             if isinstance(d, Mapping) and d.get("policy_type") == "resource":
                 SubjectSpec.check_shape(d.get("subjects"))
+                # DB rows carry empty flat columns; a filled one would be ignored.
+                if any(d[key] for key in SubjectSpec.misplaced_keys(d)):
+                    raise CredentialSubjectError("Policy subjects belong under subjects")
         # Preflight every constrained row, so nothing is converted for a bad batch.
         for d, is_constrained in zip(policy_dicts, constrained):
             if is_constrained:
