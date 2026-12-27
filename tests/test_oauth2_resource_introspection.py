@@ -184,9 +184,7 @@ def _provider(
     """Build the existing handler with explicit caller and token-client lookups."""
     provider = Oauth2Provider.__new__(Oauth2Provider)
     provider.logger = MagicMock()
-    provider._introspection_resources = (
-        {str(caller.client_id): (1, RESOURCE)} if registry is None else registry
-    )
+    provider._introspection_resources = {str(caller.client_id): (1, RESOURCE)} if registry is None else registry
 
     async def get_client(client_id: str, request=None):
         if str(client_id) == str(caller.client_id):
