@@ -606,7 +606,10 @@ async def test_delegated_rotation(lifecycle, monkeypatch: pytest.MonkeyPatch):
     assert len(session.calls) == 1
     assert session.calls[0][1]["refresh_token"] == "A-refresh"
     # one acquisition per caller, both on the exact (provider, user, account) key
-    assert acquired == [store_module._REFRESH_LOCK_KEY.format(provider=PROVIDER, user_id=OWNER_1, provider_user_id="A")] * 2
+    assert (
+        acquired
+        == [store_module._REFRESH_LOCK_KEY.format(provider=PROVIDER, user_id=OWNER_1, provider_user_id="A")] * 2
+    )
     assert (await stored("A")).refresh_token == "A-refresh"
     assert (other.access_token, other.refresh_token, other.refreshed_at) == other_sealed
 
