@@ -1,0 +1,169 @@
+"""A password at ``/api/v1/login`` is checked by a password backend only.
+
+Redirect backends (OAuth2, OIDC, SAML) never receive it, and a refused
+password never ends in an anonymous session.
+"""
+
+import json
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+
+from navigator_auth.auth import AuthHandler
+from navigator_auth.backends.azure import AzureAuth
+from navigator_auth.backends.basic import BasicAuth
+from navigator_auth.backends.external import ExternalAuth
+from navigator_auth.backends.idp import IdentityProvider
+from navigator_auth.exceptions import UserNotFound
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.filterwarnings("ignore::DeprecationWarning")]
+
+LOGIN = "/api/v1/login"
+USER = "user@example.com"
+
+
+class _Redirect(ExternalAuth):
+    """Redirect backend double: answers every login with a redirect."""
+
+    async def authenticate(self, request: web.Request):
+        return await self.calls(request)
+
+    async def auth_callback(self, request: web.Request):
+        return None
+
+    async def check_credentials(self, request: web.Request):
+        return False
+
+    async def logout(self, request: web.Request):
+        return None
+
+    async def finish_logout(self, request: web.Request):
+        return None
+
+
+class _Search:
+    class Meta:
+        connection = None
+
+    @classmethod
+    async def get(cls, **kwargs):
+        if kwargs.get("username") != USER:
+            raise UserNotFound("missing")
+        return cls.user
+
+
+class _Conn:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+
+class _DB:
+    async def acquire(self):
+        return _Conn()
+
+
+@pytest_asyncio.fixture
+async def client():
+    """``api_login`` over a redirect backend, the real BasicAuth and an anonymous backend, in that order."""
+    idp = object.__new__(IdentityProvider)
+    idp.logger = logging.getLogger("test.idp")
+    idp.app = {"authdb": _DB()}
+    idp.user_search = _Search
+    _Search.user = {"username": USER, "password": idp.set_password("good", iterations=1000), "is_active": True}
+
+    external = object.__new__(_Redirect)
+    external.calls = AsyncMock(return_value=web.HTTPFound("https://idp.example.com/authorize"))
+
+    basic = object.__new__(BasicAuth)
+    basic._idp = idp
+    basic.logger = idp.logger
+    basic.username_attribute = "username"
+    basic.pwd_atrribute = "password"
+    basic.open_session = AsyncMock(return_value={"token": "t", "user_id": 1})
+
+    anonymous = SimpleNamespace(_anonymous_auth=True, authenticate=AsyncMock(return_value={"token": "anonymous"}))
+
+    handler = object.__new__(AuthHandler)
+    handler.backends = {"AzureAuth": external, "BasicAuth": basic, "NoAuth": anonymous}
+    handler.logger = idp.logger
+    handler._json = SimpleNamespace(dumps=lambda obj: json.dumps(obj, default=str))
+    handler._session = SimpleNamespace(storage=SimpleNamespace(load_session=AsyncMock()))
+
+    app = web.Application()
+    app.router.add_route("*", LOGIN, handler.api_login)
+    test_client = TestClient(TestServer(app))
+    await test_client.start_server()
+    test_client.external = external.calls
+    test_client.anonymous = anonymous.authenticate
+    yield test_client
+    await test_client.close()
+
+
+@pytest.mark.parametrize("body", ["json", "data"])
+async def test_password_without_selector_reaches_basic_only(client, body):
+    resp = await client.post(LOGIN, **{body: {"username": USER, "password": "good"}}, allow_redirects=False)
+    assert resp.status == 200
+    assert (await resp.json())["token"] == "t"
+    client.external.assert_not_awaited()
+    client.anonymous.assert_not_awaited()
+
+
+async def test_wrong_password_without_selector_is_denied_not_anonymous(client):
+    resp = await client.post(LOGIN, json={"username": USER, "password": "bad"}, allow_redirects=False)
+    assert resp.status == 403
+    assert "token" not in await resp.text()
+    client.external.assert_not_awaited()
+    client.anonymous.assert_not_awaited()
+
+
+@pytest.mark.parametrize("field", ["password", "credentials"])
+async def test_selected_redirect_backend_refuses_a_password(client, field):
+    resp = await client.post(
+        LOGIN, json={"username": USER, field: "x"}, headers={"X-Auth-Method": "AzureAuth"}, allow_redirects=False
+    )
+    assert resp.status == 400
+    assert "does not accept a username and password" in (await resp.json())["reason"]
+    client.external.assert_not_awaited()
+
+
+async def test_password_in_query_never_reaches_a_redirect_backend(client):
+    resp = await client.get(LOGIN, params={"username": USER, "password": "x"}, allow_redirects=False)
+    assert resp.status == 403
+    client.external.assert_not_awaited()
+    client.anonymous.assert_not_awaited()
+
+
+@pytest.mark.parametrize("method,headers", [("GET", {}), ("POST", {}), ("GET", {"X-Auth-Method": "AzureAuth"})])
+async def test_login_without_password_still_redirects(client, method, headers):
+    resp = await client.request(method, LOGIN, headers=headers, allow_redirects=False)
+    assert resp.status == 302
+    assert resp.headers["Location"] == "https://idp.example.com/authorize"
+    client.external.assert_awaited_once()
+
+
+async def test_azure_has_no_password_grant():
+    """A request body with credentials starts the redirect flow; no password grant exists."""
+    msal_app = MagicMock()
+    msal_app.initiate_auth_code_flow.return_value = {"state": "s1", "auth_uri": "https://login.example/authorize"}
+    backend = AzureAuth(user_model=object)
+    backend.get_finish_redirect_url = MagicMock(return_value=None)
+    backend.get_redirect_uri = MagicMock(return_value="https://app.example/auth/azure/callback/")
+    backend.get_msal_app = MagicMock(return_value=msal_app)
+    backend._start_login = AsyncMock()
+    backend._bind_login_browser = MagicMock(side_effect=lambda request, response: response)
+    backend.redirect = MagicMock(side_effect=lambda url: url)
+
+    response = await backend.authenticate(make_mocked_request("POST", LOGIN))
+
+    assert response == "https://login.example/authorize"
+    msal_app.acquire_token_by_username_password.assert_not_called()
+    assert not hasattr(AzureAuth, "get_msal_client")
+    assert await backend.get_payload(make_mocked_request("POST", LOGIN)) == [None, None]

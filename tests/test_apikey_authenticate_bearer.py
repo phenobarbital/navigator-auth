@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from navigator_auth.backends.api import APIKeyAuth
-from navigator_auth.exceptions import InvalidAuth
 
 
 def _backend() -> APIKeyAuth:
@@ -25,11 +24,11 @@ async def test_authenticate_declines_non_apikey_bearer(info):
 
 
 @pytest.mark.asyncio
-async def test_authenticate_missing_attributes_still_invalid():
+async def test_authenticate_never_accepts_a_bearer():
+    """Even a bearer that resolves to information is declined: this backend no longer logs anyone in."""
     backend = _backend()
-    backend.get_token_info = AsyncMock(return_value={"user_id": 7})
-    with pytest.raises(InvalidAuth):
-        await backend.authenticate(MagicMock())
+    backend.get_token_info = AsyncMock(return_value={"user_id": 7, "device_id": "d"})
+    assert await backend.authenticate(MagicMock()) is None
 
 
 @pytest.mark.asyncio

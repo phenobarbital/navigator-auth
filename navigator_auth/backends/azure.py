@@ -12,7 +12,6 @@ import orjson
 import jwt
 from aiohttp import web
 import msal
-import redis.asyncio as aioredis
 from msal.authority import AuthorityBuilder, AZURE_PUBLIC
 from navconfig.logging import logging
 from navigator_session import get_session
@@ -29,7 +28,6 @@ from ..conf import (
     AZURE_MAPPING,
     AZURE_TRUSTED_APPIDS,
 )
-from ..libs.json import json_encoder, json_decoder
 from ..responses import JSONResponse
 from .external import ExternalAuth
 
@@ -131,135 +129,47 @@ class AzureAuth(ExternalAuth):
             token_cache=token_cache,
         )
 
-    def get_msal_client(self, token_cache: msal.SerializableTokenCache = None):
-        """Public-client app used by the user/password (ROPC) grant.
-
-        Takes an optional ``token_cache`` so the ROPC login can capture the
-        refresh token, mirroring ``get_msal_app``. The grant itself is
-        unchanged.
-        """
-        authority = self._issuer if self._issuer else self.authority
-        return msal.ClientApplication(
-            AZURE_ADFS_CLIENT_ID,
-            authority=authority,
-            client_credential=AZURE_ADFS_CLIENT_SECRET,
-            validate_authority=True,
-            token_cache=token_cache,
-        )
-
     async def authenticate(self, request: web.Request):
-        """Authenticate, refresh or return the user credentials."""
-        try:
-            user, pwd = await self.get_payload(request)
-        except Exception as err:
-            user = None
-            pwd = None
-            logging.error(err)
+        """Start the authorization-code login: redirect the browser to Microsoft.
+
+        A username and password are never read here. The resource owner
+        password grant is not supported.
+        """
         ## getting Finish Redirect URL
         self.get_finish_redirect_url(request)
-        if user and pwd:
-            Default_SCOPE = ["User.ReadBasic.All"]
-            # will use User/Pass Authentication
-            cache = msal.SerializableTokenCache()
-            app = self.get_msal_client(token_cache=cache)
-            # Firstly, check the cache to see if this end user has signed in before
-            accounts = app.get_accounts(username=user)
-            result = None
-            if accounts:
-                result = app.acquire_token_silent(Default_SCOPE, account=accounts[0])
-            if not result:
-                # No cached token for this account: acquire a fresh one from AAD.
-                # Whatever the source — silent cache hit or user/password grant —
-                # execution continues into the shared login body below.
-                result = app.acquire_token_by_username_password(user, pwd, Default_SCOPE)
-            client_info = {}
-            if "client_info" in result:
-                # It happens when client_info and profile are in request
-                client_info = json_decoder(decode_part(result["client_info"]))
-            try:
-                if "access_token" in result:
-                    grant = self._token_from_msal_result(result, cache, requested_scopes=Default_SCOPE)
-                    # MSAL may answer from its own cache: never publish a
-                    # grant that is already inside the refresh leeway
-                    # (issue:3fd80396c685).
-                    grant = await self.ensure_fresh_login_grant(grant)
-                    access_token = grant.access_token
-                    data = await self.get(
-                        url=self.userinfo_uri,
-                        token=access_token,
-                        token_type="Bearer",
-                    )
-                    data = {**data, **client_info}
-                    # FEAT-103 Module 3: account id from the VERIFIED profile.
-                    grant.provider_user_id = self.get_identity_userid(data)
-                    userdata, uid = self.build_user_info(
-                        userdata=data,
-                        token=access_token,
-                        mapping=self.user_mapping,
-                        id_token=grant.id_token,
-                        refresh_token=grant.refresh_token,
-                        expires_at=grant.expires_at,
-                        issued_at=grant.issued_at,
-                        provider_user_id=grant.provider_user_id,
-                    )
-                    # also, user information:
-                    data = await self.validate_user_info(request, uid, userdata, access_token)
-                    await self.capture_login_credential(request, grant)
-                    # Redirect User to HOME
-                    return self.home_redirect(request, token=data["token"], token_type=self.scheme)
-                else:
-                    if 65001 in result.get("error_codes", []):
-                        # AAD requires user consent for U/P flow
-                        print(
-                            "Visit this to consent:",
-                            app.get_authorization_request_url(Default_SCOPE),
-                        )
-                    else:
-                        error = result.get("error")
-                        desc = result.get("error_description")
-                        correlation = result.get("correlation_id")
-                        message = f"Azure {error}: {desc}, correlation id: {correlation}"
-                        logging.exception(message)
-                        raise web.HTTPForbidden(reason=message)
-            except web.HTTPServiceUnavailable:
-                raise
-            except Exception as err:
-                raise web.HTTPForbidden(reason=f"Azure: Invalid Response from Server {err}.")
-        else:
-            qs = self.queryparams(request)
-            redirect = None
-            if "redirect_uri" in qs:
-                redirect = qs.pop("redirect_uri")
-            # FEAT-095 TASK-041: never mutate self.redirect_uri — backends are
-            # process-wide singletons, so the old in-place .format() baked the
-            # first caller's domain into every later login (and raced once the
-            # AS started driving this flow concurrently).  get_redirect_uri()
-            # is a pure per-request computation.
-            redirect_uri = self.get_redirect_uri(request)
-            self.logger.notice(f"Redirect URL: {redirect_uri}")
-            SCOPE = ["https://graph.microsoft.com/.default"]
-            app = self.get_msal_app()
-            try:
-                flow = app.initiate_auth_code_flow(
-                    scopes=SCOPE,
-                    redirect_uri=redirect_uri,
-                    domain_hint=AZURE_ADFS_DOMAIN,
-                    max_age=AZURE_SESSION_TIMEOUT,
-                    # None (the default) keeps silent SSO; `login` makes Entra
-                    # re-authenticate and ISSUE a token instead of serving the
-                    # one it cached (issue:3fd80396c685). Opt-in: it costs a
-                    # credential prompt on every login.
-                    prompt=AZURE_LOGIN_PROMPT,
-                )
-                async with aioredis.Redis(connection_pool=self._pool) as redis:
-                    state = flow["state"]
-                    flow["internal_redirect"] = redirect
-                    flow["_nav_device_resume"] = qs.get("device_resume")
-                    await redis.setex(f"azure_auth_{state}", AZURE_FLOW_TTL, json_encoder(flow))
-                login_url = flow["auth_uri"]
-                return self.redirect(login_url)
-            except Exception as err:
-                raise AuthException(f"Azure: Client doesn't have info for Authentication: {err}") from err
+        qs = self.queryparams(request)
+        redirect = None
+        if "redirect_uri" in qs:
+            redirect = qs.pop("redirect_uri")
+        # FEAT-095 TASK-041: never mutate self.redirect_uri — backends are
+        # process-wide singletons, so the old in-place .format() baked the
+        # first caller's domain into every later login (and raced once the
+        # AS started driving this flow concurrently).  get_redirect_uri()
+        # is a pure per-request computation.
+        redirect_uri = self.get_redirect_uri(request)
+        self.logger.notice(f"Redirect URL: {redirect_uri}")
+        SCOPE = ["https://graph.microsoft.com/.default"]
+        app = self.get_msal_app()
+        try:
+            flow = app.initiate_auth_code_flow(
+                scopes=SCOPE,
+                redirect_uri=redirect_uri,
+                domain_hint=AZURE_ADFS_DOMAIN,
+                max_age=AZURE_SESSION_TIMEOUT,
+                # None (the default) keeps silent SSO; `login` makes Entra
+                # re-authenticate and ISSUE a token instead of serving the
+                # one it cached (issue:3fd80396c685). Opt-in: it costs a
+                # credential prompt on every login.
+                prompt=AZURE_LOGIN_PROMPT,
+            )
+            state = flow["state"]
+            flow["internal_redirect"] = redirect
+            flow["_nav_device_resume"] = qs.get("device_resume")
+            await self._start_login(request, f"azure_auth_{state}", state, flow, ttl=AZURE_FLOW_TTL)
+            login_url = flow["auth_uri"]
+            return self._bind_login_browser(request, self.redirect(login_url))
+        except Exception as err:
+            raise AuthException(f"Azure: Client doesn't have info for Authentication: {err}") from err
 
     async def auth_callback(self, request: web.Request):
         try:
@@ -269,12 +179,8 @@ class AzureAuth(ExternalAuth):
                 state = auth_response["state"]
             except (TypeError, KeyError, ValueError):
                 return self.failed_redirect(request, error="MISSING_AUTH_NONCE", message="Missing Auth Nonce")
-            flow = {}
-            try:
-                async with aioredis.Redis(connection_pool=self._pool) as redis:
-                    result = await redis.get(f"azure_auth_{state}")
-                    flow = orjson.loads(result)
-            except Exception:
+            flow = await self._claim_login(request, f"azure_auth_{state}", state)
+            if not flow:
                 return self.failed_redirect(
                     request, error="ERROR_RATE_LIMIT_EXCEEDED", message="Lost Authentication Flow, please try again."
                 )
@@ -453,8 +359,6 @@ class AzureAuth(ExternalAuth):
         )
 
     async def authorize_identity(self, request: web.Request, user_id, finish_redirect: str):
-        from ..conf import IDENTITY_LINK_TTL
-
         redirect_uri = self.get_redirect_uri(request)
         app = self.get_msal_app()
         flow = app.initiate_auth_code_flow(
@@ -470,8 +374,7 @@ class AzureAuth(ExternalAuth):
             "redirect_uri": redirect_uri,
             "extra": {"msal_flow": flow},
         }
-        await self._flow_store.start_link(flow["state"], payload, ttl=IDENTITY_LINK_TTL)
-        return self.redirect(flow["auth_uri"])
+        return await self._start_identity_link(request, flow["state"], payload, flow["auth_uri"])
 
     async def exchange_code_for_tokens(self, request: web.Request, flow: dict) -> TokenResponse:
         auth_response = dict(request.rel_url.query.items())

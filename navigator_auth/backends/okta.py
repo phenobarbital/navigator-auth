@@ -69,8 +69,10 @@ class OktaAuth(OauthAuth):
         # stored server-side and verified in the callback.
         state = secrets.token_urlsafe(32)
         nonce = secrets.token_urlsafe(32)
-        await self._flow_store.set(
+        await self._start_login(
+            request,
             OKTA_LOGIN_FLOW.format(state=state),
+            state,
             {"nonce": nonce, "redirect_uri": redirect_uri},
             ttl=600,
         )
@@ -86,11 +88,7 @@ class OktaAuth(OauthAuth):
 
     async def auth_callback(self, request: web.Request):
         state = request.query.get("state")
-        flow = None
-        if state:
-            flow = await self._flow_store.getdel(
-                OKTA_LOGIN_FLOW.format(state=state)
-            )
+        flow = await self._claim_login(request, OKTA_LOGIN_FLOW.format(state=state), state)
         if not flow:
             response = {
                 "message": "Okta: Invalid or expired authentication state."

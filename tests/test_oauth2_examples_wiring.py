@@ -65,10 +65,10 @@ README = ROOT / "examples" / "README.md"
 
 
 def test_changelog_records_feat108_behaviour_changes():
-    """AC20 — the client-visible changes and the custom-IdP contract are in the Unreleased section."""
-    unreleased = CHANGELOG.read_text().split("\n# ", 1)[0]
+    """AC20 — the client-visible changes and the custom-IdP contract are in the changelog."""
+    changelog = CHANGELOG.read_text()
     for needle in ("FEAT-108", "IdentityStoreUnavailable", "allow_anonymous", "invalid_grant", "503"):
-        assert needle in unreleased, needle
+        assert needle in changelog, needle
 
 
 def test_readme_documents_pinned_backends_and_pkce():

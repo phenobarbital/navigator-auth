@@ -1,11 +1,13 @@
 from typing import Optional
 from datamodel import BaseModel
+from ..decorators import first_party_only
 from ..models import Permission
 from ..conf import AUTH_PERMISSION_MODEL
 from .guards import OwnerOrSuperuserGuard
 from .model import ModelHandler
 
 
+@first_party_only()
 class PermissionHandler(OwnerOrSuperuserGuard, ModelHandler):
     """Superuser-only CRUD over ``auth.permissions`` (FEAT-107).
 

@@ -7,7 +7,7 @@ policies:
     description: >-
       Superusers may read (redacted), revoke and delete other users' linked
       identities. Never grants token material: redaction is enforced in code.
-    resources: ["uri:/api/v1/user_identity*"]
+    resources: ["uri:/api/v1/user_identity*", "uri:/api/v1/user/identities*"]
     actions: ["identity:read", "identity:revoke", "identity:delete"]
     subjects:
       groups: ["superuser"]
@@ -33,6 +33,18 @@ policies:
     resources: ["uri:/api/v1/partner/tokens*"]
     actions:
       ["partner:read", "partner:create", "partner:revoke", "partner:delete"]
+    subjects:
+      groups: ["superuser"]
+    priority: 90
+    enforcing: true
+
+  - name: api_keys_admin_access
+    effect: allow
+    description: >-
+      Users manage their own API keys; superusers may read, create and revoke
+      the keys of any user. The key is returned once at creation.
+    resources: ["uri:/api/v1/api_keys*"]
+    actions: ["apikey:read", "apikey:create", "apikey:revoke"]
     subjects:
       groups: ["superuser"]
     priority: 90

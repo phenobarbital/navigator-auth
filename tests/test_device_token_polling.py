@@ -462,11 +462,17 @@ async def test_public_device_refresh_policy(monkeypatch, configured_id):
     records = {}
     ttls = {}
 
-    async def save(key, value, ex):
+    def save(key, value, ex):
         records[key] = value
         ttls[key] = ex
 
     redis = AsyncMock()
+    redis.ttl.return_value = -2
+    pipeline = MagicMock()
+    pipeline.set.side_effect = save
+    pipeline.execute = AsyncMock()
+    redis.pipeline = MagicMock()
+    redis.pipeline.return_value.__aenter__.return_value = pipeline
     redis.set.side_effect = save
     redis.get.side_effect = records.get
     monkeypatch.setattr(code_backend.redis, "from_url", MagicMock(return_value=redis))

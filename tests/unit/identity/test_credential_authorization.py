@@ -15,7 +15,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from navigator_session import SESSION_ID, SESSION_KEY, new_session
 
-from navigator_auth.conf import AUTH_MECHANISM_KEY, IDENTITY_CREDENTIAL_SCOPE, OAUTH_SCOPES
+from navigator_auth.conf import AUTH_MECHANISM_KEY, OAUTH_SCOPES
 from navigator_auth.handlers import user_identities as module
 from navigator_auth.identity.store import IdentityStore
 from navigator_auth.identity.types import TokenResponse
@@ -134,22 +134,15 @@ async def test_refresh_token_is_never_returned(api):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "scope, status",
-    [
-        (None, 403),
-        ("", 403),
-        ("default profile", 403),
-        (f"{IDENTITY_CREDENTIAL_SCOPE}:other", 403),
-        (f"profile {IDENTITY_CREDENTIAL_SCOPE}", 200),
-    ],
+    "scope", [None, "", "default profile", "identity:credential:other", "default profile identity:credential"]
 )
-async def test_oauth2_client_token_needs_the_scope(api, scope, status):
+async def test_oauth2_client_is_refused_even_with_legacy_scope(api, scope):
     client, mint = api
     claims = {"client_id": "third-party"} | ({} if scope is None else {"scope": scope})
     resp = await client.get(URL, headers=mint(ALICE, **claims))
-    assert resp.status == status, await resp.text()
-    if status == 403:
-        assert "insufficient_scope" in await resp.text()
+    assert resp.status == 403, await resp.text()
+    if scope and "default" in scope.split():
+        assert resp.reason == "Not available to OAuth2 clients"
 
 
 @pytest.mark.asyncio
@@ -188,9 +181,8 @@ def test_cookie_and_api_key_requests_need_no_scope():
     _view({"Authorization": "Bearer key"}, **{AUTH_MECHANISM_KEY: "apikey"})._authorize_bearer(ALICE)
 
 
-def test_scope_is_registered():
-    # an OAUTH_SCOPES override may drop it on purpose; the default must not
+def test_legacy_scope_is_not_advertised_by_default():
     from navigator_auth.conf import config
 
     if config.get("OAUTH_SCOPES") is None:
-        assert IDENTITY_CREDENTIAL_SCOPE in OAUTH_SCOPES
+        assert "identity:credential" not in OAUTH_SCOPES

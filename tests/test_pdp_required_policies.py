@@ -79,6 +79,7 @@ def test_setup_handlers_declares_every_admin_policy():
         "users_grant_role",
         "user_accounts_admin_access",
         "partner_keys_admin_access",
+        "api_keys_admin_access",
         "user_identities_admin_access",
     } <= set(declared)
     assert "/api/v1/groups" in declared["groups_admin_access"]

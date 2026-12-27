@@ -4,7 +4,7 @@ from typing import Optional
 
 from aiohttp import web
 
-from ...decorators import policy_allows
+from ...decorators import first_party_only, policy_allows
 from ...models import User, UserType
 from ...events import UserUpdated, publish
 from ...events.dispatcher import new_trace
@@ -15,6 +15,7 @@ _ACTION = "users:grant_role"
 _ROLE_COLUMNS = ("is_superuser", "user_role", "is_staff")
 
 
+@first_party_only()
 class UserRoleHandler(OwnerOrSuperuserGuard, ModelHandler):
     """Handle the privileged role-change endpoint."""
 
@@ -100,6 +101,8 @@ class UserRoleHandler(OwnerOrSuperuserGuard, ModelHandler):
         try:
             publish(
                 self.request.app,
+                # LifecycleEvent supplies trace_context. CI lints without navigator-eventbus.
+                # pylint: disable-next=unexpected-keyword-arg
                 UserUpdated(
                     trace_context=new_trace(),
                     user_id=target_id,

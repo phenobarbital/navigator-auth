@@ -21,7 +21,7 @@ from aiohttp_cors import CorsViewMixin
 from navconfig.logging import logging
 from navigator_session import get_session
 
-from ..decorators import user_session
+from ..decorators import first_party_only, user_session
 from ..responses import JSONResponse, json_error as _json_error
 
 logger = logging.getLogger("navigator.oauth2.access")
@@ -48,6 +48,7 @@ def _serialize(access) -> dict:
     }
 
 
+@first_party_only()
 @user_session()
 class ClientAccessHandler(web.View, CorsViewMixin):
     """Admin-only management of the OAuth2 per-client access gate."""

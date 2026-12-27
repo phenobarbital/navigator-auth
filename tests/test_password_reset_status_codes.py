@@ -54,12 +54,14 @@ def _session(superuser: bool) -> FakeSession:
 
 
 def _request(userid: int) -> web.Request:
-    return make_mocked_request(
+    request = make_mocked_request(
         "POST",
         f"/api/v2/user/password_reset/{userid}",
         match_info={"userid": str(userid)},
         app={"authdb": MagicMock(acquire=AsyncMock(return_value=_Conn()))},
     )
+    request["authenticated"] = True
+    return request
 
 
 def _transition_spy():
@@ -155,6 +157,7 @@ async def _link_reset(user, *, mailer, issue_error: Exception | None = None):
             "auth": SimpleNamespace(invitations=mailer, events=events),
         },
     )
+    request["authenticated"] = True
 
     @asynccontextmanager
     async def transition(app, user_id, event, **kwargs):

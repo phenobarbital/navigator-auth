@@ -16,15 +16,17 @@ behalf of the Resource Owner.
 | Field | Type | Description |
 |-------|------|-------------|
 | `client_id` | `str` | **Public opaque uid** — used on the wire, in JWT claims, and in all API responses. Never an integer. |
-| `client_pk` | `int` \| `None` | Internal surrogate PK from `auth.clients.client_id` bigserial.  Used only as FK target in token/grant tables; never exposed to clients. |
+| `client_pk` | `int` \| `None` | Internal surrogate PK from `auth.oauth_clients.oauth_client_id` bigserial. Used only as FK target in token, device-code, and access-gate tables (grants are keyed by `client_uid`); never exposed to clients. |
+| `tenant_id` | `int` \| `None` | Owning `auth.clients.client_id` tenant FK. Optional only for memory/Redis clients; required for a Postgres registration. |
 | `client_secret` | `str` \| `None` | HMAC-compared with `secrets.compare_digest`. `None` for public clients. |
 | `redirect_uris` | `list[str]` | Exact-match whitelist (no trailing slash, no query string). |
 | `allowed_grant_types` | `list[str]` | e.g. `["authorization_code", "refresh_token"]`. |
 | `default_scopes` | `list[str]` | Scopes the client is allowed to request. |
 
 **Why the distinction matters:** `FEAT-092` tenants use an integer `client_id` in
-ABAC cache keys.  The OAuth `client_id` string (uid) is a *separate axis* — the same
-cache-key logic keeps them distinct so tenant decisions never bleed into OAuth decisions.
+ABAC cache keys. The OAuth `client_id` string is the `oauth_clients.client_uid`
+wire identifier, while `tenant_id` names the owning tenant. These are separate
+axes so tenant decisions never bleed into OAuth decisions.
 
 ## 2. How OAuth2 works at Navigator-Auth
 
@@ -272,7 +274,7 @@ p = Policy(
 Valid scopes are defined by `OAUTH_SCOPES` (env var, comma-separated).  Unknown
 scopes are rejected at the `/oauth2/authorize` step.
 
-Default registry: `default, profile, email, offline_access, read, write, admin, identity:credential`
+Default registry: `default, profile, email, offline_access, read, write, admin`
 
 Action → scope mapping is defined by `OAUTH_SCOPE_ACTIONS` (env var):
 
@@ -579,8 +581,13 @@ fragments, wildcards, and unsupported grant/response types with
 returns `{"error": "registration_not_supported"}`. Exceeding the rate limit
 returns `429` with `Retry-After`.
 
-New `auth.clients` columns: `token_endpoint_auth_method`, `registration_source`
-(`static` | `dcr`), `enforce_access_gate`. Run `navauth self upgrade --set oauth2`.
+Dynamic and static OAuth2 registrations are stored in `auth.oauth_clients`.
+The fields `token_endpoint_auth_method`, `registration_source` (`static` |
+`dcr`), and `enforce_access_gate` are OAuth2 registration fields there, not
+columns on `auth.clients`. DCR registrations belong to
+`OAUTH_DCR_DEFAULT_CLIENT_ID` (default `1`). Run the managed migration with
+`navauth self upgrade --set oauth2`; do not apply the historical ALTER
+statements manually. See [OAuth2 client ownership and migration](../wiki/oauth2/oauth-clients.md).
 
 ## Upstream IdP proxy login
 

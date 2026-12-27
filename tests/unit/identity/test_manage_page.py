@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from jinja2 import Environment, FileSystemLoader
 
-TEMPLATES = Path(__file__).parents[3] / "templates"
+TEMPLATES = Path(__file__).parents[3] / "navigator_auth" / "assets" / "templates"
 
 
 @pytest.fixture
@@ -71,6 +71,16 @@ async def test_manage_page_renders(env):
         "/api/v1/user/identities", ""
     ) or True
     assert "Bearer " not in html
+
+
+@pytest.mark.asyncio
+async def test_manage_page_escapes_provider_data(env):
+    """Profile fields come from the external provider."""
+    payload = "<script>alert(1)</script>"
+    identity = {**IDENTITIES[0], "auth_provider": "x');alert(1)//\"'", "profile": {"name": payload}}
+    html = await env.get_template("identity/manage.html").render_async(providers=[], identities=[identity])
+    assert payload not in html
+    assert "x');alert(1)" not in html
 
 
 @pytest.mark.asyncio

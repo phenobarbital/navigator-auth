@@ -308,6 +308,7 @@ async def test_management_real_idp_distinguishes_outage_from_missing_user(
         query.side_effect = NoDataFound("no user row")
 
     idp = IdentityProvider.__new__(IdentityProvider)
+    idp.logger = Mock()
     idp.app = {"authdb": pool}
     idp.user_search = SimpleNamespace(Meta=SimpleNamespace(connection=None), get=query)
     idp.check_password = Mock()

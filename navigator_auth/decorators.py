@@ -1,5 +1,4 @@
 from functools import wraps
-import fnmatch
 import inspect
 from typing import Any, Optional, TypeVar, Union
 from collections.abc import Callable, Awaitable
@@ -8,7 +7,8 @@ from aiohttp.abc import AbstractView
 from navigator_session import get_session
 from navconfig.logging import logger
 from .exceptions import AuthException, MfaSignal
-from .conf import AUTH_SESSION_OBJECT, AUTH_EXCLUDE_LIST_KEY
+from .conf import AUTH_SESSION_OBJECT, AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_KEY
+from .exclusions import is_excluded
 from .backends.noauth import AnonymousUser
 from .vault.integration import _attach_vault_to_request
 
@@ -23,11 +23,11 @@ def _is_path_excluded(request: web.Request) -> bool:
         request: The incoming HTTP request.
 
     Returns:
-        True if the path matches any pattern in ``app[AUTH_EXCLUDE_LIST_KEY]``,
-        False otherwise (including when the key is not present).
+        True if the path matches any pattern in ``app[AUTH_EXCLUDE_LIST_KEY]``
+        or a method-limited entry for the request's method, False otherwise
+        (including when the key is not present).
     """
-    exclude_list = request.app.get(AUTH_EXCLUDE_LIST_KEY, [])
-    return any(fnmatch.fnmatch(request.path, pattern) for pattern in exclude_list)
+    return is_excluded(request)
 
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -440,6 +440,78 @@ def is_superuser(content_type: str = "application/json") -> Callable:
     return _wrapper
 
 
+def _check_first_party(request: web.Request, scope: Optional[str], content_type: str) -> None:
+    """Raise unless the request comes from the user and not from an OAuth2 client."""
+    headers = {hdrs.CONTENT_TYPE: content_type, hdrs.CONNECTION: "keep-alive", hdrs.CACHE_CONTROL: "no-store"}
+    if not request.get("authenticated", False):
+        raise web.HTTPUnauthorized(reason="Access Denied", headers=headers)
+    # published by the auth middleware once the token has been validated
+    claims = request.get("userdata")
+    if not claims:
+        if hdrs.AUTHORIZATION in request.headers and not request.get(AUTH_MECHANISM_KEY):
+            raise web.HTTPUnauthorized(reason="The bearer token could not be verified.", headers=headers)
+        return  # cookie session or API key: no token claims to check
+    # only OAuth2 client tokens carry client_id; login tokens are first-party
+    if not claims.get("client_id"):
+        return
+    if scope:
+        granted = claims.get("scope") or ()
+        if scope in (granted.split() if isinstance(granted, str) else granted):
+            return
+        raise web.HTTPForbidden(reason=f"insufficient_scope: {scope} is required.", headers=headers)
+    raise web.HTTPForbidden(reason="Not available to OAuth2 clients", headers=headers)
+
+
+def first_party_only(scope: Optional[str] = None, content_type: str = "application/json") -> Callable[[F], F]:
+    """Restrict the handler to the user in person, refusing OAuth2 clients.
+
+    An access token issued to an OAuth2 client authenticates as the user who
+    granted it, so ownership checks alone cannot tell the two apart. This
+    decorator refuses those tokens. Login tokens, session cookies and API keys
+    are first-party and pass.
+
+    It says nothing about *whose* data is served: combine it with
+    ``OwnerOrSuperuserGuard`` or an owner-bound query. Works on functions,
+    class-based views and single methods of a view::
+
+        @first_party_only()
+        class SecretsView(web.View): ...
+
+        class ProfileView(web.View):
+            @first_party_only(scope="profile:write")
+            async def put(self): ...
+
+    Args:
+        scope: When given, an OAuth2 client whose token carries this scope is
+            let through; without it every OAuth2 client is refused.
+        content_type: Content-Type header for the error responses.
+
+    Returns:
+        Callable: The decorator to apply to the handler, method or class.
+
+    Raises:
+        web.HTTPUnauthorized: The request is not authenticated, or presents an
+            ``Authorization`` header no authentication middleware resolved.
+        web.HTTPForbidden: An OAuth2 client's token, without ``scope``.
+        ValueError: No ``web.Request`` was found in the handler arguments.
+    """
+
+    def _wrapper(func):
+        @wraps(func)
+        async def _wrap(*args, **kwargs) -> web.StreamResponse:
+            request = _find_request(args, kwargs)
+            if request is None:
+                raise ValueError(f"web.Request was not found in arguments. {func!s}")
+            # avoid check on OPTION method:
+            if request.method != hdrs.METH_OPTIONS:
+                _check_first_party(request, scope, content_type)
+            return await func(*args, **kwargs)
+
+        return _wrap
+
+    return lambda handler: _apply_to_callable(handler, _wrapper)
+
+
 def allowed_groups(groups: list, content_type: str = "application/json") -> Callable:
     """Restrict the Handler only to certain Groups in User information."""
 
@@ -592,8 +664,61 @@ def allowed_programs(programs: list, content_type: str = "application/json") -> 
     return _wrapper
 
 
+def allow_apikeys(handler: F = None) -> F:
+    """Mark a function handler or a class-based view as reachable with an API key.
+
+    Sets ``__allow_apikeys__ = True`` on the handler and returns the handler itself, without a
+    wrapper. Usable bare or called, like :func:`allow_anonymous`. A decorator applied on top of it
+    must use ``functools.wraps``; one that drops the attribute leaves the route closed to API keys.
+
+    Args:
+        handler: The function or view class. When omitted, the decorator itself is returned.
+
+    Returns:
+        The same handler, marked, or the decorator when used as a factory.
+    """
+
+    def _mark(target: F) -> F:
+        target.__allow_apikeys__ = True
+        return target
+
+    return _mark if handler is None else _mark(handler)
+
+
+class AllowAPIKeysMixin:
+    """Class-based views inheriting this accept API keys."""
+
+    __allow_apikeys__: bool = True
+
+
+async def _authorize_apikey(request: web.Request, content_type: str) -> None:
+    """Require an API key on ``request``; store its userdata when this call authorizes it.
+
+    Raises:
+        web.HTTPUnauthorized: No key, or an invalid or expired one.
+        web.HTTPForbidden: The key owner is disabled.
+        web.HTTPBadRequest: The API key backend is not enabled.
+    """
+    if request.get(AUTH_MECHANISM_KEY) == AUTH_MECHANISM_APIKEY:
+        return
+    headers = {hdrs.CONTENT_TYPE: content_type, hdrs.CONNECTION: "keep-alive"}
+    backend = get_auth(request.app).backends.get("APIKeyAuth")
+    if backend is None:
+        raise web.HTTPBadRequest(reason="API Key Backend Auth is not enabled.", headers=headers)
+    try:
+        userdata = await backend.authorize(request)
+    except AuthException as err:
+        # Local import: the backends import this module's package.
+        from .backends.api import APIKeyAuth
+
+        raise APIKeyAuth._refusal(err.status, err.code, err.message) from err
+    if not userdata:
+        raise web.HTTPUnauthorized(reason="Unauthorized: Access Denied to this resource.", headers=headers)
+    request["userdata"] = userdata
+
+
 def apikey_required(content_type: str = "application/json") -> Callable:
-    """Allow only API Keys on Request."""
+    """Allow only API Keys on Request. Implies :func:`allow_apikeys`."""
 
     def _wrap_function(handler):
         @wraps(handler)
@@ -602,85 +727,18 @@ def apikey_required(content_type: str = "application/json") -> Callable:
             request = args[-1]
             if request is None:
                 raise ValueError(f"web.Request was not found in arguments. {handler!s}")
-            # avoid check on OPTION method:
-            if request.method == hdrs.METH_OPTIONS:
-                return await handler(*args, **kwargs)
-            app = request.app
-            try:
-                auth = app["auth"]
-            except KeyError as ex:
-                raise web.HTTPBadRequest(
-                    reason="Auth is required",
-                    headers={
-                        hdrs.CONTENT_TYPE: content_type,
-                        hdrs.CONNECTION: "keep-alive",
-                    },
-                ) from ex
-            try:
-                backend = auth.backends["APIKeyAuth"]
-                if userdata := await backend.authenticate(request):
-                    request["userdata"] = userdata
-                    return await handler(*args, **kwargs)
-                else:
-                    raise web.HTTPUnauthorized(
-                        reason="Unauthorized: Access Denied to this resource.",
-                        headers={
-                            hdrs.CONTENT_TYPE: content_type,
-                            hdrs.CONNECTION: "keep-alive",
-                        },
-                    )
-            except KeyError as ex:
-                raise web.HTTPBadRequest(
-                    reason="API Key Backend Auth is not enabled.",
-                    headers={
-                        hdrs.CONTENT_TYPE: content_type,
-                        hdrs.CONNECTION: "keep-alive",
-                    },
-                ) from ex
+            if request.method != hdrs.METH_OPTIONS:
+                await _authorize_apikey(request, content_type)
+            return await handler(*args, **kwargs)
 
         return _wrapped
 
     def _wrap_method(method):
         @wraps(method)
         async def _wrapped(self, *args, **kwargs) -> web.StreamResponse:
-            request = self.request
-            if request is None:
-                raise ValueError(f"web.Request was not found in arguments. {method!s}")
-            # avoid check on OPTION method:
-            if request.method == hdrs.METH_OPTIONS:
-                return await method(self, *args, **kwargs)
-            app = request.app
-            try:
-                auth = app["auth"]
-            except KeyError as ex:
-                raise web.HTTPBadRequest(
-                    reason="Auth is required",
-                    headers={
-                        hdrs.CONTENT_TYPE: content_type,
-                        hdrs.CONNECTION: "keep-alive",
-                    },
-                ) from ex
-            try:
-                backend = auth.backends["APIKeyAuth"]
-                if userdata := await backend.authenticate(request):
-                    request["userdata"] = userdata
-                    return await method(self, *args, **kwargs)
-                else:
-                    raise web.HTTPUnauthorized(
-                        reason="Unauthorized: Access Denied to this resource.",
-                        headers={
-                            hdrs.CONTENT_TYPE: content_type,
-                            hdrs.CONNECTION: "keep-alive",
-                        },
-                    )
-            except KeyError as ex:
-                raise web.HTTPBadRequest(
-                    reason="API Key Backend Auth is not enabled.",
-                    headers={
-                        hdrs.CONTENT_TYPE: content_type,
-                        hdrs.CONNECTION: "keep-alive",
-                    },
-                ) from ex
+            if self.request.method != hdrs.METH_OPTIONS:
+                await _authorize_apikey(self.request, content_type)
+            return await method(self, *args, **kwargs)
 
         return _wrapped
 
@@ -692,9 +750,9 @@ def apikey_required(content_type: str = "application/json") -> Callable:
                 if method is not None and callable(method):
                     wrapped_method = _wrap_method(method)
                     setattr(handler, method_name.lower(), wrapped_method)
-            return handler
+            return allow_apikeys(handler)
         else:
-            return _wrap_function(handler)
+            return allow_apikeys(_wrap_function(handler))
 
     return _wrapper
 

@@ -3,6 +3,7 @@
 TASK-200 adds the IdentityProvider.user_from_id tests; TASK-203/204 append provider tests.
 """
 
+import hashlib
 import json
 from unittest.mock import AsyncMock, MagicMock
 
@@ -273,7 +274,9 @@ class TestCodeStorageClaim:
         storage.redis.set = AsyncMock(return_value=True)
 
         assert await storage.claim_code("code-1") is True
-        storage.redis.set.assert_awaited_once_with("oauth2:code:claim:code-1", "1", nx=True, ex=30)
+        storage.redis.set.assert_awaited_once_with(
+            f"oauth2:code:claim:{hashlib.sha256(b'code-1').hexdigest()}", "1", nx=True, ex=30
+        )
 
     @pytest.mark.asyncio
     async def test_release_claim_deletes_claim_key(self):
@@ -283,7 +286,7 @@ class TestCodeStorageClaim:
         storage.redis.delete = AsyncMock()
 
         await storage.release_claim("code-1")
-        storage.redis.delete.assert_awaited_once_with("oauth2:code:claim:code-1")
+        storage.redis.delete.assert_awaited_once_with(f"oauth2:code:claim:{hashlib.sha256(b'code-1').hexdigest()}")
 
 
 # --- FEAT-108 review follow-up: grant-level owner checks (D6) ---------------------------------
@@ -328,6 +331,13 @@ class _GrantCodes:
     async def delete_code(self, code):
         self.calls.append("delete")
 
+    async def get_receipt(self, code):
+        return None
+
+    async def consume_with_receipt(self, code, expected, issuance_id):
+        self.calls.append("consume")
+        return True
+
     async def mark_used(self, code):
         self.calls.append("mark_used")
         return True
@@ -367,6 +377,12 @@ async def _grant_provider(provider, claims_effect):
             client_name="App",
             client_type="public",
             redirect_uris=[REDIRECT_URI],
+            # The device grant is never implied: it must be registered.
+            allowed_grant_types=[
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:device_code",
+            ],
             enforce_access_gate=False,
         )
     )
@@ -409,7 +425,7 @@ class TestCodeGrantOwnerCheck:
         provider.code_storage = _GrantCodes(_auth_code())
         response = await provider._handle_authorization_code(_code_payload(), MagicMock())
         assert response.status == 200
-        assert provider.code_storage.calls == ["claim", "mark_used", "delete"]
+        assert provider.code_storage.calls == ["claim", "consume"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("error", _OWNER_GONE)
@@ -449,7 +465,7 @@ class TestCodeGrantOwnerCheck:
         provider.code_storage.get_code = AsyncMock(side_effect=[_auth_code(), None])
         response = await provider._handle_authorization_code(_code_payload(), MagicMock())
         assert response.status == 400
-        assert json.loads(response.body)["error_description"] == "Authorization code already used."
+        assert json.loads(response.body)["error_description"] == "Invalid or expired authorization code."
         assert provider.code_storage.calls == ["claim"]
         provider._token_session_claims.assert_not_awaited()
 
@@ -470,6 +486,7 @@ def _refresh_token(client):
     rt = MagicMock()
     rt.refresh_token = "rt-1"
     rt.public_device = False
+    rt.issuance_id = None
     rt.resource = None
     rt.revoked = False
     rt.revoked_reason = None

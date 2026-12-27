@@ -18,10 +18,13 @@ the identity-link flow saves the provider tokens for later use.
    (`idlink:{state}`, TTL `IDENTITY_LINK_TTL`) binding the random OAuth2
    `state` to the session user, and redirects to the provider's authorize
    endpoint with the provider's *identity scopes* (including offline /
-   refresh-token access).
+   refresh-token access). The response also sets a short-lived
+   `nav_login_*` cookie that ties the flow to this browser, so the browser
+   itself must navigate to this URL, on the same host as the callback.
 3. The provider redirects back to the **same** callback URL used for
    login (`/auth/{provider}/callback/`). The callback dispatcher
-   recognizes the link state (single-use `GETDEL`), exchanges the code,
+   recognizes the link state (single-use `GETDEL`), answers `403` unless
+   the browser holds the cookie from step 2, exchanges the code,
    fetches the provider userinfo, and upserts the credential — ciphered —
    into `auth.user_identities`.
 4. The decrypted credential is cached in the user's **Session Vault**
@@ -82,7 +85,8 @@ working.
 ## HTTP API
 
 All endpoints in this table (the **vault** surface, `/api/v1/user/identities*`)
-operate on the authenticated session user's own identities only. The generic
+operate on the authenticated session user's own identities, except for the
+superuser access described below. The generic
 CRUD surface `/api/v1/user_identity*` is covered separately in
 [Generic CRUD surface](#generic-crud-surface-apiv1user_identity).
 
@@ -94,21 +98,34 @@ CRUD surface `/api/v1/user_identity*` is covered separately in
 | DELETE | `/api/v1/user/identities/{identity_id}` | Delete + invalidate the vault cache |
 | GET | `/api/v1/user/identities/link/{provider}?redirect_uri=/back` | Start the link flow (302) |
 | GET | `/api/v1/user/identities/{provider}/credential` | Decrypted credential; auto-refreshes when expiring |
-| GET | `/api/v1/user/identities/manage` | HTML page to manage the vault |
+| GET | `/api/v1/user/identities/manage` | HTML page to manage the vault; `templates/identity/manage.html` in your project replaces it |
 
 `PUT` returns `409` when the provider issued no refresh token (e.g. GitHub
 classic OAuth apps) — re-link instead. The credential endpoint refreshes
 automatically when the token expires within `IDENTITY_REFRESH_LEEWAY`
 seconds.
 
+Superuser access (policy `user_identities_admin_access`, audited, fails closed
+without it):
+
+- `GET /api/v1/user/identities?user_id=<id>` lists another user's identities;
+  `GET` and `DELETE` on `/{identity_id}` work on any user's identity. Tokens are
+  never included.
+- Renewing (`PUT`), linking, the management page and the credential endpoint
+  stay owner-only, superusers included.
+- Every identity route refuses (`403`) access tokens issued to OAuth2 clients
+  (`@first_party_only()`): list, link, renew, delete, credential and management page.
+- Anyone else gets `403` for a foreign `?user_id=` and `404` for a foreign
+  identity, identical to one that does not exist.
+
 Access rules of the credential endpoint:
 
 - It serves only the session user's own credential. A bearer token whose
   `user_id` is not the session user's gets `401`.
-- An access token issued to an **OAuth2 client** needs the
-  `identity:credential` scope, otherwise `403`. Add it to the client's
-  allowed scopes, and to `OAUTH_SCOPES` if you override that variable. Login
-  tokens, session cookies and API keys need no scope.
+- Every access token issued to an **OAuth2 client** is refused (`403`) by
+  `@first_party_only()` even with the legacy `identity:credential` scope. That scope
+  does not grant delegated credential access. Login tokens, session cookies
+  and API keys need no scope.
 - The provider's `refresh_token` is never in the response. Call the endpoint
   again to get a renewed access token.
 

@@ -17,7 +17,7 @@ navauth self upgrade --check              # change nothing; report applied/pendi
 ```
 
 Flags: `--check`, `--dsn`, `--user`, `--set NAME` (repeatable), `--runtime-role`
-(default `DBUSER`), `--reapply-changed`, `--fail-fast`, `-v`.
+(default `DBUSER`), `--reapply-changed`, `--fail-fast`, `--repair-vault`, `-v`.
 
 **Credentials.** The command needs an *admin* principal able to create tables and
 to grant privileges. The DSN is resolved in this order:
@@ -54,10 +54,39 @@ re-run retries failed files):
 
 - identity `006`: rows missing `identity_id`, views that depend on the legacy
   `uid` column, or duplicate rows.
+- identity `008`: an existing `auth.vw_users` without an `organizations` column.
+  Deployments customise this view, so it is never overwritten: append the column
+  at the end of your own definition with `CREATE OR REPLACE VIEW`.
 - OAuth2 `001`: rows with a NULL `client` or `client_name`.
 
 A file whose checksum changed after being applied is skipped and reported; use
 `--reapply-changed` to run it again.
+
+**Repairing vault secrets.** The session vault only opens envelope v2 blobs. A
+secret stored in any other format (a pre-1.0 v1 blob, a truncated value) logs
+`Vault secret failed integrity check: ... error=UnsupportedFormatError` on every
+login and is skipped. Every run, `--check` included, lists those rows (when the
+`vault` set is selected) without changing them or the exit code:
+
+```
+unreadable  vault/user=35 key=account (unsupported format)
+vault: 1 secret(s) in an unsupported format; run `navauth self upgrade --repair-vault` to quarantine them
+```
+
+`navauth self upgrade --repair-vault` quarantines them, all in one transaction:
+the blob is kept, the row is soft-deleted (`deleted_at`) and an
+`operation='quarantine'` row with `session_id = 'run:<run_id>'` is written to
+`auth.user_vault_audit`. The user can then store the secret again. A failed
+repair exits with code `2`.
+
+- v1 blobs are still recoverable: if the master key that wrote them is
+  configured, run `navigator-vault migrate` (navigator-session) **before**
+  repairing, and the values are converted instead of quarantined.
+- Rows failing with `UnknownKeyVersionError` or `VaultIntegrityError` are never
+  touched; they point at a missing or wrong master key, not at bad data.
+- Reserved `mfa:` keys are out of scope.
+- To undo a quarantine, clear `deleted_at` on the row (possible while the user
+  has not stored a new secret under the same key).
 
 ## Index
 
@@ -72,10 +101,13 @@ A file whose checksum changed after being applied is skipped and reported; use
 | identity | `005_identity_legacy_uid_default.sql` | FEAT-103 | Legacy `uid` column made self-filling |
 | identity | `006_identity_drop_legacy_uid.sql` | — | Drops the legacy `uid` column (guarded by postconditions) |
 | identity | `007_public_api_keys_expiration.sql` | FEAT-127 | `expiration` column on `public.api_keys` when the table exists without it; revoked keys are expired |
+| identity | `008_vw_users.sql` | — | `auth.user_attributes` table and `auth.vw_users` view, each created only when absent; an existing view is never replaced |
+| identity | `009_api_keys_expiration.sql` | FEAT-138 | `duration_days` and `expires_at` on `auth.api_keys` when the table exists without them; existing keys expire 180 days after the migration |
 | passkey | `001_passkey_credentials.sql` | FEAT-101 | WebAuthn credential and handle tables |
 | mfa | `001_mfa_tables.sql` | FEAT-106 | MFA policy, enrollment, backup-code, trusted-device, audit, and security tables |
 | mfa | `002_mfa_secrets.sql` | FEAT-106 | Encrypted MFA seed storage and vault-seed relocation |
 | oauth2 | `001_oauth2_schema.sql` | FEAT-110 | OAuth2 clients, policies, tokens, grants, device codes, client access (FEAT-093/094/095), no seed data |
+| oauth2 | `002_oauth_clients.sql` | FEAT-136 | Moves OAuth2 registrations to `oauth_clients`; purges tokens, grants and DCR rows. Requires 001 applied |
 | invitations | `001_user_invitations.sql` | FEAT-125 | Hash-only, single-use user invitations |
 
 ## Adding a migration

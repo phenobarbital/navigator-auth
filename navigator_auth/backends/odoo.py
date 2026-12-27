@@ -64,8 +64,10 @@ class OdooAuth(OauthAuth):
 
     async def get_credentials(self, request: web.Request, redirect_uri: str):
         state = secrets.token_urlsafe(32)
-        await self._flow_store.set(
+        await self._start_login(
+            request,
             ODOO_LOGIN_FLOW.format(state=state),
+            state,
             {"redirect_uri": redirect_uri},
             ttl=600,
         )
@@ -79,11 +81,7 @@ class OdooAuth(OauthAuth):
 
     async def auth_callback(self, request: web.Request):
         state = request.query.get("state")
-        flow = None
-        if state:
-            flow = await self._flow_store.getdel(
-                ODOO_LOGIN_FLOW.format(state=state)
-            )
+        flow = await self._claim_login(request, ODOO_LOGIN_FLOW.format(state=state), state)
         if not flow:
             response = {
                 "message": "Odoo: Invalid or expired authentication state."

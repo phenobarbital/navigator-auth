@@ -3,29 +3,38 @@
 Navigator Authentication using JSON Web Tokens.
 """
 
+import logging
 import uuid
+from collections.abc import Mapping
 from typing import Optional
 from aiohttp import web
 from navigator_session import AUTH_SESSION_OBJECT
 from navigator_session import SESSION_ID
 from datamodel.exceptions import ValidationError
+from redis.exceptions import RedisError
 
 # Authenticated Entity
 from .. import conf as auth_conf
 from ..conf import AUTH_EXCLUDE_LIST_KEY, BASIC_USER_MAPPING
 from .abstract import BaseAuthBackend, user_is_active
 from .oauth2.code_backend import AccessTokenStorage
+from .oauth2.dcr import parse_rate_limit
 from ..exceptions import (
     AuthException,
     FailedAuth,
     UserNotFound,
     InvalidAuth,
+    IdentityStoreUnavailable,
     MFARequired,
     MFARefused,
 )
 from ..responses import JSONResponse
 from ..libs.expiry import expiry_fields
+from ..libs.credential_envelope import CredentialHandshake, ENVELOPE_FIELD
+from ..libs.login_attempts import LoginAttemptGuard, SECURITY_LOGGER
+from ..authorizations._client_ip import limiter_client_ip, parse_proxies
 from ..identities import AuthUser
+from ..mfa.limiter import StrictRateLimiter
 from ..mfa.login import SecondFactorGate
 from ..mfa.services import MFA_APP_KEY, MfaServicesSlot, build_mfa_services, mfa_services_lease
 from ..mfa.types import MFA_DEVICE_TOKEN_KEY
@@ -52,6 +61,11 @@ class BasicAuth(BaseAuthBackend):
     _ident: AuthUser = BasicUser
     _description: str = "Basic User/Password authentication"
     _service_name: str = "basic"
+    # FEAT-135: AUTH_BASIC_SECURITY as read by configure(). False for a backend
+    # that does not own the password path.
+    _credentials_required: bool = False
+    _handshake: Optional[CredentialHandshake] = None
+    _handshake_limiter: Optional[StrictRateLimiter] = None
 
     def configure(self, app):
         router = app.router
@@ -63,6 +77,11 @@ class BasicAuth(BaseAuthBackend):
             name=f"{self._service_name}_check_credentials",
         )
         app[AUTH_EXCLUDE_LIST_KEY].append(check_credentials)
+        self._credentials_required = self._owns_handshake()
+        if self._credentials_required:
+            handshake = f"/auth/{self._service_name}/handshake"
+            router.add_route("POST", handshake, self.handshake, name=f"{self._service_name}_handshake")
+            app[AUTH_EXCLUDE_LIST_KEY].append(handshake)
         # FEAT-106 (D12): register the MFA slot while the app is still mutable.
         if self._owns_mfa() and MFA_APP_KEY not in app:
             app[MFA_APP_KEY] = MfaServicesSlot()
@@ -74,6 +93,15 @@ class BasicAuth(BaseAuthBackend):
         # load-bearing: AuthHandler._token_is_revoked (auth.py) looks up
         # every backend for exactly `access_token_storage`.
         self.access_token_storage = AccessTokenStorage()
+        # Failed-login counter and lock, only for the backend that checks passwords.
+        if type(self).authenticate is BasicAuth.authenticate:
+            self._login_guard = LoginAttemptGuard()
+        if self._credentials_required:
+            rate = auth_conf.AUTH_BASIC_HANDSHAKE_RATE
+            self._handshake = CredentialHandshake()
+            self._handshake_limiter = StrictRateLimiter(self._handshake.pool, rate, "basic_handshake")
+            self._handshake_window = parse_rate_limit(rate)[1]
+            self._handshake_proxies = parse_proxies(auth_conf.ALLOWED_IP_TRUSTED_PROXIES)
         ## Using Startup for detecting and loading functions.
         if self._success_callbacks:
             # self._user_model = self.get_authmodel(AUTH_USER_MODEL)
@@ -92,6 +120,17 @@ class BasicAuth(BaseAuthBackend):
                 await storage.redis.aclose()
             except Exception as ex:  # pylint: disable=W0703
                 self.logger.warning(f"BasicAuth: error closing access_token_storage Redis: {ex}")
+        guard = getattr(self, "_login_guard", None)
+        if guard is not None:
+            try:
+                await guard.close()
+            except Exception as ex:  # pylint: disable=W0703
+                self.logger.warning(f"BasicAuth: error closing the login guard: {type(ex).__name__}")
+        if self._handshake is not None:
+            try:
+                await self._handshake.close()
+            except Exception as ex:  # pylint: disable=W0703
+                self.logger.warning(f"BasicAuth: error closing the handshake store: {type(ex).__name__}")
         slot = getattr(self, "_mfa_slot", None)
         if slot is not None:
             try:
@@ -103,6 +142,40 @@ class BasicAuth(BaseAuthBackend):
         """Return whether this backend executes the BasicAuth login path."""
         return bool(auth_conf.AUTH_BASIC_2FA_ENABLED) and type(self).authenticate is BasicAuth.authenticate
 
+    def _owns_handshake(self) -> bool:
+        """Return whether this backend requires encrypted credentials (AUTH_BASIC_SECURITY)."""
+        return bool(auth_conf.AUTH_BASIC_SECURITY) and type(self).authenticate is BasicAuth.authenticate
+
+    async def handshake(self, request: web.Request) -> web.Response:
+        """Issue a single-use public key that encrypts the credentials of one login.
+
+        Raises:
+            web.HTTPTooManyRequests: The per-IP limit is exceeded or its store failed.
+            web.HTTPServiceUnavailable: The handshake store is unavailable.
+        """
+        headers = {"Cache-Control": "no-store"}
+        if self._handshake is None or self._handshake_limiter is None:
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable")
+        client = limiter_client_ip(request, self._handshake_proxies)
+        if not await self._handshake_limiter.check(client):
+            raise web.HTTPTooManyRequests(headers={**headers, "Retry-After": str(self._handshake_window)})
+        try:
+            data = await self._handshake.create()
+        except RedisError as err:
+            self.logger.error(f"BasicAuth: handshake store unavailable: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
+        return JSONResponse(data, status=200, headers=headers)
+
+    async def _open_envelope(self, envelope) -> list:
+        """Return ``[user, password]`` from an envelope; 503 when its store is down."""
+        if self._handshake is None:
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable")
+        try:
+            return list(await self._handshake.open(envelope, (self.username_attribute, self.pwd_atrribute)))
+        except RedisError as err:
+            self.logger.error(f"BasicAuth: handshake store unavailable: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
+
     async def validate_user(self, login: str = None, password: str = None):
         # get the user based on Model
         try:
@@ -110,7 +183,7 @@ class BasicAuth(BaseAuthBackend):
             user = await self._idp.get_user(login)
         except ValidationError as ex:
             raise InvalidAuth(f"Invalid User Information: {ex.payload}") from ex
-        except (InvalidAuth, FailedAuth, UserNotFound):
+        except (InvalidAuth, FailedAuth, UserNotFound, IdentityStoreUnavailable):
             raise
         except Exception as err:
             raise InvalidAuth(f"{err}") from err
@@ -137,14 +210,26 @@ class BasicAuth(BaseAuthBackend):
             raise InvalidAuth(f"Unknown Password Error: {err}") from err
 
     async def get_payload(self, request):
+        """Return ``[user, password]`` from the request, or ``[None, None]``.
+
+        GET never accepts a plaintext password. With AUTH_BASIC_SECURITY on, GET
+        and POST accept only the encrypted envelope (field ``credentials``).
+
+        Raises:
+            InvalidAuth: Status 400 for a refused plaintext password or an
+                envelope that cannot be opened.
+            web.HTTPServiceUnavailable: The handshake store is unavailable.
+        """
         ctype = request.content_type
         if request.method == "GET":
-            try:
-                user = request.query.get(self.username_attribute, None)
-                password = request.query.get(self.pwd_atrribute, None)
-                return [user, password]
-            except Exception:  # pylint: disable=W0703
-                return [None, None]
+            if self.pwd_atrribute in request.query:
+                logging.getLogger(SECURITY_LOGGER).warning(
+                    "BasicAuth: refused a GET login with a plaintext password in the query string"
+                )
+                raise InvalidAuth("Plaintext credentials are not accepted in the query string", status=400)
+            if self._credentials_required and ENVELOPE_FIELD in request.query:
+                return await self._open_envelope(request.query[ENVELOPE_FIELD])
+            return [None, None]
         elif ctype in (
             "multipart/mixed",
             "multipart/form-data",
@@ -153,19 +238,34 @@ class BasicAuth(BaseAuthBackend):
             data = await request.post()
             if len(data) <= 0:
                 return [None, None]
+            if self._credentials_required:
+                return await self._encrypted_payload(data)
             user = data.get(self.username_attribute, None)
             password = data.get(self.pwd_atrribute, None)
             return [user, password]
         elif ctype == "application/json":
             try:
                 data = await request.json()
-                user = data[self.username_attribute]
-                password = data[self.pwd_atrribute]
-                return [user, password]
+            except Exception:  # pylint: disable=W0703
+                return [None, None]
+            if self._credentials_required:
+                return await self._encrypted_payload(data)
+            try:
+                return [data[self.username_attribute], data[self.pwd_atrribute]]
             except Exception:  # pylint: disable=W0703
                 return [None, None]
         else:
             return [None, None]
+
+    async def _encrypted_payload(self, data) -> list:
+        """Apply the POST rules of AUTH_BASIC_SECURITY to a parsed body."""
+        if not isinstance(data, Mapping):
+            return [None, None]
+        if self.pwd_atrribute in data:
+            raise InvalidAuth("Encrypted credentials required", status=400)
+        if ENVELOPE_FIELD in data:
+            return await self._open_envelope(data[ENVELOPE_FIELD])
+        return [None, None]
 
     # Extra keys (when present in `extra`) that are also mirrored into the
     # JWT payload by `open_session`. Any other key in `extra` is only merged
@@ -328,20 +428,35 @@ class BasicAuth(BaseAuthBackend):
         """Authenticate, refresh or return the user credentials."""
         try:
             user, pwd = await self.get_payload(request)
+        except (InvalidAuth, web.HTTPServiceUnavailable):
+            raise
         except Exception as err:
             raise AuthException(str(err), status=400) from err
         if not pwd and not user:
             raise InvalidAuth("Basic Auth: Missing Credentials", status=401)
         else:
             # making validations
+            login = user
+            guard = getattr(self, "_login_guard", None)
+            if guard is not None:
+                await guard.check(request, login)  # TooManyAttempts when locked
             try:
                 user = await self.validate_user(login=user, password=pwd)
-            except (FailedAuth, UserNotFound, InvalidAuth):  # pylint: disable=W0706
+            except IdentityStoreUnavailable as err:
+                # An outage, not a wrong password: never counted as a failed login.
+                raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
+            except (FailedAuth, UserNotFound):
+                if guard is not None:
+                    await guard.failure(request, login)
+                raise
+            except InvalidAuth:  # pylint: disable=W0706
                 raise
             except ValidationError as err:
                 raise InvalidAuth(str(err), status=401) from err
             except Exception as err:
                 raise AuthException(str(err), status=500) from err
+            if guard is not None:
+                await guard.success(request, login)
             if auth_conf.AUTH_BASIC_2FA_ENABLED:
                 session = await self._second_factor(request, user)
                 if session is not None:

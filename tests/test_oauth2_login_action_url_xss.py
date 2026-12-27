@@ -16,7 +16,7 @@ from yarl import URL
 from navigator_auth.backends.oauth2.backend import Oauth2Provider
 from navigator_auth.templates import TemplateParser
 
-TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
+TEMPLATES = Path(__file__).resolve().parents[1] / "navigator_auth" / "assets" / "templates"
 LOGIN_PATH = "/oauth2/login"
 HOSTILE = '"><script>alert(1)</script>'
 

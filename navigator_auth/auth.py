@@ -18,7 +18,6 @@ import time
 from datetime import datetime
 from typing import Any, Optional, Tuple, Union
 from collections.abc import Awaitable, Callable, Iterable
-import fnmatch
 from redis.exceptions import WatchError
 import importlib
 import orjson
@@ -47,17 +46,26 @@ from .backends.idp import IdentityProvider
 from .backends.abstract import user_is_active
 from .security_state.active import is_user_enabled
 from .backends.basic import BasicAuth
+from .backends.external import ExternalAuth
+from .libs.credential_envelope import ENVELOPE_FIELD
+from .backends.troc import extract_troc_v2
 from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
+from .scopes import enforce_baseline
 from .security_state.store import SecurityStateError, generation_matches, generation_of
+from .exclusions import exclude_methods, is_excluded
 from .libs.expiry import expiry_fields
 from .libs.hmac_keys import warn_short_hmac_keys
+from .libs.sanitize import header_safe
 from .identities import AuthUser
 from .conf import (
     AUTH_MECHANISM_KEY,
+    AUTH_MECHANISM_APIKEY,
+    AUTH_PASSWORD_ATTRIBUTE,
     AUTH_MECHANISM_BEARER,
     AUTH_BEARER_CONTEXT_KEY,
     AUTH_MECHANISM_COOKIE,
     AUTH_EXCLUDE_LIST_KEY,
+    AUTH_EXCLUDE_METHODS_KEY,
     AUTHORIZED_KEY,
     AUTHZ_BACKEND_KEY,
     BASE_DIR,
@@ -75,9 +83,16 @@ from .conf import (
     USER_ATTRIBUTES,
     default_dsn,
     REDIS_AUTH_URL,
+    ENABLE_AUDIT_LOG,
+    AUDIT_BACKEND,
+    AUDIT_OTEL_ENABLED,
+    AUDIT_OTEL_INCLUDE_CLIENT_IP,
+    AUDIT_LOGIN_FAILURES,
+    AUDIT_LOGIN_SUCCESSES,
     logging,
     exclude_list,
 )
+from .decorators import first_party_only
 from .exceptions import (
     AuthException,
     ConfigError,
@@ -86,7 +101,10 @@ from .exceptions import (
     InvalidAuth,
     UserNotFound,
     MfaSignal,
+    MFARequired,
+    MFARefused,
     IdentityStoreUnavailable,
+    TooManyAttempts,
 )
 from .handlers import setup_handlers
 from .handlers.recovery.revoke import REFRESH_EPOCH_PREFIX
@@ -97,7 +115,7 @@ from .responses import JSONResponse
 from .mfa.types import MFA_DEVICE_TOKEN_KEY, TRUSTED_COOKIE, trusted_cookie_kwargs
 from .storages.postgres import PostgresStorage
 from .storages.redis import RedisStorage
-from .templates import TemplateParser
+from .templates import TEMPLATES_DIR, TemplateParser
 from .events import AuthEvents, UserCreated
 from .invitations.mail import InvitationMailer, valid_url_template
 from .middlewares.security import security_middleware
@@ -106,6 +124,7 @@ from .middlewares.version import version_middleware
 from .middlewares.protected_paths import install_protected_paths
 from .abac.middleware import abac_middleware
 from .abac.context import bearer_context_from_claims
+from .abac.audit import AuditLog, login_outcomes
 
 url = logging.getLogger("urllib3.connectionpool")
 url.setLevel(logging.WARNING)
@@ -164,8 +183,8 @@ class AuthHandler:
             self.auth_scheme = kwargs["scheme"]
         else:
             self.auth_scheme = "Bearer"
-        ## template parser:
-        self._parser = TemplateParser(directory=BASE_DIR.joinpath("templates"))
+        ## template parser: the project's own templates win over the packaged ones
+        self._parser = TemplateParser(directory=BASE_DIR.joinpath("templates"), search_path=[TEMPLATES_DIR])
         self.events = AuthEvents()
         ## Identity Provider
         self._idp = IdentityProvider()
@@ -198,6 +217,8 @@ class AuthHandler:
         self._json = JSONContent()
         # Logger Backend
         self.logger = logging.getLogger(name="Nav.Auth")
+        self._auditlog = None
+        self._owns_auditlog = False
         # Exclude-provider registry for restart re-hydration (FEAT-241 M2)
         self._exclude_providers: list[Callable[[], Awaitable[Iterable[str]]]] = []
 
@@ -235,6 +256,20 @@ class AuthHandler:
         # AUTHORIZATION_BACKENDS.
         await self._load_subnet_service_tags()
 
+        login_failures, login_successes = login_outcomes(
+            ENABLE_AUDIT_LOG,
+            AUDIT_BACKEND,
+            AUDIT_OTEL_ENABLED,
+            AUDIT_LOGIN_FAILURES,
+            AUDIT_LOGIN_SUCCESSES,
+        )
+        if login_failures or login_successes:
+            auditlog = getattr(app.get("abac"), "_auditlog", None)
+            if auditlog is None:
+                auditlog = AuditLog()
+                self._owns_auditlog = True
+            self._auditlog = auditlog
+
     async def _load_subnet_service_tags(self):
         """Populate subnet backends that declare ``service_tags`` with live ranges.
 
@@ -267,14 +302,21 @@ class AuthHandler:
         """
         Cleanup the processes
         """
-        await self.events.drain()
-        for name, backend in self.backends.items():
-            try:
-                await backend.on_cleanup(app)
-            except Exception as err:
-                print(err)
-                logging.exception(f"Error on Cleanup Auth Backend {name} init: {err.message}")
-                raise AuthException(f"Error on Cleanup Auth Backend {name} init: {err.message}") from err
+        try:
+            await self.events.drain()
+            for name, backend in self.backends.items():
+                try:
+                    await backend.on_cleanup(app)
+                except Exception as err:
+                    logging.exception(f"Error on Cleanup Auth Backend {name} init: {err.message}")
+                    raise AuthException(f"Error on Cleanup Auth Backend {name} init: {err.message}") from err
+        finally:
+            auditlog = getattr(self, "_auditlog", None)
+            if getattr(self, "_owns_auditlog", False) and auditlog is not None:
+                try:
+                    await auditlog.aclose()
+                except Exception as err:
+                    self.logger.warning("Login audit cleanup failed: %s", type(err).__name__)
 
     def get_backends(self, **kwargs):
         backends = {}
@@ -375,8 +417,14 @@ class AuthHandler:
         without jti): delete the body refresh token of the session's user, then
         forget the session.
 
+        A bearer caller may ask for its session to be deleted as well with
+        ``end_session``: ``?end_session=true`` on either method, or
+        ``{"end_session": true}`` in a POST body. Other access tokens of the user
+        are not revoked by it.
+
         Raises:
-            web.HTTPServiceUnavailable: the revocation marker or a binding delete failed.
+            web.HTTPServiceUnavailable: the revocation marker, a binding delete or
+                the requested session delete failed.
         """
         response = web.json_response({"message": "Logout successful", "state": 202}, status=202)
         claims = None
@@ -431,10 +479,97 @@ class AuthHandler:
             forgot_cookie = getattr(self._session.storage, "forgot_cookie", None)
             if callable(forgot_cookie):
                 forgot_cookie(response)
+            if await self._wants_session_end(request):
+                await self._end_token_session(claims)
         except Exception as err:
             self.logger.error(f"Logout: token could not be revoked: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
         return response
+
+    @staticmethod
+    async def _wants_session_end(request: web.Request) -> bool:
+        """Tell whether a logout asked for its session to be deleted too.
+
+        Args:
+            request: The logout request.
+
+        Returns:
+            True for ``?end_session=`` set to 1/true/yes/on, or a POST JSON body
+            with ``"end_session": true``.
+        """
+        if request.query.get("end_session", "").strip().lower() in ("1", "true", "yes", "on"):
+            return True
+        # body_exists, not can_read_body: the refresh-binding cleanup has already
+        # consumed the stream, and aiohttp serves the cached bytes again.
+        if request.method == "POST" and request.body_exists:
+            try:
+                body = await request.json()
+            except Exception:  # pylint: disable=W0703
+                return False  # an unreadable body never fails the logout
+            return isinstance(body, dict) and body.get("end_session") is True
+        return False
+
+    async def _end_token_session(self, claims: dict) -> bool:
+        """Delete the session an access token belongs to, and its user index.
+
+        The session is the one named by the token (``session_id``), or the current
+        session of the token's identity when the token names none. It is deleted
+        only when its stored row belongs to the token's user; the ``user:`` index
+        is deleted only while it still points to that session, so a later login is
+        left alone.
+
+        Args:
+            claims: The verified claims of the bearer that is logging out.
+
+        Returns:
+            True when a session was deleted.
+
+        Raises:
+            RuntimeError: the session storage has no Redis pool.
+        """
+
+        def text(value: Any) -> Any:
+            return value.decode("utf-8") if isinstance(value, bytes) else value
+
+        conn = self._session_redis_client()
+        storage = self._session.storage
+        sid = claims.get(SESSION_ID)
+        identity = claims.get(SESSION_KEY)
+        if not sid and identity is not None:
+            sid = text(await conn.get(f"user:{identity}"))
+        if not sid:
+            return False
+        key = f"session:{sid}"
+        async with conn.pipeline() as pipe:
+            for _ in range(3):
+                try:
+                    await pipe.watch(key)
+                    raw = text(await pipe.get(key))
+                    if raw is None:
+                        return False
+                    try:
+                        row = storage._decoder(raw)
+                    except Exception:  # pylint: disable=W0703
+                        row = None  # each decoder has its own error type
+                    if not isinstance(row, dict):
+                        return False
+                    owner = claims.get("user_id")
+                    same_user = owner is not None and str(row.get("user_id")) == str(owner)
+                    same_identity = identity is not None and row.get(SESSION_KEY) == identity
+                    if not (same_user or same_identity):
+                        return False
+                    index = f"user:{row.get(SESSION_KEY)}"
+                    await pipe.watch(index)
+                    points_here = text(await pipe.get(index)) == sid
+                    pipe.multi()
+                    pipe.delete(key)
+                    if points_here:
+                        pipe.delete(index)
+                    await pipe.execute()
+                    return True
+                except WatchError:
+                    continue
+        raise RuntimeError("session is busy")
 
     def _session_redis_client(self) -> Any:
         """Return a Redis client backed by the session storage pool.
@@ -531,7 +666,8 @@ class AuthHandler:
         return False
 
     def get_token_backend(self):
-        return self.backends["TrocToken"]
+        # None when the backend is not enabled: ``?auth=`` must not answer 500.
+        return self.backends.get("TrocToken")
 
     def get_external_backend(self, service: str):
         """Resolve an enabled external (OAuth2/OpenID) backend by its
@@ -546,23 +682,25 @@ class AuthHandler:
         return [backend for backend in self.backends.values() if getattr(backend, "_external_auth", False)]
 
     async def _login_token(self, request: web.Request):
-        # Using TrocToken or other backend on list with auth
-        if backend := self.get_token_backend():
-            try:
-                userdata = await backend.authenticate(request)
-                if not userdata:
-                    raise self.ForbiddenAccess(reason="User was not authenticated")
-                return userdata
-            except MfaSignal:
-                # FEAT-106 R2: a second-factor outcome is terminal. Re-raise
-                # untouched — api_login alone turns it into a response.
-                raise
-            except UserNotFound as err:
-                raise self.Unauthorized(reason="Invalid credentials", exception=err)
-            except web.HTTPServiceUnavailable:
-                raise
-            except Exception as err:
-                raise self.auth_error(reason=f"Auth Exception: {err}", exception=err)
+        """Map rejection to 401 and preserve MFA, throttling and 503 without leaking causes."""
+        backend = self.get_token_backend()
+        if backend is None:
+            return None
+        try:
+            userdata = await backend.authenticate(request)
+        except (MfaSignal, TooManyAttempts, web.HTTPException):
+            # Terminal outcomes: api_login alone turns the first two into responses.
+            raise
+        except IdentityStoreUnavailable:
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from None
+        except AuthException:
+            raise self.Unauthorized(reason="Invalid credentials") from None
+        except Exception as err:
+            self.logger.error(f"TrocToken login failed: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from None
+        if not userdata:
+            raise self.ForbiddenAccess(reason="User was not authenticated")
+        return userdata
 
     async def _backend_auth(self, request: web.Request, backend):
         try:
@@ -573,6 +711,9 @@ class AuthHandler:
         except MfaSignal:
             # FEAT-106 R2: MUST precede `except AuthException` below, which would
             # turn the challenge into a 403 with no envelope (AC32).
+            raise
+        except TooManyAttempts:
+            # Like MfaSignal: api_login alone answers it (429 with Retry-After).
             raise
         except UserNotFound as err:
             raise self.Unauthorized(reason="Invalid Credentials", exception=err)
@@ -585,7 +726,7 @@ class AuthHandler:
             logging.exception(err)
             raise self.ForbiddenAccess(reason=f"{err.message}", exception=err, status=err.status)
         except Exception as err:
-            raise self.auth_error(reason=f"Auth Exception: {err}", exception=err)
+            raise self._login_error(err)
 
     async def api_refresh_token(self, request: web.Request) -> web.Response:
         """Exchange a refresh_token for a new bearer token.
@@ -935,6 +1076,7 @@ class AuthHandler:
             self.logger.error(f"Session storage probe failed: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
 
+    @first_party_only()
     async def api_create_token(self, request: web.Request) -> web.Response:
         """Create an ephemeral token.
 
@@ -1064,50 +1206,170 @@ class AuthHandler:
         self._reissue_session_cookie(request, response, storage, sid, deadline)
         return response
 
-    async def api_login(self, request: web.Request) -> web.Response:
-        """Login.
+    def _login_error(self, err: Exception) -> web.HTTPError:
+        """Wrap a backend failure, marking unexpected ones for the login audit."""
+        error = self.auth_error(reason=f"Auth Exception: {err}", exception=err)
+        error.login_unexpected = not isinstance(err, (web.HTTPException, AuthException))
+        return error
 
-        API based login.
-        """
-        # first: getting header for an existing backend
-        userdata = None
-        qs = {key: val for (key, val) in request.query.items()}
+    async def _presents_password(self, request: web.Request) -> bool:
+        """Tell whether a login request carries a password, in clear or in the encrypted envelope."""
+        fields = (AUTH_PASSWORD_ATTRIBUTE, ENVELOPE_FIELD)
+        if any(name in request.query for name in fields):
+            return True
+        if request.method != hdrs.METH_POST:
+            return False
         try:
-            if backend := self.get_auth_backend(request):
-                userdata = await self._backend_auth(request, backend)
-            elif "auth" in qs:
-                userdata = await self._login_token(request)
+            # Both readers cache the body, so the backend can read it again.
+            data = await (request.json() if request.content_type == "application/json" else request.post())
+        except Exception:  # pylint: disable=W0703  # an unreadable body carries no password
+            return False
+        return hasattr(data, "keys") and any(name in data for name in fields)
+
+    async def _authenticate_login(self, request: web.Request) -> Any:
+        """Authenticate with exactly one selected path, or try every backend except TrocToken."""
+        if extract_troc_v2(request) is not None:
+            return await self._login_token(request)
+        password = await self._presents_password(request)
+        if backend := self.get_auth_backend(request):
+            if password and isinstance(backend, ExternalAuth):
+                raise self.ForbiddenAccess(
+                    reason="This backend does not accept a username and password; use its redirect login",
+                    status=400,
+                )
+            return await self._backend_auth(request, backend)
+        userdata = None
+        # second: if no backend declared, will iterate over all backends
+        for name, backend in self.backends.items():
+            if name == "TrocToken":
+                continue
+            if password and (isinstance(backend, ExternalAuth) or getattr(backend, "_anonymous_auth", False)):
+                # A password goes to a password backend only: never to an external
+                # provider, and a refused one never ends in an anonymous session.
+                continue
+            try:
+                # check credentials for all backends
+                userdata = await backend.authenticate(request)
+                if userdata:
+                    break
+            except MfaSignal:
+                # FEAT-106 R2: BEFORE the tuple below, which would
+                # `continue` and let the NEXT backend mint a session
+                # with no second factor.
+                raise
+            except TooManyAttempts:
+                # A locked client must not get a second try on the next backend.
+                raise
+            except web.HTTPServiceUnavailable:
+                raise
+            except (AuthException, UserNotFound, InvalidAuth, FailedAuth):
+                continue
+            except Exception as err:
+                raise self._login_error(err)
+        return userdata
+
+    async def _audit_login_failure(self, request: web.Request, status_code: int, kind: str) -> None:
+        """Forward safe terminal-login fields without changing the outcome."""
+        auditlog = getattr(self, "_auditlog", None)
+        if auditlog is None:
+            return
+        try:
+            peer_ip = request.remote if AUDIT_OTEL_INCLUDE_CLIENT_IP else None
+            await auditlog.log_login_failure(
+                method=request.method,
+                status_code=status_code,
+                kind=kind,
+                peer_ip=peer_ip,
+            )
+        except Exception as err:
+            self.logger.warning("Login failure audit failed: %s", type(err).__name__)
+
+    async def api_login(self, request: web.Request) -> web.Response:
+        """Route explicit Troc attempts (``?auth=`` or header) terminally. No implicit Troc iteration."""
+        try:
+            response = await self._dispatch_login(request)
+        except web.HTTPException as err:
+            err.headers["Cache-Control"] = "no-store"
+            raise
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    async def _dispatch_login(self, request: web.Request) -> web.Response:
+        """Audit one terminal login failure while preserving its HTTP result."""
+        unknown_method = (
+            bool(request.headers.get("X-Auth-Method")) and request.headers.get("X-Auth-Method") not in self.backends
+        )
+        stage = "authentication"
+
+        async def observe_failure(
+            status_code: int,
+            *,
+            mfa_refused: bool = False,
+            unexpected: bool = False,
+        ) -> None:
+            if not 400 <= status_code <= 599:
+                return
+            if stage == "finalization" or unexpected or status_code >= 500:
+                kind = "service_error"
+            elif status_code == 429:
+                kind = "rate_limited"
+            elif mfa_refused:
+                kind = "mfa_refused"
+            elif unknown_method or status_code not in (401, 403):
+                kind = "invalid_request"
             else:
-                # second: if no backend declared, will iterate over all backends
-                for _, backend in self.backends.items():
-                    try:
-                        # check credentials for all backends
-                        userdata = await backend.authenticate(request)
-                        if userdata:
-                            break
-                    except MfaSignal:
-                        # FEAT-106 R2: BEFORE the tuple below, which would
-                        # `continue` and let the NEXT backend mint a session
-                        # with no second factor.
-                        raise
-                    except web.HTTPServiceUnavailable:
-                        raise
-                    except (AuthException, UserNotFound, InvalidAuth, FailedAuth):
-                        continue
-                    except Exception as err:
-                        raise self.auth_error(reason=f"Auth Exception: {err}", exception=err)
-        except MfaSignal as err:
+                kind = "rejected"
+            await self._audit_login_failure(request, status_code, kind)
+
+        try:
+            userdata = await self._authenticate_login(request)
+        except MFARequired as err:
             # The ONLY place a second-factor outcome becomes HTTP (AC32): before
             # any userdata serialization, load_session() or vault loading.
             # no-store: the body carries a bearer challenge token.
             return JSONResponse(err.payload(), status=err.status, headers={"Cache-Control": "no-store"})
-        # if not userdata, then raise an not Authorized
+        except MFARefused as err:
+            response = JSONResponse(err.payload(), status=err.status, headers={"Cache-Control": "no-store"})
+            await observe_failure(err.status, mfa_refused=True)
+            return response
+        except MfaSignal as err:
+            return JSONResponse(err.payload(), status=err.status, headers={"Cache-Control": "no-store"})
+        except TooManyAttempts as err:
+            response = self.auth_error(
+                reason={"reason": err.message, "retry_after": err.retry_after},
+                status=429,
+                code=err.code,
+                headers={"Retry-After": str(err.retry_after), "Cache-Control": "no-store"},
+            )
+            await observe_failure(response.status)
+            raise response from err
+        except web.HTTPException as err:
+            await observe_failure(err.status, unexpected=getattr(err, "login_unexpected", False))
+            raise
+        except Exception:
+            await observe_failure(500)
+            raise
+
         if not userdata:
-            raise self.ForbiddenAccess(reason="Access Denied")
+            response = self.ForbiddenAccess(reason="Access Denied")
+            await observe_failure(response.status)
+            raise response
         if isinstance(userdata, web.StreamResponse):
-            # A backend answered with a response (e.g. the TROC redirect).
+            # A backend answered with a response.
+            await observe_failure(userdata.status)
             return userdata
-        return await self.finalize_login(request, userdata)
+
+        stage = "finalization"
+        try:
+            response = await self.finalize_login(request, userdata)
+        except web.HTTPException as err:
+            await observe_failure(err.status)
+            raise
+        except Exception:
+            await observe_failure(500)
+            raise
+        await observe_failure(response.status)
+        return response
 
     async def finalize_login(self, request: web.Request, userdata: Any) -> web.Response:
         """Turn an authenticated login result into the HTTP response.
@@ -1141,8 +1403,12 @@ class AuthHandler:
         try:
             response = JSONResponse(userdata, status=200)
             await self._session.storage.load_session(request, userdata, response=response)
-        except Exception as err:
+        except AuthException as err:
             raise self.Unauthorized(reason=f"Error Creating User Session: {err.message}", exception=err) from err
+        except Exception as err:
+            # Not an AuthException (no ``.message``): the session store failed.
+            self.logger.error(f"Login: session could not be created: {type(err).__name__}: {err}")
+            raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
         if device:
             response.set_cookie(TRUSTED_COOKIE, device["token"], **trusted_cookie_kwargs(device["max_age"]))
         # Load vault for the authenticated session (non-blocking)
@@ -1223,6 +1489,20 @@ class AuthHandler:
                     raise web.HTTPServiceUnavailable(
                         reason="Error Creating User Session: unable to persist refresh binding"
                     ) from err
+        route_name = getattr(getattr(getattr(request, "match_info", None), "route", None), "name", None)
+        if route_name in ("api_login", "api_login_post"):
+            route = "/api/v1/login"
+        elif route_name == "mfa_verify":
+            route = "/auth/mfa/verify"
+        else:
+            route = None
+        auditlog = getattr(self, "_auditlog", None)
+        if route is not None and auditlog is not None:
+            try:
+                peer_ip = request.remote if AUDIT_OTEL_INCLUDE_CLIENT_IP else None
+                await auditlog.log_login_success(method=request.method, route=route, peer_ip=peer_ip)
+            except Exception as err:
+                self.logger.warning("Login success audit failed: %s", type(err).__name__)
         return response
 
     ### Auth Methods:
@@ -1487,11 +1767,13 @@ class AuthHandler:
             logging.warning(f"NAV: Unable to decode User session: {ex}")
 
     def default_headers(self, message: str, exception: BaseException = None) -> dict:
+        # Error texts can span several lines (database errors): a raw CR/LF in a
+        # header value makes aiohttp drop the connection with no response.
         headers = {
-            "X-AUTH": message,
+            "X-AUTH": header_safe(message),
         }
         if exception:
-            headers["X-ERROR"] = str(exception)
+            headers["X-ERROR"] = header_safe(exception)
         return headers
 
     def auth_error(
@@ -1541,6 +1823,10 @@ class AuthHandler:
             obj = web.HTTPPreconditionFailed(**args)
         elif status == 428:
             obj = web.HTTPPreconditionRequired(**args)
+        elif status == 429:
+            obj = web.HTTPTooManyRequests(**args)
+        elif status == 503:
+            obj = web.HTTPServiceUnavailable(**args)
         else:
             obj = web.HTTPBadRequest(**args)
         return obj
@@ -1580,12 +1866,17 @@ class AuthHandler:
     def Unauthorized(self, reason: Union[str, dict], **kwargs) -> web.HTTPError:
         return self.auth_error(reason=reason, **kwargs, status=401)
 
-    def add_exclude_list(self, path: str) -> None:
+    def add_exclude_list(self, path: str, methods: Optional[Iterable[str]] = None) -> None:
         """Idempotent: append path only if not already present.
 
         Args:
             path: URL pattern (fnmatch glob) to add to the per-app exclude list.
+            methods: When given, exclude ``path`` for these HTTP methods only
+                (delegated to :func:`exclude_methods`) instead of every method.
         """
+        if methods is not None:
+            exclude_methods(self.app, path, methods)
+            return
         lst: list[str] = self.app[AUTH_EXCLUDE_LIST_KEY]
         if path not in lst:
             lst.append(path)
@@ -1601,6 +1892,7 @@ class AuthHandler:
             lst.remove(path)
         except ValueError:
             pass
+        (self.app.get(AUTH_EXCLUDE_METHODS_KEY) or {}).pop(path, None)
 
     def register_exclusions(self, paths: Iterable[str]) -> None:
         """Bulk idempotent add of multiple paths to the per-app exclude list.
@@ -1690,10 +1982,9 @@ class AuthHandler:
             return True
 
         # Check for explicit exclude list matches (per-app, not global)
-        for pattern in request.app.get(AUTH_EXCLUDE_LIST_KEY, ()):
-            if fnmatch.fnmatch(request.path, pattern):
-                self._mark_authz(request, "exclude_list")
-                return True
+        if is_excluded(request):
+            self._mark_authz(request, "exclude_list")
+            return True
 
         # Check if it's a static route
         with contextlib.suppress(AttributeError):
@@ -1787,12 +2078,13 @@ class AuthHandler:
         return False
 
     async def _device_token_revoked(self, request: web.Request, payload: dict) -> bool:
-        """True when a device token belongs to a revoked device.
+        """True when a device token must be refused.
 
         Applies only to a payload with device_id and no jti (UserDevices tokens), so
         other requests cost no query. Looks in {schema}.user_devices and auth.api_keys,
-        whichever exist, for a row of (user_id, device_id) with revoked true. A token
-        with no row is not rejected.
+        whichever exist, for a row of (user_id, device_id): in {schema}.user_devices
+        only a row with revoked true rejects the token, while any auth.api_keys row,
+        revoked or not, rejects it. A token with no row is not rejected.
 
         Raises:
             web.HTTPServiceUnavailable: the database could not be read.
@@ -1809,9 +2101,9 @@ class AuthHandler:
                 for table in dict.fromkeys((f"{AUTH_DB_SCHEMA}.user_devices", "auth.api_keys")):
                     if await conn.fetchval("SELECT to_regclass($1)::text", table) is None:
                         continue
-                    sql = (
-                        f"SELECT 1 FROM {table} WHERE user_id = $1 AND device_id::text = $2 AND revoked = TRUE LIMIT 1"
-                    )
+                    # FEAT-138: the JWT of an API key is no longer a credential, whatever the row's state.
+                    revoked = "" if table == "auth.api_keys" else " AND revoked = TRUE"
+                    sql = f"SELECT 1 FROM {table} WHERE user_id = $1 AND device_id::text = $2{revoked} LIMIT 1"
                     if await conn.fetchval(sql, int(user_id), str(device_id)) is not None:
                         return True
         except Exception as err:  # pylint: disable=W0703
@@ -1883,7 +2175,8 @@ class AuthHandler:
         if await self.verify_exceptions(request):
             # Still attempt authentication if a token is present,
             # so downstream middlewares (e.g. ABAC) see authenticated=True.
-            if hdrs.AUTHORIZATION in request.headers:
+            # An API-key request keeps its identity: a bearer sent along must not replace it.
+            if hdrs.AUTHORIZATION in request.headers and request.get(AUTH_MECHANISM_KEY) != AUTH_MECHANISM_APIKEY:
                 try:
                     token = await self._idp.get_payload(request)
                     _, payload = self._idp.decode_token(code=token)
@@ -2056,4 +2349,8 @@ class AuthHandler:
                 secret or authentication failed.",
                 exception=err,
             )
+        # An OAuth2 access token is a delegated credential: authenticated is
+        # not enough. Handlers that declare scopes check them themselves; the
+        # rest need the baseline (navigator_auth.scopes).
+        enforce_baseline(request)
         return await handler(request)

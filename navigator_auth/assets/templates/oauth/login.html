@@ -21,6 +21,7 @@
         <input type="hidden" name="code_challenge" value="{{ code_challenge }}">
         <input type="hidden" name="code_challenge_method" value="{{ code_challenge_method }}">
         <input type="hidden" name="nonce" value="{{ nonce }}">
+        <input type="hidden" name="resource" value="{{ resource }}">
         <input type="hidden" name="prompt" value="{{ prompt }}">
         <input type="hidden" name="device_user_code" value="{{ device_user_code }}">
         <input type="submit" value="Sign in">
@@ -59,7 +60,7 @@
     var LOGIN_URL = "/api/v1/login";
     var AUTHORIZE_URL = "/oauth2/authorize";
     var PARAMS = ["response_type", "client_id", "redirect_uri", "scope", "state",
-                  "code_challenge", "code_challenge_method", "nonce", "prompt"];
+                  "code_challenge", "code_challenge_method", "nonce", "resource", "prompt"];
 
     if (!window.PublicKeyCredential || !navigator.credentials) { return; }
 

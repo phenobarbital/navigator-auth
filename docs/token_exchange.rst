@@ -134,8 +134,8 @@ Retrieve it through the existing Identity Vault credential endpoint:
    GET /api/v1/user/identities/{provider}/credential
 
 The response never includes the refresh token (the endpoint renews the
-credential itself), and an OAuth2 client's access token needs the
-``identity:credential`` scope.
+credential itself). Only first-party requests may read credentials. An OAuth2
+client receives 403 even with the legacy ``identity:credential`` scope.
 
 A re-exchange that doesn't carry a new refresh token keeps the previously
 vaulted one instead of clobbering it with ``null``.

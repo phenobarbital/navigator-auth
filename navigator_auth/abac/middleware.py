@@ -1,9 +1,8 @@
 from collections.abc import Awaitable, Callable
-import fnmatch
 from aiohttp import web, hdrs
 from aiohttp.web_urldispatcher import SystemRoute
 from navconfig.logging import logging
-from navigator_auth.conf import AUTH_EXCLUDE_LIST_KEY
+from navigator_auth.exclusions import is_excluded
 
 exceptions = ("/api/v1/abac/authorize", "/api/v1/abac/is_allowed", "/api/v1/abac/reload")
 
@@ -41,9 +40,8 @@ async def abac_middleware(
     if _is_system_route(request):
         return await handler(request)
     # avoid authorization on exclude list (per-app, not global)
-    for pattern in request.app.get(AUTH_EXCLUDE_LIST_KEY, ()):
-        if fnmatch.fnmatch(request.path, pattern):
-            return await handler(request)
+    if is_excluded(request):
+        return await handler(request)
     # avoid authorization on exceptions
     if request.path in exceptions:
         return await handler(request)

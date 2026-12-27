@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-TEMPLATE = Path(__file__).resolve().parent.parent / "templates" / "oauth" / "login.html"
+TEMPLATE = Path(__file__).resolve().parent.parent / "navigator_auth" / "assets" / "templates" / "oauth" / "login.html"
 
 
 def _render() -> str:

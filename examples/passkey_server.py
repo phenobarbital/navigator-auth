@@ -84,6 +84,8 @@ _MIN_SECRET_BYTES = 32
 
 HERE = Path(__file__).parent
 STATIC_DIR = HERE / "static"
+#: Where the page loads its script from (see ``static/passkey_app.html``).
+APP_SCRIPT_URL = "/static/passkey_app.js"
 
 HOST = os.getenv("EXAMPLE_HOST", "localhost")
 PORT = int(os.getenv("EXAMPLE_PORT", "5000"))
@@ -318,6 +320,11 @@ async def index(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(STATIC_DIR / "passkey_app.html")
 
 
+async def app_script(request: web.Request) -> web.StreamResponse:
+    """Serve the client script (a separate file, so script blockers that refuse inline JS allow it)."""
+    return web.FileResponse(STATIC_DIR / "passkey_app.js")
+
+
 @is_authenticated()
 @user_session()
 async def me(
@@ -380,7 +387,8 @@ def make_app() -> web.Application:
 
     app.router.add_get("/", index, name="index")
     app.router.add_get("/api/v1/me", me, name="me")
-    app[AUTH_EXCLUDE_LIST_KEY].append("/")
+    app.router.add_get(APP_SCRIPT_URL, app_script, name="app_script")
+    app[AUTH_EXCLUDE_LIST_KEY].extend(["/", APP_SCRIPT_URL])
 
     app.on_startup.append(_print_banner)
     return app

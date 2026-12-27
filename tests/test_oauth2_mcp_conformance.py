@@ -71,6 +71,16 @@ class _MemoryCodeStorage:
     async def get_code(self, code):
         return self.codes.get(code)
 
+    async def consume_with_receipt(self, code, expected, issuance_id):
+        if self.codes.get(code) != expected:
+            return False
+        del self.codes[code]
+        return True
+
+    async def get_receipt(self, code):
+        # This fixture models a spent code after the receipt window.
+        return None
+
     async def mark_used(self, code):
         obj = self.codes.get(code)
         if obj:
@@ -152,6 +162,8 @@ class _MemoryAccessTokenStorage:
     async def save(self, record):
         self.records[str(record.jti)] = record
         return True
+
+    save_grant_token = save
 
     async def get(self, jti):
         return self.records.get(str(jti))
@@ -280,7 +292,15 @@ def provider(monkeypatch):
     # The real IdP mints/decodes the JWTs.
     from navigator_auth.backends.idp import IdentityProvider
 
+    monkeypatch.setattr("navigator_auth.backends.idp.SECRET_KEY", secrets.token_bytes(32))
+    monkeypatch.setattr(
+        "navigator_auth.backends.oauth2.backend.OAUTH_DCR_DEFAULT_SCOPES", ["default", "offline_access"]
+    )
+    monkeypatch.setattr(
+        "navigator_auth.backends.oauth2.backend.OAUTH_DCR_ALLOWED_SCOPES", ["default", "offline_access"]
+    )
     prov._idp = IdentityProvider()
+    prov._idp.user_from_id = AsyncMock(return_value={"user_id": USER_ID, "is_active": True})
     # No auth.users table in this suite: skip session binding (the provider
     # already degrades gracefully, this just keeps the logs clean).
     prov._token_session_claims = AsyncMock(return_value={})
@@ -818,6 +838,7 @@ class TestUpstreamGoogleEndToEnd:
 
         backend = MagicMock()
         backend._service_name = "google"
+        backend.get_callback_state = ExternalAuth.get_callback_state.__get__(backend)
         backend.logger = MagicMock()
         backend._flow_store = MagicMock()
         backend._flow_store.consume_link = AsyncMock(return_value=None)

@@ -1,5 +1,6 @@
 """An upstream login must hand its session cookie to the OAuth2 page it returns to."""
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -20,6 +21,17 @@ class _FakeRedis:
 
     def __init__(self):
         self.data = {}
+
+    @asynccontextmanager
+    async def pipeline(self):
+        """Single-writer session save with WATCH, MULTI and EXEC."""
+        pending = {}
+        pipe = MagicMock()
+        pipe.watch = AsyncMock()
+        pipe.get = self.get
+        pipe.set.side_effect = lambda key, value, **_: pending.update({key: value})
+        pipe.execute = AsyncMock(side_effect=lambda: self.data.update(pending))
+        yield pipe
 
     async def get(self, key):
         return self.data.get(key)
@@ -42,6 +54,7 @@ def _backend():
         _vault_upstream_token=AsyncMock(return_value=False),
     )
     for owner, name in (
+        (BaseAuthBackend, "_reject_disabled"),
         (BaseAuthBackend, "remember"),
         (ExternalAuth, "_finish_device_resume"),
         (ExternalAuth, "_resume_oauth2_authorize"),

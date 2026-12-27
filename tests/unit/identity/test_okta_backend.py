@@ -5,7 +5,7 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 
 from navigator_auth.backends.okta import OktaAuth, OKTA_LOGIN_FLOW
-from .conftest import make_backend
+from .conftest import bound, browser_headers, make_backend
 
 
 def _okta(flow_store=None):
@@ -61,7 +61,7 @@ class TestOktaCallback:
         backend = _okta(flow_store)
         await flow_store.set(
             OKTA_LOGIN_FLOW.format(state="st"),
-            {"nonce": "the-nonce", "redirect_uri": "https://app/cb"},
+            bound({"nonce": "the-nonce", "redirect_uri": "https://app/cb"}),
             ttl=600,
         )
         backend.token_request = AsyncMock(
@@ -88,7 +88,7 @@ class TestOktaCallback:
             new=AsyncMock(return_value=True),
         ) as id_check:
             request = make_mocked_request(
-                "GET", "/auth/okta/callback/?code=c&state=st"
+                "GET", "/auth/okta/callback/?code=c&state=st", headers=browser_headers()
             )
             result = await backend.auth_callback(request)
         assert result == "REDIRECT", getattr(result, "text", result)
@@ -102,7 +102,7 @@ class TestOktaCallback:
         backend = _okta(flow_store)
         await flow_store.set(
             OKTA_LOGIN_FLOW.format(state="st"),
-            {"nonce": "n", "redirect_uri": "r"},
+            bound({"nonce": "n", "redirect_uri": "r"}),
             ttl=600,
         )
         backend.token_request = AsyncMock(
@@ -121,7 +121,7 @@ class TestOktaCallback:
             new=AsyncMock(return_value=False),
         ):
             request = make_mocked_request(
-                "GET", "/auth/okta/callback/?code=c&state=st"
+                "GET", "/auth/okta/callback/?code=c&state=st", headers=browser_headers()
             )
             response = await backend.auth_callback(request)
         assert response.status == 403

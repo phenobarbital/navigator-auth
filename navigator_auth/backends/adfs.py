@@ -34,7 +34,7 @@ from ..conf import (
     ADFS_SAML_RELAY_RP,
 )
 from .jwksutils import get_public_key
-from .external import LOGIN_BINDING_FIELD, ExternalAuth
+from .external import ExternalAuth
 
 _jwks_cache = {}
 
@@ -148,8 +148,6 @@ class ADFSAuth(ExternalAuth):
             # nonce. (Previously this was base64(redirect_uri), a constant
             # value shared by every login for the same domain/tenant.)
             state = secrets.token_urlsafe(32)
-            # The nonce alone does not tie the flow to a browser: the cookie does.
-            binding, browser_digest = self._new_login_binding()
             resource = ADFS_RESOURCE if ADFS_RESOURCE else ADFS_DEFAULT_RESOURCE
             query_params = {
                 "client_id": ADFS_CLIENT_ID,
@@ -163,20 +161,19 @@ class ADFSAuth(ExternalAuth):
             params = requests.compat.urlencode(query_params)
             login_url = f"{self.authorize_uri}?{params}"
             # Saving redirect info on Redis, scoped to this flow's nonce:
-            await self._flow_store.set(
+            await self._start_login(
+                request,
                 f"adfs_auth_{state}",
+                state,
                 {
                     "internal_redirect": redirect,
                     "redirect_uri": redirect_uri,
                     "_nav_device_resume": qs.get("device_resume"),
-                    LOGIN_BINDING_FIELD: browser_digest,
                 },
                 ttl=ADFS_FLOW_TTL,
             )
             # Step A: redirect
-            response = self.redirect(login_url)
-            self._set_login_cookie(response, state, binding, ADFS_FLOW_TTL)
-            return response
+            return self._bind_login_browser(request, self.redirect(login_url))
         except Exception as err:
             self.logger.exception(err)
             raise AuthException(f"Client doesn't have info for ADFS Authentication: {err}") from err
@@ -192,18 +189,10 @@ class ADFSAuth(ExternalAuth):
         state = auth_response.get("state")
         if not state:
             return self.failed_redirect(request, error="MISSING_AUTH_NONCE", message="Missing Auth Nonce")
-        # One-time use: GETDEL atomically fetches and deletes the flow so
-        # it cannot be replayed or read by a second, unrelated callback
-        # racing within the TTL window.
-        try:
-            flow = await self._flow_store.getdel(f"adfs_auth_{state}")
-        except Exception as err:
-            self.logger.error(f"ADFS: cannot read the login flow: {type(err).__name__}")
-            raise web.HTTPServiceUnavailable(reason="ADFS: login temporarily unavailable.") from err
         # Fail closed: without a flow started here, by this same browser, the
         # code may belong to somebody else's login (login CSRF).
-        if not flow or not self._is_login_browser(request, state, flow):
-            self.logger.warning("ADFS: rejected callback: unknown, expired or foreign authentication state")
+        flow = await self._claim_login(request, f"adfs_auth_{state}", state)
+        if not flow:
             raise web.HTTPForbidden(reason="ADFS: Invalid or expired authentication state.")
         internal_redirect = self._validate_internal_redirect(flow.get("internal_redirect"))
         # Exactly the redirect_uri ADFS was given at authorize-time.
@@ -298,6 +287,7 @@ class ADFSAuth(ExternalAuth):
             response = await self._finish_device_resume(request, flow)
             if response is None:
                 response = self.home_redirect(request, token=token, token_type=token_type, uri=internal_redirect)
+        # A custom ADFS_CALLBACK_REDIRECT_URL route skips _auth_callback_dispatch.
         self._clear_login_cookie(response, state)
         return response
 

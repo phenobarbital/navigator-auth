@@ -35,11 +35,17 @@ EXPECTED_ACTIONS = {
         "partner:revoke",
         "partner:delete",
     },
+    "api_keys_admin_access": {
+        "apikey:read",
+        "apikey:create",
+        "apikey:revoke",
+    },
 }
-EXPECTED_RESOURCE = {
-    "user_identities_admin_access": "uri:/api/v1/user_identity*",
-    "user_accounts_admin_access": "uri:/api/v1/user_accounts*",
-    "partner_keys_admin_access": "uri:/api/v1/partner/tokens*",
+EXPECTED_RESOURCES = {
+    "user_identities_admin_access": ["uri:/api/v1/user_identity*", "uri:/api/v1/user/identities*"],
+    "user_accounts_admin_access": ["uri:/api/v1/user_accounts*"],
+    "partner_keys_admin_access": ["uri:/api/v1/partner/tokens*"],
+    "api_keys_admin_access": ["uri:/api/v1/api_keys*"],
 }
 
 
@@ -51,8 +57,8 @@ def parsed():
 
 
 class TestPolicyPack:
-    def test_all_three_policies_parse(self, parsed):
-        assert len(parsed) == 3
+    def test_every_policy_parses(self, parsed):
+        assert len(parsed) == len(EXPECTED_ACTIONS)
         assert {p["name"] for p in parsed} == set(EXPECTED_ACTIONS)
 
     def test_actions_match_the_handler_contract(self, parsed):
@@ -80,7 +86,7 @@ class TestPolicyPack:
 
     def test_resources_cover_both_route_shapes(self, parsed):
         for p in parsed:
-            assert p["resources"] == [EXPECTED_RESOURCE[p["name"]]]
+            assert p["resources"] == EXPECTED_RESOURCES[p["name"]]
             assert not p["resources"][0].endswith("/*")
 
     def test_policy_type_defaults_to_resource(self, parsed):

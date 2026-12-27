@@ -8,7 +8,7 @@ import os
 from aiohttp import web
 from navconfig import config
 from navigator.views import BaseView
-from navigator_auth.decorators import allowed_groups
+from navigator_auth.decorators import allowed_groups, first_party_only
 from navigator_auth.responses import JSONResponse
 
 # Variable names matching any of these markers carry sensitive values and
@@ -39,6 +39,7 @@ def _redact(value) -> str:
     return f"{'*' * (length - 3)}{text[-3:]}"
 
 
+@first_party_only()
 @allowed_groups(groups=["superuser"])
 class ConfigHandler(BaseView):
     """ConfigHandler.

@@ -240,6 +240,7 @@ Logging in now answers `503` when the token index cannot be written.
 The user's own logout (`/api/v1/logout`, `GET` or `POST`) is narrower than the invalidation call:
 
 - With a bearer token it revokes only that token, until it expires, and the refresh token issued with it. The session and the user's other tokens stay alive, so other devices keep working; the caller's own session cookie, if it sent one, is expired.
+- With a bearer token and `end_session`, it also deletes the token's session from the session store, together with the user index that points to it. Send `?end_session=true` (also `1`, `yes`, `on`) on `GET` or `POST`, or `"end_session": true` in a `POST` JSON body. The user's other access tokens are not revoked and keep working until they expire, but the session can no longer be renewed with them. A session that belongs to another user, or one created by a later login, is never deleted. Use the invalidation call above to end everything.
 - With only a session cookie, it deletes the session and, when a `POST` body
   supplies `refresh_token`, deletes that refresh binding if it belongs to the
   session's user. A token belonging to another user is ignored.

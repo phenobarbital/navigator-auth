@@ -10,7 +10,6 @@ Covers:
 
 import base64
 import hashlib
-import pytest
 
 from navigator_auth.backends.oauth2.pkce import verify, generate_challenge
 
@@ -67,9 +66,9 @@ class TestS256Verification:
             assert not verify(verifier, upper_challenge, "S256")
 
     def test_unicode_verifier_ascii_required(self):
-        """Non-ASCII verifier must raise (RFC 7636 §4.1 requires ASCII only)."""
-        with pytest.raises((UnicodeEncodeError, ValueError)):
-            verify("vérifier_unicode", "any_challenge", "S256")
+        """Invalid ASCII fails verification without turning a rejection into a 500."""
+
+        assert not verify("vérifier_unicode", "any_challenge", "S256")
 
 
 class TestPlainMethodRejected:

@@ -659,20 +659,13 @@ class TestAzureFlowTtlSplit:
         backend.get_finish_redirect_url = MagicMock()
         backend.queryparams = MagicMock(return_value={})
         backend.get_redirect_uri = MagicMock(return_value="https://app/cb")
-        backend.redirect = MagicMock(return_value="REDIRECT")
-        redis = MagicMock()
-        redis.setex = AsyncMock()
-        redis_cm = MagicMock()
-        redis_cm.__aenter__ = AsyncMock(return_value=redis)
-        redis_cm.__aexit__ = AsyncMock(return_value=False)
         with patch.object(azure_mod, "AZURE_FLOW_TTL", 777), patch.object(
             azure_mod, "AZURE_SESSION_TIMEOUT", 33
-        ), patch.object(azure_mod.aioredis, "Redis", MagicMock(return_value=redis_cm)):
+        ):
             result = await backend.authenticate(make_mocked_request("GET", "/x"))
-        assert result == "REDIRECT"
+        assert result.headers["Location"] == "https://login/x"
         assert app.initiate_auth_code_flow.call_args.kwargs["max_age"] == 33
-        assert redis.setex.await_args.args[1] == 777
-        assert redis.setex.await_args.args[0] == "azure_auth_st-1"
+        assert backend._flow_store.ttls == {"azure_auth_st-1": 777}
 
     def test_azure_session_timeout_is_int(self):
         assert isinstance(AZURE_SESSION_TIMEOUT, int)

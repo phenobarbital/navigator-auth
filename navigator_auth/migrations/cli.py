@@ -37,7 +37,26 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--runtime-role", help="application database role; defaults to DBUSER")
     up.add_argument("--reapply-changed", action="store_true", help="also re-run files whose checksum changed")
     up.add_argument("--fail-fast", action="store_true", help="stop at the first failed file")
+    up.add_argument(
+        "--repair-vault",
+        action="store_true",
+        help="quarantine (soft-delete, blob kept) vault secrets stored in an unsupported format",
+    )
     up.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+    oauth = groups.add_parser("oauth2")
+    client = oauth.add_subparsers(dest="command", required=True).add_parser("client")
+    create = client.add_subparsers(dest="action", required=True).add_parser("create")
+    create.add_argument("--tenant", type=int, required=True)
+    create.add_argument("--name", required=True)
+    create.add_argument("--scope", action="append", required=True)
+    create.add_argument("--redirect-uri", action="append", default=[])
+    create.add_argument("--grant-type", action="append")
+    create.add_argument("--public", action="store_true")
+    create.add_argument("--user-id", type=int)
+    create.add_argument("--gate", action="store_true")
+    create.add_argument("--dsn")
+    create.add_argument("--user")
+    create.add_argument("-v", "--verbose", action="store_true")
     return parser
 
 
@@ -112,6 +131,29 @@ async def _default_connect(dsn: str) -> Any:
     return await asyncpg.connect(dsn)
 
 
+async def _create_oauth_client(conn: Any, args: argparse.Namespace) -> int:
+    """Insert the prepared registration and print the credential once."""
+    from navigator_auth.backends.oauth2.provisioning import ClientProvisioningError, insert_oauth_client
+
+    try:
+        await insert_oauth_client(conn, args.oauth_client)
+    except ClientProvisioningError as error:
+        print(f"navauth: {error}", file=sys.stderr)
+        return EXIT_FAILED
+    except Exception as error:  # pylint: disable=W0718
+        # Only the class name: the database detail can echo the row, secret included.
+        raise RuntimeError(f"oauth client insertion failed ({type(error).__name__})") from None
+
+    client = args.oauth_client
+    print(f"client_id: {client.client_id}")
+    if client.client_secret is not None:
+        print(f"client_secret: {client.client_secret}")
+    print(f"tenant: {client.tenant_id}")
+    print(f"scopes: {', '.join(client.default_scopes)}")
+    print(f"grant_types: {', '.join(client.allowed_grant_types)}")
+    return EXIT_OK
+
+
 def _print_status(statuses: Sequence[Any]) -> None:
     """Print one state line per migration file and a summary."""
     counts = {state: 0 for state in MigrationState}
@@ -143,8 +185,67 @@ def _print_report(report: UpgradeReport) -> None:
     )
 
 
+async def _vault_step(conn: Any, args: argparse.Namespace) -> bool:
+    """Report vault secrets in an unsupported format; quarantine them with ``--repair-vault``.
+
+    The report alone never changes the exit code and never writes. Returns False only
+    when a requested repair failed.
+    """
+    repair = bool(getattr(args, "repair_vault", False)) and not args.check
+    if args.sets and "vault" not in args.sets:
+        if repair:
+            print("navauth: --repair-vault needs the vault set; drop --set or add --set vault", file=sys.stderr)
+        return not repair
+    try:
+        from navigator_auth.vault.repair import find_unsupported_secrets, repair_vault, vault_table_exists
+
+        if not await vault_table_exists(conn):
+            return True
+        report = await (repair_vault(conn) if repair else find_unsupported_secrets(conn))
+    except Exception as error:  # pylint: disable=W0718
+        # Only the class name: a database error detail can echo the row.
+        print(f"navauth: vault {'repair' if repair else 'scan'} failed ({type(error).__name__})", file=sys.stderr)
+        return not repair
+
+    done = {secret.id for secret in report.quarantined}
+    for secret in report.unsupported:
+        state = "quarantined" if secret.id in done else "unreadable"
+        print(f"{state:<11} vault/user={secret.user_id} key={secret.key} (unsupported format)")
+    if not report.unsupported:
+        return True
+    if repair:
+        print(
+            f"vault: {len(report.quarantined)} of {len(report.unsupported)} unsupported secret(s) quarantined"
+            + (f" (run {report.run_id})" if report.run_id else "")
+        )
+    else:
+        print(
+            f"vault: {len(report.unsupported)} secret(s) in an unsupported format; "
+            "run `navauth self upgrade --repair-vault` to quarantine them"
+        )
+    return True
+
+
 async def run(args: argparse.Namespace, *, connect: Callable[[str], Awaitable[Any]] | None = None) -> int:
     """Connect, execute the requested operation, print its report, and return its exit code."""
+    if getattr(args, "group", "self") == "oauth2":
+        from navigator_auth.backends.oauth2.provisioning import ClientProvisioningError, build_static_client
+
+        try:
+            args.oauth_client = build_static_client(
+                tenant_id=args.tenant,
+                client_name=args.name,
+                scopes=args.scope,
+                redirect_uris=args.redirect_uri,
+                grant_types=args.grant_type or ("authorization_code", "refresh_token"),
+                public=args.public,
+                user_id=args.user_id,
+                enforce_access_gate=args.gate,
+            )
+        except ClientProvisioningError as error:
+            print(f"navauth: configuration error: {error}", file=sys.stderr)
+            return EXIT_CONFIG
+
     try:
         dsn, label = resolve_dsn(args)
     except MigrationError as error:
@@ -160,6 +261,8 @@ async def run(args: argparse.Namespace, *, connect: Callable[[str], Awaitable[An
         return EXIT_CONFIG
 
     try:
+        if getattr(args, "group", "self") == "oauth2":
+            return await _create_oauth_client(conn, args)
         runtime_role = await validate_runtime_role(conn, args.runtime_role or conf.DBUSER)
         if args.check:
             statuses = await get_status(conn, args.sets)
@@ -169,6 +272,7 @@ async def run(args: argparse.Namespace, *, connect: Callable[[str], Awaitable[An
                 missing.extend(await missing_runtime_access(conn, migration_set, runtime_role))
             for error in missing:
                 print(f"missing access: {error}")
+            await _vault_step(conn, args)
             return (
                 EXIT_PENDING
                 if missing or any(status.state is not MigrationState.APPLIED for status in statuses)
@@ -183,7 +287,8 @@ async def run(args: argparse.Namespace, *, connect: Callable[[str], Awaitable[An
             fail_fast=args.fail_fast,
         )
         _print_report(report)
-        return EXIT_FAILED if report.failed or report.access_errors else EXIT_OK
+        vault_ok = await _vault_step(conn, args)
+        return EXIT_FAILED if report.failed or report.access_errors or not vault_ok else EXIT_OK
     except MigrationLockError as error:
         print(f"navauth: {error}", file=sys.stderr)
         return EXIT_FAILED

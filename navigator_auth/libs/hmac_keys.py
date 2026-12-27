@@ -8,10 +8,12 @@ naming the setting and its byte length — never the value.
 
 from __future__ import annotations
 
+import hmac
 import logging
 from collections.abc import Mapping
 
 from .. import conf
+from ..exceptions import ConfigError
 
 MIN_HMAC_KEY_BYTES: int = 32
 SECURITY_LOGGER = "navigator_auth.security"  # same name as middlewares/probes.py:31
@@ -22,23 +24,58 @@ def configured_hmac_keys() -> dict[str, str | bytes | None]:
 
     Returns:
         ``{setting label: value}``: "AUTH_SECRET_KEY" -> ``conf.SECRET_KEY``;
-        "AUTH_TOKEN_SECRET" -> ``conf.AUTH_TOKEN_SECRET`` (labelled
-        "AUTH_TOKEN_SECRET (PARTNER_KEY)" when it is the ``PARTNER_KEY`` fallback);
+        "AUTH_TOKEN_SECRET" -> ``conf.AUTH_TOKEN_SECRET``;
         "AUTH_RECOVERY_SECRET" only when it differs from the encoded
         ``SECRET_KEY`` fallback.
     """
     keys: dict[str, str | bytes | None] = {"AUTH_SECRET_KEY": conf.SECRET_KEY}
-    token_secret = conf.AUTH_TOKEN_SECRET
-    if token_secret is not None and token_secret == conf.PARTNER_KEY:
-        token_label = "AUTH_TOKEN_SECRET (PARTNER_KEY)"
-    else:
-        token_label = "AUTH_TOKEN_SECRET"
-    keys[token_label] = token_secret
+    keys["AUTH_TOKEN_SECRET"] = conf.AUTH_TOKEN_SECRET
     secret = conf.SECRET_KEY
     fallback = secret.encode("utf-8") if isinstance(secret, str) else secret
     if conf.AUTH_RECOVERY_SECRET != fallback:
         keys["AUTH_RECOVERY_SECRET"] = conf.AUTH_RECOVERY_SECRET
     return keys
+
+
+#: Settings that must never share a value with a consumer secret.
+_SECRET_SETTINGS = (
+    "SECRET_KEY",
+    "AUTH_TOKEN_SECRET",
+    "AUTH_DEVICE_API_KEY",
+    "AUTH_RECOVERY_SECRET",
+    "PARTNER_KEY",
+)
+
+
+def _secret_bytes(value: str | bytes | None) -> bytes:
+    """Return a configured secret as bytes, empty when unset."""
+    if not value:
+        return b""
+    return value.encode("utf-8") if isinstance(value, str) else bytes(value)
+
+
+def _independent_secret(name: str) -> str:
+    """Return the ``conf`` secret *name*, required and shared with no other setting.
+
+    Args:
+        name: "AUTH_TOKEN_SECRET" or "AUTH_DEVICE_API_KEY".
+
+    Raises:
+        ConfigError: The secret is missing, malformed or equal to another one. The
+            message names settings only.
+    """
+    secret = _secret_bytes(getattr(conf, name))
+    if not secret:
+        raise ConfigError(f"{name} is not configured")
+    if name == "AUTH_DEVICE_API_KEY" and (len(secret) != 32 or not secret.isascii()):
+        raise ConfigError(f"{name} is invalid")
+    for other in _SECRET_SETTINGS:
+        if other != name and hmac.compare_digest(secret, _secret_bytes(getattr(conf, other))):
+            raise ConfigError(f"{name} must not share its value with {other}")
+    try:
+        return secret.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{name} is invalid") from exc
 
 
 def short_hmac_keys(keys: Mapping[str, str | bytes | None]) -> list[tuple[str, int]]:

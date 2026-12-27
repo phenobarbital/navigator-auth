@@ -22,9 +22,9 @@ python examples/oauth2_3lo_server.py     # from the repository root
 Open <http://localhost:5000/> and press **Start OAuth2 login**.
 Demo credentials: `demo` / `demo123` (or `alice` / `alice123`).
 
-> Run it from the repository root: the OAuth2 login and consent pages are
-> rendered from `templates/oauth/`, which `TemplateParser` resolves relative to
-> the project directory.
+> The OAuth2 login and consent pages ship with the package
+> (`navigator_auth/assets/templates/oauth/`). A file of the same name under the
+> project's own `templates/oauth/` replaces the packaged one.
 
 ### What the page walks you through
 
@@ -135,7 +135,7 @@ curl -X POST http://localhost:5000/api/v1/abac/check \
   `is_business_hours`, `is_weekend`, `day_segment`.
 * **`InsecureKeyLengthWarning: The HMAC key is N bytes long`** or the startup WARNING
   `AUTH_SECRET_KEY is N bytes; HMAC keys should be at least 32 bytes` — set `AUTH_SECRET_KEY` and
-  `AUTH_TOKEN_SECRET` / `PARTNER_KEY` to at least 32 bytes (see "Signing keys" in `docs/settings.rst`).
+  `AUTH_TOKEN_SECRET` to at least 32 bytes (see "Signing keys" in `docs/settings.rst`).
 * **`Vault secret failed integrity check ... UnsupportedFormatError`** — a pre-v2 (v1) vault
   secret. Run `navauth self upgrade --set vault --set identity`, then run
   `navigator-vault migrate --dry-run`, then `navigator-vault migrate --run --backup-dir <dir>`.
@@ -174,9 +174,9 @@ python examples/identity_vault_server.py        # from the repository root
 Open <http://localhost:5000/>. The Basic form is pre-filled with the demo
 account the example seeds (`demo` / `demo123`).
 
-> Run it from the repository root: the OAuth2 login/consent pages and the
-> identities management page are rendered from `templates/`, which
-> `TemplateParser` resolves relative to the project directory.
+> The OAuth2 login/consent pages and the identities management page ship with
+> the package (`navigator_auth/assets/templates/`). A file of the same name under
+> the project's own `templates/` replaces the packaged one.
 
 ### What it needs
 

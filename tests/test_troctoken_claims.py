@@ -1,6 +1,7 @@
 """TrocToken payload claims in the session: ``TROCTOKEN_ALLOWED_CLAIMS``."""
 import json
 import logging
+import os
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -8,15 +9,18 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from navigator_session import AUTH_SESSION_OBJECT
 
 from navigator_auth.backends import troc
 from navigator_auth.backends.basic import BasicUser
 from navigator_auth.backends.troc import TrocToken
 from navigator_auth.decorators import _check_superuser
-from navigator_auth.libs.cipher import Cipher
+from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_encode
+from navigator_auth.libs.troctoken import TrocTokenCodec
 
-KEY = "partner-key-for-troctoken-tests-0123456789"
+LOGIN_KEY = bytes(range(32))
+ACCESS_KEY = bytes(range(32, 64))
 EMAIL = "user@example.com"
 RECORD = {"user_id": 42, "username": "user", "email": EMAIL, "first_name": "Real"}
 HOSTILE = {
@@ -30,9 +34,72 @@ HOSTILE = {
 }
 
 
+def _keyring_document() -> str:
+    return json.dumps(
+        {
+            "audience": "navigator-auth-test",
+            "local_issuer": "navigator-test",
+            "keys": [
+                {
+                    "kid": "test-login-1",
+                    "issuer": "navigator-test",
+                    "purpose": "login",
+                    "state": "active",
+                    "key": _b64url_encode(LOGIN_KEY),
+                },
+                {
+                    "kid": "test-access-1",
+                    "issuer": "partner-test",
+                    "purpose": "access",
+                    "state": "active",
+                    "key": _b64url_encode(ACCESS_KEY),
+                    "subjects": [42],
+                },
+            ],
+        }
+    )
+
+
+def _seal(claims: dict, purpose: str) -> str:
+    key, kid, issuer = (
+        (LOGIN_KEY, "test-login-1", "navigator-test")
+        if purpose == "login"
+        else (ACCESS_KEY, "test-access-1", "partner-test")
+    )
+    payload = {
+        "iss": issuer,
+        "aud": "navigator-auth-test",
+        "purpose": purpose,
+        "sub": "42",
+        "iat": int(time.time()),
+        "exp": int(time.time()) + 300,
+        "jti": _b64url_encode(bytes(range(16))),
+        **claims,
+    }
+    protected = _b64url_encode(
+        json.dumps({"alg": "dir", "enc": "A256GCM", "typ": "troctoken-v2", "kid": kid}, separators=(",", ":")).encode()
+    )
+    iv = os.urandom(12)
+    sealed = AESGCM(key).encrypt(iv, json.dumps(payload, separators=(",", ":")).encode(), protected.encode())
+    return ".".join(
+        (
+            protected,
+            "",
+            _b64url_encode(iv),
+            _b64url_encode(sealed[:-16]),
+            _b64url_encode(sealed[-16:]),
+        )
+    )
+
+
 @pytest.fixture
-def backend():
-    """A TrocToken backend with a real cipher; user record and session are stubs."""
+def backend(monkeypatch):
+    """A TrocToken backend with a real v2 codec; user record and session are stubs."""
+    from navigator_auth import conf
+
+    monkeypatch.setattr(conf, "TROCTOKEN_KEYRING", _keyring_document())
+    monkeypatch.setattr(conf, "TROCTOKEN_ISSUE_BUDGET", 10)
+    monkeypatch.setattr(conf, "TROCTOKEN_ALLOWED_CLAIMS", frozenset({"firstName", "lastName", "timestamp"}))
     obj = TrocToken.__new__(TrocToken)
     obj.logger = logging.getLogger(__name__)
     obj.username_attribute = "email"
@@ -40,10 +107,12 @@ def backend():
     obj.user_property = "user"
     obj.session_key_property = "id"
     obj.session_id_property = "session_id"
-    obj.cypher = Cipher(KEY, type="RNC")
+    obj.codec = TrocTokenCodec(TrocKeyRing.from_config(), 300)
     obj._ident = BasicUser
     obj._callbacks = None
     obj.validate_user = AsyncMock(return_value=RECORD)
+    obj._reject_disabled = AsyncMock()
+    obj._consume_token = AsyncMock()
     obj.get_userdata = lambda user: {AUTH_SESSION_OBJECT: {**RECORD, "superuser": False}}
     obj.remember = AsyncMock(return_value=SimpleNamespace(session_id="sid"))
     obj.verify_exceptions = AsyncMock(return_value=False)
@@ -56,20 +125,22 @@ def backend():
     return obj
 
 
-def _request(backend, claims) -> web.Request:
-    payload = {"email": EMAIL, "iat": int(time.time()), "magic": "Navigator", **claims}
-    return make_mocked_request("GET", f"/?auth={backend.cypher.encode(json.dumps(payload))}")
+def _request(backend, claims, purpose) -> web.Request:
+    token = _seal(claims, purpose)
+    if purpose == "login":
+        return make_mocked_request("POST", "/api/v1/login", headers={"Authorization": f"TrocToken {token}"})
+    return make_mocked_request("GET", "/resource", headers={"Authorization": f"TrocToken {token}"})
 
 
 async def _login(backend, claims) -> tuple:
     """Log in and return the session data and the user object."""
-    userdata = await backend.authenticate(_request(backend, claims))
+    userdata = await backend.authenticate(_request(backend, claims, "login"))
     return userdata[AUTH_SESSION_OBJECT], backend.remember.await_args.args[3]
 
 
 async def _middleware(backend, claims) -> tuple:
     """Send a request through the middleware and return the user's data and object."""
-    await backend.auth_middleware(_request(backend, claims), AsyncMock(return_value=web.Response()))
+    await backend.auth_middleware(_request(backend, claims, "access"), AsyncMock(return_value=web.Response()))
     user = backend._set_user_request.call_args.args[1]
     return user.userdata, user
 
@@ -97,10 +168,10 @@ class TestSessionClaims:
         assert (session["firstName"], session["lastName"], session["timestamp"]) == ("A", "B", "1.0")
 
     async def test_configured_claim(self, backend, enter, monkeypatch):
-        """An added claim is copied, but still cannot replace a record value."""
+        """Backend configuration cannot widen the codec's safe display projection."""
         monkeypatch.setattr(troc, "TROCTOKEN_ALLOWED_CLAIMS", frozenset({"store", "first_name"}))
         session, _ = await enter(backend, {"store": 7, "first_name": "Fake", "other": 1})
-        assert session["store"] == 7
+        assert "store" not in session
         assert session["first_name"] == "Real"
         assert "other" not in session
 
@@ -108,5 +179,5 @@ class TestSessionClaims:
 def test_ignored_claims_logged_by_name_only(backend, caplog):
     with caplog.at_level(logging.INFO, logger=__name__):
         backend._merge_claims({}, {"groups": ["private-value"], "iat": 1, "email": EMAIL})
-    assert "['groups']" in caplog.text
+    assert "groups" in caplog.text
     assert "private-value" not in caplog.text

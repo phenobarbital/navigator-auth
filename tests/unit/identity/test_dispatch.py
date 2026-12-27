@@ -6,6 +6,7 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 from navigator_auth.exceptions import AuthException
+from .conftest import bound, browser_headers
 
 
 def _make_backend():
@@ -40,13 +41,13 @@ class TestAuthCallbackDispatch:
     async def test_link_state_routes_to_finish_identity_link(self):
         backend = _make_backend()
         flow = {"user_id": 7, "flow": "identity_link"}
-        backend._flow_store.consume_link = AsyncMock(return_value=flow)
+        backend._flow_store.consume_link = AsyncMock(return_value=bound(flow))
         backend.finish_identity_link = AsyncMock(
             return_value=web.Response(text="linked")
         )
         backend.auth_callback = AsyncMock()
         request = make_mocked_request(
-            "GET", "/auth/testsvc/callback/?state=abc123&code=xyz"
+            "GET", "/auth/testsvc/callback/?state=abc123&code=xyz", headers=browser_headers("abc123")
         )
         response = await backend._auth_callback_dispatch(request)
         backend.finish_identity_link.assert_awaited_once()

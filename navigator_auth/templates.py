@@ -1,9 +1,15 @@
+import logging
 from typing import Optional
 from collections.abc import Callable
 from pathlib import Path
 from aiohttp import web
 from navconfig import config
 from jinja2 import Environment, FileSystemLoader, TemplateError, TemplateNotFound
+
+logger = logging.getLogger("navigator.templates")
+
+#: Templates shipped with the package: the fallback for ``BASE_DIR/templates``.
+TEMPLATES_DIR = Path(__file__).parent / "assets" / "templates"
 
 jinja_config = {
     "enable_async": True,
@@ -172,12 +178,10 @@ class TemplateParser:
         try:
             template = self.env.get_template(str(filename))
         except Exception as ex:
-            # return 404 Not Found:
-            args['headers']['X-TEMPLATE-ERROR'] = str(ex)
-            raise web.HTTPNotFound(
-                reason=f'Missing or Wrong Template file: {filename}: \n {ex!s}',
-                **args
-            )
+            # The detail stays in the log: it holds server paths, and its line
+            # breaks are not valid in a reason phrase or a header.
+            logger.error("Missing or wrong template %s: %s", filename, ex)
+            raise web.HTTPNotFound(reason=f"Missing or wrong template: {filename}", **args) from ex
         ## processing the template:
         try:
             result = await template.render_async(**params)
@@ -189,8 +193,5 @@ class TemplateParser:
             }
             return web.Response(**response)
         except Exception as ex:
-            args['headers']['X-TEMPLATE-ERROR'] = str(ex)
-            raise web.HTTPBadRequest(
-                reason=f'Error Parsing Template {filename}: {ex}',
-                **args
-            )
+            logger.exception("Error rendering template %s", filename)
+            raise web.HTTPBadRequest(reason=f"Error rendering template: {filename}", **args) from ex

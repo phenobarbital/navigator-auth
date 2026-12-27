@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+{% autoescape true %}<!DOCTYPE html>
 <html>
 <head>
     <title>Identities Vault</title>
@@ -109,7 +109,7 @@
                                 {% if not identity.has_refresh_token %}disabled{% endif %}
                                 onclick="refreshIdentity('{{ identity.identity_id }}')">Refresh</button>
                         <button class="btn-delete"
-                                onclick="deleteIdentity('{{ identity.identity_id }}', '{{ identity.auth_provider }}')">Delete</button>
+                                onclick='deleteIdentity({{ identity.identity_id|string|tojson }}, {{ identity.auth_provider|tojson }})'>Delete</button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -183,4 +183,4 @@
         });
     </script>
 </body>
-</html>
+</html>{% endautoescape %}

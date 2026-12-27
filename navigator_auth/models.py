@@ -4,7 +4,7 @@ Model System for Navigator Auth.
 Model for User, Group and Roles for Navigator Auth.
 """
 from uuid import UUID, uuid4
-from typing import Optional
+from typing import Optional, Union
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 import jwt
@@ -12,6 +12,7 @@ from slugify import slugify
 from datamodel.types import Text
 from asyncdb.models import Model, Column
 from .libs.cipher import Cipher
+from .libs.hmac_keys import _independent_secret
 from .libs.json import json_encoder
 from .conf import (
     AUTH_DB_SCHEMA,
@@ -20,7 +21,6 @@ from .conf import (
     AUTH_DEFAULT_ISSUER,
     SECRET_KEY,
     AUTH_JWT_ALGORITHM,
-    AUTH_TOKEN_SECRET,
 )
 
 
@@ -173,7 +173,7 @@ class UserDevices(Model):
             )
         if not self.api_key:
             ## generate the API key for Name:
-            cipher = Cipher(AUTH_TOKEN_SECRET, type="AES")
+            cipher = Cipher(_independent_secret("AUTH_DEVICE_API_KEY"), type="AES")
             data = {"user_id": self.user_id, "device_id": self.device_id}
             self.api_key = cipher.encode(json_encoder(data))
 
@@ -316,39 +316,73 @@ class UserAccount(Model):
 def expiration_date(days=365):
     return datetime.now() + timedelta(days=days)
 
-class Client(Model):
-    client_id: int = Column(required=False, primary_key=True, db_default="auto", repr=False)
-    # FEAT-093 TASK-023: opaque public identifier — never expose client_id PK on the wire.
-    client_uid: str = Column(required=False)  # UNIQUE, set by DDL/backfill
-    client: str = Column(required=False)
+class OAuth2ClientModel(Model):
+    """One OAuth2 client registration (``auth.oauth_clients``).
+
+    ``client_id`` is the owning tenant (``auth.clients.client_id``), not the
+    OAuth2 identifier: the wire identifier is ``client_uid`` and the internal
+    key is ``oauth_client_id``.
+    """
+
+    oauth_client_id: int = Column(required=False, primary_key=True, db_default="auto", repr=False)
+    client_uid: str = Column(required=True)
+    client_id: int = Column(required=True)
     client_name: str = Column(required=True)
-    client_secret: str = Column(required=False, secret=True)
-    client_type: str = Column(required=True, default='public')
+    client_secret: str = Column(required=False, secret=True, repr=False)
+    client_type: str = Column(required=True, default="public")
     redirect_uris: list = Column(required=False, default_factory=list)
     policy_uri: str = Column(required=False)
     client_logo_uri: str = Column(required=False)
-    # FEAT-095 TASK-040: optional — a client self-registered through RFC 7591
-    # Dynamic Client Registration has no owning user (registration is anonymous
-    # by design, D1); the access gate is what controls who may use it.
     user_id: User = Column(required=False, fk="user_id|username")
     default_scopes: list = Column(required=False, default_factory=list)
     allowed_grant_types: list = Column(required=False, default_factory=list)
-    # FEAT-095 TASK-040: RFC 7591 registration metadata.
-    # "none" designates a public client (no secret; PKCE mandatory).
     token_endpoint_auth_method: str = Column(required=False)
-    # 'static' (operator-provisioned) | 'dcr' (self-registered) — auditability.
-    registration_source: str = Column(required=False, default='static')
-    # Per-client access gate (TASK-042); DCR clients are born gated.
+    registration_source: str = Column(required=False, default="static")
     enforce_access_gate: bool = Column(required=False, default=False)
-    created_at: datetime = Column(required=False, default=datetime.now)
-    updated_at: datetime = Column(required=False, default=datetime.now)
     is_active: bool = Column(required=True, default=True)
     expiration_date: datetime = Column(required=False, default=expiration_date)
+    created_at: datetime = Column(required=False, default=datetime.now)
+    updated_at: datetime = Column(required=False, default=datetime.now)
+
+    class Meta:
+        name = "oauth_clients"
+        schema = AUTH_DB_SCHEMA
+        strict = True
+        connection = None
+        frozen = False
+
+
+class TenantClient(Model):
+    """A tenant: the ``clients`` table seen by the platform, not by the OAuth2 server.
+
+    OAuth2 registrations are stored separately in ``oauth_clients``; this model
+    declares only platform-owned tenant columns.
+    """
+
+    client_id: int = Column(required=False, primary_key=True, db_default="auto", repr=False)
+    # VARCHAR or UUID, depending on the deployment.
+    client_uid: Union[str, UUID] = Column(required=False, default_factory=lambda: str(uuid4()))
+    client: str = Column(required=False)
+    client_name: str = Column(required=True)
+    description: str = Column(required=False)
+    auth_backends: Optional[list] = Column(required=False, default_factory=list)
+    attributes: Optional[dict] = Column(required=False, default_factory=dict)
+    client_slug: str = Column(required=False)
+    subdomain_prefix: str = Column(required=False)
+    branding: Optional[dict] = Column(required=False, default_factory=dict)
+    slideshow: Optional[list] = Column(required=False, default_factory=list)
+    is_active: bool = Column(required=False, default=True)
+    created_at: datetime = Column(required=False, default=datetime.now, repr=False)
+    updated_at: datetime = Column(required=False, default=datetime.now, repr=False)
+    created_by: Optional[str] = Column(required=False, repr=False)
 
     def __post_init__(self) -> None:
-        super(Client, self).__post_init__()
+        super(TenantClient, self).__post_init__()
+        # Fill client from client_name, and client_slug from client, when missing.
         if not self.client and self.client_name:
             self.client = slugify(self.client_name)
+        if not self.client_slug and self.client:
+            self.client_slug = self.client
 
     class Meta:
         name = "clients"

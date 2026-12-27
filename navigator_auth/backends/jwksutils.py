@@ -64,7 +64,7 @@ def _fetch_discovery_meta(tenant_id=None, discovery_url: str = None):
         else:
             discovery_url = f"https://login.microsoftonline.com/{tenant_id}/.well-known/openid-configuration"
     try:
-        print("DISCOVERY URL: ", discovery_url)
+        logging.debug("Discovery URL: %s", discovery_url)
         response = requests.get(discovery_url, timeout=60)
         response.raise_for_status()
     except requests.exceptions.HTTPError as err:
@@ -75,7 +75,6 @@ def _fetch_discovery_meta(tenant_id=None, discovery_url: str = None):
 
 def get_kid(token):
     headers = jwt.get_unverified_header(token)
-    # print('KID HEADERS: ', headers)
     if not headers:
         raise InvalidToken("missing headers")
     try:
@@ -86,7 +85,6 @@ def get_kid(token):
 
 def get_jwks_uri(tenant_id: str = None, discovery_url: str = None):
     meta = _fetch_discovery_meta(tenant_id, discovery_url)
-    # print('META JWKS: ', meta)
     if "jwks_uri" in meta:
         return meta["jwks_uri"]
     else:

@@ -27,7 +27,7 @@ FEAT-094 changes (in task order):
 
 from datetime import datetime, timedelta, timezone
 from typing import Any, NoReturn, Optional
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Mapping
 from contextlib import asynccontextmanager
 import base64
 import hashlib
@@ -61,7 +61,9 @@ from ...conf import (
     AUTH_EXCLUDE_LIST_KEY,
     REDIS_URL,
     OAUTH_ACCESS_TOKEN_TTL,
+    OAUTH_ALLOW_PUBLIC_CLIENTS,
     OAUTH_REQUIRE_PKCE_PUBLIC,
+    OAUTH_REQUIRE_STATE,
     OAUTH_REFRESH_TOKEN_TTL,
     OAUTH_REFRESH_ABSOLUTE_TTL,
     OAUTH_REFRESH_ROTATION,
@@ -84,7 +86,9 @@ from ...conf import (
     # FEAT-095 TASK-040
     OAUTH_DCR_REDIRECT_ALLOWLIST,
     OAUTH_DCR_DEFAULT_SCOPES,
+    OAUTH_DCR_ALLOWED_SCOPES,
     OAUTH_DCR_GATE_NEW_CLIENTS,
+    OAUTH_DCR_DEFAULT_CLIENT_ID,
     OAUTH_DCR_RATE_LIMIT,
     OAUTH_DCR_UNUSED_TTL,
     # FEAT-095 TASK-041
@@ -109,12 +113,17 @@ from navigator_session.conf import (
 )
 from ...middlewares.csrf import csrf_form_token
 from ...exceptions import (
+    AuthExpired,
     FailedAuth,
     UserNotFound,
     InvalidAuth,
     IdentityStoreUnavailable,
+    TooManyAttempts,
+    ConfigError,
 )
+from ...libs.login_attempts import LoginAttemptGuard
 from ...responses import JSONResponse, RedirectResponse
+from ...scopes import enforce_baseline, scope_exempt
 from ..abstract import BaseAuthBackend, user_is_active
 from ... import conf as auth_conf
 from ...exceptions import MFARefused
@@ -135,6 +144,7 @@ from .models import (
     OauthRefreshToken,
     OauthGrant,
     OauthAccessTokenRecord,
+    OauthCodeReceipt,
     is_oauth_user_token,
 )
 from .client_backend import PostgresClientStorage, RedisClientStorage, MemoryClientStorage
@@ -179,7 +189,17 @@ METADATA_CACHE_MAX_ENTRIES: int = 32
 #: Internal payload key carrying the percent-decoded variant of a
 #: client_secret presented via HTTP Basic (FEAT-095 review finding).  Never
 #: read as a credential itself — only `_secret_matches` consults it.
-BASIC_SECRET_ALT_KEY: str = "_basic_client_secret_decoded"
+BASIC_SECRET_ALT_KEY = object()  # Cannot be supplied as a form field.
+
+#: RFC 8628 device grant identifier.
+DEVICE_CODE_GRANT: str = "urn:ietf:params:oauth:grant-type:device_code"
+
+#: Grant types of a client registered without any (RFC 7591 §2 default, plus
+#: the refresh that the authorization-code flow issues).
+DEFAULT_CLIENT_GRANT_TYPES: tuple = ("authorization_code", "refresh_token")
+
+#: RFC 6749 Appendix A.5: ``state = 1*VSCHAR`` (empty means "not sent").
+_STATE_PATTERN = re.compile(r"[\x20-\x7E]*")
 
 #: FEAT-106 review fix #1 (M6): opaque handle of one browser authentication event.
 #: The record (Redis, keyed by sha256 of the handle) carries the login's assurance so it
@@ -462,6 +482,37 @@ class Oauth2Provider(BaseAuthBackend):
         # FEAT-095 TASK-042: per-client access gate storage.
         self.client_access_storage = get_client_access_storage(storage_type, REDIS_URL)
         app["oauth2_client_access_storage"] = self.client_access_storage
+        # Failed-login counter and lock for the login form; same Redis keys as BasicAuth.
+        self._login_guard = LoginAttemptGuard()
+        self._require_code_reuse_support()
+
+    def _require_code_reuse_support(self) -> None:
+        """Refuse to start with stores that cannot attribute and revoke a reused code.
+
+        A subclass that replaces a store after ``super().on_startup()`` must call this again.
+
+        Raises:
+            ConfigError: A configured store lacks a required operation.
+        """
+        required = (
+            (self.code_storage, ("get_receipt", "consume_with_receipt")),
+            (self.refresh_token_storage, ("get_token", "save_token", "revoke_token", "revoke_chain")),
+            (self.access_token_storage, ("save_grant_token", "revoke_code_family", "bind_reuse_stores")),
+        )
+        for storage, names in required:
+            missing = [name for name in names if not callable(getattr(storage, name, None))]
+            if missing:
+                raise ConfigError(f"{type(storage).__name__} lacks {', '.join(missing)} (code reuse, RFC 6749 4.1.2)")
+
+        self.access_token_storage.bind_reuse_stores(self.code_storage, self.refresh_token_storage)
+        self._reuse_stores = (self.code_storage, self.refresh_token_storage, self.access_token_storage)
+
+    def _check_reuse_stores(self) -> None:
+        """A provider swapping stores after startup must bind them again before issuing grants."""
+        configured = getattr(self, "_reuse_stores", None)
+        current = (self.code_storage, self.refresh_token_storage, self.access_token_storage)
+        if configured and any(new is not old for new, old in zip(current, configured)):
+            raise RuntimeError("OAuth2 code reuse stores changed after startup")
 
     async def on_cleanup(self, app: web.Application):
         """Close every Redis-backed storage opened in ``on_startup``.
@@ -491,6 +542,12 @@ class Oauth2Provider(BaseAuthBackend):
                 await redis_conn.aclose()
             except Exception as ex:  # pylint: disable=W0703
                 self.logger.warning(f"Oauth2Provider: error closing {attr} Redis connection: {ex}")
+        guard = getattr(self, "_login_guard", None)
+        if guard is not None:
+            try:
+                await guard.close()
+            except Exception as ex:  # pylint: disable=W0703
+                self.logger.warning(f"Oauth2Provider: error closing the login guard: {type(ex).__name__}")
 
     def get_successful_callbacks(self) -> list[Awaitable]:
         fns = []
@@ -522,7 +579,7 @@ class Oauth2Provider(BaseAuthBackend):
         if not params:
             return url
         parsed = urlparse(url)
-        query = urlencode(params)
+        query = "&".join(part for part in (parsed.query, urlencode(params)) if part)
         return urlunparse(parsed._replace(query=query))
 
     def redirect(self, uri: str, location: bool = False):
@@ -597,7 +654,7 @@ class Oauth2Provider(BaseAuthBackend):
             else:
                 data = {}
         else:
-            data = {key: val for (key, val) in request.query.items()}
+            data = request.query.copy()
         return data
 
     async def check_session(self, request):
@@ -1010,6 +1067,10 @@ class Oauth2Provider(BaseAuthBackend):
                 scopes=OAUTH_SCOPES,
             ),
         }
+        if not OAUTH_ALLOW_PUBLIC_CLIENTS:
+            for endpoint in ("token", "revocation"):
+                key = f"{endpoint}_endpoint_auth_methods_supported"
+                documents["as"][key] = [m for m in documents["as"][key] if m != "none"]
         self._metadata_cache[issuer] = documents
         return documents
 
@@ -1047,42 +1108,42 @@ class Oauth2Provider(BaseAuthBackend):
     # OAuth 2.1 / Claude conformance (FEAT-095 TASK-044, decision D5)
     # ------------------------------------------------------------------
 
-    def _merge_basic_auth(self, request: web.Request, payload: dict) -> dict:
-        """Fold ``client_secret_basic`` credentials into the payload.
+    @staticmethod
+    def _has_duplicates(data: Mapping) -> bool:
+        """Check aiohttp multidicts before any conversion to dict."""
+        return len(data) != len(set(data))
 
-        RFC 6749 §2.3.1 makes HTTP Basic the mandatory-to-implement client
-        authentication method, and TASK-039's metadata advertises both it and
-        ``client_secret_post``; advertising a method we do not accept is how
-        clients end up failing with no useful error.
-
-        Credentials already present in the body win, so this cannot override
-        an explicit ``client_id``/``client_secret``.
-        """
-        auth_header = request.headers.get("Authorization", "")
-        if not auth_header.startswith("Basic "):
-            return payload
-        try:
-            decoded = base64.b64decode(auth_header[6:]).decode("utf-8")
-            client_id, client_secret = decoded.split(":", 1)
-        except Exception:  # pylint: disable=W0703
-            # A malformed header is simply not credentials; the downstream
-            # client check will reject the request on its own terms.
-            return payload
+    def _merge_basic_auth(self, request: web.Request, payload: Mapping) -> dict | web.Response:
+        """Validate one credential source, preserving raw Basic secret compatibility."""
+        if not isinstance(payload, Mapping) or self._has_duplicates(payload):
+            return self._error_response("invalid_request", "Expected unique form parameters.")
+        headers = getattr(request, "headers", {})
         merged = dict(payload)
-        # RFC 6749 §2.3.1 says the two components are form-urlencoded before
-        # base64, but many real clients send them raw — and a raw secret
-        # containing '+' or '%' would be corrupted by decoding it ('ab+cd'
-        # would become 'ab cd').  The two cases are indistinguishable, so the
-        # raw value is used as-is (this is also what /oauth2/introspect did
-        # before FEAT-095) and the decoded form is carried alongside it for
-        # `_secret_matches` to accept as well.
-        if not merged.get("client_id"):
-            merged["client_id"] = client_id
-        if not merged.get("client_secret"):
-            merged["client_secret"] = client_secret
-            decoded = unquote_plus(client_secret)
-            if decoded != client_secret:
-                merged[BASIC_SECRET_ALT_KEY] = decoded
+        if any(not isinstance(merged.get(name, ""), str) for name in ("client_id", "client_secret")):
+            return self._error_response("invalid_request", "Expected string client credentials.")
+        if not isinstance(headers, Mapping) or "Authorization" not in headers:
+            return merged
+        if hasattr(headers, "getall") and len(headers.getall("Authorization")) != 1:
+            return self._error_response("invalid_request", "Multiple Authorization headers.")
+        if "client_secret" in merged:
+            return self._error_response("invalid_request", "Use only one client authentication method.")
+        scheme, _, credentials = headers["Authorization"].partition(" ")
+        if scheme.lower() != "basic":
+            return self._invalid_client(request, "Unsupported client authentication method.")
+        try:
+            decoded = base64.b64decode(credentials.strip(), validate=True).decode("utf-8")
+            client_id, secret = decoded.split(":", 1)
+            client_id = unquote_plus(client_id, errors="strict")
+        except ValueError:
+            return self._invalid_client(request, "Invalid Basic credentials.")
+        if not client_id:
+            return self._invalid_client(request, "Missing client identifier.")
+        if "client_id" in merged and merged["client_id"] != client_id:
+            return self._error_response("invalid_request", "Conflicting client identifiers.")
+        merged.update(client_id=client_id, client_secret=secret)
+        alternate = unquote_plus(secret)
+        if alternate != secret:
+            merged[BASIC_SECRET_ALT_KEY] = alternate
         return merged
 
     @staticmethod
@@ -1101,9 +1162,151 @@ class Oauth2Provider(BaseAuthBackend):
             candidates.append(alternate)
         matched = False
         for candidate in candidates:
-            if hmac.compare_digest(stored, candidate):
+            if hmac.compare_digest(stored.encode("utf-8"), str(candidate).encode("utf-8")):
                 matched = True
-        return matched
+        # A client with no stored secret has nothing to authenticate with: an
+        # empty secret must never match an empty (or absent) presented one.
+        return matched and bool(stored)
+
+    # ------------------------------------------------------------------
+    # Client type, client authentication, grant and scope policy
+    # (RFC 6749 §2.1, §2.3, §3.2.1, §3.3, §4.4, §5.2)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _is_public_client(client) -> bool:
+        """Whether the client is registered as public (RFC 6749 §2.1).
+
+        Anything that is not explicitly ``public`` is treated as confidential,
+        so an unknown or malformed ``client_type`` fails closed.
+        """
+        return str(getattr(client, "client_type", "") or "").strip().lower() == "public"
+
+    def _public_client_refused(self, client) -> Optional[web.Response]:
+        """Refuse a public client when ``OAUTH_ALLOW_PUBLIC_CLIENTS`` is off.
+
+        Returns:
+            The ``unauthorized_client`` response to send, or ``None``.
+        """
+        if OAUTH_ALLOW_PUBLIC_CLIENTS or not self._is_public_client(client):
+            return None
+        return self._error_response("unauthorized_client", "Public clients are disabled on this server.")
+
+    def _client_type_claim(self, client) -> str:
+        """Value of the ``client_type`` claim of a token issued to ``client``."""
+        return "public" if self._is_public_client(client) else "confidential"
+
+    @staticmethod
+    def _client_allows_grant(client, grant_type: str) -> bool:
+        """Whether ``grant_type`` is registered for the client.
+
+        Legacy static clients without grants get the local compatibility
+        default (``DEFAULT_CLIENT_GRANT_TYPES``); ``client_credentials`` and
+        the device grant therefore always need an explicit registration.
+        """
+        registered = [g for g in (getattr(client, "allowed_grant_types", None) or []) if g]
+        if getattr(client, "registration_source", None) == "dcr":
+            return grant_type != "client_credentials" and grant_type in registered
+        return grant_type in (registered or DEFAULT_CLIENT_GRANT_TYPES)
+
+    def _unauthorized_client(self, grant_type: str) -> web.Response:
+        """RFC 6749 §5.2 ``unauthorized_client`` for a grant the client may not use."""
+        return self._error_response(
+            "unauthorized_client",
+            f"This client is not authorized to use the '{grant_type}' grant type.",
+        )
+
+    def _invalid_client(self, request, description: str) -> web.Response:
+        """RFC 6749 §5.2 ``invalid_client``.
+
+        Answers 401 with ``WWW-Authenticate`` when the client authenticated
+        through the ``Authorization`` header, as the RFC requires; 400 otherwise.
+        """
+        header = getattr(request, "headers", None)
+        authorization = header.get("Authorization", "") if isinstance(header, Mapping) else ""
+        if isinstance(authorization, str) and authorization:
+            return JSONResponse(
+                {"error": "invalid_client", "error_description": description},
+                status=401,
+                headers={"WWW-Authenticate": 'Basic realm="oauth2"'},
+            )
+        return self._error_response("invalid_client", description)
+
+    def _authenticate_client(self, client, payload: dict, request) -> Optional[web.Response]:
+        """Authenticate the client at the token endpoint (RFC 6749 §3.2.1).
+
+        A public client has no credentials and is only identified.  Every
+        other client must present the secret it was registered with; one with
+        no stored secret cannot authenticate at all.
+
+        Returns:
+            The error response to send, or ``None`` when the client is accepted.
+        """
+        if self._is_public_client(client):
+            return None
+        if not self._secret_matches(client.client_secret or "", payload):
+            return self._invalid_client(request, "Invalid client_secret.")
+        return None
+
+    @staticmethod
+    def _registered_scopes(client) -> list:
+        """The scopes registered for the client, as a list."""
+        raw = getattr(client, "default_scopes", None) or []
+        if isinstance(raw, str):
+            raw = raw.split()
+        return [s for s in raw if s]
+
+    def _validate_scopes(self, client, scopes: list) -> Optional[web.Response]:
+        """Check requested scopes against the client and the scope registry.
+
+        Every scope must be registered for the client (RFC 6749 §3.3); a
+        client with no registered scope may only use ``default``.  When the
+        ``OAUTH_SCOPES`` registry is configured the scopes must be known to it.
+
+        Returns:
+            The ``invalid_scope`` response to send, or ``None`` when valid.
+        """
+        allowed = self._registered_scopes(client) or ["default"]
+        if getattr(client, "registration_source", None) == "dcr":
+            allowed = [s for s in allowed if s in OAUTH_DCR_ALLOWED_SCOPES]
+        invalid_scopes = [s for s in scopes if s not in allowed]
+        if invalid_scopes:
+            return self._error_response(
+                "invalid_scope",
+                f"Scope(s) not allowed: {', '.join(invalid_scopes)}",
+            )
+        if OAUTH_SCOPES:
+            unknown_scopes = [s for s in scopes if s not in OAUTH_SCOPES]
+            if unknown_scopes:
+                return self._error_response(
+                    "invalid_scope",
+                    f"Unknown scope(s): {', '.join(unknown_scopes)}",
+                )
+        return None
+
+    def _validate_state(self, data) -> Optional[web.Response]:
+        """Check the ``state`` of an authorization request.
+
+        ``state`` must be made of printable ASCII (RFC 6749 Appendix A.5).  A
+        request that carries no PKCE challenge has no other CSRF protection,
+        so with ``OAUTH_REQUIRE_STATE`` it must carry a ``state`` (RFC 6749
+        §10.12, RFC 9700 §2.1).
+
+        Returns:
+            The ``invalid_request`` response to send, or ``None`` when valid.
+        """
+        state = data.get("state") or ""
+        if not isinstance(state, str) or not _STATE_PATTERN.fullmatch(state):
+            return self._error_response(
+                "invalid_request",
+                "The 'state' parameter must contain only printable ASCII characters.",
+            )
+        if OAUTH_REQUIRE_STATE and not state and not data.get("code_challenge"):
+            return self._error_response(
+                "invalid_request",
+                "The 'state' parameter is required when no PKCE code_challenge is sent.",
+            )
+        return None
 
     def _resource_audience(self, marker: str, resource: Optional[str]):
         """Build the ``aud`` claim for a token.
@@ -1281,12 +1484,7 @@ class Oauth2Provider(BaseAuthBackend):
         return result
 
     async def _revoke_client_jtis(self, user_id: int, client_uid: str) -> int:
-        """Revoke every live jti belonging to (user, client).
-
-        ``AccessTokenStorage`` is keyed by jti with no (user, client) index,
-        so the live set is swept over its own Redis handle.  This runs only on
-        an administrative deactivation, never on the request path.
-        """
+        """Sweep even pre-index records for administrative deactivation only."""
         storage = self.access_token_storage
         redis_conn = getattr(storage, "redis", None)
         if storage is None or redis_conn is None:
@@ -1556,7 +1754,9 @@ class Oauth2Provider(BaseAuthBackend):
             )
 
         try:
-            reg = validate_registration(body, OAUTH_DCR_POLICY, OAUTH_DCR_REDIRECT_ALLOWLIST)
+            reg = validate_registration(
+                body, OAUTH_DCR_POLICY, OAUTH_DCR_REDIRECT_ALLOWLIST, allow_public=OAUTH_ALLOW_PUBLIC_CLIENTS
+            )
         except DCRError as exc:
             return self._error_response(exc.error, exc.description, status=exc.status)
 
@@ -1564,7 +1764,11 @@ class Oauth2Provider(BaseAuthBackend):
             reg,
             default_scopes=OAUTH_DCR_DEFAULT_SCOPES,
             gate_new_clients=OAUTH_DCR_GATE_NEW_CLIENTS,
+            tenant_id=OAUTH_DCR_DEFAULT_CLIENT_ID,
         )
+
+        if self._validate_scopes(client, self._registered_scopes(client) or ["default"]) is not None:
+            return self._error_response("invalid_client_metadata", "Scope not allowed for dynamic registration.")
 
         saved = await self.client_storage.save_client(client, request)
         if not saved:
@@ -1584,7 +1788,11 @@ class Oauth2Provider(BaseAuthBackend):
 
         response = build_registration_response(reg, client)
         # exclude_none drops client_secret for public clients (RFC 7591 §3.2.1).
-        return JSONResponse(response.model_dump(exclude_none=True), status=201)
+        return JSONResponse(
+            response.model_dump(exclude_none=True),
+            status=201,
+            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+        )
 
     async def reap_unused_dcr_clients(self, request: web.Request = None) -> int:
         """Sweep DCR clients that never completed a token exchange.
@@ -1631,6 +1839,8 @@ class Oauth2Provider(BaseAuthBackend):
         B4: validates response_type == "code".
         """
         data = await self.get_payload(request)
+        if not isinstance(data, Mapping) or self._has_duplicates(data):
+            return self._error_response("invalid_request", "Expected unique authorization parameters.")
 
         # FEAT-095 TASK-041: resume a request parked before an upstream-IdP
         # hop.  Single-use; an expired flow restarts cleanly as
@@ -1648,37 +1858,40 @@ class Oauth2Provider(BaseAuthBackend):
                 )
             data = restored
 
-        # B4: validate response_type
-        response_type = data.get("response_type", "code")
-        if response_type != "code":
-            return self._error_response(
-                "unsupported_response_type",
-                f"response_type '{response_type}' is not supported; use 'code'.",
-            )
-
-        # FEAT-095 TASK-044 (RFC 8707): validate the resource indicator.
-        resource = data.get("resource")
-        if resource and not validate_resource_uri(resource):
-            return self._error_response(
-                "invalid_target",
-                "The 'resource' parameter must be an absolute URI " "without a fragment.",
-            )
-
         client_id = data.get("client_id")
         if not client_id:
             raise web.HTTPBadRequest(reason="Missing client_id")
-
-        redirect_uri = data.get("redirect_uri")
-
-        # B3: validate client and redirect_uri (exact match).
-        # On mismatch, render an error page — never redirect.
         client = await self.client_storage.get_client(client_id, request=request)
         if not client:
             raise web.HTTPBadRequest(reason="Invalid client_id")
-        requested_scope = data.get("scope", "default")
+        redirect_uri = self._registered_redirect(client, data.get("redirect_uri"))
+        if not redirect_uri:
+            return self._error_response("invalid_request", "Missing or unregistered redirect_uri.")
+
+        # Only a validated callback may receive authorization errors.
+        state = data.get("state") or ""
+        if not isinstance(state, str) or not _STATE_PATTERN.fullmatch(state):
+            return self._error_response("invalid_request", "Invalid state.")
+
+        def redirect_error(error: str) -> web.Response:
+            params = {"error": error}
+            if state:
+                params["state"] = state
+            return RedirectResponse(self.prepare_url(redirect_uri, params))
+
+        if not data.get("response_type"):
+            return redirect_error("invalid_request")
+        if data["response_type"] != "code":
+            return redirect_error("unsupported_response_type")
+        resource = data.get("resource")
+        if resource and not validate_resource_uri(resource):
+            return redirect_error("invalid_target")
+        requested_scope = data.get("scope") or "default"
         rejected = self._validate_client_grant(client, redirect_uri, requested_scope)
+        if rejected is None:
+            rejected = self._validate_authorization_proof(client, data)
         if rejected is not None:
-            return rejected
+            return redirect_error(json.loads(rejected.body)["error"])
         scopes = requested_scope.split()
 
         # Check user session.
@@ -1732,7 +1945,7 @@ class Oauth2Provider(BaseAuthBackend):
                             request,
                             client,
                             user_obj,
-                            redirect_uri,
+                            data.get("redirect_uri"),
                             requested_scope,
                             data.get("state", ""),
                             data.get("code_challenge"),
@@ -1750,6 +1963,27 @@ class Oauth2Provider(BaseAuthBackend):
         url = location.with_query(**payload)
         self.redirect(url, location=True)
 
+    @staticmethod
+    def _registered_redirect(client, redirect_uri: Optional[str]) -> Optional[str]:
+        """Resolve an omitted callback only for a single registered URI."""
+        registered = client.redirect_uris
+        if not redirect_uri and len(registered) == 1:
+            redirect_uri = registered[0]
+        if redirect_uri and redirect_uri in registered and "#" not in redirect_uri:
+            return redirect_uri
+        return None
+
+    def _validate_authorization_proof(self, client, data: Mapping) -> Optional[web.Response]:
+        """Reject missing public PKCE or unusable challenges before issuing a code."""
+        challenge = data.get("code_challenge")
+        method = data.get("code_challenge_method")
+        if challenge:
+            if method != "S256" or not isinstance(challenge, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge):
+                return self._error_response("invalid_request", "Expected a valid S256 challenge.")
+        elif method or (self._is_public_client(client) and OAUTH_REQUIRE_PKCE_PUBLIC):
+            return self._error_response("invalid_request", "Missing S256 challenge.")
+        return self._validate_state(data)
+
     def _validate_client_grant(
         self, client, redirect_uri: Optional[str], requested_scope: str
     ) -> Optional[web.Response]:
@@ -1758,7 +1992,7 @@ class Oauth2Provider(BaseAuthBackend):
         Shared by `authorize` and `consent`, which both lead to `_issue_code`.
         Returns the error response to send (never a redirect), or None when valid.
         """
-        if redirect_uri and redirect_uri not in client.redirect_uris:
+        if not self._registered_redirect(client, redirect_uri):
             # B3: do NOT redirect — render error page.
             return self._error_response(
                 "invalid_request",
@@ -1766,26 +2000,17 @@ class Oauth2Provider(BaseAuthBackend):
                 status=400,
             )
 
-        # Validate requested scope against client allow-list
-        scopes = requested_scope.split()
-        allowed = client.default_scopes if isinstance(client.default_scopes, list) else [client.default_scopes]
-        invalid_scopes = [s for s in scopes if s not in allowed]
-        if invalid_scopes and allowed:
-            return self._error_response(
-                "invalid_scope",
-                f"Scope(s) not allowed: {', '.join(invalid_scopes)}",
-            )
+        rejected = self._public_client_refused(client)
+        if rejected is not None:
+            return rejected
 
-        # Validate requested scope against the global OAUTH_SCOPES registry.
-        # When configured, granted scopes must be a subset of the known scopes.
-        if OAUTH_SCOPES:
-            unknown_scopes = [s for s in scopes if s not in OAUTH_SCOPES]
-            if unknown_scopes:
-                return self._error_response(
-                    "invalid_scope",
-                    f"Unknown scope(s): {', '.join(unknown_scopes)}",
-                )
-        return None
+        # The client must be registered for the authorization-code grant.
+        if not self._client_allows_grant(client, "authorization_code"):
+            return self._unauthorized_client("authorization_code")
+
+        # Requested scope against the client allow-list and the global
+        # OAUTH_SCOPES registry (fail closed: no registered scope, no scope).
+        return self._validate_scopes(client, requested_scope.split())
 
     async def _issue_code(
         self,
@@ -1809,7 +2034,8 @@ class Oauth2Provider(BaseAuthBackend):
                     client=client,
                     user_id=user_obj.user_id,
                     code=auth_code,
-                    redirect_uri=redirect_uri or (client.redirect_uris[0] if client.redirect_uris else ""),
+                    redirect_uri=self._registered_redirect(client, redirect_uri),
+                    redirect_uri_supplied=bool(redirect_uri),
                     scope=scope,
                     state=state,
                     response_type="code",
@@ -1825,7 +2051,10 @@ class Oauth2Provider(BaseAuthBackend):
         except (SecurityStateError, MfaStorageError) as err:
             self.logger.error(f"Oauth2: cannot read the credential generation: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Authorization temporarily unavailable.") from err
-        payload = {"code": auth_code, "state": state}
+        payload = {"code": auth_code}
+        if state:
+            # RFC 6749 §4.1.2: echoed exactly, and only when the client sent one.
+            payload["state"] = state
         uri = self.prepare_url(code_obj.redirect_uri, params=payload)
         self.redirect(uri)
 
@@ -1835,6 +2064,8 @@ class Oauth2Provider(BaseAuthBackend):
 
     async def consent(self, request: web.Request):
         data = await self.get_payload(request)
+        if not isinstance(data, Mapping) or self._has_duplicates(data):
+            return self._error_response("invalid_request", "Expected unique consent parameters.")
         if request.method == "GET":
             client_id = data.get("client_id")
             client = await self.client_storage.get_client(client_id, request=request) if client_id else None
@@ -1891,6 +2122,8 @@ class Oauth2Provider(BaseAuthBackend):
                 if not client:
                     return self._error_response("invalid_client", "Unknown client.", status=400)
                 rejected = self._validate_client_grant(client, redirect_uri, scope)
+                if rejected is None:
+                    rejected = self._validate_authorization_proof(client, data)
                 if rejected is not None:
                     return rejected
 
@@ -1929,11 +2162,16 @@ class Oauth2Provider(BaseAuthBackend):
                 client = await self.client_storage.get_client(client_id, request=request) if client_id else None
                 if not client:
                     return self._error_response("invalid_client", "Unknown client.", status=400)
-                registered = client.redirect_uris
-                redirect_uri = data.get("redirect_uri") or (registered[0] if registered else "")
-                if redirect_uri not in registered:
-                    return self._error_response("invalid_request", "redirect_uri does not match registered URIs.")
-                uri = self.prepare_url(redirect_uri, params={"error": "access_denied"})
+                redirect_uri = self._registered_redirect(client, data.get("redirect_uri"))
+                if not redirect_uri:
+                    return self._error_response("invalid_request", "Missing or unregistered redirect_uri.")
+                state = data.get("state") or ""
+                if not isinstance(state, str) or not _STATE_PATTERN.fullmatch(state):
+                    return self._error_response("invalid_request", "Invalid state.")
+                params = {"error": "access_denied"}
+                if state:
+                    params["state"] = state
+                uri = self.prepare_url(redirect_uri, params=params)
                 self.redirect(uri)
 
     # ------------------------------------------------------------------
@@ -1994,6 +2232,7 @@ class Oauth2Provider(BaseAuthBackend):
             "code_challenge",
             "code_challenge_method",
             "nonce",
+            "resource",
             "prompt",
         ):
             value = data.get(key)
@@ -2087,6 +2326,7 @@ class Oauth2Provider(BaseAuthBackend):
         "code_challenge_method",
         "nonce",
         "prompt",
+        "resource",
         "device_user_code",
     )
 
@@ -2191,7 +2431,7 @@ class Oauth2Provider(BaseAuthBackend):
         it did before the feature.
         """
         if request.method == "GET":
-            data = {key: val for (key, val) in request.query.items()}
+            data = dict(request.query)
             # Provider selected: park the authorize request and detour.
             provider = data.pop("provider", None)
             device_user_code = data.get("device_user_code")
@@ -2212,15 +2452,30 @@ class Oauth2Provider(BaseAuthBackend):
             device_user_code = data.get("device_user_code")
             if device_user_code and not _DEVICE_USER_CODE_RE.fullmatch(str(device_user_code)):
                 raise web.HTTPBadRequest(reason="Invalid device code.")
+            guard = getattr(self, "_login_guard", None)
+            if guard is not None:
+                try:
+                    await guard.check(request, username)
+                except TooManyAttempts as exc:
+                    page = await self._render_login_error(request, data, exc.message, status=429)
+                    page.headers["Retry-After"] = str(exc.retry_after)
+                    return page
             try:
                 user = await self._idp.authenticate_credentials(login=username, password=password)
+            except IdentityStoreUnavailable as exc:
+                # An outage, not a wrong password: never counted as a failed login.
+                raise web.HTTPServiceUnavailable(reason="Auth: authentication temporarily unavailable.") from exc
             except (FailedAuth, UserNotFound) as exc:
+                if guard is not None:
+                    await guard.failure(request, username)
                 raise web.HTTPBadRequest(reason=f"Auth: User not Found {exc}")
             except (ValidationError, InvalidAuth) as exc:
                 raise web.HTTPBadRequest(reason=f"Auth: User Invalid {exc}")
             except Exception as exc:
                 raise web.HTTPBadRequest(reason=f"Auth: Exception {exc}")
 
+            if guard is not None:
+                await guard.success(request, username)
             if not user_is_active(user):
                 self.logger.warning("Oauth2: rejected login for a disabled user")
                 raise web.HTTPForbidden(reason="Auth: User account is disabled.")
@@ -2283,7 +2538,24 @@ class Oauth2Provider(BaseAuthBackend):
         payload = await self.get_payload(request)
         # RFC 6749 §2.3.1 / RFC 8414: client_secret_basic as well as _post.
         payload = self._merge_basic_auth(request, payload)
+        if isinstance(payload, web.Response):
+            return payload
+        try:
+            response = await self._dispatch_grant(payload, request)
+        except (RuntimeError, aioredis.RedisError) as err:
+            # A malformed live grant or a storage outage is retryable, never an invalid_grant.
+            self.logger.error(f"Oauth2: grant storage unavailable: {type(err).__name__}")
+            response = self._error_response(
+                "temporarily_unavailable", "Token issuance temporarily unavailable.", status=503
+            )
+        response.headers.update({"Cache-Control": "no-store", "Pragma": "no-cache"})
+        return response
+
+    async def _dispatch_grant(self, payload: dict, request: web.Request) -> web.Response:
+        """Handle a single validated token request."""
         grant_type = payload.get("grant_type")
+        if not grant_type:
+            return self._error_response("invalid_request", "Missing grant_type.")
 
         if grant_type == "authorization_code":
             return await self._handle_authorization_code(payload, request)
@@ -2291,7 +2563,7 @@ class Oauth2Provider(BaseAuthBackend):
             return await self._handle_client_credentials(payload, request)
         elif grant_type == "refresh_token":
             return await self._handle_refresh_token(payload, request)
-        elif grant_type == "urn:ietf:params:oauth:grant-type:device_code":
+        elif grant_type == DEVICE_CODE_GRANT:
             return await self._handle_device_code(payload, request)
         else:
             return self._error_response(
@@ -2299,6 +2571,29 @@ class Oauth2Provider(BaseAuthBackend):
                 f"grant_type '{grant_type}' is not supported.",
                 status=400,
             )
+
+    def _invalid_code(self) -> web.Response:
+        """Keep unknown, expired and consumed codes indistinguishable."""
+        return self._error_response("invalid_grant", "Invalid or expired authorization code.")
+
+    @staticmethod
+    def _redirect_matches(binding, payload: Mapping) -> bool:
+        redirect = payload.get("redirect_uri")
+        return not (redirect or binding.redirect_uri_supplied) or redirect == binding.redirect_uri
+
+    @staticmethod
+    def _pkce_error(binding, payload: Mapping, *, require_pkce: bool) -> Optional[str]:
+        verifier = payload.get("code_verifier")
+        if binding.code_challenge:
+            if not verifier:
+                return "code_verifier required."
+            if not pkce_verify(verifier, binding.code_challenge, binding.code_challenge_method or "S256"):
+                return "PKCE verification failed."
+        elif verifier:
+            return "Unexpected code_verifier."
+        elif require_pkce:
+            return "PKCE required for public clients."
+        return None
 
     async def _handle_authorization_code(self, payload, request, *, device_origin: bool = False):
         """Handle authorization_code grant.
@@ -2314,28 +2609,30 @@ class Oauth2Provider(BaseAuthBackend):
         if not code:
             return self._error_response("invalid_request", "Missing code.", status=400)
 
-        redirect_uri = payload.get("redirect_uri")
+        self._check_reuse_stores()
         client_id = payload.get("client_id")
 
         # B5: fetch and validate code.
         auth_code = await self.code_storage.get_code(code)
         if not auth_code:
-            return self._error_response("invalid_grant", "Invalid or expired authorization code.")
+            if device_origin:
+                return self._invalid_code()
+            return await self._handle_missing_code(code, payload, request)
 
         # B5: reject if already used.
         if auth_code.used:
             # Delete the compromised code.
             await self.code_storage.delete_code(code)
-            return self._error_response("invalid_grant", "Authorization code already used.")
+            return self._invalid_code()
 
         # B5: reject if expired.
         if _now() > auth_code.expires_at:
             await self.code_storage.delete_code(code)
-            return self._error_response("invalid_grant", "Authorization code expired.")
+            return self._invalid_code()
 
         # Validate client_id matches what was stored.
         if auth_code.client.client_id != client_id:
-            return self._error_response("invalid_client", "client_id mismatch.")
+            return self._invalid_client(request, "client_id mismatch.")
 
         # Device carriers can only be exchanged by the device-code handler.  The
         # origin is a private call argument, never a client-supplied payload flag.
@@ -2345,31 +2642,56 @@ class Oauth2Provider(BaseAuthBackend):
 
         # Device-origin carriers have no redirect URI; normal carriers retain
         # the exact-match check.
-        if redirect_uri and auth_code.redirect_uri != redirect_uri and not device_origin:
+        if not device_origin and not self._redirect_matches(auth_code, payload):
             return self._error_response("invalid_grant", "redirect_uri does not match the authorization request.")
 
         # Fetch the live client.
         client = await self.client_storage.get_client(client_id, request=request)
         if not client:
-            return self._error_response("invalid_client", "Unknown client.")
+            return self._invalid_client(request, "Unknown client.")
 
-        # B2: for confidential clients, verify client_secret.
-        if client.client_type != "public":
-            stored_secret = client.client_secret or ""
-            if not self._secret_matches(stored_secret, payload):
-                return self._error_response("invalid_client", "Invalid client_secret.")
+        # B2: authenticate the client (confidential clients must present
+        # their secret; an empty stored secret never authenticates).
+        rejected = self._public_client_refused(client) or self._authenticate_client(client, payload, request)
+        if rejected is not None:
+            return rejected
 
-        # TASK-025 PKCE: verify if a challenge was stored.
-        if auth_code.code_challenge:
-            code_verifier = payload.get("code_verifier", "")
-            if not code_verifier:
-                return self._error_response("invalid_grant", "code_verifier required.")
-            method = auth_code.code_challenge_method or "S256"
-            if not pkce_verify(code_verifier, auth_code.code_challenge, method):
-                return self._error_response("invalid_grant", "PKCE verification failed.")
-        elif client.client_type == "public" and OAUTH_REQUIRE_PKCE_PUBLIC:
-            # Public client must have used PKCE — reject if no challenge stored.
-            return self._error_response("invalid_grant", "PKCE required for public clients.")
+        # The client must be registered for the grant being exercised.
+        grant_type = DEVICE_CODE_GRANT if device_origin else "authorization_code"
+        if not self._client_allows_grant(client, grant_type):
+            return self._unauthorized_client(grant_type)
+
+        if getattr(client, "registration_source", None) == "dcr":
+            rejected = self._validate_scopes(client, auth_code.scope.split())
+            if rejected is not None:
+                return rejected
+
+        pkce_error = self._pkce_error(
+            auth_code, payload, require_pkce=self._is_public_client(client) and OAUTH_REQUIRE_PKCE_PUBLIC
+        )
+        if pkce_error:
+            return self._error_response("invalid_grant", pkce_error)
+
+        # FEAT-095 TASK-044 (RFC 8707): a `resource` on the token request must
+        # match the one the code was issued for; otherwise fall back to the
+        # code's own value.  Downgrading silently would let a client swap the
+        # audience after consent.
+        requested_resource = payload.get("resource")
+        if requested_resource:
+            if not validate_resource_uri(requested_resource):
+                return self._error_response(
+                    "invalid_target",
+                    "The 'resource' parameter must be an absolute URI " "without a fragment.",
+                )
+            code_resource = getattr(auth_code, "resource", None)
+            if code_resource and requested_resource != code_resource:
+                return self._error_response(
+                    "invalid_target",
+                    "The 'resource' does not match the authorization request.",
+                )
+            resource = requested_resource
+        else:
+            resource = getattr(auth_code, "resource", None)
 
         # TASK-024: user_id comes from the auth code, never from client.user.
         user_id = auth_code.user_id
@@ -2382,14 +2704,14 @@ class Oauth2Provider(BaseAuthBackend):
                 # transient identity-store outage therefore leaves it retryable.
                 # ``claim_code``/``release_claim`` are optional storage
                 # capabilities: a storage without them (e.g. the in-memory one)
-                # skips the claim and relies on ``mark_used`` alone.
+                # relies on the atomic consume operation.
                 claim = getattr(self.code_storage, "claim_code", None)
                 if claim is not None and not await claim(code):
                     # A held claim does not mean the code was consumed: only a
                     # consumed (or vanished) code is fatal for the client.
                     current = await self.code_storage.get_code(code)
                     if current is None or current.used:
-                        return self._error_response("invalid_grant", "Authorization code already used.")
+                        return await self._refuse_reused_code(code, client, payload, generation, user_id, device_origin)
                     # Another redemption of this still-unconsumed code is in
                     # flight (e.g. waiting out an outage): ask the client to retry.
                     return self._error_response(
@@ -2414,14 +2736,26 @@ class Oauth2Provider(BaseAuthBackend):
                     if release is not None:
                         await release(code)
                     raise
-                # B5: mark code as used + delete from storage.
-                if not await self.code_storage.mark_used(code):
+                # B5: consume the code, leaving a receipt that attributes its tokens.
+                # Device carriers keep their private path and have no lineage.
+                issuance_id = None if device_origin else secrets.token_urlsafe(24)
+                try:
+                    if device_origin:
+                        consumed = await self.code_storage.mark_used(code)
+                    else:
+                        consumed = await self.code_storage.consume_with_receipt(code, auth_code, issuance_id)
+                except BaseException:
+                    if release is not None:
+                        await release(code)
+                    raise
+                if not consumed:
                     # A concurrent exchange already consumed this code (RFC 6749 §4.1.2: single use).
-                    return self._error_response("invalid_grant", "Authorization code already used.")
-                await self.code_storage.delete_code(code)
+                    return await self._refuse_reused_code(code, client, payload, generation, user_id, device_origin)
+                if device_origin:
+                    await self.code_storage.delete_code(code)
                 # Bind the session only once this request owns the code: the
                 # session is shared per identity, so a redeemer that lost
-                # mark_used must not have rewritten it (issue:42d67472eccd).
+                # the consume race must not have rewritten it (issue:42d67472eccd).
                 try:
                     session_claims = await self._token_session_claims(request, user_id, conn=conn, user=owner)
                 except Exception as exc:  # pylint: disable=W0703
@@ -2432,118 +2766,131 @@ class Oauth2Provider(BaseAuthBackend):
                     self.logger.error(f"Oauth2: cannot bind a session for user_id={user_id}: {type(exc).__name__}")
                     session_claims = {}
 
-                scope = auth_code.scope
-                # TASK-027: mint jti.
-                jti = str(uuid4())
-                token_data = stamp_generation(
-                    {
-                        "user_id": user_id,
-                        "client_id": client.client_id,  # public uid in JWT claim
-                        "scope": scope,
-                        "jti": jti,
-                        # Bind the token to a session so the auth middleware,
-                        # @is_authenticated() and @user_session() can resolve the user.
-                        **session_claims,
-                    },
-                    auth_code.generation,
-                )
-                if auth_code.mfa and auth_code.amr:
-                    token_data["mfa"] = True
-                    token_data["amr"] = list(auth_code.amr)
-
-                # FEAT-095 TASK-044 (RFC 8707): a `resource` on the token request must
-                # match the one the code was issued for; otherwise fall back to the
-                # code's own value.  Downgrading silently would let a client swap the
-                # audience after consent.
-                requested_resource = payload.get("resource")
-                if requested_resource:
-                    if not validate_resource_uri(requested_resource):
-                        return self._error_response(
-                            "invalid_target",
-                            "The 'resource' parameter must be an absolute URI " "without a fragment.",
-                        )
-                    code_resource = getattr(auth_code, "resource", None)
-                    if code_resource and requested_resource != code_resource:
-                        return self._error_response(
-                            "invalid_target",
-                            "The 'resource' does not match the authorization request.",
-                        )
-                    resource = requested_resource
-                else:
-                    resource = getattr(auth_code, "resource", None)
-
-                # TASK-029: audience = 'user' for 3LO tokens; TASK-044 appends the
-                # canonical resource when one was requested (list-valued aud).
-                public_device = device_origin and client.client_type == "public"
-                token_ttl = min(OAUTH_ACCESS_TOKEN_TTL, 600) if public_device else OAUTH_ACCESS_TOKEN_TTL
-                access_token, _, exp_abs, scheme = self._idp.create_token(
-                    token_data,
-                    expiration=token_ttl,
-                    audience=self._resource_audience("user", resource),
-                )
                 try:
-                    encoded_payload = access_token.split(".")[1]
-                    access_payload = json.loads(
-                        base64.urlsafe_b64decode(encoded_payload + "=" * (-len(encoded_payload) % 4))
+                    response = await self._issue_code_tokens(
+                        client,
+                        auth_code,
+                        session_claims,
+                        resource,
+                        device_origin=device_origin,
+                        issuance_id=issuance_id,
                     )
-                    jti = access_payload.get("jti", jti)
-                except (IndexError, TypeError, ValueError):
-                    pass
-
-                # B1: expires_in is seconds (not an absolute timestamp).
-                now_utc = _now_utc()
-                expires_in = int(exp_abs - now_utc.timestamp())
-
-                refresh_token_str = None
-                if public_device:
-                    issue_refresh = (
-                        self._device_refresh_allowed(client)
-                        and auth_code.code_challenge
-                        and (auth_code.code_challenge_method or "S256") == "S256"
+                except Exception as err:  # pylint: disable=W0703
+                    # The code is consumed: release no token, keep the receipt, drop partial descendants.
+                    self.logger.error(f"Oauth2: token issuance failed after consumption: {type(err).__name__}")
+                    if issuance_id:
+                        try:
+                            revoked = await self.access_token_storage.revoke_code_family(
+                                user_id, client.client_id, issuance_id
+                            )
+                            if revoked is False:
+                                raise RuntimeError("Partial issuance revocation failed")
+                        except Exception as revoke_err:  # pylint: disable=W0703
+                            # The receipt stays, so a proven replay can still revoke this issuance.
+                            self.logger.error(
+                                f"Oauth2: cannot revoke partial issuance {issuance_id}: {type(revoke_err).__name__}"
+                            )
+                    return self._error_response(
+                        "temporarily_unavailable", "Token issuance temporarily unavailable.", status=503
                     )
-                else:
-                    issue_refresh = "offline_access" in scope.split()
-                if issue_refresh:
-                    refresh_token_str = secrets.token_urlsafe(48)
-                    now = _now()
-                    sliding_ttl = timedelta(seconds=OAUTH_REFRESH_TOKEN_TTL)
-                    absolute_ttl = timedelta(seconds=OAUTH_REFRESH_ABSOLUTE_TTL)
-                    if public_device:
-                        absolute_ttl = min(absolute_ttl, timedelta(days=30))
-                        sliding_ttl = min(sliding_ttl, absolute_ttl)
-                    rt = OauthRefreshToken(
-                        public_device=public_device,
-                        resource=resource if public_device else None,
-                        client=client,
-                        user_id=user_id,
-                        refresh_token=refresh_token_str,
-                        scope=scope,
-                        issued_at=now,
-                        expires_at=now + sliding_ttl,
-                        absolute_expires_at=now + absolute_ttl,
-                        mfa=bool(auth_code.mfa and auth_code.amr),
-                        amr=list(auth_code.amr) if auth_code.mfa and auth_code.amr else None,
-                        generation=auth_code.generation,
-                    )
-                    await self.refresh_token_storage.save_token(rt)
-
-                # TASK-027: persist access token jti.
-                if self.access_token_storage:
-                    rec = OauthAccessTokenRecord(
-                        jti=jti,
-                        user_id=user_id,
-                        client_id=client.client_id,
-                        client_pk=client.client_pk,
-                        scope=scope,
-                        issued_at=_now(),
-                        expires_at=_now() + timedelta(seconds=token_ttl),
-                    )
-                    await self.access_token_storage.save(rec)
         except (SecurityStateError, MfaStorageError) as err:
             self.logger.error(f"Oauth2: token issuance unavailable: {type(err).__name__}")
             return self._error_response(
                 "temporarily_unavailable", "Token issuance temporarily unavailable.", status=503
             )
+
+        return JSONResponse(response, status=200)
+
+    async def _issue_code_tokens(
+        self, client, auth_code, session_claims: dict, resource: Optional[str], *, device_origin: bool, issuance_id
+    ) -> dict:
+        """Mint and index the tokens of one consumed code. Nothing is returned before it is indexed."""
+        user_id = auth_code.user_id
+        scope = auth_code.scope
+        # TASK-027: mint jti.
+        jti = str(uuid4())
+        token_data = stamp_generation(
+            {
+                "user_id": user_id,
+                "client_id": client.client_id,  # public uid in JWT claim
+                # Lets a resource server refuse tokens of public
+                # clients (OAUTH_ALLOW_PUBLIC_CLIENTS).
+                "client_type": self._client_type_claim(client),
+                "scope": scope,
+                "jti": jti,
+                # Bind the token to a session so the auth middleware,
+                # @is_authenticated() and @user_session() can resolve the user.
+                **session_claims,
+            },
+            auth_code.generation,
+        )
+        if auth_code.mfa and auth_code.amr:
+            token_data["mfa"] = True
+            token_data["amr"] = list(auth_code.amr)
+
+        # TASK-029: audience = 'user' for 3LO tokens; TASK-044 appends the
+        # canonical resource when one was requested (list-valued aud).
+        public_device = device_origin and self._is_public_client(client)
+        token_ttl = min(OAUTH_ACCESS_TOKEN_TTL, 600) if public_device else OAUTH_ACCESS_TOKEN_TTL
+        access_token, _, exp_abs, scheme = self._idp.create_token(
+            token_data,
+            expiration=token_ttl,
+            audience=self._resource_audience("user", resource),
+        )
+        jti = self._signed_jti(access_token, jti)
+
+        # B1: expires_in is seconds (not an absolute timestamp).
+        now_utc = _now_utc()
+        expires_in = int(exp_abs - now_utc.timestamp())
+
+        refresh_token_str = None
+        if public_device:
+            issue_refresh = (
+                self._device_refresh_allowed(client)
+                and auth_code.code_challenge
+                and (auth_code.code_challenge_method or "S256") == "S256"
+            )
+        else:
+            issue_refresh = "offline_access" in scope.split() and self._client_allows_grant(client, "refresh_token")
+        if issue_refresh:
+            refresh_token_str = secrets.token_urlsafe(48)
+            now = _now()
+            sliding_ttl = timedelta(seconds=OAUTH_REFRESH_TOKEN_TTL)
+            absolute_ttl = timedelta(seconds=OAUTH_REFRESH_ABSOLUTE_TTL)
+            if public_device:
+                absolute_ttl = min(absolute_ttl, timedelta(days=30))
+                sliding_ttl = min(sliding_ttl, absolute_ttl)
+            rt = OauthRefreshToken(
+                public_device=public_device,
+                resource=resource,
+                client=client,
+                user_id=user_id,
+                refresh_token=refresh_token_str,
+                scope=scope,
+                issued_at=now,
+                expires_at=now + sliding_ttl,
+                absolute_expires_at=now + absolute_ttl,
+                mfa=bool(auth_code.mfa and auth_code.amr),
+                amr=list(auth_code.amr) if auth_code.mfa and auth_code.amr else None,
+                generation=auth_code.generation,
+                issuance_id=issuance_id,
+            )
+            if await self.refresh_token_storage.save_token(rt) is False:
+                raise RuntimeError("Refresh token write failed")
+
+        # TASK-027: persist access token jti.
+        if self.access_token_storage:
+            rec = OauthAccessTokenRecord(
+                jti=jti,
+                user_id=user_id,
+                client_id=client.client_id,
+                client_pk=client.client_pk,
+                scope=scope,
+                issued_at=_now(),
+                expires_at=datetime.fromtimestamp(exp_abs),
+                issuance_id=issuance_id,
+            )
+            await self._save_grant_token(rec)
 
         response = {
             "access_token": access_token,
@@ -2553,8 +2900,93 @@ class Oauth2Provider(BaseAuthBackend):
         }
         if refresh_token_str:
             response["refresh_token"] = refresh_token_str
+        return response
 
-        return JSONResponse(response, status=200)
+    @classmethod
+    def _replay_is_proven(cls, receipt: OauthCodeReceipt, client, payload: Mapping) -> bool:
+        """Whether a second exchange proves the same possession as the first (RFC 6749 §4.1.2)."""
+        if receipt.client_id != client.client_id or not cls._redirect_matches(receipt, payload):
+            return False
+        public = cls._is_public_client(client)
+        if public and (receipt.code_challenge_method or "S256") != "S256":
+            return False
+        return cls._pkce_error(receipt, payload, require_pkce=public) is None
+
+    async def _refuse_reused_code(
+        self, code: str, client, payload: Mapping, generation: int, user_id: int, device_origin: bool = False
+    ) -> web.Response:
+        """Re-read proof under the owner's lock. Device carriers never have receipts."""
+        if device_origin:
+            return self._invalid_code()
+        receipt = await self.code_storage.get_receipt(code)
+        if (
+            receipt is not None
+            and receipt.user_id == user_id
+            and receipt.generation == generation
+            and self._replay_is_proven(receipt, client, payload)
+        ):
+            try:
+                revoked = await self.access_token_storage.revoke_code_family(
+                    receipt.user_id, receipt.client_id, receipt.issuance_id
+                )
+                if revoked is False:
+                    raise RuntimeError("Code family revocation failed")
+            except Exception:
+                self.logger.error(
+                    "OAuth2: revoking reused-code issuance %s failed; its tokens may still be active",
+                    receipt.issuance_id,
+                )
+                raise
+            self.logger.warning(f"OAuth2: authorization code reuse, issuance {receipt.issuance_id} revoked")
+        return self._invalid_code()
+
+    async def _handle_missing_code(self, code: str, payload: Mapping, request) -> web.Response:
+        """Answer an exchange whose code is gone: unknown, expired or already consumed."""
+        invalid = self._invalid_code()
+        receipt = await self.code_storage.get_receipt(code)
+        if receipt is None:
+            return invalid
+        client_id = payload.get("client_id")
+        if receipt.client_id != client_id:
+            return invalid
+        client = await self.client_storage.get_client(client_id, request=request)
+        if not client:
+            return self._invalid_client(request, "Unknown client.")
+        rejected = self._public_client_refused(client) or self._authenticate_client(client, payload, request)
+        if rejected is not None:
+            return rejected
+        if not self._client_allows_grant(client, "authorization_code"):
+            return self._unauthorized_client("authorization_code")
+        if not self._replay_is_proven(receipt, client, payload):
+            return invalid
+        try:
+            async with self._user_generation(request, receipt.user_id) as (_conn, generation):
+                return await self._refuse_reused_code(code, client, payload, generation, receipt.user_id)
+        except (SecurityStateError, MfaStorageError) as err:
+            self.logger.error(f"Oauth2: code reuse handling unavailable: {type(err).__name__}")
+            return self._error_response(
+                "temporarily_unavailable", "Token issuance temporarily unavailable.", status=503
+            )
+
+    @staticmethod
+    def _signed_jti(access_token: str, fallback: str) -> str:
+        """Read only our freshly minted token. The IdP replaces the input jti."""
+        try:
+            encoded = access_token.split(".")[1]
+            claims = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+            return claims.get("jti", fallback)
+        except (IndexError, TypeError, ValueError):
+            return fallback
+
+    async def _save_grant_token(self, record: OauthAccessTokenRecord) -> None:
+        """Use the grant index when the storage supports cascading revocation."""
+        storage = self.access_token_storage
+        if record.issuance_id:
+            save = storage.save_grant_token
+        else:
+            save = getattr(storage, "save_grant_token", None) or storage.save
+        if await save(record) is False:
+            raise RuntimeError("Access token indexing failed")
 
     async def _handle_client_credentials(self, payload, request):
         """Handle client_credentials grant (2LO).
@@ -2566,19 +2998,30 @@ class Oauth2Provider(BaseAuthBackend):
 
         client = await self.client_storage.get_client(client_id, request=request)
         if not client:
-            return self._error_response("invalid_client", "Unknown client.")
+            return self._invalid_client(request, "Unknown client.")
 
-        stored_secret = client.client_secret or ""
-        if not self._secret_matches(stored_secret, payload):
-            return self._error_response("invalid_client", "Invalid client_secret.")
+        # RFC 6749 §4.4: this grant MUST only be used by confidential clients.
+        # A public client cannot authenticate, so it can never be the subject
+        # of a token that represents the client itself.
+        if self._is_public_client(client):
+            return self._unauthorized_client("client_credentials")
+        rejected = self._authenticate_client(client, payload, request)
+        if rejected is not None:
+            return rejected
+        if not self._client_allows_grant(client, "client_credentials"):
+            return self._unauthorized_client("client_credentials")
 
-        scope = payload.get(
-            "scope", " ".join(client.default_scopes if isinstance(client.default_scopes, list) else ["default"])
-        )
+        # RFC 6749 §3.3: the granted scope never exceeds what is registered
+        # for the client; with no scope requested, the registered set is used.
+        scope = str(payload.get("scope") or "").strip() or " ".join(self._registered_scopes(client))
+        rejected = self._validate_scopes(client, scope.split())
+        if rejected is not None:
+            return rejected
 
         jti = str(uuid4())
         token_data = {
             "client_id": client.client_id,
+            "client_type": "confidential",
             "scope": scope,
             "jti": jti,
         }
@@ -2606,13 +3049,13 @@ class Oauth2Provider(BaseAuthBackend):
         # TASK-027: persist jti record (user_id = None for machine-to-machine).
         if self.access_token_storage:
             rec = OauthAccessTokenRecord(
-                jti=jti,
+                jti=self._signed_jti(access_token, jti),
                 user_id=None,
                 client_id=client.client_id,
                 client_pk=client.client_pk,
                 scope=scope,
                 issued_at=_now(),
-                expires_at=_now() + timedelta(seconds=OAUTH_ACCESS_TOKEN_TTL),
+                expires_at=datetime.fromtimestamp(exp_abs),
             )
             await self.access_token_storage.save(rec)
 
@@ -2636,6 +3079,7 @@ class Oauth2Provider(BaseAuthBackend):
         TASK-024: user_id read from refresh token, not from client.user.
         TASK-026: rotation + reuse detection + absolute expiry + offline_access.
         """
+        self._check_reuse_stores()
         refresh_token = payload.get("refresh_token")
         client_id = payload.get("client_id")
 
@@ -2644,13 +3088,12 @@ class Oauth2Provider(BaseAuthBackend):
 
         client = await self.client_storage.get_client(client_id, request=request)
         if not client:
-            return self._error_response("invalid_client", "Unknown client.")
+            return self._invalid_client(request, "Unknown client.")
 
         # B2: confidential client must verify secret.
-        if client.client_type != "public":
-            stored_secret = client.client_secret or ""
-            if not self._secret_matches(stored_secret, payload):
-                return self._error_response("invalid_client", "Invalid client_secret.")
+        rejected = self._public_client_refused(client) or self._authenticate_client(client, payload, request)
+        if rejected is not None:
+            return rejected
 
         rt = await self.refresh_token_storage.get_token(refresh_token)
         if not rt:
@@ -2659,9 +3102,11 @@ class Oauth2Provider(BaseAuthBackend):
         if rt.client.client_id != client_id:
             return self._error_response("invalid_grant", "Token does not belong to this client.")
 
+        if not rt.public_device and not self._client_allows_grant(client, "refresh_token"):
+            return self._unauthorized_client("refresh_token")
         if rt.public_device and not self._device_refresh_allowed(client):
             return self._error_response("invalid_grant", "Device refresh is disabled for this client.")
-        rotate = rt.public_device or OAUTH_REFRESH_ROTATION
+        rotate = self._is_public_client(client) or rt.public_device or OAUTH_REFRESH_ROTATION
 
         # TASK-026: Reuse detection — if already rotated, revoke chain.
         if rt.revoked:
@@ -2710,6 +3155,10 @@ class Oauth2Provider(BaseAuthBackend):
                         await self.refresh_token_storage.revoke_chain(refresh_token)
                     return self._error_response("invalid_grant", "Refresh token has been revoked.")
                 scope = payload.get("scope", rt.scope)
+                if getattr(client, "registration_source", None) == "dcr":
+                    rejected = self._validate_scopes(client, scope.split())
+                    if rejected is not None:
+                        return rejected
                 # Scope narrowing only.
                 if set(scope.split()) - set(rt.scope.split()):
                     return self._error_response("invalid_scope", "Cannot widen scope during refresh.")
@@ -2729,6 +3178,7 @@ class Oauth2Provider(BaseAuthBackend):
                     {
                         "user_id": user_id,
                         "client_id": client.client_id,
+                        "client_type": self._client_type_claim(client),
                         "scope": scope,
                         "jti": jti,
                         # Same session binding as the authorization_code grant.
@@ -2746,14 +3196,7 @@ class Oauth2Provider(BaseAuthBackend):
                     expiration=token_ttl,
                     audience=self._resource_audience("user", rt.resource),
                 )
-                try:
-                    encoded_payload = access_token.split(".")[1]
-                    access_payload = json.loads(
-                        base64.urlsafe_b64decode(encoded_payload + "=" * (-len(encoded_payload) % 4))
-                    )
-                    jti = access_payload.get("jti", jti)
-                except (IndexError, TypeError, ValueError):
-                    pass
+                jti = self._signed_jti(access_token, jti)
                 now_utc = _now_utc()
                 expires_in = int(exp_abs - now_utc.timestamp())
 
@@ -2766,9 +3209,10 @@ class Oauth2Provider(BaseAuthBackend):
                         client_pk=client.client_pk,
                         scope=scope,
                         issued_at=now,
-                        expires_at=now + timedelta(seconds=token_ttl),
+                        expires_at=datetime.fromtimestamp(exp_abs),
+                        issuance_id=rt.issuance_id,
                     )
-                    await self.access_token_storage.save(rec)
+                    await self._save_grant_token(rec)
 
                 response = {
                     "access_token": access_token,
@@ -2798,10 +3242,13 @@ class Oauth2Provider(BaseAuthBackend):
                         mfa=rt.mfa,
                         amr=list(rt.amr) if rt.amr else None,
                         generation=rt.generation,
+                        issuance_id=rt.issuance_id,
                     )
-                    await self.refresh_token_storage.save_token(new_rt)
+                    if await self.refresh_token_storage.save_token(new_rt) is False:
+                        raise RuntimeError("Refresh token rotation failed")
                     # Mark old token as rotated.
-                    await self.refresh_token_storage.revoke_token(refresh_token, "rotated")
+                    if await self.refresh_token_storage.revoke_token(refresh_token, "rotated") is False:
+                        raise RuntimeError("Parent refresh token revocation failed")
                     response["refresh_token"] = new_refresh_token
                 else:
                     response["refresh_token"] = refresh_token
@@ -2838,13 +3285,22 @@ class Oauth2Provider(BaseAuthBackend):
         if not device_code_str:
             return self._error_response("invalid_request", "Missing device_code.", status=400)
 
+        client = await self.client_storage.get_client(client_id, request=request)
+        if not client:
+            return self._invalid_client(request, "Unknown client.")
+        rejected = self._public_client_refused(client) or self._authenticate_client(client, payload, request)
+        if rejected is not None:
+            return rejected
+        if not self._client_allows_grant(client, DEVICE_CODE_GRANT):
+            return self._unauthorized_client(DEVICE_CODE_GRANT)
+
         dc = await self.device_code_storage.get_by_device_code(device_code_str)
         if not dc:
             return self._error_response("expired_token", "Unknown or expired device_code.", status=400)
 
         # Client match.
-        if not client_id or not hmac.compare_digest(str(dc.client_id), str(client_id)):
-            return self._error_response("invalid_client", "device_code does not belong to this client.", status=400)
+        if not client_id or dc.client_id != client_id:
+            return self._invalid_client(request, "device_code does not belong to this client.")
 
         for _ in range(3):
             now = _now()
@@ -2938,10 +3394,7 @@ class Oauth2Provider(BaseAuthBackend):
                 "temporarily_unavailable", "Device polling temporarily unavailable.", status=503
             )
 
-        # Delegate to the auth_code exchange by injecting it into the payload.
-        # The carrier's redirect_uri is "" (device-origin); the exchange must
-        # accept it.  We set redirect_uri to None so the exact-match check is
-        # skipped when the stored redirect_uri is also "".
+        # Only the internal device_origin flag exempts this carrier from redirect matching.
         injected_payload = dict(payload)
         injected_payload["grant_type"] = "authorization_code"
         injected_payload["code"] = dc.auth_code
@@ -2951,6 +3404,7 @@ class Oauth2Provider(BaseAuthBackend):
     # userinfo (TASK-028)
     # ------------------------------------------------------------------
 
+    @scope_exempt  # filters its own claims by scope; needs no baseline scope
     async def userinfo(self, request):
         """Return scope-gated userinfo claims.
 
@@ -3058,36 +3512,76 @@ class Oauth2Provider(BaseAuthBackend):
     # revoke (TASK-027, RFC 7009)
     # ------------------------------------------------------------------
 
-    async def revoke(self, request):
-        """POST /oauth2/revoke — RFC 7009 revocation endpoint.
+    async def revoke(self, request: web.Request) -> web.Response:
+        """Authenticate before checking ownership. Unknown tokens are idempotent."""
+        if request.content_type != "application/x-www-form-urlencoded":
+            return self._error_response("invalid_request", "Expected a form-encoded request.", status=415)
+        payload = self._merge_basic_auth(request, await self.get_payload(request))
+        if isinstance(payload, web.Response):
+            return payload
+        token = payload.get("token")
+        if not token:
+            return self._error_response("invalid_request", "Missing token.")
+        client_id = payload.get("client_id")
+        if not client_id:
+            return self._invalid_client(request, "Missing client identifier.")
+        try:
+            client = await self.client_storage.get_client(client_id, request=request)
+            if not client:
+                return self._invalid_client(request, "Unknown client.")
+            rejected = self._public_client_refused(client) or self._authenticate_client(client, payload, request)
+            if rejected is not None:
+                return rejected
 
-        Always returns 200 regardless of token validity.
-        """
-        payload = await self.get_payload(request)
-        # FEAT-095 TASK-044: accept client_secret_basic here too (RFC 8414
-        # advertises it for the revocation endpoint).
-        payload = self._merge_basic_auth(request, payload)
-        token = payload.get("token", "")
-        hint = payload.get("token_type_hint", "")
+            # RFC 7009 §2.1 allows ignoring the hint. Our opaque refresh
+            # tokens are URL-safe strings, access tokens are signed JWTs.
+            if "." in token:
+                return await self._revoke_access_token(token, client_id)
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+                return web.Response(status=200)
+            refresh = await self.refresh_token_storage.get_token(token)
+            if not refresh or refresh.revoked or min(refresh.expires_at, refresh.absolute_expires_at) <= _now():
+                return web.Response(status=200)
+            if refresh.client.client_id != client_id:
+                return self._error_response("invalid_grant", "Token does not belong to this client.")
+            # Serialize with issuance and rotation. Re-read inside the lock
+            # so an expired/revoked token cannot affect a later grant.
+            async with self._user_generation(request, refresh.user_id) as (_, generation):
+                current = await self.refresh_token_storage.get_token(token)
+                if (
+                    not current
+                    or current.revoked
+                    or current.generation != generation
+                    or current.user_id != refresh.user_id
+                    or current.client.client_id != client_id
+                    or min(current.expires_at, current.absolute_expires_at) <= _now()
+                ):
+                    return web.Response(status=200)
+                cascade = getattr(self.access_token_storage, "revoke_grant_tokens", None)
+                if cascade is not None:
+                    await cascade(refresh.user_id, client_id)
+                if await self.refresh_token_storage.revoke_chain(token) is False:
+                    raise RuntimeError("Refresh token revocation failed")
+            return web.Response(status=200)
+        except Exception as exc:
+            self.logger.error("OAuth2 revocation unavailable: %s", type(exc).__name__)
+            return self._error_response("temporarily_unavailable", "Revocation unavailable.", status=503)
 
-        if token:
-            # Try refresh token first if hint says so, or try both.
-            if hint != "access_token":
-                try:
-                    await self.refresh_token_storage.revoke_chain(token)
-                except Exception:
-                    pass
-            if hint != "refresh_token":
-                if self.access_token_storage:
-                    try:
-                        _, payload_tok = self._idp.decode_token(token)
-                        jti = payload_tok.get("jti") if payload_tok else None
-                        if jti:
-                            await self.access_token_storage.revoke(jti)
-                    except Exception:
-                        pass  # RFC 7009: always return 200
-
-        return web.Response(status=200, text="")
+    async def _revoke_access_token(self, token: str, client_id: str) -> web.Response:
+        """Use verified claims, including expiry and the actual signed jti."""
+        try:
+            _, claims = self._idp.decode_token(token, audience=["user", "app"])
+        except (InvalidAuth, FailedAuth, AuthExpired):
+            return web.Response(status=200)
+        if not claims or not claims.get("jti") or not claims.get("client_id") or not claims.get("exp"):
+            return web.Response(status=200)
+        if claims["client_id"] != client_id:
+            return self._error_response("invalid_grant", "Token does not belong to this client.")
+        # The decoder allows 30s clock skew. Cover that window and rounding.
+        ttl = max(1, int(claims["exp"] - _now_utc().timestamp()) + 31)
+        if not await self.access_token_storage.revoke(claims["jti"], ttl=ttl):
+            raise RuntimeError("Revocation marker was not stored")
+        return web.Response(status=200)
 
     # ------------------------------------------------------------------
     # grants API (TASK-027)
@@ -3160,10 +3654,12 @@ class Oauth2Provider(BaseAuthBackend):
         # FEAT-095 TASK-044: client_secret_basic and _post, via the shared
         # helper (which also form-urldecodes per RFC 6749 §2.3.1).
         payload = self._merge_basic_auth(request, payload)
+        if isinstance(payload, web.Response):
+            return payload
         caller_client_id = payload.get("client_id", "")
 
         caller = await self.client_storage.get_client(caller_client_id, request=request)
-        if not caller or caller.client_type == "public":
+        if not caller or self._is_public_client(caller):
             return web.Response(
                 status=401,
                 content_type="application/json",
@@ -3183,9 +3679,6 @@ class Oauth2Provider(BaseAuthBackend):
         token = payload.get("token", "")
         if not token:
             return self._error_response("invalid_request", "Missing token parameter.", status=400)
-
-        # Multiple token params is also invalid_request.
-        # (aiohttp returns the last value; we rely on the caller sending one.)
 
         hint = payload.get("token_type_hint", "")
 
@@ -3324,34 +3817,46 @@ class Oauth2Provider(BaseAuthBackend):
         """
         from .models import OauthDeviceCode
 
-        payload = await self.get_payload(request)
+        payload = self._merge_basic_auth(request, await self.get_payload(request))
+        if isinstance(payload, web.Response):
+            return payload
         client_id = payload.get("client_id", "")
         if not client_id:
             return self._error_response("invalid_request", "Missing client_id.", status=400)
 
         client = await self.client_storage.get_client(client_id, request=request)
         if not client:
-            return self._error_response("invalid_client", "Unknown client.", status=400)
+            return self._invalid_client(request, "Unknown client.")
 
-        # Scope validation — filter to client allow-list.
+        rejected = self._public_client_refused(client)
+        if rejected is not None:
+            return rejected
+
+        # The client must be registered for the device grant.
+        if not self._client_allows_grant(client, DEVICE_CODE_GRANT):
+            return self._unauthorized_client(DEVICE_CODE_GRANT)
+
+        rejected = self._authenticate_client(client, payload, request)
+        if rejected is not None:
+            return rejected
+
+        # Scope validation — against the client allow-list (fail closed).
         requested_scope = payload.get("scope", "default")
         scopes = requested_scope.split()
-        allowed = client.default_scopes if isinstance(client.default_scopes, list) else [client.default_scopes]
-        if client.client_type == "public" and (not allowed or not scopes):
+        allowed = self._registered_scopes(client)
+        is_public = self._is_public_client(client)
+        if is_public and (not allowed or not scopes):
             return self._error_response("invalid_scope", "Public clients require an explicit allowed scope.")
-        if client.client_type == "public" and "offline_access" in scopes:
+        if is_public and "offline_access" in scopes:
             return self._error_response("invalid_scope", "offline_access is not permitted for public device clients.")
-        invalid_scopes = [s for s in scopes if s not in allowed]
-        if invalid_scopes and allowed:
-            return self._error_response(
-                "invalid_scope",
-                f"Scope(s) not allowed for this client: {', '.join(invalid_scopes)}",
-            )
+        rejected = self._validate_scopes(client, scopes)
+        if rejected is not None:
+            return rejected
 
         # D4: PKCE — required (S256) for public clients.
         code_challenge = payload.get("code_challenge")
         code_challenge_method = payload.get("code_challenge_method", "S256")
-        if client.client_type == "public" and OAUTH_REQUIRE_PKCE_PUBLIC:
+        if is_public and OAUTH_REQUIRE_PKCE_PUBLIC:
             if not code_challenge:
                 return self._error_response(
                     "invalid_request",
@@ -3860,6 +4365,9 @@ class Oauth2Provider(BaseAuthBackend):
         )  # noqa: PLC0415 — lazy: oauth2 must not import abac at load
 
         request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims(payload)
+        # Authenticated is not enough for a delegated token: apply the scope
+        # baseline before the request is marked as authenticated.
+        enforce_baseline(request)
         request["authenticated"] = True
         self._set_user_request(request, user, mechanism=AUTH_MECHANISM_BEARER)
         return payload

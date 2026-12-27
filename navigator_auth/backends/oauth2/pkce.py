@@ -7,9 +7,10 @@ servers to reject ``plain`` — we enforce S256 for all public clients.
 Spec: RFC 7636 — https://tools.ietf.org/html/rfc7636
 """
 
-import base64
 import hashlib
 import hmac
+
+from ...libs.b64url import b64url_encode
 
 
 def _s256(verifier: str) -> str:
@@ -18,7 +19,7 @@ def _s256(verifier: str) -> str:
     challenge = BASE64URL(SHA256(ASCII(code_verifier)))
     """
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return b64url_encode(digest)
 
 
 def verify(code_verifier: str, code_challenge: str, method: str = "S256") -> bool:
@@ -38,7 +39,7 @@ def verify(code_verifier: str, code_challenge: str, method: str = "S256") -> boo
         # Reject plain and any unknown method.
         return False
 
-    if not code_verifier or not code_challenge:
+    if not code_verifier or not code_challenge or not code_verifier.isascii() or not code_challenge.isascii():
         return False
 
     computed = _s256(code_verifier)

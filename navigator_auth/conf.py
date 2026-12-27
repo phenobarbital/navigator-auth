@@ -53,6 +53,8 @@ AUTH_ADMIN_PWD = config.get("AUTH_ADMIN_PWD", fallback=None)
 
 ### Exclude List:
 AUTH_EXCLUDE_LIST_KEY = "auth_exclude_list"
+### Method-limited exclusions: {pattern: {methods}}. See navigator_auth/exclusions.py.
+AUTH_EXCLUDE_METHODS_KEY = "auth_exclude_methods"
 
 ### Request key set when a request is authorized by a *sessionless* authz
 ### backend (authz_allowed_ips, authz_hosts, authz_allow_hosts,
@@ -158,6 +160,9 @@ AUTH_USER_GROUP_MODEL = config.get("AUTH_USER_GROUP_MODEL", fallback="navigator_
 
 AUTH_PERMISSION_MODEL = config.get("AUTH_PERMISSION_MODEL", fallback=None)
 
+# Tenant (client) Record served by handlers.clients.ClientManager.
+AUTH_TENANT_CLIENT_MODEL = config.get("AUTH_TENANT_CLIENT_MODEL", fallback="navigator_auth.models.TenantClient")
+
 AUTH_USER_IDENTITY_MODEL = config.get("AUTH_USER_IDENTITY_MODEL", fallback=None)
 
 ALLOWED_HOSTS = [e.strip() for e in list(config.get("ALLOWED_HOSTS", fallback="localhost*").split(","))]
@@ -216,7 +221,7 @@ AUTHORIZATION_BACKENDS = [e.strip() for e in config.get("AUTHORIZATION_BACKENDS"
 ### Allowed IPs (individual IPs or CIDR ranges, comma-separated):
 ALLOWED_IPS = [e.strip() for e in config.get("ALLOWED_IPS", section="auth", fallback="").split(",") if e.strip()]
 
-### Trusted proxy IPs (for X-Forwarded-For resolution):
+### Trusted proxy IPs or CIDR ranges (for X-Forwarded-For resolution):
 ALLOWED_IP_TRUSTED_PROXIES = [
     e.strip() for e in config.get("ALLOWED_IP_TRUSTED_PROXIES", section="auth", fallback="").split(",") if e.strip()
 ]
@@ -270,6 +275,19 @@ AUTH_PROBE_MAX_HOSTS = config.getint("AUTH_PROBE_MAX_HOSTS", fallback=10000)
 # subnets of an AWS load balancer whose health checks hit the server all the
 # time. Matched against the resolved client IP, not the direct peer.
 AUTH_PROBE_IGNORE_IPS = [e.strip() for e in config.get("AUTH_PROBE_IGNORE_IPS", fallback="").split(",") if e.strip()]
+
+### Failed password logins (BasicAuth on /api/v1/login and the OAuth2 login form):
+# After AUTH_LOGIN_MAX_ATTEMPTS failed logins for the same user within
+# AUTH_LOGIN_ATTEMPTS_WINDOW seconds, one warning is logged on the
+# "navigator_auth.security" logger. When the failures come from the same client
+# IP, that client is refused for that user for AUTH_LOGIN_LOCKOUT_TTL seconds
+# (HTTP 429 with Retry-After), unless AUTH_LOGIN_LOCKOUT is off. Counters live
+# in Redis (REDIS_AUTH_URL), shared by all workers; a Redis error lets the
+# login through. The client IP honours ALLOWED_IP_TRUSTED_PROXIES. 0 disables it.
+AUTH_LOGIN_MAX_ATTEMPTS = config.getint("AUTH_LOGIN_MAX_ATTEMPTS", fallback=20)
+AUTH_LOGIN_ATTEMPTS_WINDOW = config.getint("AUTH_LOGIN_ATTEMPTS_WINDOW", fallback=900)
+AUTH_LOGIN_LOCKOUT = config.getboolean("AUTH_LOGIN_LOCKOUT", fallback=True)
+AUTH_LOGIN_LOCKOUT_TTL = config.getint("AUTH_LOGIN_LOCKOUT_TTL", fallback=300)
 
 ### Protected system paths (protected_paths_middleware):
 # Hidden files (/.env, /.git/...), the env/, etc/ and logs/ top-level
@@ -383,16 +401,17 @@ DJANGO_USER_MAPPING = {
     "employee": "employee",
 }
 
-# used by tokenauth with RNC.
+# Retired TrocToken v1 secret. It authorizes nothing: it is read only so that a
+# new secret equal to it can be refused.
 PARTNER_KEY = config.get("PARTNER_KEY")
-CYPHER_TYPE = config.get("CYPHER_TYPE", fallback="RNC")
+# Where a TrocToken link login lands when its ``redirect_uri`` is empty.
 TROCTOKEN_REDIRECT_URI = config.get("TROCTOKEN_REDIRECT_URI", fallback=AUTH_REDIRECT_URI)
-# Maximum age, in seconds, of a TrocToken counted from its ``iat`` claim
-# (30 days). A token without ``iat`` is rejected as expired.
-TROCTOKEN_MAX_AGE = config.getint("TROCTOKEN_MAX_AGE", fallback=2592000)
-# Reject at login a TrocToken without a ``jti`` claim. A ``jti``, when present,
-# is always single-use at login.
-TROCTOKEN_REQUIRE_JTI = config.getboolean("TROCTOKEN_REQUIRE_JTI", fallback=False)
+# Lifetime, in seconds, of a TrocToken v2: 1 to 300. A larger value fails startup.
+TROCTOKEN_MAX_AGE = config.getint("TROCTOKEN_MAX_AGE", fallback=300)
+# TrocToken v2 key ring: a secret JSON document injected by the secret manager.
+TROCTOKEN_KEYRING = config.get("TROCTOKEN_KEYRING")
+# Encryptions this process may perform; a fresh allocation for every start.
+TROCTOKEN_ISSUE_BUDGET = config.get("TROCTOKEN_ISSUE_BUDGET")
 # Payload claims a TrocToken may add to the user session (comma-separated).
 # Any other claim is dropped; a value of the user record is never replaced.
 TROCTOKEN_ALLOWED_CLAIMS = frozenset(
@@ -402,7 +421,10 @@ TROCTOKEN_ALLOWED_CLAIMS = frozenset(
 )
 ## Oauth2 authentication:
 AUTH_TOKEN_ISSUER = config.get("AUTH_TOKEN_ISSUER", fallback="urn:Navigator")
-AUTH_TOKEN_SECRET = config.get("AUTH_TOKEN_SECRET", fallback=PARTNER_KEY)
+# Signs partner JWTs. No fallback: its consumers fail closed when it is missing.
+AUTH_TOKEN_SECRET = config.get("AUTH_TOKEN_SECRET")
+# Encrypts device API keys: exactly 32 ASCII bytes, shared with no other setting.
+AUTH_DEVICE_API_KEY = config.get("AUTH_DEVICE_API_KEY")
 AUTH_CODE_EXPIRATION = config.getint("AUTH_CODE_EXPIRATION", fallback=600)
 AUTH_DEFAULT_SCHEME = config.get("AUTH_DEFAULT_SCHEME", fallback="Bearer")
 AUTH_DEFAULT_ISSUER = AUTH_TOKEN_ISSUER
@@ -619,9 +641,6 @@ ODOO_SCOPES = [s.strip() for s in config.get("ODOO_SCOPES", fallback="profile,em
 ## Identity Vault (linked external credentials)
 IDENTITY_LINK_TTL = config.getint("IDENTITY_LINK_TTL", fallback=600)
 IDENTITY_CACHE_TTL = config.getint("IDENTITY_CACHE_TTL", fallback=3600)
-# OAuth2 scope a client's access token needs to read a linked credential
-# (GET /api/v1/user/identities/{provider}/credential).
-IDENTITY_CREDENTIAL_SCOPE = "identity:credential"
 IDENTITY_REFRESH_LEEWAY = config.getint("IDENTITY_REFRESH_LEEWAY", fallback=120)
 # Seconds a credential refresh waits while another worker refreshes the same
 # credential (Postgres advisory lock, IdentityStore.refresh_lock).
@@ -721,6 +740,14 @@ if FORGOT_PASSWORD_CALLBACK and not AUTH_RECOVERY_CALLBACK:
 ## Two-factor authentication for BasicAuth (FEAT-106).
 # Global kill switch. The per-tenant policy is data, not configuration.
 AUTH_BASIC_2FA_ENABLED = config.getboolean("AUTH_BASIC_2FA_ENABLED", fallback=False)
+
+## Encrypted credentials for BasicAuth. When true: POST /auth/basic/handshake exists, and
+## /api/v1/login requires the "credentials" envelope (a plaintext password is refused).
+## GET never accepts a plaintext password, whatever this flag says.
+AUTH_BASIC_SECURITY = config.getboolean("AUTH_BASIC_SECURITY", fallback=False)
+# Handshakes allowed per client IP, as count/window (second, minute, hour or day). Empty disables the limit.
+AUTH_BASIC_HANDSHAKE_RATE = config.get("AUTH_BASIC_HANDSHAKE_RATE", fallback="30/minute")
+
 # REQUIRED when enabled; deliberately no fallback to SECRET_KEY.
 AUTH_OTP_SECRET = config.get("AUTH_OTP_SECRET")
 if isinstance(AUTH_OTP_SECRET, str):
@@ -750,10 +777,32 @@ AUTH_MAIL_FROM = config.get("AUTH_MAIL_FROM")
 ## Audit Backend
 # this is the backend for saving Authentication information
 ENABLE_AUDIT_LOG = config.getboolean("ENABLE_AUDIT_LOG", fallback=True)
+
+
+def _optional_flag(name: str) -> bool | None:
+    """Read a tri-state switch: ``None`` when unset, otherwise its boolean value."""
+    value = config.get(name)
+    if value is None or value == "":
+        return None
+    return bool(config.getboolean(name, fallback=False))
+
+
+# Export every audit event over OTLP alongside the configured backend.
+AUDIT_OTEL_ENABLED: bool = config.getboolean("AUDIT_OTEL_ENABLED", fallback=False)
+AUDIT_OTEL_INCLUDE_CLIENT_IP: bool = config.getboolean("AUDIT_OTEL_INCLUDE_CLIENT_IP", fallback=False)
+# Login outcome switches. Unset follows the effective OTLP activation.
+AUDIT_LOGIN_FAILURES: bool | None = _optional_flag("AUDIT_LOGIN_FAILURES")
+AUDIT_LOGIN_SUCCESSES: bool | None = _optional_flag("AUDIT_LOGIN_SUCCESSES")
+# OTLP audit destination. Raw and inert: validated only when an enabled sink is built.
+AUDIT_OTEL_TARGET: str = config.get("AUDIT_OTEL_TARGET", fallback="otlp")
+AUDIT_GRAFANA_OTLP_ENDPOINT: str | None = config.get("AUDIT_GRAFANA_OTLP_ENDPOINT")
+AUDIT_GRAFANA_INSTANCE_ID: str | None = config.get("AUDIT_GRAFANA_INSTANCE_ID")
+AUDIT_GRAFANA_API_TOKEN: str | None = config.get("AUDIT_GRAFANA_API_TOKEN")
 # Supported values:
 #   "log"    — Python logger only (no external dependency).
 #   "influx" — InfluxDB (time-series point write).
 #   "mongo"  — MongoDB (document insert).
+#   "otel"   — OTLP export only (no primary write; needs the "otel" extra).
 #   any asyncdb SQL driver name — "pg", "postgres", "mysql", "mysqlclient",
 #       "mariadb", "mssql", "sqlite", "duckdb", "oracle", ... (requires AUDIT_DSN).
 AUDIT_BACKEND = config.get("AUDIT_BACKEND", fallback="influx")
@@ -865,6 +914,25 @@ OAUTH_REFRESH_ROTATION = config.getboolean("OAUTH_REFRESH_ROTATION", fallback=Tr
 # Require PKCE for public clients (default: True per FEAT-093 spec).
 OAUTH_REQUIRE_PKCE_PUBLIC = config.getboolean("OAUTH_REQUIRE_PKCE_PUBLIC", fallback=True)
 
+# Require a `state` on authorization requests that carry no PKCE code_challenge
+# (RFC 6749 §10.12, RFC 9700 §2.1): without either, the client has no CSRF
+# protection for its redirect URI. Set to false only for legacy clients that
+# send neither.
+OAUTH_REQUIRE_STATE = config.getboolean("OAUTH_REQUIRE_STATE", fallback=True)
+
+# Public clients (no secret: SPAs, native and device apps). Set to false to
+# refuse them everywhere: /authorize, /token, the device flow and dynamic
+# registration reject them, and access tokens already issued to one stop
+# being accepted by the authentication middleware.
+OAUTH_ALLOW_PUBLIC_CLIENTS = config.getboolean("OAUTH_ALLOW_PUBLIC_CLIENTS", fallback=True)
+
+# Scopes an OAuth2 access token needs to reach a handler that declares no
+# scope of its own (see navigator_auth.scopes). An access token is a delegated
+# credential, so being authenticated with one is not enough by itself.
+# Comma-separated; set it empty to accept any authenticated token (legacy).
+_oauth_undeclared_scopes_raw = config.get("OAUTH_UNDECLARED_HANDLER_SCOPES", fallback="default")
+OAUTH_UNDECLARED_HANDLER_SCOPES: list[str] = [s.strip() for s in _oauth_undeclared_scopes_raw.split(",") if s.strip()]
+
 # Revocation cache TTL in seconds (default: 30 s).
 # Controls how long a jti revocation marker survives independently of the token's remaining TTL.
 OAUTH_REVOCATION_CACHE_TTL = config.getint("OAUTH_REVOCATION_CACHE_TTL", fallback=30)
@@ -876,7 +944,7 @@ OAUTH_REVOCATION_CACHE_TTL = config.getint("OAUTH_REVOCATION_CACHE_TTL", fallbac
 # Override via environment: OAUTH_SCOPES="default,profile,email,offline_access,read,write"
 _oauth_scopes_raw = config.get(
     "OAUTH_SCOPES",
-    fallback=f"default,profile,email,offline_access,read,write,admin,{IDENTITY_CREDENTIAL_SCOPE}",
+    fallback="default,profile,email,offline_access,read,write,admin",
 )
 OAUTH_SCOPES: list[str] = [s.strip() for s in _oauth_scopes_raw.split(",") if s.strip()]
 
@@ -964,8 +1032,15 @@ OAUTH_DCR_REDIRECT_ALLOWLIST: list[str] = [s.strip() for s in _oauth_dcr_allowli
 _oauth_dcr_default_scopes_raw = config.get("OAUTH_DCR_DEFAULT_SCOPES", fallback="")
 OAUTH_DCR_DEFAULT_SCOPES: list[str] = [s.strip() for s in _oauth_dcr_default_scopes_raw.split(",") if s.strip()]
 
+# Restrict both new registrations and future issuances for existing DCR clients.
+_oauth_dcr_allowed_raw = config.get("OAUTH_DCR_ALLOWED_SCOPES", fallback=_oauth_dcr_default_scopes_raw or "default")
+OAUTH_DCR_ALLOWED_SCOPES: list[str] = [s.strip() for s in _oauth_dcr_allowed_raw.split(",") if s.strip()]
+
 # DCR-registered clients are born with enforce_access_gate = True.
 OAUTH_DCR_GATE_NEW_CLIENTS = config.getboolean("OAUTH_DCR_GATE_NEW_CLIENTS", fallback=True)
+
+# Owning tenant for registrations created through RFC 7591.
+OAUTH_DCR_DEFAULT_CLIENT_ID = config.getint("OAUTH_DCR_DEFAULT_CLIENT_ID", fallback=1)
 
 # Per-source-IP registration rate limit, "<count>/<window>" where window is
 # one of second | minute | hour | day.

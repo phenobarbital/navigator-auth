@@ -881,11 +881,7 @@ async def _request_and_confirm_token(client, email=RECOVERY_TEST_EMAIL):
 @pytest_asyncio.fixture(scope="module")
 async def recovery_app():
     """Real AuthHandler(BasicAuth) app with the FEAT-098 routes wired in."""
-    import navigator_auth.conf as conf
     from navigator_auth.handlers.recovery import handler as handler_module
-
-    original_backends = conf.AUTHENTICATION_BACKENDS
-    conf.AUTHENTICATION_BACKENDS = ("navigator_auth.backends.BasicAuth",)
 
     # PasswordRecoveryHandler reads these as module globals at call time,
     # so patching the handler module's attributes (not conf's) before the
@@ -905,7 +901,7 @@ async def recovery_app():
     app = web.Application()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        auth = AuthHandler(secure_cookies=False)
+        auth = AuthHandler(secure_cookies=False, backends=("navigator_auth.backends.BasicAuth",))
         auth.setup(app)
 
     server = TestServer(app)
@@ -996,7 +992,6 @@ async def recovery_app():
         handler_module.PasswordRecoveryHandler._ip_limiter = None
         handler_module.PasswordRecoveryHandler._revoker = None
 
-    conf.AUTHENTICATION_BACKENDS = original_backends
     handler_module.AUTH_RECOVERY_CALLBACK = original_callback
     handler_module.AUTH_RECOVERY_URL_TEMPLATE = original_template
     handler_module.AUTH_RECOVERY_RATE_EMAIL = original_rate_email

@@ -136,7 +136,7 @@ def _first_error(exc: ValidationError) -> str:
         return "Invalid client metadata."
 
 
-def _validate_redirect_uri(uri: str) -> None:
+def validate_redirect_uri(uri: str) -> None:
     """Enforce the redirect-URI rules of RFC 7591 §2 / OAuth 2.1.
 
     https everywhere, with an ``http://`` exemption for loopback hosts so local
@@ -192,6 +192,7 @@ def validate_registration(
     req: dict,
     policy: str,
     allowlist: list,
+    allow_public: bool = True,
 ) -> ClientRegistrationRequest:
     """Validate an RFC 7591 registration body against the server policy.
 
@@ -199,6 +200,8 @@ def validate_registration(
         req: the raw JSON body as a dict.
         policy: ``open`` / ``allowlist`` / ``disabled`` (``OAUTH_DCR_POLICY``).
         allowlist: glob patterns consulted when ``policy == "allowlist"``.
+        allow_public: ``OAUTH_ALLOW_PUBLIC_CLIENTS`` — when False a public
+            client (``token_endpoint_auth_method='none'``) cannot register.
 
     Returns:
         The validated registration request.
@@ -231,8 +234,10 @@ def validate_registration(
             "At least one redirect_uri is required.",
         )
     for uri in reg.redirect_uris:
-        _validate_redirect_uri(uri)
+        validate_redirect_uri(uri)
 
+    if not reg.grant_types:
+        raise DCRError("invalid_client_metadata", "At least one grant type is required.")
     unsupported = [
         g for g in reg.grant_types if g not in DEFAULT_GRANT_TYPES_SUPPORTED
     ]
@@ -260,6 +265,19 @@ def validate_registration(
             ),
         )
 
+    if reg.token_endpoint_auth_method == "none" and not allow_public:
+        raise DCRError(
+            "invalid_client_metadata",
+            "Public clients (token_endpoint_auth_method 'none') are disabled on this server.",
+        )
+
+    # A self-registered client has no administrative approval for app-only access.
+    if "client_credentials" in reg.grant_types:
+        raise DCRError(
+            "invalid_client_metadata",
+            "The client_credentials grant requires administrative registration.",
+        )
+
     if normalised_policy == POLICY_ALLOWLIST:
         _check_allowlist(reg.redirect_uris, allowlist)
 
@@ -279,6 +297,7 @@ def to_oauth_client(
     default_scopes: Optional[list] = None,
     gate_new_clients: bool = False,
     client_uid: Optional[str] = None,
+    tenant_id: Optional[int] = None,
 ) -> OAuthClient:
     """Map validated registration metadata onto a persistable client.
 
@@ -289,6 +308,8 @@ def to_oauth_client(
         gate_new_clients: ``OAUTH_DCR_GATE_NEW_CLIENTS`` — DCR clients are born
             gated by default, so registration alone grants nobody access.
         client_uid: pre-minted identifier (tests); generated when omitted.
+        tenant_id: owning tenant, chosen by the server
+            (``OAUTH_DCR_DEFAULT_CLIENT_ID``); never taken from the request.
 
     Returns:
         An :class:`OAuthClient` with ``registration_source='dcr'``.
@@ -305,6 +326,7 @@ def to_oauth_client(
 
     return OAuthClient(
         client_id=uid,
+        tenant_id=tenant_id,
         client_name=reg.client_name or f"dcr-client-{uid[:8]}",
         # Never issue a secret to a public client (RFC 6749 §2.1).
         client_secret=None if is_public else generate_client_secret(),

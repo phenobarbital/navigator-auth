@@ -93,6 +93,20 @@ class Forbidden(AuthException):
         super().__init__(message or "Forbidden", status=status)
 
 
+class TooManyAttempts(AuthException):
+    """Too many failed logins: the client must wait before trying again.
+
+    Attributes:
+        retry_after: Seconds until a new attempt is accepted.
+    """
+
+    code = "too_many_attempts"
+
+    def __init__(self, message: str = None, retry_after: int = 0, status=429):
+        super().__init__(message or "Too many failed login attempts, try again later.", status=status)
+        self.retry_after = max(1, int(retry_after))
+
+
 class AuthExpired(AuthException):
 
     def __init__(self, message: str = None, status=410):

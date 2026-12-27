@@ -9,7 +9,7 @@ from navconfig.logging import logging
 from pydantic import BaseModel, Field, StrictInt, ValidationError, field_validator
 
 from .. import conf as auth_conf
-from ..decorators import user_session
+from ..decorators import first_party_only, user_session
 from ..events.types import user_fields
 from ..exceptions import UserNotFound
 from ..mfa.events import security_transition
@@ -47,6 +47,7 @@ class UserInvalidationResult(BaseModel):
     notified: bool = False
 
 
+@first_party_only()
 @user_session()
 class SessionInvalidationHandler(web.View, CorsViewMixin):
     """Superuser endpoint that revokes all credentials of the listed users."""

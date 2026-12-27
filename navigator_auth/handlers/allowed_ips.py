@@ -9,11 +9,12 @@ import ipaddress
 import logging
 from aiohttp import web
 from navigator.views import BaseView
-from navigator_auth.decorators import allowed_groups
+from navigator_auth.decorators import allowed_groups, first_party_only
 from navigator_auth.responses import JSONResponse
 from navigator_auth.authorizations.allowed_ips import authz_allowed_ips
 
 
+@first_party_only()
 @allowed_groups(groups=["superuser"])
 class AllowedIPHandler(BaseView):
     """AllowedIPHandler.

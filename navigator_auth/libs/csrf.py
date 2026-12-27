@@ -8,11 +8,12 @@ replayed against another, and no server-side token storage is needed —
 
 Spec: OWASP CSRF Prevention Cheat Sheet — "Signed Double-Submit Cookie".
 """
-import base64
 import hashlib
 import hmac
 import secrets
 from typing import Union
+
+from .b64url import b64url_encode
 
 __all__ = ("generate_csrf_token", "verify_csrf_token")
 
@@ -25,7 +26,7 @@ def _key(secret: Union[bytes, str]) -> bytes:
 def _sign(secret: Union[bytes, str], session_id: str, nonce: str) -> str:
     msg = f"{session_id}.{nonce}".encode("utf-8")
     digest = hmac.new(_key(secret), msg, hashlib.sha256).digest()
-    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return b64url_encode(digest)
 
 
 def generate_csrf_token(secret: Union[bytes, str], session_id: str) -> str:

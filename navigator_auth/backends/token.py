@@ -22,6 +22,7 @@ from ..conf import (
 # Authenticated Entity
 from ..identities import AuthUser, Program, _coerce_program
 from ..libs.expiry import expiry_fields
+from ..libs.hmac_keys import _independent_secret
 from .abstract import BaseAuthBackend
 
 
@@ -60,7 +61,12 @@ class TokenAuth(BaseAuthBackend):
     _description: str = "Partner Token authentication"
 
     async def on_startup(self, app: web.Application):
-        """Used to initialize Backend requirements."""
+        """Require an explicit independent partner JWT secret.
+
+        Raises:
+            ConfigError: ``AUTH_TOKEN_SECRET`` is missing or shared.
+        """
+        _independent_secret("AUTH_TOKEN_SECRET")
 
     async def on_cleanup(self, app: web.Application):
         """Used to cleanup and shutdown any db connection."""

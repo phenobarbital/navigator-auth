@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/jesuslara/proyectos/navigator-auth/.venv/bin/wikitoolkit glossary-hook --host codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

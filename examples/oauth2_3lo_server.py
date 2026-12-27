@@ -25,8 +25,8 @@ Run it **from the repository root**::
 then open http://localhost:5000/ and press *Start OAuth2 login*.
 Demo credentials: ``demo`` / ``demo123`` (see ``DEMO_USERS`` below).
 
-The working directory matters: the login and consent pages are rendered by
-``TemplateParser`` from ``<project>/templates/oauth/``.
+The login and consent pages ship with the package; a file of the same name in
+``<project>/templates/oauth/`` replaces the packaged one.
 
 Notes
 -----

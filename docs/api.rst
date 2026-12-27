@@ -24,7 +24,7 @@ api
 .. autofunction:: navigator_auth.backends.oauth.OauthAuth 
 .. autofunction:: navigator_auth.backends.okta.OktaAuth 
 .. autofunction:: navigator_auth.backends.token.TokenAuth 
-.. autofunction:: navigator_auth.backends.troc.TrocTokenAuth 
+.. autoclass:: navigator_auth.backends.troc.TrocToken
  
 
 ``Handlers``

@@ -210,6 +210,21 @@
             </div>
         </section>
 
+        <!-- ── Provider token timing (FEAT-103 §8 Q1) ────────────────────── -->
+        <section id="claims-section" hidden>
+            <h2>Provider token timing — <code>GET /api/v1/demo/token-claims</code></h2>
+            <p class="note" style="margin-top:0">
+                Timing claims of the provider access token this session logged in with.
+                Only decoded claims are shown, never the token. <code>max_age</code> is the
+                <code>AZURE_SESSION_TIMEOUT</code> this server process started with.
+            </p>
+            <dl class="kv" id="claims-view"></dl>
+            <div class="row" style="margin-top:1rem">
+                <button id="reload-claims" class="secondary">Reload</button>
+                <span id="claims-status" class="status"></span>
+            </div>
+        </section>
+
         <!-- ── 2 · Link identities ───────────────────────────────────────── -->
         <section id="link-section" hidden>
             <h2>2 · Link an identity — <code>/api/v1/user/identities/link/{provider}</code></h2>
@@ -467,6 +482,52 @@
                 .map(([k, v]) => `<dt>${k}</dt><dd>${v ?? '—'}</dd>`).join('');
         }
 
+        // Provider token timing (FEAT-103 §8 Q1). A Basic or local OAuth2
+        // session has no provider token: the endpoint answers 404 and the
+        // panel says so instead of staying empty.
+        async function loadTokenClaims() {
+            const path = (cfg.endpoints && cfg.endpoints.token_claims) || '/api/v1/demo/token-claims';
+            const res = await api(path);
+            const view = $('claims-view');
+            view.replaceChildren();
+            if (!res.ok) {
+                const why = (res.data && (res.data.hint || res.data.error)) || res.statusText;
+                setStatus($('claims-status'), `${res.status} — ${why}`, res.status === 404 ? 'warn' : 'err');
+                return;
+            }
+            const d = res.data;
+            const utc = d.claims_utc || {};
+            const claims = d.claims || {};
+            const rows = {
+                'max_age (this process)': `${d.max_age} s`,
+                lifetime: d.lifetime_seconds == null
+                    ? '—' : `${d.lifetime_seconds} s (${d.lifetime_minutes} min)`,
+                'effective lifetime': d.effective_lifetime_seconds == null
+                    ? undefined
+                    : `${d.effective_lifetime_seconds} s (lifetime minus the ${d.iat_backdate_seconds} s iat backdate)`,
+                iat: utc.iat ?? claims.iat,
+                'estimated issued at': d.estimated_issued_at,
+                exp: utc.exp ?? claims.exp,
+                auth_time: utc.auth_time ?? claims.auth_time,
+                'age since iat': d.token_age_seconds == null ? '—' : `${d.token_age_seconds} s`,
+                'age since issue': d.seconds_since_issue == null ? undefined : `${d.seconds_since_issue} s`,
+                remaining: d.remaining_seconds == null ? '—' : `${d.remaining_seconds} s`,
+                process_started: d.process_started,
+                issued_after_process_start: String(d.issued_after_process_start),
+                acrs: claims.acrs ? JSON.stringify(claims.acrs) : undefined,
+                xms_pftexp: utc.xms_pftexp ?? claims.xms_pftexp,
+                auth_method: d.auth_method,
+            };
+            for (const [k, v] of Object.entries(rows)) {
+                const dt = document.createElement('dt');
+                const dd = document.createElement('dd');
+                dt.textContent = k;
+                dd.textContent = v ?? '—';
+                view.append(dt, dd);
+            }
+            setStatus($('claims-status'), d.verdict, d.issued_after_process_start ? 'ok' : 'warn');
+        }
+
         function mask(token) {
             if (!token) return '—';
             return token.length <= 12
@@ -553,11 +614,13 @@
             $('link-section').hidden = !authenticated;
             $('identities-section').hidden = !authenticated;
             $('use-section').hidden = !authenticated;
+            $('claims-section').hidden = !authenticated;
             if (!authenticated) {
                 clearStore();
                 return;
             }
             renderSession(res.data);
+            await loadTokenClaims();
             await loadIdentities();
         }
 
@@ -578,6 +641,7 @@
             $('oauth2-login').onclick = () => startOauth2Login();
             $('refresh-session').onclick = () => refreshAll();
             $('reload-identities').onclick = () => loadIdentities();
+            $('reload-claims').onclick = () => loadTokenClaims();
             $('logout').onclick = () => logout();
             $('password').onkeydown = (e) => { if (e.key === 'Enter') basicLogin(); };
 
