@@ -17,6 +17,7 @@ from ...conf import (
     PREFERRED_AUTH_SCHEME,
 )
 from .passwd import check_password, set_basic_password
+from navigator_auth.libs.passwords import run_password_work
 from ...mfa.events import TransitionAborted, security_transition
 from ...mfa.exceptions import MfaStorageError
 from ...security_state.store import SecurityStateError, increment_generation
@@ -141,15 +142,15 @@ class UserSession(BaseHandler):
             )
         db = request.app["authdb"]
         try:
-            # Phase 1: read + validate on a pooled connection, released before the lock.
+            # Phase 1: capture the row, release the connection, then verify.
             async with await db.acquire() as conn:
                 User.Meta.connection = conn
                 user = await User.get(user_id=user_id)
-                if not check_password(user.password, old_password):
-                    return self.error(reason="Forbidden: Current Password doesn't match.", status=403)
                 target_id = user.user_id
                 captured = user.password
-            new_hash = set_basic_password(new_password)
+            if not await run_password_work(check_password, captured, old_password):
+                return self.error(reason="Forbidden: Current Password doesn't match.", status=403)
+            new_hash = await run_password_work(set_basic_password, new_password)
             # Phase 2: one transaction containing the password and MFA bookkeeping.
             async with security_transition(request.app, target_id, "password_change", actor_user_id=target_id) as conn:
                 current = await conn.fetchval(f"SELECT password FROM {_USERS} WHERE user_id = $1 FOR UPDATE", target_id)
@@ -220,7 +221,7 @@ class UserSession(BaseHandler):
                     return self.json_response(response={"error": "mail_unavailable"}, status=503)
                 mail_user = user_fields(user)
             else:
-                new_hash = set_basic_password(new_password)
+                new_hash = await run_password_work(set_basic_password, new_password)
             revoker = PasswordRecoveryHandler.session_revoker()
             async with security_transition(
                 request.app, user.user_id, "password_reset", actor_user_id=userinfo.get("user_id")
