@@ -6,15 +6,14 @@ Revisé el [informe original](oauth2_compliance_changes.md), los commits `a33c27
 `a41c445` sobre `d39689d`, el documento de `8c66970` y el resultado del merge
 `0104913` en `dev`. Las correcciones descritas aquí están en
 `fix/oauth2-compliance-review`. El análisis cubre las incidencias descritas y sus
-controles asociados. No hay trazas de producción ni inventario de los clientes
-afectados en esta revisión. La atribución del incidente y su alcance siguen abiertos.
+controles asociados. No incluye trazas de producción ni inventario de clientes.
 
-**Antes de desplegar** hay que identificar los tokens emitidos durante el incidente,
+**Antes de desplegar** hay que identificar los tokens ya emitidos,
 revisar clientes y permisos administrativos, y preparar la invalidación de los tokens
-afectados. Publicar esta versión por sí sola deja vigentes JWT anteriores. No se
+que corresponda. Publicar esta versión por sí sola deja vigentes JWT anteriores. No se
 certifica conformidad íntegra con OAuth 2.0 ni con OAuth 2.1.
 
-## Qué resolvió la rama de emergencia
+## Qué resolvió la rama de corrección previa
 
 | Cambio comprobado | Resultado y límite |
 |---|---|
@@ -130,7 +129,7 @@ Los números de línea corresponden a esta revisión.
    No hay evidencia sobre las claves de producción. Revisar retención de logs y
    limitar el acceso a trazas con datos de autenticación.
 4. Actualizar emisores y consumidores que consultan Redis de forma coordinada.
-   Invalidar las concesiones y JWT afectados por el incidente con los controles
+   Invalidar las concesiones y JWT emitidos antes del cambio con los controles
    administrativos disponibles. En JWT anteriores sin `client_type` no basta
    con desactivar públicos. Confirmar la invalidación en cada recurso y esperar
    el TTL máximo más tolerancia para retirar las medidas de transición.
