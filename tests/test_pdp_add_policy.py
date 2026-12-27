@@ -4,12 +4,15 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 from navigator_auth.abac.pdp import PDP
 from navigator_auth.abac.policies import Policy, PolicyEffect
-from navigator_auth.abac.policies.resources import ResourceType
+from navigator_auth.abac.policies.evaluator import PolicyLoader
+from navigator_auth.abac.policies.resources import CredentialSubjectError, ResourceType
+from navigator_auth.abac.storages.yaml_storage import YAMLStorage
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 
 
@@ -218,6 +221,27 @@ async def test_reload_keeps_registered(pdp_with_storage):
     assert count == 1
     assert "public_dashboard" in [policy.name for policy in pdp_with_storage._policies]
     assert pdp_with_storage.evaluator._index.get_by_name("public_dashboard") is not None
+
+
+@pytest.mark.parametrize("selector", ["auth_methods: [apikey]", "api_keys: [{user_id: 42}]"])
+@pytest.mark.asyncio
+async def test_yaml_rejects_selector_outside_subjects(tmp_path, selector):
+    """A selector outside `subjects` must abort the load instead of being dropped."""
+    text = (
+        "policies:\n"
+        "  - name: misplaced\n"
+        "    effect: allow\n"
+        "    resources: ['uri:/api/*']\n"
+        "    actions: ['uri:read']\n"
+        "    subjects: {groups: ['*']}\n"
+        f"    {selector}\n"
+    )
+    (tmp_path / "policies.yaml").write_text(text)
+
+    with pytest.raises(CredentialSubjectError):
+        PolicyLoader.load_from_dict(yaml.safe_load(text))
+    with pytest.raises(CredentialSubjectError):
+        await YAMLStorage(directory=str(tmp_path)).load_policies()
 
 
 @pytest.mark.asyncio
