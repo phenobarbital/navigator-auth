@@ -44,8 +44,23 @@ logger = logging.getLogger(__name__)
 # (user_id, groups, resource_type, resource_name, action, env, org_id,
 #  client_id, scopes, client_uid, authenticated, auth_mechanism,
 #  api_key_identity, roles, user_id) — see PolicyEvaluator._make_cache_key.
-CacheKey = Tuple[str, frozenset, str, str, str, str, int, int, frozenset, str, bool,
-                 Optional[str], Optional[tuple[int, str]], frozenset[str], str]
+CacheKey = Tuple[
+    str,
+    frozenset,
+    str,
+    str,
+    str,
+    str,
+    int,
+    int,
+    frozenset,
+    str,
+    bool,
+    Optional[str],
+    Optional[tuple[int, str]],
+    frozenset[str],
+    str,
+]
 
 
 def _name_list(value: Any) -> list:
@@ -252,7 +267,7 @@ class PolicyLoader:
                 # This reader takes subjects from one place only.
                 if SubjectSpec.misplaced_keys(policy_data):
                     raise CredentialSubjectError("Policy subjects belong under subjects")
-                subjects_data = policy_data.get('subjects', {})
+                subjects_data = policy_data.get("subjects", {})
 
                 # Parse effect
                 effect_str = policy_data.get('effect', default_effect)
@@ -263,9 +278,7 @@ class PolicyLoader:
                 if restriction_error:
                     if effect == PolicyEffect.ALLOW:
                         if constrained:
-                            raise CredentialSubjectError(
-                                "Credential subject policy cannot be skipped"
-                            )
+                            raise CredentialSubjectError("Credential subject policy cannot be skipped")
                         logger.error(
                             "Pre-loaded ALLOW policy '%s' was not loaded: %s",
                             policy_data['name'], restriction_error
@@ -291,10 +304,10 @@ class PolicyLoader:
                     subjects=subjects_data,
                     conditions=enforced,
                     environment=environment,
-                    priority=policy_data.get('priority', 0),
-                    enforcing=policy_data.get('enforcing', False),
-                    org_id=policy_data.get('org_id', 1),
-                    client_id=policy_data.get('client_id', 1),
+                    priority=policy_data.get("priority", 0),
+                    enforcing=policy_data.get("enforcing", False),
+                    org_id=policy_data.get("org_id", 1),
+                    client_id=policy_data.get("client_id", 1),
                 )
                 policies.append(policy)
                 logger.debug("Loaded policy: %s", policy.name)
@@ -305,13 +318,11 @@ class PolicyLoader:
                 if constrained:
                     logger.error(
                         "Failed to load constrained policy '%s' (%s)",
-                        policy_data.get('name', 'unknown'),
+                        policy_data.get("name", "unknown"),
                         type(e).__name__,
                     )
-                    raise CredentialSubjectError(
-                        "Invalid credential subject policy"
-                    ) from None
-                logger.error("Failed to load policy %s: %s", policy_data.get('name', 'unknown'), e)
+                    raise CredentialSubjectError("Invalid credential subject policy") from None
+                logger.error("Failed to load policy %s: %s", policy_data.get("name", "unknown"), e)
                 # We log but continue loading other policies
                 pass
 
@@ -438,6 +449,7 @@ class PolicyEvaluator:
             if auth_methods is not None or api_keys is not None:
                 # Imported here: an older extension must still load legacy policies.
                 import navigator_auth.rs_pep as rs_pep_module
+
                 if getattr(rs_pep_module, "CREDENTIAL_SUBJECTS_V1", False) is not True:
                     raise CredentialSubjectError("Native credential subjects are unavailable")
                 if auth_methods is not None:
@@ -619,10 +631,7 @@ class PolicyEvaluator:
         """
         if user_id is not None and user_id != "":
             uid = str(user_id)
-            stale = [
-                k for k in self._cache
-                if uid in (k[0], k[14]) or (k[12] is not None and str(k[12][0]) == uid)
-            ]
+            stale = [k for k in self._cache if uid in (k[0], k[14]) or (k[12] is not None and str(k[12][0]) == uid)]
             for key in stale:
                 del self._cache[key]
             logger.debug("Cache invalidated for user %s", user_id)
@@ -683,9 +692,16 @@ class PolicyEvaluator:
             if "api_key_user_id" in user_ctx:
                 api_key_identity = (user_ctx["api_key_user_id"], user_ctx["api_key_device_id"])
             cache_key = self._make_cache_key(
-                user_ctx["username"], set(user_ctx["groups"]), resource_type, resource_name, action,
-                env_dict=env_dict, org_id=org_id, client_id=client_id,
-                scope_key=scope_key, client_uid=oauth_client_uid,
+                user_ctx["username"],
+                set(user_ctx["groups"]),
+                resource_type,
+                resource_name,
+                action,
+                env_dict=env_dict,
+                org_id=org_id,
+                client_id=client_id,
+                scope_key=scope_key,
+                client_uid=oauth_client_uid,
                 authenticated=user_ctx["authenticated"],
                 auth_mechanism=user_ctx.get("auth_mechanism"),
                 api_key_identity=api_key_identity,
