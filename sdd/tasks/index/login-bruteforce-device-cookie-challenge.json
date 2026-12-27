@@ -64,7 +64,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -74,8 +74,9 @@
       "parallelism_notes": "TASK-361 supplies AUTH_LOGIN_DEVICE_TTL in conf.py.",
       "assigned_to": null,
       "started_at": "2026-12-27T10:13:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-362-login-device-cookie.md"
+      "completed_at": "2026-12-27T10:26:39+00:00",
+      "file": "sdd/tasks/completed/TASK-362-login-device-cookie.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-363",
