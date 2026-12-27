@@ -214,7 +214,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -225,8 +225,9 @@
       "parallelism_notes": "TASK-367 supplies BasicAuth admission and the API challenge response. TASK-368 supplies the guarded OAuth2 form, renderer and completion paths.",
       "assigned_to": null,
       "started_at": "2026-12-27T10:13:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-369-login-device-oauth-tests.md"
+      "completed_at": "2026-12-27T11:24:41+00:00",
+      "file": "sdd/tasks/completed/TASK-369-login-device-oauth-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-370",
