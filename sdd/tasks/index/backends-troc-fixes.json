@@ -38,7 +38,7 @@
       "feature_id": "FEAT-141",
       "feature": "backends-troc-fixes",
       "spec": "sdd/specs/backends-troc-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -46,8 +46,9 @@
       "parallelism_notes": "Changes authenticate and auth_middleware in navigator_auth/backends/troc.py and appends tests to tests/test_troctoken_claims.py; needs no other task.",
       "assigned_to": null,
       "started_at": "2026-12-27T00:55:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-359-troc-login-local-user-id.md"
+      "completed_at": "2026-12-27T00:59:46+00:00",
+      "file": "sdd/tasks/completed/TASK-359-troc-login-local-user-id.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-360",
