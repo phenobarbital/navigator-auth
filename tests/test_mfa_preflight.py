@@ -43,11 +43,15 @@ class _Pool:
 class _State:
     """Stands in for MfaStateMachine: strong users by id."""
 
-    def __init__(self, strong_ids=()):
-        self.strong_ids = set(strong_ids)
+    def __init__(self, strong_ids=(), totp_ids=()):
+        self.strong_ids = set(strong_ids) | set(totp_ids)
+        self.totp_ids = set(totp_ids)
 
     async def has_strong_factor(self, user, *, conn=None):
         return int(user["user_id"]) in self.strong_ids
+
+    async def totp_confirmed(self, user_id, *, conn=None):
+        return user_id in self.totp_ids
 
 
 def _row(uid, email="u@example.com", su=False):
@@ -171,6 +175,17 @@ async def test_preflight_all_checks_password_users_without_organization():
     assert [o.user_id for o in report.missing_email] == [2]
     assert [o.user_id for o in report.superusers_without_strong_factor] == [3]
     assert report.org_id is None and report.members == 3 and not report.ok
+
+
+@pytest.mark.asyncio
+async def test_preflight_lists_passkey_only_users_without_blocking(capsys):
+    """A passkey closes e-mail codes, so the operator must know who loses the password login."""
+    rows = [_row(1), _row(2), _row(3)]
+    report = await run_preflight(_Pool(_Conn(rows)), None, state=_State(strong_ids={2}, totp_ids={3}))
+    assert [o.user_id for o in report.passkey_only] == [2]
+    assert report.ok
+    preflight.render_report(report)
+    assert "user_id=2 username=user2" in capsys.readouterr().out
 
 
 def test_main_all_and_org_id_are_exclusive(monkeypatch, capsys):

@@ -220,14 +220,19 @@ Global minimum: a second factor for everybody
 in both ``/api/v1/login`` and ``/oauth2/login``. It covers what the tenant policy
 does not: users without an organization, organizations without a policy row, and
 users created later. A tenant policy can be stricter than the minimum, never weaker,
-and no user can opt out: somebody who removes their TOTP goes back to e-mail codes.
+and no user can opt out: an ordinary user who removes their TOTP goes back to e-mail
+codes, or to the passkey when one is registered. ``optional`` asks for nothing new at
+login; only ``enforced`` does.
 
-* It needs ``AUTH_BASIC_2FA_ENABLED=true``. With that switch off nothing is enforced,
-  and startup logs a critical message.
-* An unknown value refuses every BasicAuth login (``mfa_unavailable``).
+* It needs ``AUTH_BASIC_2FA_ENABLED=true``. An application with ``BasicAuth`` or
+  ``Oauth2Provider`` refuses to start when a minimum is set and that switch is off, or
+  when the value is unknown or empty.
+* Superusers without TOTP or a passkey are refused, with or without an organization.
+  Enrol them first.
 * Only the mode is raised. ``remember_days`` comes from the tenant policy, so users
   without one cannot remember a device.
-* Existing sessions and trusted devices are kept. A login challenge issued before
+* Existing sessions, refresh tokens and trusted devices are kept: close the sessions
+  opened before the change to make everybody sign in again. A login challenge issued before
   the change is refused as stale.
 * ``DELETE /auth/mfa/{user_id}`` still refuses a target without an organization, so
   such a user who loses the TOTP device needs a backup code.
@@ -266,7 +271,8 @@ Pre-flight before enforcing
 
 Run ``python -m scripts.preflight_mfa --org-id N`` before selecting
 ``enforced``, or ``--all`` (every active user with a password, with or without an
-organization) before ``AUTH_MFA_MINIMUM_MODE=enforced``. B1 (an active member with no usable e-mail address) and B2 (an
+organization) before ``AUTH_MFA_MINIMUM_MODE=enforced``. It also lists, without
+blocking, users with a passkey and no TOTP: e-mail codes are closed for them. B1 (an active member with no usable e-mail address) and B2 (an
 active superuser without a strong factor) both block activation. Exit statuses are
 ``0`` (safe), ``1`` (blocked), and ``2`` (operational error). The check cannot
 identify an address that is wrong because address verification is not part of this

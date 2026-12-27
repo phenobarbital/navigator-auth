@@ -49,6 +49,7 @@ from .backends.basic import BasicAuth
 from .backends.external import ExternalAuth
 from .libs.credential_envelope import ENVELOPE_FIELD
 from .backends.troc import extract_troc_v2
+from .backends.oauth2 import Oauth2Provider
 from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
 from .scopes import enforce_baseline
 from .security_state.store import SecurityStateError, generation_matches, generation_of
@@ -58,8 +59,6 @@ from .libs.hmac_keys import warn_short_hmac_keys
 from .libs.sanitize import header_safe
 from .identities import AuthUser
 from .conf import (
-    AUTH_BASIC_2FA_ENABLED,
-    AUTH_MFA_MINIMUM_MODE,
     AUTH_MECHANISM_KEY,
     AUTH_MECHANISM_APIKEY,
     AUTH_PASSWORD_ATTRIBUTE,
@@ -118,6 +117,7 @@ from .handlers.recovery.revoke import REFRESH_EPOCH_PREFIX
 from .libs.json import JSONContent
 from .libs.login_device import LOGIN_DEVICE_KEY, set_device_cookie
 from .responses import JSONResponse
+from .mfa.policy import check_minimum_mode
 from .mfa.types import MFA_DEVICE_TOKEN_KEY, TRUSTED_COOKIE, trusted_cookie_kwargs
 from .storages.postgres import PostgresStorage
 from .storages.redis import RedisStorage
@@ -1724,11 +1724,12 @@ class AuthHandler:
                 "Auth: AUTH_LOGIN_DEVICE_COOKIE is on but AUTH_MAIL_FROM is not set; "
                 "locked users cannot receive unlock codes."
             )
-        if not AUTH_BASIC_2FA_ENABLED and str(AUTH_MFA_MINIMUM_MODE or "off").strip().lower() != "off":
-            logging.critical(
-                "Auth: AUTH_MFA_MINIMUM_MODE is set but AUTH_BASIC_2FA_ENABLED is off; "
-                "password logins are NOT asked for a second factor."
-            )
+        # Only applications that check passwords can break the promise of a global MFA minimum.
+        if any(
+            type(backend).authenticate is BasicAuth.authenticate or isinstance(backend, Oauth2Provider)
+            for backend in self.backends.values()
+        ):
+            check_minimum_mode()
         ## Configure Routes
         router = self.app.router
         # API Login

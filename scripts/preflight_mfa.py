@@ -42,7 +42,7 @@ _MEMBERS_SQL = (
 )
 _ALL_SQL = (
     f"SELECT u.user_id, u.username, u.email, u.is_superuser, u.is_active FROM {_USERS} u "
-    "WHERE u.is_active AND COALESCE(u.password, '') <> '' ORDER BY u.user_id"
+    "WHERE COALESCE(u.is_active, true) AND COALESCE(u.password, '') <> '' ORDER BY u.user_id"
 )
 
 
@@ -66,6 +66,7 @@ class PreflightReport(BaseModel):
     members: int
     missing_email: tuple[Offender, ...]  # B1
     superusers_without_strong_factor: tuple[Offender, ...]  # B2
+    passkey_only: tuple[Offender, ...] = ()  # not blocking: they sign in with the passkey, not the password
 
     @property
     def ok(self) -> bool:
@@ -104,13 +105,17 @@ async def run_preflight(
             state = state or MfaStateMachine(db_pool)
             missing: list[Offender] = []
             weak: list[Offender] = []
+            passkey_only: list[Offender] = []
             for raw in rows:
                 row = dict(raw)
                 offender = Offender(user_id=int(row["user_id"]), username=str(row["username"]))
                 if usable_email(row) is None:
                     missing.append(offender)
-                if row.get("is_superuser") and not await state.has_strong_factor(row):
+                strong = await state.has_strong_factor(row)
+                if row.get("is_superuser") and not strong:
                     weak.append(offender)
+                if strong and not await state.totp_confirmed(offender.user_id):
+                    passkey_only.append(offender)
     except PreflightError:
         raise
     except MfaStorageError as err:
@@ -122,6 +127,7 @@ async def run_preflight(
         members=len(rows),
         missing_email=tuple(sorted(missing, key=lambda o: o.user_id)),
         superusers_without_strong_factor=tuple(sorted(weak, key=lambda o: o.user_id)),
+        passkey_only=tuple(sorted(passkey_only, key=lambda o: o.user_id)),
     )
 
 
@@ -140,6 +146,10 @@ def render_report(report: PreflightReport) -> None:
         (
             "B2 — superuser without a strong factor (enrol TOTP or register a passkey first)",
             report.superusers_without_strong_factor,
+        ),
+        (
+            "Note — passkey without TOTP (password login needs a backup code; otherwise use the passkey)",
+            report.passkey_only,
         ),
     )
     for title, offenders in sections:

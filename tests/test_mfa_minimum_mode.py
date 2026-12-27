@@ -9,8 +9,9 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
+from navigator_auth import AuthHandler
 from navigator_auth import conf as auth_conf
-from navigator_auth.exceptions import MFARefused
+from navigator_auth.exceptions import ConfigError, MFARefused
 from navigator_auth.mfa.exceptions import MfaStorageError
 from navigator_auth.mfa.login import SecondFactorGate
 from navigator_auth.mfa.policy import MfaPolicyResolver, NO_TENANT_POLICY, minimum_mode
@@ -61,17 +62,16 @@ async def test_minimum_raises_and_never_relaxes(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("value", ["off", None, ""])
-async def test_default_minimum_changes_nothing(monkeypatch, value) -> None:
+async def test_default_minimum_changes_nothing() -> None:
     """Without a minimum, a user without a tenant policy keeps NO_TENANT_POLICY."""
-    monkeypatch.setattr(auth_conf, "AUTH_MFA_MINIMUM_MODE", value)
     assert await _resolver().effective(USER) == NO_TENANT_POLICY
 
 
 @pytest.mark.asyncio
-async def test_unknown_minimum_fails_closed(monkeypatch, caplog) -> None:
-    """A typo refuses logins instead of quietly meaning OFF."""
-    monkeypatch.setattr(auth_conf, "AUTH_MFA_MINIMUM_MODE", "enforce")
+@pytest.mark.parametrize("value", ["enforce", "", None])
+async def test_unknown_minimum_fails_closed(monkeypatch, caplog, value) -> None:
+    """A typo or an empty value refuses logins instead of quietly meaning OFF."""
+    monkeypatch.setattr(auth_conf, "AUTH_MFA_MINIMUM_MODE", value)
     with pytest.raises(MfaStorageError):
         await _resolver().effective(USER)
     monkeypatch.setattr(auth_conf, "AUTH_OTP_SECRET", b"x" * 32)
@@ -87,6 +87,28 @@ def test_minimum_is_case_insensitive(monkeypatch) -> None:
     """Environment values may carry case or spaces."""
     monkeypatch.setattr(auth_conf, "AUTH_MFA_MINIMUM_MODE", " Enforced ")
     assert minimum_mode() == MfaMode.ENFORCED
+
+
+@pytest.mark.parametrize("backend", ["BasicAuth", "Oauth2Provider"])
+@pytest.mark.parametrize("mode,enabled", [("enforced", False), ("optional", False), ("enforce", True), ("", False)])
+def test_password_application_refuses_to_start(monkeypatch, backend, mode, enabled) -> None:
+    """A minimum that cannot be honoured stops the application instead of letting passwords in."""
+    monkeypatch.setattr(auth_conf, "AUTH_MFA_MINIMUM_MODE", mode)
+    monkeypatch.setattr(auth_conf, "AUTH_BASIC_2FA_ENABLED", enabled)
+    with pytest.raises(ConfigError, match="AUTH_MFA_MINIMUM_MODE"):
+        AuthHandler(backends=(f"navigator_auth.backends.{backend}",)).setup(web.Application())
+
+
+@pytest.mark.parametrize(
+    "backend,mode,enabled",
+    [("BasicAuth", "enforced", True), ("BasicAuth", "off", False), ("TokenAuth", "enforced", False)],
+    ids=["honoured", "default", "no-password-backend"],
+)
+def test_other_applications_start(monkeypatch, backend, mode, enabled) -> None:
+    """A valid setting, the default, and an application that checks no password all start."""
+    monkeypatch.setattr(auth_conf, "AUTH_MFA_MINIMUM_MODE", mode)
+    monkeypatch.setattr(auth_conf, "AUTH_BASIC_2FA_ENABLED", enabled)
+    AuthHandler(backends=(f"navigator_auth.backends.{backend}",)).setup(web.Application())
 
 
 def _gate(user: dict) -> SecondFactorGate:

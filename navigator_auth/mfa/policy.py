@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 from navigator_auth import conf as auth_conf
 from navigator_auth.conf import AUTH_DB_SCHEMA
+from navigator_auth.exceptions import ConfigError
 from navigator_auth.mfa.exceptions import MfaStorageError
 from navigator_auth.mfa.security import MfaSecurity
 from navigator_auth.mfa.state import _scope, _user_id
@@ -56,12 +57,26 @@ def combine_policies(rows: Sequence[TenantMfaPolicy]) -> TenantMfaPolicy:
 
 
 def minimum_mode() -> MfaMode:
-    """Return ``AUTH_MFA_MINIMUM_MODE``; an unknown value is ambiguity -> MfaStorageError (logins fail closed)."""
-    raw = str(auth_conf.AUTH_MFA_MINIMUM_MODE or MfaMode.OFF.value).strip().lower()
+    """Return ``AUTH_MFA_MINIMUM_MODE``; an unknown or empty value -> MfaStorageError (logins fail closed)."""
+    raw = str(auth_conf.AUTH_MFA_MINIMUM_MODE).strip().lower()
     try:
         return MfaMode(raw)
     except ValueError as err:
         raise MfaStorageError("AUTH_MFA_MINIMUM_MODE must be off, optional or enforced") from err
+
+
+def check_minimum_mode() -> None:
+    """Refuse to start an application that checks passwords but cannot honour the configured minimum.
+
+    Raises:
+        ConfigError: The value is unknown, or it asks for a second factor while 2FA is switched off.
+    """
+    try:
+        minimum = minimum_mode()
+    except MfaStorageError as err:
+        raise ConfigError(f"Auth: {err}") from err
+    if minimum != MfaMode.OFF and not auth_conf.AUTH_BASIC_2FA_ENABLED:
+        raise ConfigError(f"Auth: AUTH_MFA_MINIMUM_MODE={minimum.value} needs AUTH_BASIC_2FA_ENABLED=true")
 
 
 def apply_minimum(policy: TenantMfaPolicy) -> TenantMfaPolicy:
