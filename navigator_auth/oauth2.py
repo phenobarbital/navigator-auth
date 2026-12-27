@@ -333,6 +333,8 @@ class StandardOAuth2Manager:
         resource: str | None = None,
     ) -> tuple[str, str]:
         """Bind state to owner, browser or channel, registration, URI, scopes and optional resource."""
+        if not isinstance(binding, str) or not binding.strip():
+            raise OAuth2ClientError("configuration", "a session or channel binding is required")
         requested_scopes = list(self.descriptor.default_scopes if scopes is None else scopes)
         if not all(isinstance(scope, str) for scope in requested_scopes) or not set(requested_scopes).issubset(
             self.descriptor.default_scopes
@@ -529,7 +531,8 @@ class StandardOAuth2Manager:
                 account_id = hook_account_id
             metadata.update(hook_result)
 
-        if account_id is None or not str(account_id).strip():
+        # only a scalar identifies an account: str() of an object, list or bool is not an id
+        if type(account_id) not in (str, int) or not str(account_id).strip():
             raise OAuth2ClientError("invalid_response", "verified account id is missing")
         token.provider_user_id = str(account_id)
         return {key: str(value) for key, value in metadata.items() if key in _GRANT_METADATA_KEYS and value is not None}

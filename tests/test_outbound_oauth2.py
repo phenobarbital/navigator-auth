@@ -392,3 +392,31 @@ async def test_outbound_code_binding(caplog):
     assert confidential_session.post_calls[0][1]["data"]["client_secret"] == "client-secret"
     for secret in ("access-secret", "authorization-code", "confidential-code"):
         assert secret not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_outbound_requires_a_binding():
+    """A state is never issued without a session or channel binding."""
+    manager = _manager()
+    for binding in ("", "   ", None):
+        with pytest.raises(OAuth2ClientError) as excinfo:
+            await manager.create_authorization_url(user_id=41, binding=binding)
+        assert excinfo.value.code == "configuration"
+        assert "binding" in str(excinfo.value)
+    assert manager._flows.records == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account_id", [{"id": "nested"}, ["external-account"], True, 1.5, "  "])
+async def test_outbound_rejects_non_scalar_account_id(account_id):
+    """Only a non-empty string or an integer identifies the external account."""
+    store = _ManagerStore()
+    manager = _manager(session=_ManagerSession(probe_payload={"id": account_id}), store=store)
+    _, state = await manager.create_authorization_url(user_id=41, binding="browser-secret")
+
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await manager.handle_callback(user_id=41, binding="browser-secret", state=state, code="code")
+
+    assert excinfo.value.code == "invalid_response"
+    assert "account id" in str(excinfo.value)
+    assert store.saved == []
