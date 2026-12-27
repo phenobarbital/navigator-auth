@@ -3,7 +3,7 @@ Resource.
 
 Evaluates a Resource Object.
 """
-from typing import List, Optional, Set, Pattern, Dict, Any
+from typing import List, Optional, Set, Pattern, Dict, Any, Mapping
 import logging
 import re
 import fnmatch
@@ -133,6 +133,10 @@ _AUTH_METHODS = frozenset({"apikey", "bearer", "cookie", "django", "partner", "t
 _I64_MIN = -(2 ** 63)
 _I64_MAX = 2 ** 63 - 1
 _CREDENTIAL_SUBJECT_ERROR = "Invalid credential subject selector"
+_SUBJECTS_SHAPE_ERROR = "Policy subjects must be a mapping of known keys"
+_SUBJECT_KEYS = frozenset(
+    {"groups", "users", "roles", "exclude_groups", "exclude_users", "auth_methods", "api_keys"}
+)
 
 
 def _credential_error() -> CredentialSubjectError:
@@ -193,9 +197,29 @@ class SubjectSpec:
         if self.api_keys is not None and self.auth_methods is not None and "apikey" not in self.auth_methods:
             raise _credential_error()
 
+    @staticmethod
+    def check_shape(data: Any) -> None:
+        """Reject subjects that would be read as narrower than written.
+
+        A misspelled key or a list instead of a mapping would leave the rule
+        without its restriction, so both are errors. ``None`` means no subjects.
+
+        Args:
+            data: The raw ``subjects`` value of a policy.
+
+        Raises:
+            CredentialSubjectError: ``data`` is not a mapping or has unknown keys.
+        """
+        if data is None:
+            return
+        if not isinstance(data, Mapping) or set(data) - _SUBJECT_KEYS:
+            raise CredentialSubjectError(_SUBJECTS_SHAPE_ERROR)
+
     @classmethod
     def from_dict(cls, data: dict) -> 'SubjectSpec':
         """Create SubjectSpec from YAML dict."""
+        cls.check_shape(data)
+        data = data or {}
         auth_methods = None
         if 'auth_methods' in data:
             raw_methods = data['auth_methods']

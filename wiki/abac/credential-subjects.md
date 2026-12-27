@@ -197,6 +197,19 @@ request, so `bearer` adds a method that the pair can never satisfy. Use `[apikey
 
 ## Rejected and failed loads
 
+`subjects` of a resource policy must be a mapping that uses only `groups`, `users`,
+`roles`, `exclude_groups`, `exclude_users`, `auth_methods` and `api_keys`, or be
+omitted. A list, a string or a misspelled key such as `api_key` is never read as
+an unrestricted ALLOW:
+
+- `PolicyLoader`, `PolicyAdapter.adapt_batch` with a resource row, and
+  `ResourcePolicy` raise `CredentialSubjectError`
+  (`Policy subjects must be a mapping of known keys`), for ALLOW and DENY alike.
+  Check existing files before upgrading: a policy that carried an extra key used to
+  load through these and now stops the load.
+- `YAMLStorage` skips such an ALLOW and keeps such a DENY, so it denies more than
+  written. If the entry also carries `auth_methods` or `api_keys`, it raises.
+
 - Both YAML readers, `YAMLStorage` and `PolicyLoader`, raise `CredentialSubjectError` for a selector outside `subjects`, for a constrained entry without a name, for `conditions: null` on a constrained entry, and for a malformed selector. A constrained entry is never skipped silently.
 - A batch that contains any rejected constrained row publishes nothing. Startup stages the database and YAML rows together, so a credential subject error in YAML keeps the database rows out too.
 - A reload rejected for a credential subject error raises `CredentialSubjectError`. The previous decisions, the index and the tenant evaluators stay in place. The reload status records `Invalid credential subject policy`.

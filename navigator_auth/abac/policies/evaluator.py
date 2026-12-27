@@ -43,19 +43,18 @@ logger = logging.getLogger(__name__)
 
 # (user_id, groups, resource_type, resource_name, action, env, org_id,
 #  client_id, scopes, client_uid, authenticated, auth_mechanism,
-#  api_key_identity, roles) — see PolicyEvaluator._make_cache_key.
+#  api_key_identity, roles, user_id) — see PolicyEvaluator._make_cache_key.
 CacheKey = Tuple[str, frozenset, str, str, str, str, int, int, frozenset, str, bool,
-                 Optional[str], Optional[tuple[int, str]], frozenset[str]]
+                 Optional[str], Optional[tuple[int, str]], frozenset[str], str]
 
 
 def _name_list(value: Any) -> list:
-    """Return groups or roles as the Rust engine reads them.
+    """Return the string group or role names, as the Python engine matches them.
 
-    ``None`` is empty. A collection holding a non-string is empty too, because
-    the engine discards it, and the cache key must describe the same subject.
+    ``None`` is empty. A non-string item is dropped on its own: passed through,
+    it would make the Rust engine discard the whole list.
     """
-    names = list(value or ())
-    return names if all(isinstance(name, str) for name in names) else []
+    return [name for name in value or () if isinstance(name, str)]
 
 
 def _coerce_default_effect(value: Any) -> str:
@@ -249,33 +248,8 @@ class PolicyLoader:
                 if not isinstance(policy_data, dict):
                     raise TypeError("policy entry must be a mapping")
 
-                # Outside `subjects` a selector would be dropped, widening the rule.
-                if any(key in policy_data for key in ('auth_methods', 'api_keys')):
-                    raise CredentialSubjectError(
-                        "Credential subject selectors belong under subjects"
-                    )
-
+                constrained = YAMLStorage._check_subjects(policy_data)
                 subjects_data = policy_data.get('subjects', {})
-                constrained = isinstance(subjects_data, dict) and any(
-                    key in subjects_data for key in ('auth_methods', 'api_keys')
-                )
-                if constrained:
-                    if YAMLStorage._infer_type(policy_data) != 'resource':
-                        raise CredentialSubjectError(
-                            "Credential subject selectors require a resource policy"
-                        )
-                    if not policy_data.get('name'):
-                        raise CredentialSubjectError(
-                            "Credential subject policy requires a name"
-                        )
-                    if (
-                        'conditions' in policy_data
-                        and policy_data['conditions'] is None
-                    ):
-                        raise CredentialSubjectError(
-                            "Credential subject policy conditions must be a mapping"
-                        )
-                    SubjectSpec.from_dict(subjects_data)
 
                 # Parse effect
                 effect_str = policy_data.get('effect', default_effect)
@@ -568,6 +542,7 @@ class PolicyEvaluator:
         auth_mechanism: Optional[str] = None,
         api_key_identity: Optional[tuple[int, str]] = None,
         roles: "frozenset[str]" = frozenset(),
+        owner_id: str = "",
     ) -> CacheKey:
         """Generate cache key for evaluation.
 
@@ -605,6 +580,7 @@ class PolicyEvaluator:
             auth_mechanism,
             api_key_identity,
             frozenset(roles or ()),
+            owner_id,
         )
 
     def _check_cache(self, cache_key: CacheKey) -> Optional[EvaluationResult]:
@@ -642,7 +618,7 @@ class PolicyEvaluator:
             uid = str(user_id)
             stale = [
                 k for k in self._cache
-                if k[0] == uid or (k[12] is not None and str(k[12][0]) == uid)
+                if uid in (k[0], k[14]) or (k[12] is not None and str(k[12][0]) == uid)
             ]
             for key in stale:
                 del self._cache[key]
@@ -711,6 +687,7 @@ class PolicyEvaluator:
                 auth_mechanism=user_ctx.get("auth_mechanism"),
                 api_key_identity=api_key_identity,
                 roles=frozenset(user_ctx["roles"]),
+                owner_id=str((getattr(ctx, "userinfo", None) or {}).get("user_id", "")),
             )
             cached_result = self._check_cache(cache_key)
             if cached_result:

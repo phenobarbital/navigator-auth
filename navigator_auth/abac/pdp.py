@@ -342,25 +342,36 @@ class PDP:
                 self.logger.error(f"Error loading policies from YAML storage: {exc}")
                 errors.append(f"YAML storage: {exc}")
 
-        staged = [row for _, rows in sources for row in rows]
+        # Try each source on a scratch evaluator first: an unrelated bad row drops
+        # only its own source, while a credential error still publishes nothing.
+        staged: list[dict] = []
+        loaded_sources: list[str] = []
+        scratch = PolicyEvaluator()
         try:
-            label = sources[0][0] if len(sources) == 1 else "DB and YAML storage"
+            scratch.load_policies(list(self._evaluator._index.all()))
+            for source, rows in sources:
+                try:
+                    scratch.load_policies(PolicyAdapter.adapt_batch(rows)[0])
+                except CredentialSubjectError:
+                    raise
+                except Exception as exc:
+                    self.logger.error("Error loading policies from %s: %s", source, exc)
+                    errors.append(f"{source}: {exc}")
+                else:
+                    loaded_sources.append(source)
+                    staged.extend(rows)
+        except CredentialSubjectError as exc:
+            record_credential_failure(exc)
+            raise
+        try:
+            label = loaded_sources[0] if len(loaded_sources) == 1 else "DB and YAML storage"
             self._load_policy_dicts(staged, label)
         except CredentialSubjectError as exc:
             record_credential_failure(exc)
             raise
         except Exception as exc:
-            self.logger.error("Error loading policies from DB and YAML storage: %s", exc)
-            errors.append(f"DB and YAML storage: {exc}")
-            # Without credential selectors there is nothing to publish atomically:
-            # one source's bad row must not drop the other source's rules.
-            if not any(isinstance(row, dict) and PolicyAdapter._has_credential_selectors(row) for row in staged):
-                for source, rows in sources:
-                    try:
-                        self._load_policy_dicts(rows, source)
-                    except Exception as source_exc:
-                        self.logger.error("Error loading policies from %s: %s", source, source_exc)
-                        errors.append(f"{source}: {source_exc}")
+            self.logger.error("Error loading policies from %s: %s", label, exc)
+            errors.append(f"{label}: {exc}")
 
         if errors:
             self._reload_status = ReloadStatus(last_attempt_at=attempt, last_error="; ".join(errors))

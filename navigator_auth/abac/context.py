@@ -1,7 +1,6 @@
 from typing import Any, Optional
 from collections.abc import Mapping, MutableMapping, Iterator
 from types import MappingProxyType
-from uuid import UUID
 from aiohttp import web
 from datamodel import BaseModel
 
@@ -218,16 +217,25 @@ def subject_is_authenticated(ctx: Any) -> bool:
 def snapshot_request_credentials(
     request: Any, user: Any, userinfo: Any
 ) -> tuple[Optional[str], Optional[tuple[int, str]]]:
-    """Read verified request evidence and check every available owner."""
+    """Read verified request evidence and check every available owner.
+
+    Args:
+        request: The current request.
+        user: The request's user object, if any.
+        userinfo: The session user information, if any.
+
+    Returns:
+        ``(mechanism, (owner_id, device_id))``; each part is None when unverified.
+    """
     from navigator_auth.conf import (  # noqa: PLC0415 — lazy, like _load_tenant_conf
         AUTH_API_KEY_IDENTITY_KEY,
         AUTH_MECHANISM_APIKEY,
-        AUTH_MECHANISM_BEARER,
-        AUTH_MECHANISM_COOKIE,
-        AUTH_MECHANISM_DJANGO,
         AUTH_MECHANISM_KEY,
-        AUTH_MECHANISM_PARTNER,
-        AUTH_MECHANISM_TOKEN,
+    )
+    from navigator_auth.abac.policies.resources import (  # noqa: PLC0415 — import cycle
+        _AUTH_METHODS,
+        _normalize_api_key_identity,
+        CredentialSubjectError,
     )
 
     getter = getattr(request, "get", None)
@@ -235,37 +243,16 @@ def snapshot_request_credentials(
         return None, None
 
     auth_mechanism = getter(AUTH_MECHANISM_KEY)
-    valid_mechanisms = (
-        AUTH_MECHANISM_APIKEY,
-        AUTH_MECHANISM_BEARER,
-        AUTH_MECHANISM_COOKIE,
-        AUTH_MECHANISM_DJANGO,
-        AUTH_MECHANISM_PARTNER,
-        AUTH_MECHANISM_TOKEN,
-    )
-    if not isinstance(auth_mechanism, str) or auth_mechanism not in valid_mechanisms:
+    if not isinstance(auth_mechanism, str) or auth_mechanism not in _AUTH_METHODS:
         return None, None
     if auth_mechanism != AUTH_MECHANISM_APIKEY:
         return auth_mechanism, None
 
-    identity = getter(AUTH_API_KEY_IDENTITY_KEY)
-    if type(identity) is not tuple or len(identity) != 2:
-        return auth_mechanism, None
-    owner_id, device_id = identity
-    if (
-        isinstance(owner_id, bool)
-        or not isinstance(owner_id, int)
-        or owner_id < -(2**63)
-        or owner_id > 2**63 - 1
-        or not isinstance(device_id, str)
-        or len(device_id) != 36
-    ):
-        return auth_mechanism, None
     try:
-        normalized_device_id = str(UUID(device_id))
-    except (ValueError, AttributeError):
+        owner_id, device_id = _normalize_api_key_identity(getter(AUTH_API_KEY_IDENTITY_KEY))
+    except CredentialSubjectError:
         return auth_mechanism, None
-    if device_id.lower() != normalized_device_id:
+    if device_id is None:
         return auth_mechanism, None
 
     def owner_matches(value: Any) -> bool:
@@ -287,7 +274,7 @@ def snapshot_request_credentials(
             return auth_mechanism, None
         if not owner_matches(user_owner_id):
             return auth_mechanism, None
-    return auth_mechanism, (owner_id, normalized_device_id)
+    return auth_mechanism, (owner_id, device_id)
 
 
 class EvalContext(dict, MutableMapping):

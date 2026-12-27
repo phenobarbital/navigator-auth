@@ -160,6 +160,34 @@ class YAMLStorage(AbstractStorage):
     }
 
     @staticmethod
+    def _check_subjects(policy_data: dict) -> bool:
+        """Validate the subjects of one YAML entry, for both YAML readers.
+
+        Args:
+            policy_data: A raw policy entry.
+
+        Returns:
+            True when the entry carries a credential selector.
+
+        Raises:
+            CredentialSubjectError: The entry's subjects or selectors are invalid.
+        """
+        # Outside `subjects` a selector would be dropped, widening the rule.
+        if any(key in policy_data for key in ('auth_methods', 'api_keys')):
+            raise CredentialSubjectError("Credential subject selectors belong under subjects")
+        subjects = policy_data.get('subjects')
+        if not isinstance(subjects, dict) or not any(key in subjects for key in ('auth_methods', 'api_keys')):
+            return False
+        if YAMLStorage._infer_type(policy_data) != 'resource':
+            raise CredentialSubjectError("Credential subject selectors require a resource policy")
+        if not policy_data.get('name'):
+            raise CredentialSubjectError("Credential subject policy requires a name")
+        if 'conditions' in policy_data and policy_data['conditions'] is None:
+            raise CredentialSubjectError("Credential subject policy conditions must be a mapping")
+        SubjectSpec.from_dict(subjects)
+        return True
+
+    @staticmethod
     def _union(*values) -> list:
         """Merge scalar or collection values into one list, in order, without duplicates."""
         merged = []
@@ -255,34 +283,9 @@ class YAMLStorage(AbstractStorage):
                 if not isinstance(policy_data, dict):
                     raise TypeError("policy entry must be a mapping")
 
-                # Outside `subjects` a selector would be dropped, widening the rule.
-                if any(key in policy_data for key in ('auth_methods', 'api_keys')):
-                    raise CredentialSubjectError(
-                        "Credential subject selectors belong under subjects"
-                    )
-
+                constrained = YAMLStorage._check_subjects(policy_data)
                 raw_subjects_value = policy_data.get('subjects', {})
-                constrained = isinstance(raw_subjects_value, dict) and any(
-                    key in raw_subjects_value for key in ('auth_methods', 'api_keys')
-                )
                 policy_type = YAMLStorage._infer_type(policy_data)
-                if constrained:
-                    if policy_type != 'resource':
-                        raise CredentialSubjectError(
-                            "Credential subject selectors require a resource policy"
-                        )
-                    if not policy_data.get('name'):
-                        raise CredentialSubjectError(
-                            "Credential subject policy requires a name"
-                        )
-                    if (
-                        'conditions' in policy_data
-                        and policy_data['conditions'] is None
-                    ):
-                        raise CredentialSubjectError(
-                            "Credential subject policy conditions must be a mapping"
-                        )
-                    SubjectSpec.from_dict(raw_subjects_value)
 
                 if not policy_data.get('name'):
                     raise ValueError("policy entry must have a name")

@@ -747,6 +747,10 @@ class PolicyAdapter:
         """
         policy_dicts = list(policy_dicts)
         constrained = [isinstance(d, Mapping) and PolicyAdapter._has_credential_selectors(d) for d in policy_dicts]
+        # Misshapen subjects fail the batch: skipping the row would drop a DENY.
+        for d in policy_dicts:
+            if isinstance(d, Mapping) and d.get("policy_type") == "resource":
+                SubjectSpec.check_shape(d.get("subjects"))
         # Preflight every constrained row, so nothing is converted for a bad batch.
         for d, is_constrained in zip(policy_dicts, constrained):
             if is_constrained:

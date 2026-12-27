@@ -12,10 +12,11 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 import navigator_auth.rs_pep as rs_pep_module
+from navigator_auth.abac.guardian import PEP
 from navigator_auth.abac.pdp import PDP
 from navigator_auth.abac.policies import Policy, PolicyEffect
 from navigator_auth.abac.policies.adapter import PolicyAdapter
-from navigator_auth.abac.policies.evaluator import PolicyLoader
+from navigator_auth.abac.policies.evaluator import PolicyEvaluator, PolicyLoader
 from navigator_auth.abac.policies.resource_policy import ResourcePolicy
 from navigator_auth.abac.policies.resources import CredentialSubjectError, ResourceType
 from navigator_auth.abac.policyhandler import PolicyReloadView
@@ -512,7 +513,7 @@ async def test_startup_bad_legacy_yaml_row_keeps_db_rules(pdp_with_storage: PDP,
     await pdp._load_policies()
 
     assert [policy.name for policy in pdp.evaluator._index.all()] == ["db_deny"]
-    assert "DB and YAML storage" in pdp.reload_status.last_error
+    assert "YAML storage" in pdp.reload_status.last_error
 
 
 @pytest.mark.asyncio
@@ -532,3 +533,108 @@ async def test_reload_view_reports_credential_error_as_stale() -> None:
         "error": "Invalid credential subject selector",
         "last_success_at": None,
     }
+
+
+@pytest.mark.parametrize(
+    "subjects",
+    [["apikey"], [{"auth_methods": ["apikey"]}], "auth_methods: [apikey]", [], {"api_key": [{"user_id": 42}]}],
+)
+@pytest.mark.parametrize("effect", ["allow", "deny"])
+@pytest.mark.asyncio
+async def test_misshapen_subjects_never_load_as_an_open_allow(tmp_path, subjects, effect):
+    """A typo or wrong shape never loads as a rule without its restriction."""
+    entry = {
+        "name": "typo",
+        "policy_type": "resource",
+        "effect": effect,
+        "resources": ["uri:/api/*"],
+        "actions": ["uri:read"],
+        "subjects": subjects,
+    }
+    storage = _write_policy_dir(tmp_path / "case", entry)
+    message = "Policy subjects must be a mapping of known keys"
+
+    for load in (
+        lambda: PolicyLoader.load_from_dict({"policies": [entry]}),
+        lambda: PolicyAdapter.adapt_batch([entry]),
+        lambda: ResourcePolicy(name="typo", resources=["uri:/api/*"], subjects=subjects),
+    ):
+        with pytest.raises(CredentialSubjectError) as exc:
+            load()
+        assert str(exc.value) == message
+    # YAMLStorage keeps its own fail-closed rule: the ALLOW is skipped, the DENY stays.
+    # An empty list states no restriction, so there is nothing to lose.
+    if subjects != []:
+        adapted, _ = PolicyAdapter.adapt_batch(await storage.load_policies())
+        assert [policy.name for policy in adapted] == ([] if effect == "allow" else ["typo"])
+
+
+@pytest.mark.asyncio
+async def test_startup_bad_row_beside_constrained_policy_keeps_db_rules(pdp_with_storage: PDP, tmp_path: Path) -> None:
+    """A constrained DB policy survives an unrelated bad YAML row."""
+    pdp = pdp_with_storage
+    pdp.storage.load_policies = AsyncMock(return_value=[{**_GOOD_CREDENTIAL_POLICY, "policy_type": "resource"}])
+    pdp.yaml_storage = _write_policy_dir(tmp_path / "bad", {**_LEGACY_YAML_POLICY, "priority": "high"})
+
+    await pdp._load_policies()
+
+    assert [policy.name for policy in pdp.evaluator._index.all()] == ["keyed_api"]
+    assert "YAML storage" in pdp.reload_status.last_error
+
+
+@pytest.mark.parametrize("uid", ["42", 42, "alice"])
+def test_invalidate_cache_by_user_id_when_userinfo_has_no_username(uid) -> None:
+    """A decision keyed by user.username is still evicted by the numeric user_id."""
+    evaluator = PolicyEvaluator()
+    ctx = _ctx()
+    ctx.userinfo = {"user_id": 42}
+    ctx.user = MagicMock(username="alice", is_authenticated=True)
+    evaluator.check_access(ctx, ResourceType.URI, "/x", "uri:read")
+    assert evaluator._cache
+
+    evaluator.invalidate_cache(uid)
+
+    assert evaluator._cache == {}
+
+
+def test_non_string_group_does_not_lift_a_deny() -> None:
+    """Python and Rust both keep the valid names beside a non-string one."""
+    policy = ResourcePolicy(
+        name="deny-blocked",
+        effect=PolicyEffect.DENY,
+        resources=["uri:/x"],
+        actions=["uri:read"],
+        subjects={"groups": ["blocked"]},
+    )
+    open_to_all = ResourcePolicy(name="allow-all", resources=["uri:/x"], actions=["uri:read"], subjects={"groups": ["*"]})
+    evaluator = PolicyEvaluator()
+    evaluator.load_policies([policy, open_to_all])
+    ctx = _ctx()
+    ctx.userinfo = {"username": "alice", "groups": ["blocked", 1], "roles": [{}]}
+
+    assert policy.matches_subject(ctx)
+    assert not evaluator.check_access(ctx, ResourceType.URI, "/x", "uri:read").allowed
+
+
+@pytest.mark.asyncio
+async def test_check_endpoint_evaluates_resource_policies() -> None:
+    """POST /api/v1/abac/check answers from the evaluator, without caller evidence."""
+    evaluator = PolicyEvaluator()
+    evaluator.load_policies(
+        [
+            ResourcePolicy(name="open", resources=["uri:/open"], actions=["uri:read"], subjects={"users": ["bob"]}),
+            ResourcePolicy(
+                name="keyed", resources=["uri:/keyed"], actions=["uri:read"], subjects={"auth_methods": ["apikey"]}
+            ),
+        ]
+    )
+    handler = PEP.__new__(PEP)
+    handler.json_response = lambda response, status: (status, response)
+    request = make_mocked_request("POST", "/api/v1/abac/check", app=web.Application())
+    request.app["abac"] = MagicMock(_evaluator=evaluator)
+    request["authenticated"] = False
+
+    for resource, allowed in (("uri:/open", True), ("uri:/keyed", False)):
+        handler.data = AsyncMock(return_value={"user": "bob", "resource": resource, "action": "uri:read"})
+        status, body = await handler.check(request)
+        assert (status, body["allowed"]) == (200, allowed)

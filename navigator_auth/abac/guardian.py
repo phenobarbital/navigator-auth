@@ -406,6 +406,8 @@ class PEP(BaseHandler):
                         resource_type = ResourceType(parts[0])
                         resource_name = parts[1]
                         ctx = EvalContext.__new__(EvalContext)
+                        # Only the named subject: no evidence from the caller's request.
+                        ctx.store = {}
                         ctx.userinfo = userinfo
                         result = evaluator.check_access(
                             ctx=ctx,
