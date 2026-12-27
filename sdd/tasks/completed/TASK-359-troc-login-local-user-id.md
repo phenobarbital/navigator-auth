@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-141 — TrocToken backend fixes
 **Spec**: `sdd/specs/backends-troc-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -231,10 +231,17 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-359
+- Feature: backends-troc-fixes
+- Implementation SHA: f2ad763d16e83b64b12d326adf925109caffe66a
+- Closed at (UTC): 2026-12-27T00:59:46+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| consumer_search | No code in navigator_auth/ reads the email from the id of a TrocToken user; auth.py:2133, saml/idp.py:291 and abac/audit.py:212 read user.id as a user id. |
+| reuse | Decision: reuse self.userid_attribute and the BasicAuth pattern; no new symbol. |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 192s · Tokens: n/a |
