@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-143
 **Date**: 2026-12-27
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 1.2.0
 
 ---
