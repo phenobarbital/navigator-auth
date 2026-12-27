@@ -186,9 +186,7 @@ class MfaHandler:
         try:
             stored = record["password"] if isinstance(record, dict) else getattr(record, "password", None)
             username = record.get("username") if isinstance(record, dict) else getattr(record, "username", None)
-            return await run_password_work(
-                services.backend._idp.check_password, stored, password, login=username
-            )
+            return await run_password_work(services.backend._idp.check_password, stored, password, login=username)
         except (InvalidAuth, ValueError, TypeError, AttributeError):
             return False
 
