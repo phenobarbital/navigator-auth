@@ -1107,3 +1107,16 @@ async def test_oauth2_form_outage_is_503_and_not_counted(pool, user):
         with pytest.raises(web.HTTPServiceUnavailable):
             await provider.auth_login(_form_request())
     await guard.check(_req("203.0.113.7"), user)
+
+
+async def test_non_string_username_is_challenged_not_crashed(device_guard) -> None:
+    """A numeric JSON username owes a proof like any other, with or without a cookie."""
+    number = uuid.uuid4().int % 10**15
+    for _ in range(2):
+        await device_guard.failure(_req(), number, Admission())
+
+    cookie = encode_device_cookie("somebody-else")
+    for request in (_req(), _req(cookies={DEVICE_COOKIE: cookie})):
+        with pytest.raises(LoginChallengeRequired) as challenged:
+            await device_guard.admit(request, number)
+        assert challenged.value.payload()["challenge"]

@@ -308,6 +308,9 @@ class LoginAttemptGuard:
             return Admission()
         if self._skip(username):
             return Admission()
+        # A JSON body can carry a number or a list: bind it as the counters do
+        # (_digest), or owner_tag/issue_challenge fail on it.
+        username = str(username)
 
         supplied = proof or LoginProof()
         cookies = getattr(request, "cookies", None) or {}
