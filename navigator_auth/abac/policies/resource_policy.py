@@ -110,7 +110,9 @@ class ResourcePolicy(AbstractPolicy):
         """Check if the context's user matches the policy subjects."""
         try:
             info = getattr(ctx, "userinfo", None) or {}
-            if not isinstance(info, dict):
+            # Any object with `.get` is accepted: rejecting non-dict mappings would
+            # stop deny policies from matching them.
+            if not callable(getattr(info, "get", None)):
                 return False
             username = info.get("username", getattr(getattr(ctx, "user", None), "username", ""))
             user_groups = set(info.get("groups") or ())

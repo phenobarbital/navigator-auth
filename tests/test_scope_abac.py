@@ -362,6 +362,18 @@ def test_credential_selectors(method: str) -> None:
         assert sentinel not in str(error.value)
 
 
+def test_legacy_deny_matches_non_dict_userinfo() -> None:
+    """A deny rule must keep matching a userinfo that is a mapping but not a dict."""
+    from types import MappingProxyType, SimpleNamespace
+
+    from navigator_auth.abac.policies.abstract import PolicyEffect
+    from navigator_auth.abac.policies.resource_policy import ResourcePolicy
+
+    policy = ResourcePolicy(name="block-alice", effect=PolicyEffect.DENY, subjects={"users": ["alice"]})
+    ctx = SimpleNamespace(userinfo=MappingProxyType({"username": "alice"}), user=None)
+    assert policy.matches_subject(ctx)
+
+
 class TestCacheKeyRegression:
     """_make_cache_key includes scope_key and client_uid as distinct components."""
 
