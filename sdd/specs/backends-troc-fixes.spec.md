@@ -148,6 +148,10 @@ tests:
 - tests/test_troctoken_jti.py
 markers: none
 
+### Test Data / Fixtures
+
+Existing fixtures only: `backend` (`tests/test_troctoken_claims.py`).
+
 ---
 
 ## 5. Acceptance Criteria
