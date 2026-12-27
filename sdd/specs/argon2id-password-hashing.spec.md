@@ -42,8 +42,9 @@ Only one algorithm can be read at a time: both checks `assert` the configured na
 - **G2** — Stored `pbkdf2_sha256` hashes keep working. The stored prefix selects the algorithm.
 - **G3** — A correct login with a PBKDF2 hash replaces it with an Argon2id hash, with no action by the user.
 - **G4** — No password hash is computed or verified on the event loop; at most 4 run at once per process.
-- **G5** — `AUTH_PWD_ALGORITHM` selects the algorithm for new hashes, so a rolling deployment can first ship the
-  reader and enable Argon2id afterwards.
+- **G5** — `AUTH_PWD_ALGORITHM` selects the algorithm for new hashes and defaults to `argon2id`, so a rolling
+  deployment can first ship the reader and enable Argon2id afterwards.
+- **G6** — When `pbkdf2_sha256` is selected, new hashes use 600,000 iterations instead of 80,000.
 
 ### Non-Goals (explicitly out of scope)
 
@@ -52,6 +53,8 @@ Only one algorithm can be read at a time: both checks `assert` the configured na
 - Rejecting leaked or common passwords.
 - Equalising the response time of unknown and known usernames. That difference exists today.
 - The Django backend, which does not use these functions.
+- Deferred: rehashing 80,000-iteration PBKDF2 hashes to 600,000 while `pbkdf2_sha256` is selected — a deployment that
+  must stay on PBKDF2, for example for FIPS. None requires it today.
 - Deferred: settings for the Argon2id memory, iterations or lanes — a deployment that cannot afford 46 MiB per check.
 - Deferred: rehashing Argon2id hashes whose parameters are below the current ones — the first change of parameters.
 - Deferred: a setting for the concurrency limit — measurements showing that 4 is wrong for a deployment.
@@ -74,7 +77,8 @@ Stored formats:
 
 | Algorithm | Format | Length |
 |---|---|---|
-| PBKDF2 (legacy) | `pbkdf2_sha256$80000$<salt>$<base64>` | 77 |
+| PBKDF2 (legacy, up to 1.1.1) | `pbkdf2_sha256$80000$<salt>$<base64>` | 77 |
+| PBKDF2 (when selected) | `pbkdf2_sha256$600000$<salt>$<base64>` | 78 |
 | Argon2id | `$argon2id$v=19$m=47104,t=1,p=1$<salt>$<hash>` (PHC string) | 97 |
 
 Both fit `auth.users.password` (`max=255`, `navigator_auth/models.py:52`) and the example user models
@@ -132,7 +136,7 @@ See Module 1.
 | M3: Password writers off the loop | R6 | `set_basic_password` — verified: `navigator_auth/handlers/users/passwd.py:12` | G1, G4 | call sites only | ~12 |
 | M4: MFA management check off the loop | R6 | `_fresh_password_ok` — verified: `navigator_auth/handlers/mfa.py:181` | G4 | call sites only | ~6 |
 
-Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 2 · deferred 3 · est. new LOC 148
+Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 2 · deferred 4 · est. new LOC 148
 
 #### Delegation-eligible modules
 
@@ -153,8 +157,8 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ARGON2ID = "argon2id"
   PBKDF2_SHA256 = "pbkdf2_sha256"
 
-  def hash_pbkdf2(password: str, token_num: int = 6, iterations: int = 80000, salt: str | None = None) -> str:
-      """Return a legacy ``pbkdf2_sha256$iterations$salt$hash`` string."""
+  def hash_pbkdf2(password: str, token_num: int = 6, iterations: int = 600000, salt: str | None = None) -> str:
+      """Return a ``pbkdf2_sha256$iterations$salt$hash`` string."""
 
   def hash_password(password: str) -> str:
       """Return ``password`` hashed with AUTH_PWD_ALGORITHM and a fresh random salt."""
@@ -202,7 +206,10 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           """
 
       def set_password(self, password, token_num=6, iterations=None, salt=None):  # verified: idp/__init__.py:265
-          """Hash with the configured algorithm, or with PBKDF2 when iterations or salt are given."""
+          """Hash with the configured algorithm, or with PBKDF2 when iterations or salt are given.
+
+          A salt without iterations uses 600,000.
+          """
 
       async def upgrade_password_hash(self, user: Identity, stored: str, password: str) -> None:
           """Replace a legacy hash after a correct password. Never raises, except on cancellation.
@@ -255,7 +262,7 @@ New file `tests/test_password_hashing.py`.
 | `test_pbkdf2_fixed_vector_verifies` | M1 | A literal hash created by 1.1.1 still verifies |
 | `test_unusable_stored_values_raise` | M1 | Unknown prefix, truncated PHC and empty string raise `AuthException` without echoing the value |
 | `test_empty_password_never_matches` | M1 | Both algorithms |
-| `test_algorithm_setting` | M1 | `pbkdf2_sha256` writes PBKDF2 and disables the upgrade; an unknown value raises `ConfigError` |
+| `test_algorithm_setting` | M1 | The default is `argon2id`; `pbkdf2_sha256` writes 600,000 iterations and disables the upgrade; an unknown value raises `ConfigError` |
 | `test_work_runs_off_loop_and_bounded` | M1 | The loop keeps ticking; never more than 4 at once |
 | `test_login_upgrades_legacy_hash` | M2 | Row and user object both hold the new hash |
 | `test_upgrade_skipped` | M2 | Wrong password, Argon2id hash, and PBKDF2 configured |
@@ -304,7 +311,8 @@ asserts a length of 77 for a new hash and must change to 97.
 - [ ] **AC5** — An upgrade never overwrites a password changed at the same time, and its failure never fails a login.
 - [ ] **AC6** — No code in `navigator_auth` calls a hashing or verification function on the event loop.
 - [ ] **AC7** — At most 4 hashes run at once per process.
-- [ ] **AC8** — `AUTH_PWD_ALGORITHM=pbkdf2_sha256` writes PBKDF2, still reads both formats and upgrades nothing.
+- [ ] **AC8** — `AUTH_PWD_ALGORITHM=pbkdf2_sha256` writes PBKDF2 with 600,000 iterations, still reads both formats
+      (including 80,000-iteration hashes) and upgrades nothing. Unset, it means `argon2id`.
 - [ ] **AC9** — No `assert` decides an authentication result, and no log or error carries a password or a hash.
 - [ ] **AC10** — `set_basic_password`, `check_password`, `IdentityProvider.set_password` and `.check_password` keep
       their import paths and accept today's arguments.
@@ -410,6 +418,8 @@ Verified against: `5806d6c`
   every node with `AUTH_PWD_ALGORITHM=pbkdf2_sha256`, then switch to `argon2id`. After the switch, a rollback below
   1.2.0 locks out upgraded users until they reset their password. The changelog and wiki page must say so.
 - **An existing `AUTH_PWD_ALGORITHM=pbkdf2_sha256`** in an environment keeps PBKDF2 for new passwords.
+- **PBKDF2 at 600,000 iterations** takes about 221 ms, against 29 ms at 80,000. During the first rollout step, nodes
+  still on 1.1.1 can verify those hashes but do it on their event loop, so keep that step short.
 - **Pending MFA challenges.** The challenge digest contains the hash. If a user has a challenge open on one device and
   logs in on another, the upgrade makes the first one `stale_challenge`. It happens at most once per user and is
   solved by logging in again.
@@ -418,7 +428,8 @@ Verified against: `5806d6c`
   the stored value first, so a corrupt row raises `AuthException` instead of looking like a wrong password.
 - **OpenSSL.** `Argon2id` needs OpenSSL 3.2 or later. The `cryptography` wheels include it; a build against an older
   system library raises `UnsupportedAlgorithm`.
-- **FIPS.** Argon2id is not a FIPS-approved algorithm. Those deployments keep `pbkdf2_sha256`.
+- **FIPS.** Argon2id is not a FIPS-approved algorithm. No deployment requires FIPS today; one that does would
+  keep `pbkdf2_sha256`.
 
 ### External Dependencies
 
@@ -441,10 +452,10 @@ Verified against: `5806d6c`
       PBKDF2.
 - [x] Which writers use Argon2id? — *Resolved by the user*: new users and password resets.
 - [x] How is the event loop protected? — *Resolved by the user*: move the work to a thread with `asyncio.to_thread`.
-- [ ] Does any deployment require FIPS? If so it must keep `pbkdf2_sha256`, and that path should write 600,000
-      iterations instead of 80,000. — *Owner: Jesus Lara*
-- [ ] Should 1.2.0 write Argon2id by default (as specified), or ship with `pbkdf2_sha256` and switch in the next
-      release? The second protects rollbacks without operator action. — *Owner: Jesus Lara*
+- [x] Does any deployment require FIPS? — *Resolved by the user*: no. PBKDF2 still moves to 600,000 iterations for new
+      hashes when it is selected.
+- [x] Which algorithm does 1.2.0 write by default? — *Resolved by the user*: Argon2id. The two-step rollout and the
+      rollback limit are documented instead of delaying the change by one release.
 
 ---
 
@@ -486,3 +497,4 @@ Status: skipped (no accepted exploration document)
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-27 | Jesus Lara | Initial draft |
+| 0.2 | 2026-12-27 | Jesus Lara | Open questions resolved: Argon2id by default, PBKDF2 at 600,000 iterations when selected |
