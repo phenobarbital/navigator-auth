@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-141 — TrocToken backend fixes
 **Spec**: `sdd/specs/backends-troc-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-359
@@ -185,10 +185,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-360
+- Feature: backends-troc-fixes
+- Implementation SHA: 6d7c3e62e30d65150c64e9c9471f12b4909b3c15
+- Closed at (UTC): 2026-12-27T01:04:42+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| reuse | Decision: reuse the existing _EXPECTED_CLAIMS set; no new symbol. |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 259s · Tokens: n/a |

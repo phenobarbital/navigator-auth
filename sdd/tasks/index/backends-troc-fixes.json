@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-27T00:54:00Z",
-  "completed_at": null,
+  "completed_at": "2026-12-27T01:04:42+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -57,7 +57,7 @@
       "feature_id": "FEAT-141",
       "feature": "backends-troc-fixes",
       "spec": "sdd/specs/backends-troc-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -67,8 +67,9 @@
       "parallelism_notes": "Modifies the same files as TASK-359 (navigator_auth/backends/troc.py, tests/test_troctoken_claims.py), so it runs after it.",
       "assigned_to": null,
       "started_at": "2026-12-27T00:55:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-360-troc-merge-claims-protocol-fields.md"
+      "completed_at": "2026-12-27T01:04:42+00:00",
+      "file": "sdd/tasks/completed/TASK-360-troc-merge-claims-protocol-fields.md",
+      "verification": "verified"
     }
   ]
 }
