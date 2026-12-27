@@ -56,6 +56,23 @@ Here `c` is the current untrusted `fail:user` count. The challenge threshold is
 | Untrusted | `5 <= c < 10`, valid proof | Password is evaluated | Failure increments `fail:user`; the tenth failure sets `lock:user`, removes the counter and logs a warning. |
 | Untrusted | User locked, valid proof | Password is evaluated blindly; the answer is always `429 too_many_attempts` with `Retry-After` | None. A correct password may schedule one unlock e-mail. |
 
+### Parallel attempts
+
+`c`, and the counter of a trusted device, also include the attempts whose password is still being checked. Admission
+reads the counter and reserves the attempt in one atomic Redis step, so a burst of parallel requests gets no more
+guesses than the same requests one after another:
+
+- An untrusted client without proof is challenged as soon as failures plus attempts in flight reach the challenge
+  threshold. The difficulty depends on counted failures only.
+- When they reach the lock threshold, a further attempt (proven or from the trusted device) answers
+  `429 too_many_attempts` with `Retry-After: 1` and no `unlock`. Its password is not evaluated and its proof can be
+  used again. Nothing is locked yet. With `AUTH_LOGIN_LOCKOUT=false` this limit does not apply.
+
+A failure turns its reservation into a counted one. A success, a database outage (`503`) and a cancelled request give
+it back. The reservations of a worker that crashed expire after 60 seconds. Several clients that log in with the same
+account at the same moment, without its device cookie, can therefore meet a challenge: let them reuse a session or keep
+the cookie. Legacy mode does not reserve attempts.
+
 An untrusted success does not reset `fail:user`: that counter describes an attack. A valid cookie is trusted only for
 the username whose owner tag it carries. An unlock code is temporarily trusted for its own user and receives its own
 device counter after admission.
@@ -76,6 +93,8 @@ normalized username, `nonce` is 16 random bytes and `sig` authenticates the unsi
 `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/` and has `Max-Age=AUTH_LOGIN_DEVICE_TTL`.
 
 ### Proof-of-work challenge and solution
+
+Every login form ignores a `pow` or `unlock_code` that is empty, longer than 256 characters or not ASCII text.
 
 After the challenge threshold, the server returns status `401`, `X-AUTH-CODE: challenge_required` and
 `Cache-Control: no-store`:
@@ -107,7 +126,9 @@ When a locked, untrusted request supplies a valid proof and the password is corr
 and does not create a session. If the user is active and has a usable e-mail address, a background task sends one
 12-character `secrets.token_urlsafe(9)` code. The code is stored only as a keyed hash, expires after
 `AUTH_LOGIN_UNLOCK_TTL`, and at most one message is reserved per user during that period. The client posts it as
-`unlock_code`; a successful login with it consumes the code and sets a fresh device cookie.
+`unlock_code`. The completed login consumes the code and sets a fresh device cookie: when a second factor is owed, the
+code stays valid until that factor succeeds, so a failed or abandoned one does not lock the user out again.
+The mail is prepared after the response, which takes the same time for a right and a wrong password.
 
 ## Usage Examples
 

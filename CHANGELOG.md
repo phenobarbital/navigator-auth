@@ -7,8 +7,22 @@
 
 ## Security
 
+- **Security fix — SQL injection before authentication.** The username of a login and the `client_id` of the OAuth2
+  endpoints were written into the SQL text by the `asyncdb` model filters, so a crafted value could change the
+  query. Every model of this package now binds its filters as parameters, and refuses to update or delete by a key
+  that is not safe to quote. The words `null` and `!null` are plain text in a lookup by value; the query string of
+  list endpoints still accepts them as `IS NULL` and `IS NOT NULL`. A filter value that does not fit a numeric,
+  boolean, date or UUID column is refused before it reaches the database. **Custom models** set through
+  `AUTH_USER_VIEW` are covered at login; derive any other custom model from
+  `navigator_auth.libs.safe_model.SafeModel`.
+
 - Enable `AUTH_LOGIN_DEVICE_COOKIE` for per-device limits, proof-of-work challenges and e-mail unlock on BasicAuth and
-  OAuth2 password logins.
+  OAuth2 password logins. Attempts still being checked count towards the challenge and the lock, so a parallel burst
+  cannot pass them, and an unlock code stays valid until the login, second factor included, is complete.
+
+## Fixes
+
+- The cache of active users no longer adds a key to a running aiohttp application (`DeprecationWarning`).
 
 # 1.0.0
 

@@ -21,7 +21,8 @@ rollout guidance are in [Password login attack protection](../wiki/users/login-a
 The global default for `AUTH_LOGIN_MAX_ATTEMPTS` is **10** in both legacy and device modes. Set it explicitly to `20`
 if a deployment needs the former threshold. In device mode, the first four untrusted failures are evaluated normally;
 from the fifth, the client must solve a server-issued challenge, and the tenth failure locks untrusted clients for
-that username. The owner can still log in from a trusted device.
+that username. The owner can still log in from a trusted device. Logins still being checked count towards both limits,
+so parallel requests get no extra guesses.
 
 ## Where it applies
 
