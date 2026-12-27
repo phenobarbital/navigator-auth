@@ -103,6 +103,8 @@ class Lifetime:
 
     session_ms: int
     index_ms: int
+    #: The deadline recorded in the stored session; None until its first renewal.
+    deadline: Optional[float] = None
 
     @property
     def alive(self) -> bool:
@@ -124,9 +126,12 @@ class LiveSession:
 
     async def lifetime(self) -> Lifetime:
         """Read the remaining Redis lifetime of the session and its user index."""
+        raw = await self.redis.get(f"session:{self.session_id}")
+        stored = json.loads(raw) if raw else {}
         return Lifetime(
             session_ms=await self.redis.pttl(f"session:{self.session_id}"),
             index_ms=await self.redis.pttl(f"user:{self.identity}"),
+            deadline=stored.get("renewal_expires_at"),
         )
 
     async def decayed_lifetime(self) -> Lifetime:
@@ -163,7 +168,7 @@ async def _call(http: aiohttp.ClientSession, method: str, url: str, **kwargs: An
 
 
 def assert_extended(before: Lifetime, after: Lifetime) -> None:
-    """Both Redis keys of the session must outlive their decayed baseline."""
+    """The session, its user index and the recorded deadline must all have moved forward."""
     assert after.alive, "the session is gone from Redis after a successful renewal"
     assert (
         after.session_ms >= before.session_ms + MIN_GAIN_MS
@@ -171,12 +176,22 @@ def assert_extended(before: Lifetime, after: Lifetime) -> None:
     assert (
         after.index_ms >= before.index_ms + MIN_GAIN_MS
     ), f"user index TTL was not extended: {before.index_ms} ms -> {after.index_ms} ms"
+    assert after.deadline is not None, "the renewal recorded no deadline in the session"
+    assert before.deadline is None or after.deadline > before.deadline, "the recorded deadline did not advance"
+    remaining_ms = (after.deadline - time.time()) * 1000
+    assert abs(remaining_ms - after.session_ms) < 3000, "recorded deadline and Redis TTL disagree"
 
 
 def assert_not_extended(before: Lifetime, after: Lifetime) -> None:
-    """A rejected renewal must leave both TTLs running down."""
-    assert after.session_ms <= before.session_ms, "a rejected request extended the session TTL"
+    """A rejected renewal must not move the session deadline.
+
+    The deadline is what the user index TTL and the recorded value hold. The
+    TTL of the session key itself is not compared: until a session is first
+    renewed, navigator-session rewrites that key with a full TTL whenever a
+    request carrying the session is saved, renewal or not.
+    """
     assert after.index_ms <= before.index_ms, "a rejected request extended the user index TTL"
+    assert after.deadline == before.deadline, "a rejected request changed the recorded session deadline"
 
 
 # ---------------------------------------------------------------------------
@@ -274,12 +289,6 @@ async def test_refresh_exchange_extends_the_session(credentials: tuple) -> None:
 
         after = await live.lifetime()
         assert_extended(before, after)
-
-        # The stored session records the new deadline, and it matches its Redis TTL.
-        stored = json.loads(await live.redis.get(f"session:{live.session_id}"))
-        deadline = float(stored["renewal_expires_at"])
-        assert deadline > called_at, "the stored deadline is not in the future"
-        assert abs((deadline - time.time()) * 1000 - after.session_ms) < 3000, "stored deadline and Redis TTL disagree"
 
         # Same session, same user: nothing was recreated.
         claims = jwt_claims(body["token"])
