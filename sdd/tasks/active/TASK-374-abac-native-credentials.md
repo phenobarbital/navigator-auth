@@ -161,7 +161,7 @@ fn test_native_credential_contract() {
 
 ## Validation Commands
 
-- `cargo test --manifest-path navigator_auth/rs_pep/Cargo.toml tests::`
+- `cargo test -p rs_pep tests::`
 
 ## Test Specification
 
