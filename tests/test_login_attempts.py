@@ -1127,7 +1127,7 @@ async def test_non_string_username_is_challenged_not_crashed(device_guard) -> No
 async def test_non_text_credential_is_refused(login_app, field, value):
     """A credential that is not encodable text never reaches the guard or the lookup."""
     body = {"username": "alice", "password": "bad", field: value}
-    response = await login_app.client.post("/api/v1/login", json=body, headers={"X-Auth-Method": "BasicAuth"})
+    response = await login_app.post(LOGIN, json=body, headers=BASIC)
 
     assert response.status == 400
 
