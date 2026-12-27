@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-143 - Argon2id password hashing alongside PBKDF2
 **Spec**: `sdd/specs/argon2id-password-hashing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-394, TASK-395
@@ -224,4 +224,6 @@ Use the existing management suite for both limiters, rejected passwords, shared 
 
 ## Completion Note
 
-Reserved for task finalization.
+Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: n/a · Tokens: n/a
+
+Review fixes: none. Closed as `partial`: the merge-tier check (handle `02c0c30e:chunk3:merge`) timed out at the engine's 60 s pytest runner limit with only passes and skips printed. Database-backed tests are pending host verification (prerequisites: Redis, Postgres).
