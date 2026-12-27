@@ -81,11 +81,7 @@ def memory_store(monkeypatch: pytest.MonkeyPatch):
 
     async def filter_rows(connection, **criteria):
         del connection
-        return [
-            row
-            for row in rows
-            if all(getattr(row, column, None) == value for column, value in criteria.items())
-        ]
+        return [row for row in rows if all(getattr(row, column, None) == value for column, value in criteria.items())]
 
     async def update_row(connection, identity_id, provider_user_id, changes):
         del connection
@@ -159,8 +155,7 @@ async def test_delegated_account_isolation(memory_store):
     assert credential.id_token is None
     assert replaced.auth_data == {"display_name": "Account A renewed"}
     assert all(
-        next(row for row in rows if row.identity_id == identity_id).access_token
-        == ciphertext
+        next(row for row in rows if row.identity_id == identity_id).access_token == ciphertext
         for identity_id, ciphertext in other_credentials.items()
     )
 
@@ -183,10 +178,7 @@ async def test_delegated_account_isolation(memory_store):
     assert await store.get_for_provider_account(OWNER_1, PROVIDER, "A") is None
     assert await store.get_for_provider_account(OWNER_1, PROVIDER, "B") is reconnected
     assert await store.get_for_provider_account(OWNER_2, PROVIDER, "A") is owner_2_a
-    assert (
-        await store.get_for_provider_account(OWNER_1, "other-tools", "A")
-        is other_provider_a
-    )
+    assert await store.get_for_provider_account(OWNER_1, "other-tools", "A") is other_provider_a
 
 
 @pytest.mark.asyncio

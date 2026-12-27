@@ -688,9 +688,7 @@ class IdentityStore:
         return identity
 
     @asynccontextmanager
-    async def _account_guard(
-        self, provider: str, user_id: Any, provider_user_id: Any
-    ) -> AsyncGenerator[None, None]:
+    async def _account_guard(self, provider: str, user_id: Any, provider_user_id: Any) -> AsyncGenerator[None, None]:
         """Hold the account lock, or reuse the lock already held for this account."""
         key = _REFRESH_LOCK_KEY.format(
             provider=provider,
@@ -698,12 +696,7 @@ class IdentityStore:
             provider_user_id=provider_user_id,
         )
         held = _REFRESH_CONNECTION.get()
-        if (
-            held is not None
-            and held[0] is self._pool
-            and len(held) > 2
-            and held[2] == key
-        ):
+        if held is not None and held[0] is self._pool and len(held) > 2 and held[2] == key:
             yield
             return
         async with self.refresh_lock(provider, user_id, provider_user_id):
@@ -728,15 +721,10 @@ class IdentityStore:
         """
         puid = token.provider_user_id
         if not puid or not token.access_token:
-            raise ValueError(
-                "save_delegated_grant: a verified account id and an access "
-                "token are required"
-            )
+            raise ValueError("save_delegated_grant: a verified account id and an access " "token are required")
         unknown = set(metadata) - _GRANT_METADATA_KEYS
         if unknown:
-            raise ValueError(
-                f"save_delegated_grant: metadata keys not allowed: {sorted(unknown)}"
-            )
+            raise ValueError(f"save_delegated_grant: metadata keys not allowed: {sorted(unknown)}")
 
         puid = str(puid)
         async with self._account_guard(provider, user_id, puid):
@@ -749,8 +737,7 @@ class IdentityStore:
                 )
                 if len(rows) > 1:
                     raise NoDataFound(
-                        f"{provider}: delegated account {puid} is ambiguous; "
-                        "the credential was not stored."
+                        f"{provider}: delegated account {puid} is ambiguous; " "the credential was not stored."
                     )
 
                 now = datetime.now(timezone.utc)
