@@ -9,11 +9,18 @@ Covers:
   - OAUTH_SCOPES / OAUTH_SCOPE_ACTIONS config constants
 """
 import contextlib
+import json
 from unittest.mock import MagicMock
 
 import pytest
 
+from navigator_auth.abac.policies import PolicyEffect
+from navigator_auth.abac.policies.environment import Environment
+from navigator_auth.abac.policies.evaluator import PolicyEvaluator
+from navigator_auth.abac.policies.resource_policy import ResourcePolicy
 from navigator_auth.abac.policies.resources import CredentialSubjectError, SubjectSpec
+from navigator_auth.abac.policies.resources import ResourceType
+from navigator_auth.rs_pep import evaluate_single, filter_resources_batch
 
 def _make_mock_request():
     """Build a minimal MagicMock of a web.Request for EvalContext."""
@@ -372,6 +379,375 @@ def test_legacy_deny_matches_non_dict_userinfo() -> None:
     policy = ResourcePolicy(name="block-alice", effect=PolicyEffect.DENY, subjects={"users": ["alice"]})
     ctx = SimpleNamespace(userinfo=MappingProxyType({"username": "alice"}), user=None)
     assert policy.matches_subject(ctx)
+
+
+def _credential_context(
+    method: str | None,
+    identity: tuple[int, str] | None,
+    *,
+    username: str = "alice",
+    groups: list | None = None,
+    roles: list | None = None,
+    authenticated: bool = True,
+):
+    """Create an evaluation context with only the supplied credential evidence."""
+    ctx = _make_eval_ctx([], username=username, groups=groups or [])
+    ctx.userinfo["roles"] = roles
+    ctx.auth_mechanism = method
+    ctx.api_key_identity = identity
+    if not authenticated:
+        ctx.is_authenticated = False
+        ctx.user = None
+    return ctx
+
+
+def test_credential_subject_matrix() -> None:
+    """Compare direct subject applicability with both native decision paths."""
+    device_a = "a7b3c9d2-1234-5678-abcd-123456789abc"
+    device_b = "b7b3c9d2-1234-5678-abcd-123456789abc"
+    environment = Environment()
+
+    def assert_case(effect, subjects, ctx, applies: bool) -> None:
+        policy = ResourcePolicy(
+            name=f"credential-{effect.name.lower()}",
+            effect=effect,
+            resources=["tool:credential"],
+            actions=["tool:execute"],
+            subjects=subjects,
+        )
+        default = "deny" if effect == PolicyEffect.ALLOW else "allow"
+        expected = applies if effect == PolicyEffect.ALLOW else not applies
+        evaluator = PolicyEvaluator()
+        evaluator.load_policies([policy])
+        user_context = evaluator._build_user_context(ctx)
+        user_context.update({"action": "tool:execute", "org_id": 1, "client_id": 1})
+        environment_context = evaluator._build_env_dict(environment)
+
+        assert policy.matches_subject(ctx) is applies
+        single = evaluate_single(
+            evaluator._policies_json,
+            "tool:credential",
+            "tool:execute",
+            user_context,
+            environment_context,
+            default_effect=default,
+        )
+        batch = filter_resources_batch(
+            evaluator._policies_json,
+            ["tool:credential"],
+            user_context,
+            environment_context,
+            default_effect=default,
+        )
+        assert single["allowed"] is expected
+        assert batch == {
+            "allowed": ["tool:credential"] if expected else [],
+            "denied": [] if expected else ["tool:credential"],
+        }
+
+    for method in ("apikey", "bearer", "cookie", "django", "partner", "token"):
+        identity = (42, device_a) if method == "apikey" else None
+        context = _credential_context(method, identity)
+        for effect in (PolicyEffect.ALLOW, PolicyEffect.DENY):
+            assert_case(effect, {"auth_methods": [method]}, context, True)
+
+    pair_subjects = {
+        "auth_methods": ["apikey"],
+        "api_keys": [
+            {"user_id": 42, "device_id": device_a},
+            {"user_id": 43, "device_id": device_b},
+        ],
+    }
+    assert_case(PolicyEffect.ALLOW, pair_subjects, _credential_context("apikey", (42, device_a)), True)
+    assert_case(PolicyEffect.ALLOW, pair_subjects, _credential_context("apikey", (43, device_b)), True)
+    assert_case(PolicyEffect.DENY, pair_subjects, _credential_context("apikey", (42, device_b)), False)
+    assert_case(PolicyEffect.DENY, pair_subjects, _credential_context("apikey", (43, device_a)), False)
+    owner_only_subjects = {
+        "auth_methods": ["apikey"],
+        "api_keys": [{"user_id": 42}, {"user_id": 42, "device_id": device_a}],
+    }
+    assert_case(PolicyEffect.ALLOW, owner_only_subjects, _credential_context("apikey", (42, device_a)), True)
+    assert_case(PolicyEffect.ALLOW, owner_only_subjects, _credential_context("apikey", (42, device_b)), True)
+
+    role_subjects = {"roles": ["operator"], "auth_methods": ["bearer"]}
+    assert_case(PolicyEffect.ALLOW, role_subjects, _credential_context("bearer", None, roles=["operator"]), True)
+    assert_case(PolicyEffect.DENY, role_subjects, _credential_context("bearer", None, roles=["viewer"]), False)
+    assert_case(
+        PolicyEffect.ALLOW,
+        {"groups": ["*"], "auth_methods": ["bearer"]},
+        _credential_context("bearer", None, groups=["engineering"]),
+        True,
+    )
+    assert_case(
+        PolicyEffect.DENY,
+        {"groups": ["*"], "exclude_users": ["alice"], "auth_methods": ["bearer"]},
+        _credential_context("bearer", None),
+        False,
+    )
+    assert_case(
+        PolicyEffect.ALLOW,
+        {"auth_methods": ["apikey", "bearer"], "api_keys": [{"user_id": 42, "device_id": device_a}]},
+        _credential_context("bearer", None),
+        False,
+    )
+    assert_case(PolicyEffect.ALLOW, {"auth_methods": ["bearer"]}, _credential_context(None, None), False)
+    none_evidence = _credential_context("bearer", None)
+    none_evidence.userinfo = {"username": "alice", "groups": None, "roles": None}
+    assert_case(PolicyEffect.ALLOW, {"auth_methods": ["bearer"]}, none_evidence, True)
+    assert_case(
+        PolicyEffect.DENY,
+        {"auth_methods": ["apikey"]},
+        _credential_context("apikey", (42, device_a), username="anonymous", authenticated=False),
+        False,
+    )
+
+
+def test_native_credential_contract() -> None:
+    """Check exact wire objects, empty arrays and malformed context values."""
+    device_a = "a7b3c9d2-1234-5678-abcd-123456789abc"
+    device_b = "b7b3c9d2-1234-5678-abcd-123456789abc"
+    environment = Environment()
+    evaluator = PolicyEvaluator()
+    evaluator.load_policies(
+        [
+            ResourcePolicy(
+                name="wire-credentials",
+                effect=PolicyEffect.ALLOW,
+                resources=["tool:credential"],
+                actions=["tool:execute"],
+                subjects={
+                    "auth_methods": ["bearer", "apikey", "apikey"],
+                    "api_keys": [
+                        {"user_id": 43, "device_id": device_b},
+                        {"user_id": 42},
+                        {"user_id": 42, "device_id": device_a},
+                    ],
+                },
+            )
+        ]
+    )
+    wire = json.loads(evaluator._policies_json)[0]["subjects"]
+    assert wire["auth_methods"] == ["apikey", "bearer"]
+    assert wire["api_keys"] == [
+        {"user_id": 42},
+        {"user_id": 42, "device_id": device_a},
+        {"user_id": 43, "device_id": device_b},
+    ]
+
+    unconstrained_evaluator = PolicyEvaluator()
+    unconstrained_evaluator.load_policies(
+        [
+            ResourcePolicy(
+                name="wire-unconstrained",
+                effect=PolicyEffect.ALLOW,
+                resources=["tool:credential"],
+                actions=["tool:execute"],
+            )
+        ]
+    )
+    unconstrained_wire = json.loads(unconstrained_evaluator._policies_json)[0]["subjects"]
+    assert "auth_methods" not in unconstrained_wire
+    assert "api_keys" not in unconstrained_wire
+
+    direct_policy = [{
+        "name": "wire-contract",
+        "effect": "allow",
+        "resources": ["tool:credential"],
+        "actions": ["tool:execute"],
+        "subjects": {
+            "auth_methods": ["apikey"],
+            "api_keys": [{"user_id": 42, "device_id": device_a}],
+        },
+    }]
+    unconstrained = [{
+        "name": "unconstrained",
+        "effect": "allow",
+        "resources": ["tool:credential"],
+        "actions": ["tool:execute"],
+        "subjects": {},
+    }]
+    environment_context = evaluator._build_env_dict(environment)
+    valid_context = {
+        "username": "alice",
+        "groups": [],
+        "roles": [],
+        "authenticated": True,
+        "auth_mechanism": "apikey",
+        "api_key_user_id": 42,
+        "api_key_device_id": device_a,
+        "action": "tool:execute",
+    }
+    assert evaluate_single(
+        json.dumps(unconstrained),
+        "tool:credential",
+        "tool:execute",
+        valid_context,
+        environment_context,
+    )["allowed"] is True
+
+    for malformed in (
+        {**valid_context, "api_key_user_id": True},
+        {key: value for key, value in valid_context.items() if key != "api_key_user_id"},
+        {key: value for key, value in valid_context.items() if key != "api_key_device_id"},
+        {**valid_context, "api_key_device_id": "not-a-uuid"},
+    ):
+        single = evaluate_single(
+            json.dumps(direct_policy),
+            "tool:credential",
+            "tool:execute",
+            malformed,
+            environment_context,
+        )
+        batch = filter_resources_batch(
+            json.dumps(direct_policy),
+            ["tool:credential"],
+            malformed,
+            environment_context,
+        )
+        assert single["allowed"] is False
+        assert batch == {"allowed": [], "denied": ["tool:credential"]}
+
+    for selector in ("auth_methods", "api_keys"):
+        empty_policy = [{
+            "name": f"empty-{selector}",
+            "effect": "allow",
+            "resources": ["tool:credential"],
+            "actions": ["tool:execute"],
+            "subjects": {selector: []},
+        }]
+        assert evaluate_single(
+            json.dumps(empty_policy),
+            "tool:credential",
+            "tool:execute",
+            valid_context,
+            environment_context,
+        )["allowed"] is False
+
+
+def test_credential_cache_isolation(monkeypatch) -> None:
+    """Vary exactly one dimension per lookup and measure hit and miss deltas."""
+    device_a = "a7b3c9d2-1234-5678-abcd-123456789abc"
+    device_b = "b7b3c9d2-1234-5678-abcd-123456789abc"
+    env = Environment()
+
+    def make_evaluator() -> PolicyEvaluator:
+        evaluator = PolicyEvaluator()
+        evaluator.load_policies([
+            ResourcePolicy(
+                name="cache-credentials",
+                effect=PolicyEffect.ALLOW,
+                resources=["tool:credential"],
+                actions=["tool:execute"],
+                subjects={
+                    "groups": ["*"],
+                    "auth_methods": ["apikey"],
+                    "api_keys": [{"user_id": 42, "device_id": device_a}],
+                },
+            )
+        ])
+        return evaluator
+
+    def check(evaluator: PolicyEvaluator, context) -> bool:
+        return evaluator.check_access(
+            context,
+            ResourceType.TOOL,
+            "credential",
+            "tool:execute",
+            env,
+        ).allowed
+
+    credential_a = _credential_context("apikey", (42, device_a), roles=["operator", "reviewer"])
+    credential_b = _credential_context("apikey", (43, device_b), roles=["operator", "reviewer"])
+    evaluator = make_evaluator()
+    assert check(evaluator, credential_a) is True
+    assert check(evaluator, credential_b) is False
+    assert check(evaluator, credential_a) is True
+    assert evaluator.get_stats()["cache_misses"] == 2
+    assert evaluator.get_stats()["cache_hits"] == 1
+
+    reverse_order = _credential_context("apikey", (42, device_a), roles=["reviewer", "operator"])
+    assert check(evaluator, reverse_order) is True
+    assert evaluator.get_stats()["cache_hits"] == 2
+
+    variants = (
+        _credential_context("bearer", None, roles=["operator", "reviewer"]),
+        _credential_context("apikey", (43, device_a), roles=["operator", "reviewer"]),
+        _credential_context("apikey", (42, device_b), roles=["operator", "reviewer"]),
+        _credential_context("apikey", (42, device_a), roles=["viewer"]),
+        _credential_context("apikey", None, roles=["operator", "reviewer"]),
+    )
+    misses_before = evaluator.get_stats()["cache_misses"]
+    for variant in variants:
+        check(evaluator, variant)
+    assert evaluator.get_stats()["cache_misses"] == misses_before + len(variants)
+    assert all(
+        not isinstance(component, MagicMock)
+        for cache_key in evaluator._cache
+        for component in cache_key
+    )
+
+    batch_stats = evaluator.get_stats().copy()
+    assert evaluator.filter_resources(
+        credential_a,
+        ResourceType.TOOL,
+        ["credential"],
+        "tool:execute",
+        env,
+    ).allowed == ["credential"]
+    assert evaluator.get_stats()["cache_hits"] == batch_stats["cache_hits"]
+    assert evaluator.get_stats()["cache_misses"] == batch_stats["cache_misses"]
+    check(evaluator, credential_a)
+    hierarchy_stats = evaluator.get_stats().copy()
+    evaluator.check_access(
+        credential_a,
+        ResourceType.TOOL,
+        "credential",
+        "tool:execute",
+        env,
+        owner_reports_to="manager",
+    )
+    assert evaluator.get_stats()["cache_hits"] == hierarchy_stats["cache_hits"]
+
+    first = make_evaluator()
+    assert check(first, credential_a) is True
+    assert check(first, credential_b) is False
+    assert check(first, credential_a) is True
+    second = make_evaluator()
+    assert check(second, credential_b) is False
+    assert check(second, credential_a) is True
+    assert check(second, credential_b) is False
+    assert first.get_stats()["cache_hits"] == second.get_stats()["cache_hits"] == 1
+    assert first.get_stats()["cache_misses"] == second.get_stats()["cache_misses"] == 2
+
+    owned = _credential_context("apikey", (42, device_a), username="service")
+    unrelated = _credential_context("apikey", (43, device_b), username="bob")
+    check(evaluator, owned)
+    check(evaluator, unrelated)
+    owned_key = next(key for key in evaluator._cache if key[0] == "service")
+    unrelated_key = next(key for key in evaluator._cache if key[0] == "bob")
+    evaluator.invalidate_cache("alice")
+    assert owned_key in evaluator._cache
+    assert unrelated_key in evaluator._cache
+    evaluator.invalidate_cache(42)
+    assert owned_key not in evaluator._cache
+    assert unrelated_key in evaluator._cache
+
+    check(evaluator, credential_a)
+    retained_keys = set(evaluator._cache)
+    original_serializer = evaluator._serialize_policies_from_index
+    monkeypatch.setattr(
+        evaluator,
+        "_serialize_policies_from_index",
+        MagicMock(side_effect=RuntimeError("activation failed")),
+    )
+    with pytest.raises(RuntimeError, match="activation failed"):
+        evaluator.load_policies([])
+    assert set(evaluator._cache) == retained_keys
+    monkeypatch.setattr(evaluator, "_serialize_policies_from_index", original_serializer)
+    evaluator.load_policies([])
+    assert evaluator._cache == {}
+    assert evaluator.get_stats()["cache_hits"] == 0
+    assert evaluator.get_stats()["cache_misses"] == 0
 
 
 class TestCacheKeyRegression:
