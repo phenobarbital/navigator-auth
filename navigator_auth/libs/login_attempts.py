@@ -16,9 +16,11 @@ Two fixed-window counters live in Redis, shared by all worker processes:
 The guard fails open: a Redis error is logged and the login goes on.
 """
 
+import asyncio
 import hashlib
 import hmac
 import logging
+import secrets
 from typing import Any, Optional
 
 import redis.asyncio as aioredis
@@ -27,7 +29,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import conf as auth_conf
 from ..authorizations._client_ip import limiter_client_ip, parse_proxies
+from ..backends.abstract import user_is_active
 from ..exceptions import LoginChallengeRequired, TooManyAttempts
+from ..mfa.email_otp import _usable_email
 from .login_device import DEVICE_COOKIE, decode_device_cookie, owner_tag
 from .login_pow import POW_TTL, issue_challenge, verify_solution
 
@@ -50,6 +54,62 @@ if ARGV[4] == '1' and pair >= tonumber(ARGV[2]) then
     locked = 1
 end
 return {user, pair, locked}
+"""
+
+# KEYS: counter, lock, unknown-name set, revoked marker.
+# ARGV: window, threshold, lock ttl, lock on/off, unknown digest,
+#       unknown threshold, signed-cookie expiry.
+_DEVICE_FAILURE_LUA = """
+if ARGV[4] == '1' and redis.call('EXISTS', KEYS[2]) == 1 then
+    return {0, 0, 0}
+end
+
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+
+local locked = 0
+if ARGV[4] == '1' and count >= tonumber(ARGV[2]) then
+    local created = redis.call('SET', KEYS[2], '1', 'NX', 'EX', ARGV[3])
+    redis.call('DEL', KEYS[1])
+    if created then locked = 1 end
+end
+
+local revoked = 0
+if ARGV[5] ~= '' and redis.call('EXISTS', KEYS[4]) == 0 then
+    local added = redis.call('SADD', KEYS[3], ARGV[5])
+    if added == 1 and redis.call('SCARD', KEYS[3]) == 1 then
+        redis.call('EXPIRE', KEYS[3], ARGV[1])
+    end
+    if redis.call('SCARD', KEYS[3]) >= tonumber(ARGV[6]) then
+        local now = tonumber(redis.call('TIME')[1])
+        local ttl = tonumber(ARGV[7]) - now
+        if ttl > 0 then
+            local created = redis.call('SET', KEYS[4], '1', 'NX', 'EX', ttl)
+            if created then revoked = 1 end
+        end
+        redis.call('DEL', KEYS[3])
+    end
+end
+return {count, locked, revoked}
+"""
+
+# KEYS: sent marker, code. ARGV: ttl, stored keyed-hash/device-id pair.
+_RESERVE_UNLOCK_LUA = """
+local reserved = redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1])
+if not reserved then return 0 end
+redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[1])
+return 1
+"""
+
+# KEYS: trusted-device counter, unlock code. ARGV: admitted device id.
+_SUCCESS_LUA = """
+redis.call('DEL', KEYS[1])
+local stored = redis.call('GET', KEYS[2])
+if stored then
+    local device = string.match(stored, '%.([^.]+)$')
+    if device == ARGV[1] then redis.call('DEL', KEYS[2]) end
+end
+return 1
 """
 
 
@@ -85,6 +145,17 @@ def _unlock_code_hash(username: str, code: str) -> str:
 def _unlock_device_id(username: str, code: str) -> str:
     """Return the distinct trusted-device id derived from an unlock code."""
     return _unlock_digest("device", username, code)
+
+
+def _unlock_stored_value(username: str, code: str) -> str:
+    """Return the private value used to verify and later consume a code."""
+    return f"{_unlock_code_hash(username, code)}.{_unlock_device_id(username, code)}"
+
+
+def _unlock_stored_parts(value: Any) -> tuple[str, Optional[str]]:
+    """Split a stored unlock value, accepting the earlier hash-only shape."""
+    code_hash, separator, device_id = _redis_text(value).partition(".")
+    return code_hash, device_id if separator else None
 
 
 def _redis_text(value: Any) -> str:
@@ -182,6 +253,7 @@ class LoginAttemptGuard:
                 auth_conf.REDIS_AUTH_URL, decode_responses=True, encoding="utf-8"
             )
         self._pool = pool
+        self._unlock_tasks: set[asyncio.Task] = set()
 
     @property
     def enabled(self) -> bool:
@@ -263,14 +335,18 @@ class LoginAttemptGuard:
                         username,
                         supplied.unlock_code,
                     )
-                    if stored_hash is not None and hmac.compare_digest(
-                        _redis_text(stored_hash),
-                        candidate_hash,
+                    candidate_device = _unlock_device_id(
+                        username,
+                        supplied.unlock_code,
+                    )
+                    if stored_hash is not None:
+                        code_hash, stored_device = _unlock_stored_parts(stored_hash)
+                    else:
+                        code_hash, stored_device = "", None
+                    if hmac.compare_digest(code_hash, candidate_hash) and (
+                        stored_device is None or hmac.compare_digest(stored_device, candidate_device)
                     ):
-                        trusted_device = _unlock_device_id(
-                            username,
-                            supplied.unlock_code,
-                        )
+                        trusted_device = candidate_device
 
                 if trusted_device is not None:
                     if self.lockout:
@@ -346,16 +422,96 @@ class LoginAttemptGuard:
         if remaining > 0:
             raise TooManyAttempts(retry_after=remaining)
 
-    async def failure(self, request: web.Request, username: str) -> bool:
-        """Record one failed password login.
+    async def failure(
+        self,
+        request: web.Request,
+        username: str,
+        admission: Optional[Admission] = None,
+        *,
+        unknown_user: bool = False,
+    ) -> bool:
+        """Record one failed password login; return whether it set a lock.
 
         Args:
             request: The login request.
             username: The submitted username.
+            admission: Classification made before the password check.
+            unknown_user: Whether the user lookup confirmed no such user.
 
         Returns:
-            True when this failure locked the client.
+            True when this failure set a lock.
+
+        Raises:
+            TooManyAttempts: The request was a blind check under a user lock.
         """
+        if self.device_mode:
+            classified = admission or Admission()
+            if classified.locked:
+                raise TooManyAttempts(
+                    retry_after=classified.retry_after,
+                    unlock="email",
+                )
+            if self._skip(username):
+                return False
+
+            user_digest = _digest(username)
+            target = classified.device or user_digest
+            target_kind = "device" if classified.device else "user"
+            counter_key = f"{KEY_PREFIX}fail:{target_kind}:{target}"
+            lock_key = f"{KEY_PREFIX}lock:{target_kind}:{target}"
+            unknown_key = f"{KEY_PREFIX}unknown:device:{classified.cookie or user_digest}"
+            revoked_key = f"{KEY_PREFIX}revoked:device:{classified.cookie or user_digest}"
+            unknown_digest = ""
+            cookie_expiry = "0"
+
+            if unknown_user and classified.cookie:
+                cookies = getattr(request, "cookies", None) or {}
+                cookie = decode_device_cookie(cookies.get(DEVICE_COOKIE))
+                if cookie is not None and hmac.compare_digest(
+                    cookie.nonce,
+                    classified.cookie,
+                ):
+                    unknown_digest = user_digest
+                    cookie_expiry = str(cookie.expires_at)
+
+            try:
+                async with aioredis.Redis(connection_pool=self._pool) as redis:
+                    _, locked, revoked = await redis.eval(
+                        _DEVICE_FAILURE_LUA,
+                        4,
+                        counter_key,
+                        lock_key,
+                        unknown_key,
+                        revoked_key,
+                        str(self.window),
+                        str(self.max_attempts),
+                        str(self.lockout_ttl),
+                        "1" if self.lockout else "0",
+                        unknown_digest,
+                        str(max(1, int(auth_conf.AUTH_LOGIN_UNKNOWN_USERS))),
+                        cookie_expiry,
+                    )
+            except Exception as err:  # pylint: disable=W0703
+                self.logger.warning(
+                    "Login guard: Redis error, device failure not counted: %s",
+                    type(err).__name__,
+                )
+                return False
+
+            if locked:
+                self.logger.warning(
+                    "Security: %s login state locked for %ds after %d failures.",
+                    target_kind,
+                    self.lockout_ttl,
+                    self.max_attempts,
+                )
+            if revoked:
+                self.logger.warning(
+                    "Security: login device revoked after %d distinct unknown users.",
+                    max(1, int(auth_conf.AUTH_LOGIN_UNKNOWN_USERS)),
+                )
+            return bool(locked)
+
         if self._skip(username):
             return False
         client, user_key, pair_key, lock_key = self._keys(request, username)
@@ -397,12 +553,48 @@ class LoginAttemptGuard:
             )
         return bool(locked)
 
-    async def success(self, request: web.Request, username: str) -> None:
-        """Forget this client's failures for the user after a correct password.
+    async def success(
+        self,
+        request: web.Request,
+        username: str,
+        admission: Optional[Admission] = None,
+        *,
+        user: Any = None,
+    ) -> None:
+        """Record a correct password and clear only trusted-device state.
 
-        The per-user counter is kept: it reports an attack, and a login from
-        somewhere else does not end it.
+        The per-user counter is kept because it describes an attack. A blind
+        check always raises the same lock response; an eligible correct check
+        first reserves and schedules one unlock message.
         """
+        if self.device_mode:
+            classified = admission or Admission()
+            if classified.locked:
+                await self._schedule_unlock(username, user)
+                raise TooManyAttempts(
+                    retry_after=classified.retry_after,
+                    unlock="email",
+                )
+            if self._skip(username) or classified.device is None:
+                return
+
+            user_digest = _digest(username)
+            try:
+                async with aioredis.Redis(connection_pool=self._pool) as redis:
+                    await redis.eval(
+                        _SUCCESS_LUA,
+                        2,
+                        f"{KEY_PREFIX}fail:device:{classified.device}",
+                        f"{KEY_PREFIX}unlock:{user_digest}",
+                        classified.device,
+                    )
+            except Exception as err:  # pylint: disable=W0703
+                self.logger.warning(
+                    "Login guard: Redis error, trusted counter not reset: %s",
+                    type(err).__name__,
+                )
+            return
+
         if self._skip(username):
             return
         _, _, pair_key, _ = self._keys(request, username)
@@ -414,8 +606,69 @@ class LoginAttemptGuard:
                 "Login guard: Redis error, counter not reset: %s", type(err).__name__
             )
 
+    async def _schedule_unlock(self, username: str, user: Any) -> None:
+        """Atomically reserve and schedule an eligible unlock notification."""
+        if self._skip(username) or user is None or not user_is_active(user):
+            return
+        recipient = _usable_email(user)
+        if recipient is None:
+            return
+
+        ttl = max(1, int(auth_conf.AUTH_LOGIN_UNLOCK_TTL))
+        user_digest = _digest(username)
+        code = secrets.token_urlsafe(9)
+        try:
+            async with aioredis.Redis(connection_pool=self._pool) as redis:
+                reserved = await redis.eval(
+                    _RESERVE_UNLOCK_LUA,
+                    2,
+                    f"{KEY_PREFIX}unlock:sent:{user_digest}",
+                    f"{KEY_PREFIX}unlock:{user_digest}",
+                    str(ttl),
+                    _unlock_stored_value(username, code),
+                )
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.warning(
+                "Login unlock reservation failed for user %.12s: %s (code %s)",
+                user_digest,
+                type(err).__name__,
+                getattr(err, "code", None),
+            )
+            return
+        if not reserved:
+            return
+
+        from ..invitations.mail import send_login_unlock
+
+        minutes = max(1, (ttl + 59) // 60)
+        task = asyncio.create_task(send_login_unlock({"email": recipient}, code, minutes))
+        self._unlock_tasks.add(task)
+
+        def unlock_done(completed: asyncio.Task) -> None:
+            self._unlock_tasks.discard(completed)
+            if completed.cancelled():
+                return
+            try:
+                completed.result()
+            except Exception as err:  # pylint: disable=W0703
+                self.logger.warning(
+                    "Login unlock task failed for user %.12s: %s (code %s)",
+                    user_digest,
+                    type(err).__name__,
+                    getattr(err, "code", None),
+                )
+
+        task.add_done_callback(unlock_done)
+
     async def close(self) -> None:
-        """Close the Redis pool when this guard created it."""
+        """Cancel pending unlock messages and close an owned Redis pool."""
+        tasks = tuple(self._unlock_tasks)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self._unlock_tasks.difference_update(tasks)
         if self._owns_pool and self._pool is not None:
             pool, self._pool = self._pool, None
             await pool.disconnect()

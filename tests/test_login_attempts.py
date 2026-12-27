@@ -28,6 +28,7 @@ from navigator_auth.exceptions import (
     TooManyAttempts,
     UserNotFound,
 )
+from navigator_auth.invitations import mail
 from navigator_auth.libs.login_device import (
     DEVICE_COOKIE,
     decode_device_cookie,
@@ -91,6 +92,18 @@ def _guard(pool, **kwargs) -> LoginAttemptGuard:
     }
     options.update(kwargs)
     return LoginAttemptGuard(pool, **options)
+
+
+@pytest.fixture
+def device_guard(pool, monkeypatch) -> LoginAttemptGuard:
+    """Use short thresholds and low proof work for device-mode tests."""
+    monkeypatch.setattr(conf, "AUTH_LOGIN_POW_BITS", 3)
+    return _guard(
+        pool,
+        device_mode=True,
+        max_attempts=4,
+        challenge_attempts=2,
+    )
 
 
 def _user_key(kind: str, username: str) -> str:
@@ -328,6 +341,444 @@ async def test_device_mode_redis_error_fails_open(user, caplog) -> None:
         assert any("Login admission failed:" in record.getMessage() for record in caplog.records)
     finally:
         await dead.disconnect()
+
+
+async def test_untrusted_failures_count_per_user_across_ips(
+    device_guard,
+    pool,
+    user,
+) -> None:
+    """Failures from different addresses add up on one user."""
+    assert await device_guard.failure(_req("203.0.113.1"), user, Admission()) is False
+    assert await device_guard.failure(_req("198.51.100.2"), user, Admission()) is False
+
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        assert await redis.get(_user_key("fail", user)) == "2"
+        for address in ("203.0.113.1", "198.51.100.2"):
+            pair_key = f"{KEY_PREFIX}fail:pair:{_digest(user, address)}"
+            assert not await redis.exists(pair_key)
+
+
+async def test_tenth_failure_locks_untrusted_only(pool, user, caplog) -> None:
+    """The user lock leaves the same user's trusted cookie admitted."""
+    guard = _guard(
+        pool,
+        device_mode=True,
+        max_attempts=10,
+        challenge_attempts=5,
+    )
+    with caplog.at_level(logging.WARNING, logger=SECURITY_LOGGER):
+        results = [await guard.failure(_req(f"198.51.100.{index}"), user, Admission()) for index in range(1, 11)]
+    assert results == [False] * 9 + [True]
+
+    cookie = encode_device_cookie(user)
+    decoded = decode_device_cookie(cookie)
+    assert decoded is not None
+    assert await guard.admit(
+        _req(cookies={DEVICE_COOKIE: cookie}),
+        user,
+    ) == Admission(device=decoded.nonce, cookie=decoded.nonce)
+
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        assert await redis.get(_user_key("fail", user)) is None
+        assert 0 < await redis.ttl(_user_key("lock", user)) <= 30
+    warnings = [record for record in caplog.records if "user login state locked" in record.getMessage()]
+    assert len(warnings) == 1
+
+
+async def test_trusted_device_has_its_own_counter_and_lock(pool, user) -> None:
+    """Ten trusted failures lock only that cookie's device id."""
+    guard = _guard(
+        pool,
+        device_mode=True,
+        max_attempts=10,
+        challenge_attempts=5,
+    )
+    cookie = encode_device_cookie(user)
+    request = _req(cookies={DEVICE_COOKIE: cookie})
+    admission = await guard.admit(request, user)
+    assert admission.device is not None
+
+    results = [await guard.failure(request, user, admission) for _ in range(10)]
+    assert results == [False] * 9 + [True]
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        assert await redis.get(_user_key("fail", user)) is None
+        assert await redis.get(f"{KEY_PREFIX}fail:device:{admission.device}") is None
+        assert 0 < await redis.ttl(f"{KEY_PREFIX}lock:device:{admission.device}") <= 30
+
+
+async def test_cookie_of_another_user_is_untrusted(
+    device_guard,
+    pool,
+    user,
+) -> None:
+    """A genuine foreign cookie counts against the attempted username."""
+    foreign_user = f"foreign-{user}"
+    cookie = encode_device_cookie(foreign_user)
+    request = _req(cookies={DEVICE_COOKIE: cookie})
+    admission = await device_guard.admit(request, user)
+    assert admission.device is None and admission.cookie is not None
+
+    await device_guard.failure(request, user, admission)
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        assert await redis.get(_user_key("fail", user)) == "1"
+        assert await redis.get(f"{KEY_PREFIX}fail:device:{admission.cookie}") is None
+
+
+async def test_five_unknown_usernames_revoke_the_cookie(
+    pool,
+    user,
+    monkeypatch,
+) -> None:
+    """Only distinct confirmed unknown names contribute to revocation."""
+    monkeypatch.setattr(conf, "AUTH_LOGIN_UNKNOWN_USERS", 5)
+    guard = _guard(
+        pool,
+        device_mode=True,
+        max_attempts=100,
+        challenge_attempts=5,
+    )
+
+    repeated_cookie = encode_device_cookie(user)
+    repeated_request = _req(cookies={DEVICE_COOKIE: repeated_cookie})
+    repeated = await guard.admit(repeated_request, f"same-{user}")
+    for _ in range(5):
+        await guard.failure(
+            repeated_request,
+            f"same-{user}",
+            repeated,
+            unknown_user=True,
+        )
+    assert repeated.cookie is not None
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        assert not await redis.exists(f"{KEY_PREFIX}revoked:device:{repeated.cookie}")
+
+    distinct_cookie = encode_device_cookie(user)
+    decoded = decode_device_cookie(distinct_cookie)
+    assert decoded is not None
+    distinct_request = _req(cookies={DEVICE_COOKIE: distinct_cookie})
+    for index in range(4):
+        name = f"unknown-{index}-{user}"
+        admission = await guard.admit(distinct_request, name)
+        await guard.failure(
+            distinct_request,
+            name,
+            admission,
+            unknown_user=True,
+        )
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        assert not await redis.exists(f"{KEY_PREFIX}revoked:device:{decoded.nonce}")
+
+    final_name = f"unknown-4-{user}"
+    final_admission = await guard.admit(distinct_request, final_name)
+    await guard.failure(
+        distinct_request,
+        final_name,
+        final_admission,
+        unknown_user=True,
+    )
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        revoked_ttl = await redis.ttl(f"{KEY_PREFIX}revoked:device:{decoded.nonce}")
+        assert not await redis.exists(f"{KEY_PREFIX}unknown:device:{decoded.nonce}")
+    assert 0 < revoked_ttl <= conf.AUTH_LOGIN_DEVICE_TTL
+
+
+async def test_known_username_does_not_contribute_to_revocation(
+    device_guard,
+    pool,
+    user,
+) -> None:
+    """A genuine cookie is ignored by the unknown-name set for known users."""
+    cookie = encode_device_cookie(user)
+    decoded = decode_device_cookie(cookie)
+    assert decoded is not None
+    request = _req(cookies={DEVICE_COOKIE: cookie})
+    admission = await device_guard.admit(request, user)
+    await device_guard.failure(request, user, admission, unknown_user=False)
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        assert not await redis.exists(f"{KEY_PREFIX}unknown:device:{decoded.nonce}")
+
+
+async def test_revoked_cookie_is_untrusted(device_guard, pool, user) -> None:
+    """A revoked owner's cookie is classified and counted as untrusted."""
+    cookie = encode_device_cookie(user)
+    decoded = decode_device_cookie(cookie)
+    assert decoded is not None
+    request = _req(cookies={DEVICE_COOKIE: cookie})
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        await redis.set(
+            f"{KEY_PREFIX}revoked:device:{decoded.nonce}",
+            "1",
+            ex=30,
+        )
+
+    admission = await device_guard.admit(request, user)
+    assert admission == Admission(cookie=decoded.nonce)
+    await device_guard.failure(request, user, admission)
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        assert await redis.get(_user_key("fail", user)) == "1"
+
+
+async def test_blind_check_always_429(device_guard, pool, user) -> None:
+    """Wrong and right blind results share one response and write nothing."""
+    admission = Admission(locked=True, retry_after=17)
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        before = {key async for key in redis.scan_iter(match=f"{KEY_PREFIX}*{_digest(user)}*")}
+
+    with pytest.raises(TooManyAttempts) as wrong:
+        await device_guard.failure(_req(), user, admission)
+    with pytest.raises(TooManyAttempts) as right:
+        await device_guard.success(_req(), user, admission, user=None)
+    assert wrong.value.retry_after == right.value.retry_after == 17
+    assert wrong.value.unlock == right.value.unlock == "email"
+
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        after = {key async for key in redis.scan_iter(match=f"{KEY_PREFIX}*{_digest(user)}*")}
+    assert after == before
+
+
+async def test_unlock_mail_only_for_right_password_once_per_ttl(
+    device_guard,
+    pool,
+    user,
+    monkeypatch,
+) -> None:
+    """Only one eligible correct blind check schedules non-blocking mail."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    deliveries = []
+
+    async def captured_sender(recipient, code, minutes):
+        deliveries.append((recipient, code, minutes))
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(mail, "send_login_unlock", captured_sender)
+    admission = Admission(locked=True, retry_after=19)
+    with pytest.raises(TooManyAttempts):
+        await device_guard.failure(_req(), user, admission)
+    assert deliveries == []
+
+    results = await asyncio.gather(
+        device_guard.success(
+            _req(),
+            user,
+            admission,
+            user={"email": " owner@example.com ", "is_active": True},
+        ),
+        device_guard.success(
+            _req(),
+            user,
+            admission,
+            user={"email": "owner@example.com", "is_active": True},
+        ),
+        return_exceptions=True,
+    )
+    assert all(isinstance(result, TooManyAttempts) for result in results)
+    await asyncio.wait_for(started.wait(), timeout=1)
+    assert len(deliveries) == 1
+    recipient, code, minutes = deliveries[0]
+    assert recipient == {"email": "owner@example.com"}
+    assert code and minutes == max(1, (conf.AUTH_LOGIN_UNLOCK_TTL + 59) // 60)
+
+    for suffix, candidate in (
+        ("inactive", {"email": "inactive@example.com", "is_active": False}),
+        ("missing", {"is_active": True}),
+        ("invalid", {"email": "not-an-address", "is_active": True}),
+    ):
+        with pytest.raises(TooManyAttempts):
+            await device_guard.success(
+                _req(),
+                f"{suffix}-{user}",
+                admission,
+                user=candidate,
+            )
+    assert len(deliveries) == 1
+
+    release.set()
+    await device_guard.close()
+    assert device_guard._unlock_tasks == set()
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        assert await redis.exists(f"{KEY_PREFIX}unlock:sent:{_digest(user)}")
+
+
+async def test_unlock_code_admits_as_trusted_and_is_consumed(
+    device_guard,
+    pool,
+    user,
+    monkeypatch,
+) -> None:
+    """A user-bound code is trusted once and stale success cannot delete a new code."""
+    delivered = asyncio.Event()
+    codes = []
+
+    async def captured_sender(recipient, code, minutes):
+        codes.append(code)
+        delivered.set()
+
+    monkeypatch.setattr(mail, "send_login_unlock", captured_sender)
+    locked = Admission(locked=True, retry_after=12)
+    with pytest.raises(TooManyAttempts):
+        await device_guard.success(
+            _req(),
+            user,
+            locked,
+            user={"email": "owner@example.com", "is_active": True},
+        )
+    await asyncio.wait_for(delivered.wait(), timeout=1)
+    code = codes[0]
+    wrong_user = await device_guard.admit(
+        _req(),
+        f"other-{user}",
+        LoginProof(unlock_code=code),
+    )
+    assert wrong_user == Admission()
+    admitted = await device_guard.admit(
+        _req(),
+        user,
+        LoginProof(unlock_code=code),
+    )
+    assert admitted.device == _unlock_device_id(user, code)
+
+    unlock_key = f"{KEY_PREFIX}unlock:{_digest(user)}"
+    replacement = "replacement-code"
+    replacement_value = f"{_unlock_code_hash(user, replacement)}." f"{_unlock_device_id(user, replacement)}"
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        await redis.set(unlock_key, replacement_value, ex=60)
+        await redis.set(f"{KEY_PREFIX}fail:device:{admitted.device}", "2", ex=60)
+    await device_guard.success(_req(), user, admitted, user={"email": "owner@example.com"})
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        assert await redis.get(unlock_key) == replacement_value
+        assert await redis.get(f"{KEY_PREFIX}fail:device:{admitted.device}") is None
+
+    replacement_admission = await device_guard.admit(
+        _req(),
+        user,
+        LoginProof(unlock_code=replacement),
+    )
+    await device_guard.success(_req(), user, replacement_admission)
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        assert await redis.get(unlock_key) is None
+        assert await redis.exists(f"{KEY_PREFIX}unlock:sent:{_digest(user)}")
+    await device_guard.close()
+
+
+async def test_expired_unlock_code_is_untrusted(device_guard, pool, user) -> None:
+    """An expired keyed code cannot produce a trusted device admission."""
+    code = "short-lived-code"
+    unlock_key = f"{KEY_PREFIX}unlock:{_digest(user)}"
+    value = f"{_unlock_code_hash(user, code)}.{_unlock_device_id(user, code)}"
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        await redis.set(unlock_key, value, px=1)
+    await asyncio.sleep(0.01)
+    assert (
+        await device_guard.admit(
+            _req(),
+            user,
+            LoginProof(unlock_code=code),
+        )
+        == Admission()
+    )
+
+
+async def test_unlock_delivery_failure_is_diagnosable(
+    device_guard,
+    user,
+    monkeypatch,
+    caplog,
+) -> None:
+    """A detached mail failure is observed without exposing its code."""
+
+    class DeliveryError(RuntimeError):
+        code = 451
+
+    async def failing_sender(recipient, code, minutes):
+        raise DeliveryError("private delivery detail")
+
+    monkeypatch.setattr(mail, "send_login_unlock", failing_sender)
+    with caplog.at_level(logging.WARNING, logger=SECURITY_LOGGER):
+        with pytest.raises(TooManyAttempts):
+            await device_guard.success(
+                _req(),
+                user,
+                Admission(locked=True, retry_after=10),
+                user={"email": "owner@example.com"},
+            )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("DeliveryError (code 451)" in message for message in messages)
+    assert not any("private delivery detail" in message for message in messages)
+
+
+async def test_device_outcome_redis_errors_fail_open_but_blind_stays_429(
+    user,
+    caplog,
+) -> None:
+    """Every outcome I/O failure is mapped without bypassing a blind lock."""
+    dead = aioredis.ConnectionPool.from_url(
+        "redis://127.0.0.1:1/0",
+        socket_connect_timeout=0.2,
+        decode_responses=True,
+    )
+    guard = _guard(dead, device_mode=True, max_attempts=4, challenge_attempts=2)
+    try:
+        with caplog.at_level(logging.WARNING, logger=SECURITY_LOGGER):
+            assert await guard.failure(_req(), user, Admission()) is False
+            await guard.success(
+                _req(),
+                user,
+                Admission(device="trusted-device"),
+            )
+            with pytest.raises(TooManyAttempts) as err:
+                await guard.success(
+                    _req(),
+                    user,
+                    Admission(locked=True, retry_after=11),
+                    user={"email": "owner@example.com", "is_active": True},
+                )
+        assert err.value.unlock == "email"
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("device failure not counted" in message for message in messages)
+        assert any("trusted counter not reset" in message for message in messages)
+        assert any("unlock reservation failed" in message for message in messages)
+    finally:
+        await dead.disconnect()
+
+
+async def test_no_raw_username_or_code_in_redis(
+    device_guard,
+    pool,
+    user,
+    monkeypatch,
+) -> None:
+    """Unlock state contains only digests and markers."""
+    delivered = asyncio.Event()
+    codes = []
+
+    async def captured_sender(recipient, code, minutes):
+        codes.append(code)
+        delivered.set()
+
+    monkeypatch.setattr(mail, "send_login_unlock", captured_sender)
+    with pytest.raises(TooManyAttempts):
+        await device_guard.success(
+            _req(),
+            user,
+            Admission(locked=True, retry_after=10),
+            user={"email": "owner@example.com"},
+        )
+    await asyncio.wait_for(delivered.wait(), timeout=1)
+
+    user_digest = _digest(user)
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        keys = [key async for key in redis.scan_iter(match=f"{KEY_PREFIX}*{user_digest}*")]
+        values = [await redis.get(key) for key in keys]
+    serialized = "|".join(keys + [value or "" for value in values])
+    assert user not in serialized
+    assert codes[0] not in serialized
+    assert "owner@example.com" not in serialized
+    await device_guard.close()
 
 
 async def test_locks_client_at_threshold(pool, user):
