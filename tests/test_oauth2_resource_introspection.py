@@ -22,9 +22,7 @@ def test_resource_registration():
     with pytest.raises(ConfigError, match=r"value must be a list"):
         _introspection_registry("{}")
     with pytest.raises(ConfigError, match=r"entry must contain exactly"):
-        _introspection_registry(
-            [{"client_uid": "rs_client", "tenant_id": 1, "resource": RESOURCE, "extra": "secret"}]
-        )
+        _introspection_registry([{"client_uid": "rs_client", "tenant_id": 1, "resource": RESOURCE, "extra": "secret"}])
     with pytest.raises(ConfigError, match=r"entry must contain exactly"):
         _introspection_registry([{"client_uid": "rs_client", "tenant_id": 1}])
     with pytest.raises(ConfigError, match=r"client_uid"):

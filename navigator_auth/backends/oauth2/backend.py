@@ -229,10 +229,7 @@ def _introspection_registry(raw: Any) -> dict[str, tuple[int, str]]:
         try:
             raw = json.loads(raw)
         except (json.JSONDecodeError, UnicodeDecodeError) as error:
-            raise ConfigError(
-                "OAUTH_INTROSPECTION_RESOURCES: invalid JSON "
-                f"({type(error).__name__})"
-            ) from None
+            raise ConfigError("OAUTH_INTROSPECTION_RESOURCES: invalid JSON " f"({type(error).__name__})") from None
 
     if not isinstance(raw, list):
         raise ConfigError("OAUTH_INTROSPECTION_RESOURCES: value must be a list")
@@ -244,9 +241,7 @@ def _introspection_registry(raw: Any) -> dict[str, tuple[int, str]]:
     for index, entry in enumerate(raw):
         prefix = f"OAUTH_INTROSPECTION_RESOURCES[{index}]"
         if not isinstance(entry, Mapping) or set(entry) != expected_keys:
-            raise ConfigError(
-                f"{prefix}: entry must contain exactly client_uid, tenant_id and resource"
-            )
+            raise ConfigError(f"{prefix}: entry must contain exactly client_uid, tenant_id and resource")
 
         client_uid = entry["client_uid"]
         if not isinstance(client_uid, str) or not client_uid:
@@ -273,9 +268,7 @@ def _introspection_registry(raw: Any) -> dict[str, tuple[int, str]]:
             or parsed.query
             or parsed.fragment
         ):
-            raise ConfigError(
-                f"{prefix}.resource: must be an exact HTTPS URI without userinfo, query or fragment"
-            )
+            raise ConfigError(f"{prefix}.resource: must be an exact HTTPS URI without userinfo, query or fragment")
 
         resource_key = (tenant_id, resource)
         if resource_key in resources:
