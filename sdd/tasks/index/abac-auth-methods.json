@@ -57,7 +57,7 @@
       "feature_id": "FEAT-118",
       "feature": "abac-auth-methods",
       "spec": "sdd/specs/abac-auth-methods.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -65,8 +65,9 @@
       "parallelism_notes": "SubjectSpec and ResourcePolicy accept optional evidence supplied by attribute. Synthetic contexts exercise this without a request producer. First writer of tests/test_scope_abac.py.",
       "assigned_to": null,
       "started_at": "2026-12-27T10:13:32+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-373-abac-credential-subjects.md"
+      "completed_at": "2026-12-27T12:51:10+00:00",
+      "file": "sdd/tasks/completed/TASK-373-abac-credential-subjects.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-374",
