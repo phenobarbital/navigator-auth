@@ -769,9 +769,7 @@ class StandardOAuth2Manager:
             if not token.is_expiring(leeway=leeway) or not (token.refresh_token or token.is_expiring()):
                 return token
             async with self._store.refresh_lock(self.provider_id, user_id, account_id):
-                row, _ = await _refresh_locked(
-                    self._store, refresher, identity, leeway=leeway, enforce_scopes=True
-                )
+                row, _ = await _refresh_locked(self._store, refresher, identity, leeway=leeway, enforce_scopes=True)
             # the stored row, so a waiting worker and this one see the same credential
             return self._store.decrypt_credential(row)
         except OAuth2ClientError:
