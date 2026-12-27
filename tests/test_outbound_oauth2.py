@@ -456,9 +456,7 @@ async def test_outbound_device_poll(monkeypatch):
         await _manager().start_device_authorization(user_id=41, binding="channel-binding")
     assert excinfo.value.code == "configuration"
 
-    malformed_session = _ManagerSession(
-        responses=[_ManagerResponse(200, {"user_code": "USER-CODE", "expires_in": 30})]
-    )
+    malformed_session = _ManagerSession(responses=[_ManagerResponse(200, {"user_code": "USER-CODE", "expires_in": 30})])
     with pytest.raises(OAuth2ClientError) as excinfo:
         await _manager(session=malformed_session, device_authorization_url=device_url).start_device_authorization(
             user_id=41,
@@ -530,8 +528,12 @@ async def test_outbound_device_poll(monkeypatch):
     assert manager._flows.records[f"oauth2out:device:{handle}"]["next_poll_at"] == 1_055.0
 
     clock["now"] += 20
-    assert await manager.complete_device_authorization(handle, user_id=41, binding="channel-binding") == {"status": "denied"}
-    assert await manager.complete_device_authorization(handle, user_id=41, binding="channel-binding") == {"status": "expired"}
+    assert await manager.complete_device_authorization(handle, user_id=41, binding="channel-binding") == {
+        "status": "denied"
+    }
+    assert await manager.complete_device_authorization(handle, user_id=41, binding="channel-binding") == {
+        "status": "expired"
+    }
 
     mismatch_session = _ManagerSession(responses=[_ManagerResponse(200, start_payload)])
     mismatch_manager = _manager(session=mismatch_session, device_authorization_url=device_url)
@@ -585,9 +587,9 @@ async def test_outbound_device_poll(monkeypatch):
     assert completed["account_id"] == "external-account"
     assert pkce_session.post_calls[1][1]["data"]["code_verifier"]
     assert len(pkce_store.saved) == 1
-    assert await pkce_manager.complete_device_authorization(
-        pkce["handle"], user_id=41, binding="channel-binding"
-    ) == {"status": "expired"}
+    assert await pkce_manager.complete_device_authorization(pkce["handle"], user_id=41, binding="channel-binding") == {
+        "status": "expired"
+    }
     assert len(pkce_store.saved) == 1
 
     persistence_session = _ManagerSession(
