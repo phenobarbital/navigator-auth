@@ -41,7 +41,7 @@ def test_argon2id_format_and_roundtrip() -> None:
 
 
 def test_pbkdf2_fixed_vector_verifies(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read an independent 1.1.1 literal under the default writer."""
+    """Read an independent 1.0.0 literal under the default writer."""
     old_hash = "pbkdf2_sha256$80000$001122334455$" "1iqmPKoVasyFHod6hCJZbQx47Owlat9DEES4JXAthD4="
     argon2_hash = passwords.hash_password("synthetic-password")
 

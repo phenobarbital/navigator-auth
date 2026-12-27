@@ -2,9 +2,9 @@
 
 ## Breaking changes
 
-- Password hashes now default to Argon2id. First deploy 1.2.0 readers to every node with
+- Password hashes now default to Argon2id. First deploy 1.1.0 readers to every node with
   `AUTH_PWD_ALGORITHM=pbkdf2_sha256`, keep that compatibility stage short, then switch every
-  node to `argon2id`. Rolling back below 1.2.0 after users upgrade locks those users out until
+  node to `argon2id`. Rolling back below 1.1.0 after users upgrade locks those users out until
   they reset their password.
 - Every audit and OpenTelemetry variable now has the `NAVAUTH_` prefix, so it cannot clash with other projects:
   `ENABLE_AUDIT_LOG`, `AUDIT_*` and `OTEL_*` become `NAVAUTH_ENABLE_AUDIT_LOG`, `NAVAUTH_AUDIT_*` and

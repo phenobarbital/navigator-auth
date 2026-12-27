@@ -36,7 +36,7 @@ same prefix-selected verification, off the event loop.
 Argon2id writes `$argon2id$v=19$m=47104,t=1,p=1$<salt>$<hash>`: 46 MiB (47104 KiB), one
 iteration, one lane, a 16-byte random salt, and a 32-byte output. PBKDF2 writes use SHA-256,
 a six-byte random salt, a 32-byte output, and 600,000 iterations. The reader also preserves
-compatibility with the 80,000-iteration PBKDF2 format written through 1.1.1.
+compatibility with the 80,000-iteration PBKDF2 format written through 1.0.0.
 
 Use `hash_password(password)` when the configured writer is intended. Use
 `hash_pbkdf2(password, token_num=6, iterations=600000, salt=None)` for an explicit PBKDF2
@@ -52,7 +52,7 @@ stage short because new PBKDF2 hashes use 600,000 iterations and older nodes ver
 their event loop.
 
 ```ini
-# Step 1: deploy version 1.2.0 to every node with the compatible writer.
+# Step 1: deploy version 1.1.0 to every node with the compatible writer.
 AUTH_PWD_ALGORITHM=pbkdf2_sha256
 
 # Step 2: after every node can read both formats, switch the whole deployment.
@@ -69,7 +69,7 @@ stored_password = await run_password_work(hash_password, password)
 
 ## Gotchas
 
-- Do not roll back to a release below 1.2.0 after users have upgraded to Argon2id: those older
+- Do not roll back to a release below 1.1.0 after users have upgraded to Argon2id: those older
   readers cannot read their hashes, so affected users remain locked out until a password reset.
   There is no automatic conversion back to PBKDF2 and no bulk rewrite of inactive users.
 - Four password jobs may run concurrently. At 46 MiB per Argon2id job, reserve 184 MiB nominal

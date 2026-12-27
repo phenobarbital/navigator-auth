@@ -302,9 +302,9 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 
 `AUTH_PWD_ALGORITHM` acepta `argon2id` (el valor por defecto) y `pbkdf2_sha256`. El primer
 valor escribe Argon2id; el segundo conserva PBKDF2 para instalaciones que lo requieren. En un
-despliegue gradual, instale primero la versión 1.2.0 en todos los nodos con
+despliegue gradual, instale primero la versión 1.1.0 en todos los nodos con
 `AUTH_PWD_ALGORITHM=pbkdf2_sha256`, mantenga esa etapa breve y después cambie todos los nodos a
-`argon2id`. Volver a una versión anterior a 1.2.0 tras actualizar hashes bloquea a esos usuarios
+`argon2id`. Volver a una versión anterior a 1.1.0 tras actualizar hashes bloquea a esos usuarios
 hasta que restablezcan la contraseña.
 
 ## Leídas fuera de `conf.py`
