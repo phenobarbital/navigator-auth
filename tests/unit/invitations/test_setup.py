@@ -57,6 +57,22 @@ def test_bad_configuration_leaves_mailer_unbuilt(monkeypatch, options):
     assert not auth.events.events.has_subscribers(UserCreated)
 
 
+@pytest.mark.parametrize(
+    ("device_cookie", "max_attempts", "sender", "warned"),
+    [
+        (True, 10, None, True),
+        (True, 10, "no-reply@app.test", False),
+        (False, 10, None, False),
+        (True, 0, None, False),
+    ],
+)
+def test_device_mode_without_sender_warns(monkeypatch, caplog, device_cookie, max_attempts, sender, warned):
+    monkeypatch.setattr(auth_module, "AUTH_LOGIN_DEVICE_COOKIE", device_cookie)
+    monkeypatch.setattr(auth_module, "AUTH_LOGIN_MAX_ATTEMPTS", max_attempts)
+    _setup(monkeypatch, sender=sender)
+    assert ("cannot receive unlock codes" in caplog.text) is warned
+
+
 def test_events_drain_before_storage_closes(monkeypatch):
     app, auth = _setup(monkeypatch)
     owners = [getattr(hook, "__self__", None) for hook in app.on_shutdown]

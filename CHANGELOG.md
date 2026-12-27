@@ -1,3 +1,13 @@
+# 1.1.1
+
+## Fixes
+
+- The server logs a warning at startup when `AUTH_LOGIN_DEVICE_COOKIE` is on, failed logins are counted and
+  `AUTH_MAIL_FROM` is not set: in that case a locked user never receives the unlock code.
+- The login attack protection page documents the mail settings the unlock code needs.
+- Live end-to-end test of the BasicAuth login protection (`tests/e2e/test_login_protection_live.py`, run with
+  `LOGIN_E2E=1`).
+
 # 1.1.0
 
 ## Breaking changes
