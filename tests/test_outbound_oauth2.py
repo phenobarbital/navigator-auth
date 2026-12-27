@@ -303,16 +303,12 @@ async def test_outbound_code_binding(caplog):
     assert query["resource"] == ["https://resource.example.com/api"]
     assert query["prompt"] == ["consent"]
 
-    second_url, second_state = await manager.create_authorization_url(
-        user_id=41, binding="browser-secret", scopes=[]
-    )
+    second_url, second_state = await manager.create_authorization_url(user_id=41, binding="browser-secret", scopes=[])
     assert parse_qs(urlsplit(second_url).query, keep_blank_values=True)["scope"] == [""]
     assert manager._flows.records[f"oauth2out:code:{state}"]["scopes"] == ["read"]
     assert manager._flows.records[f"oauth2out:code:{second_state}"]["scopes"] == []
 
-    result = await manager.handle_callback(
-        user_id=41, binding="browser-secret", state=state, code="authorization-code"
-    )
+    result = await manager.handle_callback(user_id=41, binding="browser-secret", state=state, code="authorization-code")
     assert result == {
         "provider": "acme-tools",
         "account_id": "external-account",
@@ -328,17 +324,13 @@ async def test_outbound_code_binding(caplog):
     assert len(store.saved) == 1
 
     with pytest.raises(OAuth2ClientError) as excinfo:
-        await manager.handle_callback(
-            user_id=41, binding="browser-secret", state=state, code="authorization-code"
-        )
+        await manager.handle_callback(user_id=41, binding="browser-secret", state=state, code="authorization-code")
     assert excinfo.value.code == "invalid_state"
     assert len(session.post_calls) == 1
     assert "authorization-code" not in str(excinfo.value)
 
     for wrong_user, wrong_binding in ((42, "browser-secret"), (41, "other-browser")):
-        _, bad_state = await manager.create_authorization_url(
-            user_id=41, binding="browser-secret", scopes=["read"]
-        )
+        _, bad_state = await manager.create_authorization_url(user_id=41, binding="browser-secret", scopes=["read"])
         with pytest.raises(OAuth2ClientError) as excinfo:
             await manager.handle_callback(
                 user_id=wrong_user,
@@ -354,9 +346,7 @@ async def test_outbound_code_binding(caplog):
     _, expired_state = await manager.create_authorization_url(user_id=41, binding="browser-secret")
     manager._flows.records.pop(f"oauth2out:code:{expired_state}")
     with pytest.raises(OAuth2ClientError) as excinfo:
-        await manager.handle_callback(
-            user_id=41, binding="browser-secret", state=expired_state, code="expired-code"
-        )
+        await manager.handle_callback(user_id=41, binding="browser-secret", state=expired_state, code="expired-code")
     assert excinfo.value.code == "invalid_state"
 
     _, denied_state = await manager.create_authorization_url(user_id=41, binding="browser-secret")
@@ -367,12 +357,8 @@ async def test_outbound_code_binding(caplog):
 
     _, concurrent_state = await manager.create_authorization_url(user_id=41, binding="browser-secret")
     outcomes = await asyncio.gather(
-        manager.handle_callback(
-            user_id=41, binding="browser-secret", state=concurrent_state, code="one"
-        ),
-        manager.handle_callback(
-            user_id=41, binding="browser-secret", state=concurrent_state, code="two"
-        ),
+        manager.handle_callback(user_id=41, binding="browser-secret", state=concurrent_state, code="one"),
+        manager.handle_callback(user_id=41, binding="browser-secret", state=concurrent_state, code="two"),
         return_exceptions=True,
     )
     assert sum(isinstance(outcome, dict) for outcome in outcomes) == 1
@@ -392,20 +378,14 @@ async def test_outbound_code_binding(caplog):
 
     failing_store = _ManagerStore(fail=True)
     failing_manager = _manager(store=failing_store)
-    _, failing_state = await failing_manager.create_authorization_url(
-        user_id=41, binding="browser-secret"
-    )
+    _, failing_state = await failing_manager.create_authorization_url(user_id=41, binding="browser-secret")
     with pytest.raises(OAuth2ClientError) as excinfo:
-        await failing_manager.handle_callback(
-            user_id=41, binding="browser-secret", state=failing_state, code="code"
-        )
+        await failing_manager.handle_callback(user_id=41, binding="browser-secret", state=failing_state, code="code")
     assert excinfo.value.code == "persistence"
 
     confidential_session = _ManagerSession()
     confidential_manager = _manager(client_type="confidential", session=confidential_session)
-    _, confidential_state = await confidential_manager.create_authorization_url(
-        user_id=41, binding="browser-secret"
-    )
+    _, confidential_state = await confidential_manager.create_authorization_url(user_id=41, binding="browser-secret")
     await confidential_manager.handle_callback(
         user_id=41, binding="browser-secret", state=confidential_state, code="confidential-code"
     )

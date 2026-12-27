@@ -334,9 +334,9 @@ class StandardOAuth2Manager:
     ) -> tuple[str, str]:
         """Bind state to owner, browser or channel, registration, URI, scopes and optional resource."""
         requested_scopes = list(self.descriptor.default_scopes if scopes is None else scopes)
-        if not all(isinstance(scope, str) for scope in requested_scopes) or not set(
-            requested_scopes
-        ).issubset(self.descriptor.default_scopes):
+        if not all(isinstance(scope, str) for scope in requested_scopes) or not set(requested_scopes).issubset(
+            self.descriptor.default_scopes
+        ):
             raise OAuth2ClientError("configuration", "requested scopes are not allowed")
 
         if resource is not None:
@@ -410,18 +410,12 @@ class StandardOAuth2Manager:
             or not isinstance(record.get("scopes"), list)
             or any(not isinstance(scope, str) for scope in record["scopes"])
             or not set(record["scopes"]).issubset(self.descriptor.default_scopes)
-            or (
-                self.descriptor.pkce == "none"
-                and record.get("verifier") is not None
-            )
+            or (self.descriptor.pkce == "none" and record.get("verifier") is not None)
             or (
                 self.descriptor.pkce != "none"
                 and (not isinstance(record.get("verifier"), str) or not record["verifier"])
             )
-            or (
-                record.get("resource") is not None
-                and not isinstance(record.get("resource"), str)
-            )
+            or (record.get("resource") is not None and not isinstance(record.get("resource"), str))
         ):
             raise OAuth2ClientError("invalid_state", "invalid OAuth2 callback state")
         if record.get("resource") is not None:
@@ -461,9 +455,7 @@ class StandardOAuth2Manager:
             status, payload = await _post_form(self._session, self.descriptor.token_url, form)
         except OAuth2ClientError as error:
             if error.code == "temporary":
-                raise OAuth2ClientError(
-                    "temporary", "provider temporarily unavailable", retryable=False
-                ) from None
+                raise OAuth2ClientError("temporary", "provider temporarily unavailable", retryable=False) from None
             raise
 
         provider_error = payload.get("error")
@@ -502,9 +494,7 @@ class StandardOAuth2Manager:
                     allow_redirects=False,
                 ) as response:
                     if response.status == 429 or response.status >= 500:
-                        raise OAuth2ClientError(
-                            "temporary", "provider temporarily unavailable", retryable=True
-                        )
+                        raise OAuth2ClientError("temporary", "provider temporarily unavailable", retryable=True)
                     if response.status != 200:
                         raise OAuth2ClientError("invalid_response", "invalid account response")
                     try:
@@ -542,11 +532,7 @@ class StandardOAuth2Manager:
         if account_id is None or not str(account_id).strip():
             raise OAuth2ClientError("invalid_response", "verified account id is missing")
         token.provider_user_id = str(account_id)
-        return {
-            key: str(value)
-            for key, value in metadata.items()
-            if key in _GRANT_METADATA_KEYS and value is not None
-        }
+        return {key: str(value) for key, value in metadata.items() if key in _GRANT_METADATA_KEYS and value is not None}
 
     def _public(self, identity: Any, metadata: Mapping[str, Any]) -> dict:
         """Account id, provider, display data, scopes and expiry. Never token material."""
