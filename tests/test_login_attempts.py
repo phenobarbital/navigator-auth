@@ -214,9 +214,7 @@ async def test_valid_proof_admits_and_is_single_use(
         return_exceptions=True,
     )
     admitted = [result for result in results if isinstance(result, Admission)]
-    rejected = [
-        result for result in results if isinstance(result, LoginChallengeRequired)
-    ]
+    rejected = [result for result in results if isinstance(result, LoginChallengeRequired)]
     assert admitted == [Admission()]
     assert len(rejected) == 1
     assert rejected[0].payload()["challenge"] != first_challenge["challenge"]
@@ -327,10 +325,7 @@ async def test_device_mode_redis_error_fails_open(user, caplog) -> None:
     try:
         with caplog.at_level(logging.WARNING, logger=SECURITY_LOGGER):
             assert await guard.admit(_req(), user) == Admission()
-        assert any(
-            "Login admission failed:" in record.getMessage()
-            for record in caplog.records
-        )
+        assert any("Login admission failed:" in record.getMessage() for record in caplog.records)
     finally:
         await dead.disconnect()
 

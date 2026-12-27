@@ -160,15 +160,9 @@ class LoginAttemptGuard:
         self.lockout = bool(
             auth_conf.AUTH_LOGIN_LOCKOUT if lockout is None else lockout
         )
-        self._device_mode = bool(
-            auth_conf.AUTH_LOGIN_DEVICE_COOKIE
-            if device_mode is None
-            else device_mode
-        )
+        self._device_mode = bool(auth_conf.AUTH_LOGIN_DEVICE_COOKIE if device_mode is None else device_mode)
         configured_challenge_attempts = int(
-            auth_conf.AUTH_LOGIN_CHALLENGE_ATTEMPTS
-            if challenge_attempts is None
-            else challenge_attempts
+            auth_conf.AUTH_LOGIN_CHALLENGE_ATTEMPTS if challenge_attempts is None else challenge_attempts
         )
         self.challenge_attempts = max(1, configured_challenge_attempts)
         if self.enabled:
@@ -256,9 +250,7 @@ class LoginAttemptGuard:
             async with aioredis.Redis(connection_pool=self._pool) as redis:
                 trusted_device: Optional[str] = None
                 if device_cookie is not None:
-                    revoked = await redis.exists(
-                        f"{KEY_PREFIX}revoked:device:{device_cookie.nonce}"
-                    )
+                    revoked = await redis.exists(f"{KEY_PREFIX}revoked:device:{device_cookie.nonce}")
                     if not revoked and hmac.compare_digest(
                         device_cookie.owner,
                         owner_tag(username),
@@ -266,9 +258,7 @@ class LoginAttemptGuard:
                         trusted_device = device_cookie.nonce
 
                 if trusted_device is None and supplied.unlock_code:
-                    stored_hash = await redis.get(
-                        f"{KEY_PREFIX}unlock:{user_digest}"
-                    )
+                    stored_hash = await redis.get(f"{KEY_PREFIX}unlock:{user_digest}")
                     candidate_hash = _unlock_code_hash(
                         username,
                         supplied.unlock_code,
@@ -284,33 +274,19 @@ class LoginAttemptGuard:
 
                 if trusted_device is not None:
                     if self.lockout:
-                        trusted_lock_ttl = int(
-                            await redis.ttl(
-                                f"{KEY_PREFIX}lock:device:{trusted_device}"
-                            )
-                        )
+                        trusted_lock_ttl = int(await redis.ttl(f"{KEY_PREFIX}lock:device:{trusted_device}"))
                     admission = Admission(
                         device=trusted_device,
                         cookie=cookie_nonce,
                     )
                 else:
-                    failure_value = await redis.get(
-                        f"{KEY_PREFIX}fail:user:{user_digest}"
-                    )
-                    failure_count = (
-                        max(0, int(_redis_text(failure_value)))
-                        if failure_value is not None
-                        else 0
-                    )
+                    failure_value = await redis.get(f"{KEY_PREFIX}fail:user:{user_digest}")
+                    failure_count = max(0, int(_redis_text(failure_value))) if failure_value is not None else 0
                     lock_ttl = 0
                     if self.lockout:
-                        lock_ttl = int(
-                            await redis.ttl(f"{KEY_PREFIX}lock:user:{user_digest}")
-                        )
+                        lock_ttl = int(await redis.ttl(f"{KEY_PREFIX}lock:user:{user_digest}"))
 
-                    owes_proof = (
-                        failure_count >= self.challenge_attempts or lock_ttl > 0
-                    )
+                    owes_proof = failure_count >= self.challenge_attempts or lock_ttl > 0
                     if owes_proof:
                         challenge_id = verify_solution(username, supplied.pow)
                         redeemed = False
@@ -334,9 +310,7 @@ class LoginAttemptGuard:
                                 max(failure_count - self.challenge_attempts, 0),
                                 5,
                             )
-                            challenge_bits = int(auth_conf.AUTH_LOGIN_POW_BITS) + (
-                                5 if lock_ttl > 0 else increment
-                            )
+                            challenge_bits = int(auth_conf.AUTH_LOGIN_POW_BITS) + (5 if lock_ttl > 0 else increment)
         except Exception as err:  # pylint: disable=W0703
             self.logger.warning("Login admission failed: %s", type(err).__name__)
             return Admission()
