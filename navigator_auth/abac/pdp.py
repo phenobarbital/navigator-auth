@@ -25,7 +25,7 @@ from .policies.adapter import PolicyAdapter
 from .policies.abstract import AbstractPolicy
 from .policies.evaluator import PolicyEvaluator, PolicyIndex
 from .policies.resource_policy import ResourcePolicy
-from .policies.resources import ResourceType
+from .policies.resources import CredentialSubjectError, ResourceType
 from .errors import PreconditionFailed, AccessDenied
 from .context import EvalContext
 from .guardian import Guardian, PEP
@@ -39,6 +39,7 @@ from ..middlewares.protected_paths import install_protected_paths
 
 # Maximum number of per-tenant evaluator instances kept in the LRU.
 _TENANT_EVALUATOR_LRU_SIZE = 128
+_CREDENTIAL_SUBJECT_FAILURE = "Invalid credential subject policy"
 
 
 @dataclass(frozen=True)
@@ -204,6 +205,8 @@ class PDP:
             self.logger.warning("Policy adaptation warning: %s", warning)
         try:
             self._evaluator.load_policies(adapted)
+        except CredentialSubjectError:
+            raise
         except Exception as exc:
             raise ValueError(f"Policy '{name}' cannot be loaded into the evaluator: {exc}") from exc
         self._registered.extend(adapted)
@@ -298,11 +301,30 @@ class PDP:
 
         attempt = datetime.now(timezone.utc)
         errors: list[str] = []
+        staged: list[dict] = []
+
+        def record_credential_failure(exc: CredentialSubjectError) -> None:
+            """Record a credential failure without exposing selector values."""
+            self.logger.error(
+                "Error loading policies (%s): %s",
+                type(exc).__name__,
+                _CREDENTIAL_SUBJECT_FAILURE,
+            )
+            self._reload_status = ReloadStatus(
+                last_attempt_at=attempt,
+                last_success_at=self._reload_status.last_success_at,
+                last_error=_CREDENTIAL_SUBJECT_FAILURE,
+                policies=self._reload_status.policies,
+            )
 
         # Load policies from DB storage
         try:
             policies = await self.storage.load_policies()
-            self._load_policy_dicts(policies, "DB storage")
+            if policies:
+                staged.extend(policies)
+        except CredentialSubjectError as exc:
+            record_credential_failure(exc)
+            raise
         except Exception as exc:
             self.logger.error("Error loading policies from DB storage: %s", exc)
             errors.append(f"DB storage: {exc}")
@@ -311,10 +333,23 @@ class PDP:
         if self.yaml_storage is not None:
             try:
                 yaml_policies = await self.yaml_storage.load_policies()
-                self._load_policy_dicts(yaml_policies, "YAML storage")
+                if yaml_policies:
+                    staged.extend(yaml_policies)
+            except CredentialSubjectError as exc:
+                record_credential_failure(exc)
+                raise
             except Exception as exc:
                 self.logger.error(f"Error loading policies from YAML storage: {exc}")
                 errors.append(f"YAML storage: {exc}")
+
+        try:
+            self._load_policy_dicts(staged, "DB and YAML storage")
+        except CredentialSubjectError as exc:
+            record_credential_failure(exc)
+            raise
+        except Exception as exc:
+            self.logger.error("Error loading policies from DB and YAML storage: %s", exc)
+            errors.append(f"DB and YAML storage: {exc}")
 
         if errors:
             self._reload_status = ReloadStatus(last_attempt_at=attempt, last_error="; ".join(errors))
@@ -370,6 +405,8 @@ class PDP:
             generation = self._generation
             try:
                 tenant_ev = await self._build_tenant_evaluator(org_id, client_id)
+            except CredentialSubjectError:
+                raise
             except Exception as exc:
                 if generation != self._generation:
                     continue
@@ -415,6 +452,8 @@ class PDP:
                 yaml_policies = await self.yaml_storage.load_policies()
                 if yaml_policies:
                     policy_dicts.extend(yaml_policies)
+            except CredentialSubjectError:
+                raise
             except Exception as exc:
                 self.logger.warning("Tenant evaluator: YAML load failed: %s", exc)
 
@@ -535,6 +574,8 @@ class PDP:
                             policies = await storage.load_policies()
                     except asyncio.CancelledError:
                         raise
+                    except CredentialSubjectError:
+                        raise
                     except Exception as exc:
                         raise PolicyReloadError(source, exc) from exc
                     if policies:
@@ -566,6 +607,19 @@ class PDP:
                 reader.cancel()
                 with contextlib.suppress(BaseException):
                     await reader
+                raise
+            except CredentialSubjectError as exc:
+                self.logger.error(
+                    "Policy reload failed (%s): %s",
+                    type(exc).__name__,
+                    _CREDENTIAL_SUBJECT_FAILURE,
+                )
+                self._reload_status = ReloadStatus(
+                    last_attempt_at=attempt,
+                    last_success_at=self._reload_status.last_success_at,
+                    last_error=_CREDENTIAL_SUBJECT_FAILURE,
+                    policies=self._reload_status.policies,
+                )
                 raise
             except Exception as exc:
                 error = exc if isinstance(exc, PolicyReloadError) else PolicyReloadError("policy index", exc)
