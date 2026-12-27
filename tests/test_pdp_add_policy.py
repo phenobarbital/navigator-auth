@@ -606,7 +606,9 @@ def test_non_string_group_does_not_lift_a_deny() -> None:
         actions=["uri:read"],
         subjects={"groups": ["blocked"]},
     )
-    open_to_all = ResourcePolicy(name="allow-all", resources=["uri:/x"], actions=["uri:read"], subjects={"groups": ["*"]})
+    open_to_all = ResourcePolicy(
+        name="allow-all", resources=["uri:/x"], actions=["uri:read"], subjects={"groups": ["*"]}
+    )
     evaluator = PolicyEvaluator()
     evaluator.load_policies([policy, open_to_all])
     ctx = _ctx()

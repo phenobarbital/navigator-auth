@@ -22,7 +22,6 @@ from navigator_auth.abac.policies.resources import CredentialSubjectError, Subje
 from navigator_auth.abac.policies.resources import ResourceType
 from navigator_auth.rs_pep import evaluate_single, filter_resources_batch
 
-
 def _make_mock_request():
     """Build a minimal MagicMock of a web.Request for EvalContext."""
     req = MagicMock()
