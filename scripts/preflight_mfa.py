@@ -111,10 +111,11 @@ async def run_preflight(
                 offender = Offender(user_id=int(row["user_id"]), username=str(row["username"]))
                 if usable_email(row) is None:
                     missing.append(offender)
-                strong = await state.has_strong_factor(row)
-                if row.get("is_superuser") and not strong:
+                # One read of both facts, on the connection already held: no extra pool acquire per user.
+                facts = await state.factor_facts(row, conn=conn)
+                if row.get("is_superuser") and not facts.has_strong_factor:
                     weak.append(offender)
-                if strong and not await state.totp_confirmed(offender.user_id):
+                if facts.has_strong_factor and not facts.totp_confirmed:
                     passkey_only.append(offender)
     except PreflightError:
         raise

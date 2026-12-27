@@ -3,6 +3,7 @@
 import pytest
 
 import scripts.preflight_mfa as preflight
+from navigator_auth.mfa.state import FactorFacts, MfaStateMachine
 from scripts.preflight_mfa import (
     EXIT_BLOCKED,
     EXIT_ERROR,
@@ -29,8 +30,10 @@ class _Conn:
 class _Pool:
     def __init__(self, conn):
         self.conn = conn
+        self.acquired = 0
 
     async def acquire(self):
+        self.acquired += 1
         return self
 
     async def __aenter__(self):
@@ -46,12 +49,12 @@ class _State:
     def __init__(self, strong_ids=(), totp_ids=()):
         self.strong_ids = set(strong_ids) | set(totp_ids)
         self.totp_ids = set(totp_ids)
+        self.conns = []
 
-    async def has_strong_factor(self, user, *, conn=None):
-        return int(user["user_id"]) in self.strong_ids
-
-    async def totp_confirmed(self, user_id, *, conn=None):
-        return user_id in self.totp_ids
+    async def factor_facts(self, user, *, conn=None):
+        uid = int(user["user_id"])
+        self.conns.append(conn)
+        return FactorFacts(totp_confirmed=uid in self.totp_ids, has_strong_factor=uid in self.strong_ids)
 
 
 def _row(uid, email="u@example.com", su=False):
@@ -204,3 +207,38 @@ def test_main_all_and_org_id_are_exclusive(monkeypatch, capsys):
     for argv in ([], ["--all", "--org-id", "5"]):
         with pytest.raises(SystemExit):
             preflight.main(argv)
+
+
+class _FactorConn(_Conn):
+    """Answers the real MfaStateMachine reads and records every statement."""
+
+    def __init__(self, rows, totp_ids=(), passkey_ids=()):
+        super().__init__(rows)
+        self.totp_ids, self.passkey_ids = set(totp_ids), set(passkey_ids)
+        self.statements = []
+
+    async def fetchval(self, sql, *args):
+        self.statements.append(sql)
+        if "to_regclass" in sql:
+            return args[0]
+        if "user_mfa" in sql:
+            return args[0] in self.totp_ids
+        return int(args[0] in self.passkey_ids)
+
+
+@pytest.mark.asyncio
+async def test_preflight_reads_factors_once_on_its_own_connection():
+    """The real state machine shares the pre-flight connection and reads TOTP once per user."""
+    conn = _FactorConn([_row(1), _row(2), _row(3, su=True)], totp_ids={1}, passkey_ids={2})
+    pool = _Pool(conn)
+    state = _State(strong_ids={2}, totp_ids={1})
+    await run_preflight(pool, None, state=state)
+    assert state.conns == [conn, conn, conn]
+
+    report = await run_preflight(pool, None, state=MfaStateMachine(pool))
+    assert pool.acquired == 2  # one per run, none per user
+    assert [o.user_id for o in report.passkey_only] == [2]
+    assert [o.user_id for o in report.superusers_without_strong_factor] == [3]
+    # TOTP user: 1 statement. The two others: TOTP, to_regclass, count.
+    assert len(conn.statements) == 7
+    assert sum("user_mfa" in sql for sql in conn.statements) == 3
