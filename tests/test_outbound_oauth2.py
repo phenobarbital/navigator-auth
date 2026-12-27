@@ -1,11 +1,24 @@
 """Outbound OAuth2 descriptor and transport helper tests (FEAT-142)."""
 
 import asyncio
+import json
+import logging
+import os
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import redis.asyncio as aioredis
 
 import navigator_auth.oauth2 as outbound
+from navigator_auth.backends.external import ExternalAuth
+from navigator_auth.identity.crypto import IdentityCipher
+from navigator_auth.identity.flow_store import IdentityFlowStore
+from navigator_auth.identity.refresh import refresh_linked_identity
+from navigator_auth.identity.store import IdentityStore
+from navigator_auth.models import UserIdentity
 from navigator_auth.oauth2 import (
     OAuth2ClientError,
     OAuth2ProviderDescriptor,
@@ -713,3 +726,380 @@ async def test_outbound_probe_outage_after_exchange_is_terminal(monkeypatch):
         "status": "expired"
     }
     assert store.saved == []
+
+
+# --- Delegated round trip (TASK-390; spec §4 test_delegated_round_trip, AC 4-6) ---------------------
+
+LIVE = bool(os.environ.get("NAVAUTH_TEST_REDIS_URL") and os.environ.get("NAVAUTH_TEST_PG_DSN"))
+MASTER_KEYS = {1: b"\x00" * 32}
+DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+DELEGATED_DESCRIPTOR = {
+    **VALID,
+    "client_type": "public",
+    "revoke_url": "https://idp.example.com/revoke",
+    "device_authorization_url": "https://idp.example.com/device",
+    "identity_probe": {
+        "url": "https://idp.example.com/me",
+        "account_id_path": "id",
+        "display_name_path": "name",
+        "email_path": "email",
+    },
+}
+
+
+class _LegacyRefresher:
+    """An existing ExternalAuth-style caller: same guard, same store, same account."""
+
+    refresh_guard = ExternalAuth._refresh_guard
+    _service_name = "acme-tools"
+
+    def __init__(self, manager: StandardOAuth2Manager) -> None:
+        self._manager = manager
+
+    async def refresh_identity_tokens(self, refresh_token: str):
+        return await self._manager.refresh_identity_tokens(refresh_token)
+
+
+class _Connection:
+    """One pooled connection. It answers the statements IdentityStore issues, from the vault."""
+
+    def __init__(self, vault: "_Vault") -> None:
+        self._vault = vault
+
+    def is_connected(self) -> bool:
+        return True
+
+    async def fetchval(self, sql: str, key: str):
+        if "pg_try_advisory_lock" in sql:
+            return self._vault.try_lock(key, self)
+        return self._vault.unlock(key, self)
+
+    async def fetch_all(self, sql: str, *params):
+        return self._vault.select(sql, params)
+
+    async def fetch_one(self, sql: str, *params):
+        return self._vault.update(sql, params)
+
+    async def _get_(self, *, _model, **criteria):
+        return self._vault.get(criteria)
+
+    async def _insert_(self, *, _model, **kwargs):
+        return self._vault.insert(_model)
+
+
+class _Acquired:
+    """Async context manager returned by ``_Pool.acquire`` (the shape asyncdb uses)."""
+
+    def __init__(self, conn: _Connection) -> None:
+        self._conn = conn
+
+    async def __aenter__(self):
+        return self._conn
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        return False
+
+
+class _Pool:
+    def __init__(self, vault: "_Vault") -> None:
+        self._vault = vault
+
+    async def acquire(self):
+        return _Acquired(_Connection(self._vault))
+
+
+class _Vault:
+    """The shared database: identity rows plus the advisory-lock table every worker shares.
+
+    Statements are matched by shape: equality WHERE clauses, keyed UPDATE with
+    RETURNING, and the try/unlock advisory-lock calls. Each connection that
+    takes a lock is its owner; a lock held by another connection is refused.
+    """
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict] = {}
+        self.locks: dict[str, object] = {}
+
+    def try_lock(self, key: str, conn: object) -> bool:
+        if self.locks.get(key, conn) is conn:
+            self.locks[key] = conn
+            return True
+        return False
+
+    def unlock(self, key: str, conn: object) -> bool:
+        if self.locks.get(key) is conn:
+            del self.locks[key]
+            return True
+        return False
+
+    def select(self, sql: str, params: tuple) -> list[dict]:
+        conditions = re.findall(r"(\w+) = \$(\d+)", sql.split(" WHERE ", 1)[1]) if " WHERE " in sql else []
+        return [
+            dict(row)
+            for row in self.rows.values()
+            if all(row.get(column) == params[int(index) - 1] for column, index in conditions)
+        ]
+
+    def update(self, sql: str, params: tuple) -> dict | None:
+        where = sql.split(" WHERE ", 1)[1].split(" RETURNING", 1)[0]
+        identity_id = params[int(re.search(r"identity_id = \$(\d+)", where).group(1)) - 1]
+        puid = params[int(re.search(r"provider_user_id IS NOT DISTINCT FROM \$(\d+)", where).group(1)) - 1]
+        row = self.rows.get(identity_id)
+        if row is None or row["provider_user_id"] != puid:
+            return None
+        set_clause = sql.split(" SET ", 1)[1].split(" WHERE ", 1)[0]
+        for column, index, jsonb in re.findall(r"(\w+) = \$(\d+)(::text::jsonb)?", set_clause):
+            value = params[int(index) - 1]
+            row[column] = json.loads(value) if jsonb else value
+        return {"identity_id": identity_id}
+
+    def get(self, criteria: dict) -> dict | None:
+        for row in self.rows.values():
+            if all(row.get(column) == value for column, value in criteria.items()):
+                return dict(row)
+        return None
+
+    def insert(self, model: UserIdentity) -> UserIdentity:
+        row = {field: getattr(model, field, None) for field in UserIdentity.get_fields(UserIdentity)}
+        given = row.get("identity_id")
+        # the model hydrates identity_id as a UUID, so the vault keys rows by UUID as well
+        row["identity_id"] = uuid.uuid4() if given in (None, "auto") else uuid.UUID(str(given))
+        self.rows[row["identity_id"]] = row
+        model.identity_id = row["identity_id"]
+        return model
+
+
+class _VaultHarness:
+    """Real IdentityStore and IdentityCipher over the in-memory vault; dict-backed flow store."""
+
+    def __init__(self) -> None:
+        self.vault = _Vault()
+        self.flows = _FlowStore()
+
+    def store(self) -> IdentityStore:
+        return IdentityStore(_Pool(self.vault), cipher=IdentityCipher(master_keys=MASTER_KEYS))
+
+    async def rows(self, user_id: int) -> list[dict]:
+        return [dict(row) for row in self.vault.rows.values() if row["user_id"] == user_id]
+
+    async def expire(self, user_id: int, account_id: str) -> None:
+        for row in self.vault.rows.values():
+            if row["user_id"] == user_id and row["provider_user_id"] == account_id:
+                row["expires_at"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+
+class _ProviderResponse(_ManagerResponse):
+    """Async response double whose round trip can be held open for ``delay`` seconds."""
+
+    def __init__(self, status: int, payload: dict, *, delay: float = 0.0) -> None:
+        super().__init__(status, payload)
+        self.delay = delay
+
+    async def __aenter__(self):
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        return self
+
+
+class _Provider:
+    """Scripted provider: token, device, probe and revoke endpoints that count requests.
+
+    Every token it mints is recorded in ``minted`` so the test can prove none of
+    them reached storage or a log line in plaintext. Refresh grants are held
+    open for ``refresh_delay`` so concurrent callers really overlap.
+    """
+
+    def __init__(self, *, refresh_delay: float = 0.05) -> None:
+        self.refresh_delay = refresh_delay
+        self.minted: list[str] = []
+        self.refreshes: dict[str, int] = {}
+        self.revoked: list[str] = []
+        self._owner: dict[str, str] = {}
+        self._pending_device_polls = 1
+        self._serial = 0
+
+    def _issue(self, account: str) -> dict:
+        self._serial += 1
+        access = f"access-{account}-{self._serial}"
+        refresh = f"refresh-{account}-{self._serial}"
+        self._owner[access] = account
+        self._owner[refresh] = account
+        self.minted += [access, refresh]
+        return {
+            "access_token": access,
+            "refresh_token": refresh,
+            "token_type": "Bearer",
+            "expires_in": 3600,
+            "scope": "read",
+        }
+
+    def post(self, url, **kwargs):
+        form = dict(kwargs.get("data", {}))
+        if url == DELEGATED_DESCRIPTOR["device_authorization_url"]:
+            return _ManagerResponse(
+                200,
+                {
+                    "device_code": "device-B",
+                    "user_code": "USER-B",
+                    "verification_uri": "https://idp.example.com/activate",
+                    "expires_in": 900,
+                    "interval": 5,
+                },
+            )
+        if url == DELEGATED_DESCRIPTOR["revoke_url"]:
+            self.revoked.append(form["token"])
+            return _ManagerResponse(200, {})
+        grant = form.get("grant_type")
+        if grant == "authorization_code" and form.get("code_verifier") and str(form.get("code")).startswith("code-"):
+            return _ManagerResponse(200, self._issue(form["code"].removeprefix("code-")))
+        if grant == DEVICE_GRANT and form.get("device_code") == "device-B":
+            if self._pending_device_polls:
+                self._pending_device_polls -= 1
+                return _ManagerResponse(400, {"error": "authorization_pending"})
+            return _ManagerResponse(200, self._issue("B"))
+        if grant == "refresh_token" and form.get("refresh_token") in self._owner:
+            account = self._owner[form["refresh_token"]]
+            self.refreshes[account] = self.refreshes.get(account, 0) + 1
+            return _ProviderResponse(200, self._issue(account), delay=self.refresh_delay)
+        return _ManagerResponse(400, {"error": "invalid_grant"})
+
+    def get(self, url, **kwargs):
+        access = kwargs["headers"]["Authorization"].removeprefix("Bearer ")
+        account = self._owner[access]
+        return _ManagerResponse(
+            200,
+            {"id": account, "name": f"Name {account}", "email": f"{account.lower()}@example.com"},
+        )
+
+
+def _delegated_manager(harness, provider: _Provider) -> StandardOAuth2Manager:
+    return StandardOAuth2Manager(
+        OAuth2ProviderDescriptor.model_validate(DELEGATED_DESCRIPTOR),
+        client_id="client-id",
+        client_secret=None,
+        redirect_uri="https://app.example.com/callback",
+        session=provider,
+        flows=harness.flows,
+        store=harness.store(),
+    )
+
+
+async def _round_trip(harness, monkeypatch, caplog, users: tuple[int, int]) -> None:
+    """Code and device entry, restart, one refresh across three callers, disconnect."""
+    user, other = users
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(outbound, "_now", lambda: clock["now"])
+    provider = _Provider()
+    manager = _delegated_manager(harness, provider)
+
+    # 1. link account A for the user through the code flow, and B through the device flow
+    _, state = await manager.create_authorization_url(user_id=user, binding="browser-binding")
+    linked = await manager.handle_callback(user_id=user, binding="browser-binding", state=state, code="code-A")
+    assert linked["account_id"] == "A"
+    started = await manager.start_device_authorization(user_id=user, binding="device-binding")
+    clock["now"] += started["interval"]
+    pending = await manager.complete_device_authorization(started["handle"], user_id=user, binding="device-binding")
+    assert pending == {"status": "pending", "interval": started["interval"]}
+    clock["now"] += started["interval"]
+    device = await manager.complete_device_authorization(started["handle"], user_id=user, binding="device-binding")
+    assert device["status"] == "completed"
+    assert device["account_id"] == "B"
+
+    # 2. restart: a NEW manager over the same vault reads A with no provider call
+    restarted = _delegated_manager(harness, provider)
+    live = await restarted.get_valid_token(user_id=user, account_id="A")
+    assert live.access_token == provider.minted[0]
+    assert provider.refreshes == {}
+
+    # 3. expire A; two managers and one refresh_linked_identity caller race on the same account
+    await harness.expire(user, "A")
+    store = harness.store()
+    row_a = await store.get_for_provider_account(user, "acme-tools", "A")
+    results = await asyncio.gather(
+        restarted.get_valid_token(user_id=user, account_id="A"),
+        manager.get_valid_token(user_id=user, account_id="A"),
+        refresh_linked_identity(store, _LegacyRefresher(restarted), row_a, leeway=60),
+    )
+    assert provider.refreshes == {"A": 1}
+    assert len({results[0].access_token, results[1].access_token, results[2][1].access_token}) == 1
+
+    # 4. disconnect A: local rows lose their tokens; B and the other user are untouched
+    assert await restarted.revoke(user_id=user, account_id="A") == {"local": "disconnected", "remote": "confirmed"}
+    assert provider.revoked[-1].startswith("refresh-A-")
+    stored_a = [row for row in await harness.rows(user) if row["provider_user_id"] == "A"]
+    assert len(stored_a) == 1
+    assert stored_a[0]["enabled"] is False
+    assert stored_a[0]["access_token"] is None
+    assert stored_a[0]["refresh_token"] is None
+    assert stored_a[0]["id_token"] is None
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await restarted.get_valid_token(user_id=user, account_id="A")
+    assert excinfo.value.code == "relink_required"
+    assert (await restarted.get_valid_token(user_id=user, account_id="B")).provider_user_id == "B"
+    assert provider.refreshes == {"A": 1}
+    assert await store.list_for_user(other) == []
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await restarted.get_valid_token(user_id=other, account_id="A")
+    assert excinfo.value.code == "relink_required"
+
+    # 5. no stored value and no captured log line contains a plaintext token
+    observed = repr(await harness.rows(user)) + caplog.text
+    for token in provider.minted:
+        assert token not in observed
+
+
+@pytest.mark.asyncio
+async def test_delegated_round_trip(monkeypatch, caplog):
+    """Code and device entry, restart, one refresh across two workers, disconnect."""
+    caplog.set_level(logging.DEBUG)
+    await _round_trip(_VaultHarness(), monkeypatch, caplog, users=(41, 42))
+
+
+class _LiveHarness:
+    """The same operations over a real PostgreSQL pool and Redis; statements touch one user only."""
+
+    def __init__(self, pool, flows: IdentityFlowStore) -> None:
+        self.pool = pool
+        self.flows = flows
+
+    def store(self) -> IdentityStore:
+        return IdentityStore(self.pool, cipher=IdentityCipher(master_keys=MASTER_KEYS))
+
+    async def rows(self, user_id: int) -> list[dict]:
+        async with await self.pool.acquire() as conn:
+            found = await conn.fetch_all("SELECT * FROM auth.user_identities WHERE user_id = $1", user_id)
+        return [dict(row) for row in found]
+
+    async def expire(self, user_id: int, account_id: str) -> None:
+        async with await self.pool.acquire() as conn:
+            await conn.fetch_one(
+                "UPDATE auth.user_identities SET expires_at = $1 WHERE user_id = $2 "
+                "AND provider_user_id = $3 RETURNING identity_id",
+                datetime.now(timezone.utc) - timedelta(seconds=1),
+                user_id,
+                account_id,
+            )
+
+    async def cleanup(self, user_id: int) -> None:
+        async with await self.pool.acquire() as conn:
+            await conn.execute("DELETE FROM auth.user_identities WHERE user_id = $1", user_id)
+
+
+@pytest.mark.skipif(not LIVE, reason="needs NAVAUTH_TEST_REDIS_URL and NAVAUTH_TEST_PG_DSN")
+@pytest.mark.asyncio
+async def test_delegated_round_trip_live(monkeypatch, caplog):
+    """Same scenario on real Redis and PostgreSQL: the advisory lock serializes the refreshers."""
+    asyncdb = pytest.importorskip("asyncdb")
+    caplog.set_level(logging.DEBUG)
+    user = 10**6 + uuid.uuid4().int % 10**6  # throwaway ids; only these rows are created and removed
+    pool = asyncdb.AsyncPool("pg", dsn=os.environ["NAVAUTH_TEST_PG_DSN"])
+    await pool.connect()
+    redis_pool = aioredis.ConnectionPool.from_url(os.environ["NAVAUTH_TEST_REDIS_URL"])
+    harness = _LiveHarness(pool, IdentityFlowStore(redis_pool))
+    try:
+        await _round_trip(harness, monkeypatch, caplog, users=(user, user + 1))
+    finally:
+        for owner in (user, user + 1):
+            await harness.cleanup(owner)
+        await pool.close()
+        await redis_pool.aclose()
