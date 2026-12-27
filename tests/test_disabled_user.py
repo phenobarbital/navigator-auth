@@ -10,7 +10,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from navigator_auth.backends.abstract import BaseAuthBackend
 from navigator_auth.exceptions import FailedAuth, IdentityStoreUnavailable, UserNotFound
-from navigator_auth.security_state.active import forget_user, is_user_enabled
+from navigator_auth.security_state.active import forget_user, is_user_enabled, setup_active_cache
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -38,11 +38,28 @@ class FakeIdP:
 
 async def test_disabled_user_is_refused_after_cache_reset():
     app, idp = {}, FakeIdP({7: True})
+    setup_active_cache(app)
     assert await is_user_enabled(app, idp, 7)
     idp.users[7] = False
     assert await is_user_enabled(app, idp, 7)  # cached
     forget_user(app, 7)
     assert not await is_user_enabled(app, idp, "7")
+
+
+async def test_a_started_app_is_never_modified(monkeypatch):
+    """Changing the keys of a running aiohttp app is deprecated: the cache is filled in place."""
+    monkeypatch.setattr("navigator_auth.security_state.active._MAX_ENTRIES", 2)
+    idp = FakeIdP({uid: True for uid in range(1, 6)})
+    for prepared in (True, False):
+        app = web.Application()
+        if prepared:
+            setup_active_cache(app)
+        app.freeze()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for uid in idp.users:
+                assert await is_user_enabled(app, idp, uid)
+        assert len(app.get("auth_user_active_cache", ())) == (1 if prepared else 0)
 
 
 async def test_unknown_and_non_numeric_ids_are_not_judged():

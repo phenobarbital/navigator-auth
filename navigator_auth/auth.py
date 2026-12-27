@@ -44,7 +44,7 @@ from .migrations.startup import warn_pending_migrations
 from .security_state import setup_security_state_tables
 from .backends.idp import IdentityProvider
 from .backends.abstract import user_is_active
-from .security_state.active import is_user_enabled
+from .security_state.active import is_user_enabled, setup_active_cache
 from .backends.basic import BasicAuth
 from .backends.external import ExternalAuth
 from .libs.credential_envelope import ENVELOPE_FIELD
@@ -1682,6 +1682,7 @@ class AuthHandler:
         # register the Auth extension into the app
         self.app[self.name] = self
         self.app["auth_events"] = self.events
+        setup_active_cache(self.app)
         # FEAT-126 TASK-267: the refresh exchange authenticates by the opaque
         # credential in its JSON body, never by bearer token or cookie. Without
         # this exclusion the authentication middleware would try to recreate a
