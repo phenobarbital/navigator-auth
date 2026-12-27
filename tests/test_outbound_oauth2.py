@@ -670,3 +670,46 @@ async def test_outbound_device_poll(monkeypatch):
         await polling
     assert f"oauth2out:device:{cancellable['handle']}" in cancel_manager._flows.records
     assert f"oauth2out:device-claim:{cancellable['handle']}" not in cancel_manager._flows.records
+
+
+@pytest.mark.asyncio
+async def test_outbound_probe_outage_after_exchange_is_terminal(monkeypatch):
+    """A spent code or device code is never reported as retryable, and its poll claim is released."""
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(outbound, "_now", lambda: clock["now"])
+
+    class _DownProbeSession(_ManagerSession):
+        def get(self, url, **kwargs):
+            return _ManagerResponse(503, {})
+
+    store = _ManagerStore()
+    manager = _manager(session=_DownProbeSession(), store=store)
+    _, state = await manager.create_authorization_url(user_id=41, binding="browser-secret")
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await manager.handle_callback(user_id=41, binding="browser-secret", state=state, code="code")
+    assert (excinfo.value.code, excinfo.value.retryable) == ("temporary", False)
+
+    session = _DownProbeSession(
+        responses=[
+            _ManagerResponse(
+                200,
+                {
+                    "device_code": "device-secret",
+                    "user_code": "USER-CODE",
+                    "verification_uri": "https://idp.example.com/activate",
+                    "expires_in": 600,
+                },
+            ),
+            _ManagerResponse(200, {"access_token": "access-secret", "scope": "read"}),
+        ]
+    )
+    device = _manager(session=session, store=store, device_authorization_url="https://idp.example.com/device")
+    started = await device.start_device_authorization(user_id=41, binding="channel-binding")
+    clock["now"] += 5
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await device.complete_device_authorization(started["handle"], user_id=41, binding="channel-binding")
+    assert (excinfo.value.code, excinfo.value.retryable) == ("temporary", False)
+    assert await device.complete_device_authorization(started["handle"], user_id=41, binding="channel-binding") == {
+        "status": "expired"
+    }
+    assert store.saved == []

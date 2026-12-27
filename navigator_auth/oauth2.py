@@ -436,7 +436,11 @@ class StandardOAuth2Manager:
             raise OAuth2ClientError("access_denied", "authorization was denied")
 
         token = await self._exchange_code(code, record)
-        metadata = await self._verified_account(token)
+        try:
+            metadata = await self._verified_account(token)
+        except OAuth2ClientError as error:
+            # the code is consumed: a retry of this callback cannot succeed
+            raise OAuth2ClientError(error.code, str(error), retryable=False) from None
         try:
             identity = await self._store.save_delegated_grant(
                 user_id,
@@ -677,7 +681,12 @@ class StandardOAuth2Manager:
             await self._flows.delete(claim)
             raise OAuth2ClientError("invalid_response", "invalid device token response") from None
 
-        metadata = await self._verified_account(token)
+        try:
+            metadata = await self._verified_account(token)
+        except OAuth2ClientError as error:
+            # the device code is spent: release the claim and do not invite a retry
+            await self._flows.delete(claim)
+            raise OAuth2ClientError(error.code, str(error), retryable=False) from None
         try:
             identity = await self._store.save_delegated_grant(
                 user_id,
