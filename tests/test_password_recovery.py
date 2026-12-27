@@ -152,7 +152,7 @@ class _WorkerProbe:
 def _assert_argon2id_phc(stored: str) -> None:
     """Assert the stored value is an Argon2id PHC string with the expected parameters."""
     assert stored.startswith(_WRITER_PHC_PREFIX), stored[:20]
-    salt_field, hash_field = stored[len(_WRITER_PHC_PREFIX):].split("$")
+    salt_field, hash_field = stored[len(_WRITER_PHC_PREFIX) :].split("$")
     assert len(_b64_decode(salt_field)) == 16
     assert len(_b64_decode(hash_field)) == 32
 
@@ -195,9 +195,7 @@ def _writer_app(pool: _Pool) -> web.Application:
 @pytest.mark.asyncio
 @pytest.mark.filterwarnings("ignore::aiohttp.web_exceptions.NotAppKeyWarning")
 @pytest.mark.parametrize("flow", ["change", "reset", "recovery", "invitation"])
-async def test_password_writers_store_argon2id(
-    flow: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_password_writers_store_argon2id(flow: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check the stored password and the scheduling of each real writer."""
     loop_thread = threading.get_ident()
     expected_status, expected_event, expected_workers = _WRITER_EXPECTED[flow]
