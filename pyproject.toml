@@ -57,7 +57,7 @@ dependencies = [
     "pydantic>=2.12.5",
     "pysaml2>=7.5,<8",
     "lxml>=6.0.2",
-    "cryptography>=41.0",
+    "cryptography>=45.0",
 ]
 
 [project.optional-dependencies]
