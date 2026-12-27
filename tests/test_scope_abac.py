@@ -15,7 +15,6 @@ import pytest
 
 from navigator_auth.abac.policies.resources import CredentialSubjectError, SubjectSpec
 
-
 def _make_mock_request():
     """Build a minimal MagicMock of a web.Request for EvalContext."""
     req = MagicMock()
@@ -343,8 +342,8 @@ def test_credential_selectors(method: str) -> None:
         lambda: SubjectSpec(auth_methods={"*"}),
         lambda: SubjectSpec(api_keys=set()),
         lambda: SubjectSpec(api_keys={(True, device_a)}),
-        lambda: SubjectSpec(api_keys={(2 ** 63, device_a)}),
-        lambda: SubjectSpec(api_keys={(-2 ** 63 - 1, device_a)}),
+        lambda: SubjectSpec(api_keys={(2**63, device_a)}),
+        lambda: SubjectSpec(api_keys={(-(2**63) - 1, device_a)}),
         lambda: SubjectSpec(api_keys={(42, "{" + device_a + "}")}),
         lambda: SubjectSpec(api_keys={(42, f" {device_a}")}),
         lambda: SubjectSpec(auth_methods={"token"}, api_keys={(42, device_a)}),

@@ -109,15 +109,15 @@ class ResourcePolicy(AbstractPolicy):
     def matches_subject(self, ctx: EvalContext) -> bool:
         """Check if the context's user matches the policy subjects."""
         try:
-            info = getattr(ctx, 'userinfo', None) or {}
+            info = getattr(ctx, "userinfo", None) or {}
             if not isinstance(info, dict):
                 return False
-            username = info.get('username', getattr(getattr(ctx, 'user', None), 'username', ''))
-            user_groups = set(info.get('groups') or ())
-            user_roles = set(info.get('roles') or ())
+            username = info.get("username", getattr(getattr(ctx, "user", None), "username", ""))
+            user_groups = set(info.get("groups") or ())
+            user_roles = set(info.get("roles") or ())
             verified = subject_is_authenticated(ctx)
-            mech = getattr(ctx, 'auth_mechanism', None) if verified else None
-            pair = getattr(ctx, 'api_key_identity', None) if verified else None
+            mech = getattr(ctx, "auth_mechanism", None) if verified else None
+            pair = getattr(ctx, "api_key_identity", None) if verified else None
             if not isinstance(mech, str):
                 mech = None
             if (
