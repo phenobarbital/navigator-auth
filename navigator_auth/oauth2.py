@@ -21,8 +21,10 @@ from navconfig.logging import logging
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .backends.oauth2.pkce import generate_challenge
+from .exceptions import ConfigError, UserNotFound
 from .identity.flow_store import IdentityFlowStore
-from .identity.store import IdentityStore
+from .identity.refresh import _refresh_locked
+from .identity.store import IdentityCredentialError, IdentityRefreshBusy, IdentityStore
 from .identity.types import TokenResponse
 
 __all__ = ("StandardOAuth2Manager", "OAuth2ProviderDescriptor", "OAuth2ClientError")
@@ -699,6 +701,152 @@ class StandardOAuth2Manager:
             raise OAuth2ClientError("persistence", "unable to persist OAuth2 grant") from None
         await self._flows.delete(claim)
         return {"status": "completed", **self._public(identity, metadata)}
+
+    async def refresh_identity_tokens(self, refresh_token: str) -> TokenResponse:
+        """Exchange under the shared account guard and distinguish invalid_grant from temporary failure.
+
+        The caller holds the account guard; this method performs exactly one provider request.
+
+        Args:
+            refresh_token: The stored refresh token of the guarded account.
+
+        Returns:
+            The normalized credential; ``refresh_token`` is retained when the provider omits one.
+
+        Raises:
+            OAuth2ClientError: ``relink_required``, ``temporary`` or ``invalid_response``.
+        """
+        form = _token_form(
+            "refresh_token",
+            client_id=self._client_id,
+            client_secret=self._client_secret,
+            include_secret=self.descriptor.client_type == "confidential",
+            refresh_token=refresh_token,
+        )
+        status, payload = await _post_form(self._session, self.descriptor.token_url, form)
+        provider_error = payload.get("error")
+        if provider_error == "invalid_grant":
+            raise OAuth2ClientError("relink_required", "the provider rejected the stored grant")
+        if status == 429 or status >= 500:
+            raise OAuth2ClientError("temporary", "provider temporarily unavailable", retryable=True)
+        scope = payload.get("scope")
+        if status != 200 or provider_error is not None or (scope is not None and not isinstance(scope, str)):
+            raise OAuth2ClientError("invalid_response", "invalid token response")
+        try:
+            return _normalize_token(payload, previous_refresh_token=refresh_token)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise OAuth2ClientError("invalid_response", "invalid token response") from None
+
+    async def get_valid_token(self, *, user_id: int, account_id: str, leeway: int = 60) -> TokenResponse:
+        """Return a live credential to a trusted caller or fail without switching accounts.
+
+        Args:
+            user_id: Verified local user that owns the grant.
+            account_id: Exact external account; no other account is ever selected.
+            leeway: Refresh when the credential expires within this many seconds.
+
+        Returns:
+            The live credential of that account.
+
+        Raises:
+            OAuth2ClientError: ``relink_required``, ``temporary``, ``invalid_response``
+                or ``persistence``. Nothing is retried here.
+        """
+        rotation_received = False
+
+        async def refresher(refresh_token: str) -> TokenResponse:
+            nonlocal rotation_received
+            rotated = await self.refresh_identity_tokens(refresh_token)
+            rotation_received = True
+            return rotated
+
+        try:
+            identity = await self._store.get_for_provider_account(user_id, self.provider_id, account_id)
+            if identity is None:
+                raise OAuth2ClientError("relink_required", "no grant for this account")
+            token = self._store.decrypt_credential(identity)
+            if not token.is_expiring(leeway=leeway):
+                return token
+            async with self._store.refresh_lock(self.provider_id, user_id, account_id):
+                _, token = await _refresh_locked(self._store, refresher, identity, leeway=leeway)
+            return token
+        except OAuth2ClientError:
+            raise
+        except IdentityRefreshBusy:
+            raise OAuth2ClientError("temporary", "another refresh is still in progress", retryable=True) from None
+        except (UserNotFound, IdentityCredentialError, ConfigError):
+            raise OAuth2ClientError("relink_required", "the grant for this account must be linked again") from None
+        except Exception as error:
+            self.logger.warning("OAuth2 token read failed (%s)", type(error).__name__)
+            if rotation_received:
+                # the old refresh token may be spent; the uncommitted secret is never returned
+                raise OAuth2ClientError("persistence", "unable to persist the refreshed grant") from None
+            raise OAuth2ClientError("temporary", "unable to read the stored grant", retryable=True) from None
+
+    async def revoke(self, *, user_id: int, account_id: str) -> dict:
+        """Disconnect locally and report the best-effort remote revocation result separately.
+
+        Args:
+            user_id: Verified local user that owns the grant.
+            account_id: Exact external account to disconnect.
+
+        Returns:
+            ``{"local": "disconnected" | "already_disconnected",
+            "remote": "confirmed" | "failed" | "skipped"}``.
+
+        Raises:
+            OAuth2ClientError: ``persistence`` when the local disconnect did not commit
+                (the provider is not contacted), ``temporary`` when the account is busy.
+        """
+        try:
+            async with self._store.refresh_lock(self.provider_id, user_id, account_id):
+                identity = await self._store.get_for_provider_account(user_id, self.provider_id, account_id)
+                snapshot = None
+                if identity is not None:
+                    try:
+                        snapshot = self._store.decrypt_credential(identity)
+                    except Exception as error:  # an unreadable grant must still be disconnected
+                        self.logger.warning("OAuth2 grant cannot be opened (%s)", type(error).__name__)
+                changed = await self._store.disconnect_grant(user_id, self.provider_id, account_id)
+                remote = "skipped" if snapshot is None else await self._revoke_remote(snapshot)
+        except IdentityRefreshBusy:
+            raise OAuth2ClientError("temporary", "another refresh is still in progress", retryable=True) from None
+        except Exception as error:
+            self.logger.warning("OAuth2 disconnect failed (%s)", type(error).__name__)
+            raise OAuth2ClientError("persistence", "unable to disconnect the OAuth2 grant") from None
+        return {"local": "disconnected" if changed else "already_disconnected", "remote": remote}
+
+    async def _revoke_remote(self, token: TokenResponse) -> str:
+        """Best-effort RFC 7009 call. Returns "confirmed", "failed" or "skipped"; never raises."""
+        if not self.descriptor.revoke_url:
+            return "skipped"
+        secret_token = token.refresh_token or token.access_token
+        if not secret_token:
+            return "skipped"
+        form = {
+            "token": secret_token,
+            "token_type_hint": "refresh_token" if token.refresh_token else "access_token",
+            "client_id": self._client_id,
+        }
+        if self.descriptor.client_type == "confidential":
+            form["client_secret"] = self._client_secret
+        try:
+            # not _post_form: an RFC 7009 success has an empty body, which it rejects as non-JSON
+            async with self._session.post(
+                self.descriptor.revoke_url,
+                data=form,
+                headers={"Accept": "application/json"},
+                timeout=_TIMEOUT,
+                allow_redirects=False,
+            ) as response:
+                status = response.status
+        except Exception as error:
+            self.logger.warning("OAuth2 remote revocation failed (%s)", type(error).__name__)
+            return "failed"
+        if 200 <= status < 300:
+            return "confirmed"
+        self.logger.warning("OAuth2 remote revocation failed with status %s", status)
+        return "failed"
 
     async def _exchange_code(self, code: str, record: Mapping[str, Any]) -> TokenResponse:
         """One exchange attempt; the code is never retried."""
