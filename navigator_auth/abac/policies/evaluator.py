@@ -235,6 +235,12 @@ class PolicyLoader:
                 if not isinstance(policy_data, dict):
                     raise TypeError("policy entry must be a mapping")
 
+                # Outside `subjects` a selector would be dropped, widening the rule.
+                if any(key in policy_data for key in ('auth_methods', 'api_keys')):
+                    raise CredentialSubjectError(
+                        "Credential subject selectors belong under subjects"
+                    )
+
                 subjects_data = policy_data.get('subjects', {})
                 constrained = isinstance(subjects_data, dict) and any(
                     key in subjects_data for key in ('auth_methods', 'api_keys')

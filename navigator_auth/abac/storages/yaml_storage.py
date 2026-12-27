@@ -255,6 +255,12 @@ class YAMLStorage(AbstractStorage):
                 if not isinstance(policy_data, dict):
                     raise TypeError("policy entry must be a mapping")
 
+                # Outside `subjects` a selector would be dropped, widening the rule.
+                if any(key in policy_data for key in ('auth_methods', 'api_keys')):
+                    raise CredentialSubjectError(
+                        "Credential subject selectors belong under subjects"
+                    )
+
                 raw_subjects_value = policy_data.get('subjects', {})
                 constrained = isinstance(raw_subjects_value, dict) and any(
                     key in raw_subjects_value for key in ('auth_methods', 'api_keys')
