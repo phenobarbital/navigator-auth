@@ -16,6 +16,7 @@ from navigator_auth.backends import troc
 from navigator_auth.backends.basic import BasicUser
 from navigator_auth.backends.troc import TrocToken
 from navigator_auth.decorators import _check_superuser
+from navigator_auth.handlers.recovery.revoke import SessionRevoker
 from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_encode
 from navigator_auth.libs.troctoken import TrocTokenCodec
 
@@ -175,9 +176,55 @@ class TestSessionClaims:
         assert session["first_name"] == "Real"
         assert "other" not in session
 
+    async def test_protocol_fields_never_merged(self, backend, enter, monkeypatch):
+        """An allow-list that names protocol fields does not put them in the session."""
+        from navigator_auth import conf
+
+        names = frozenset({"iss", "aud", "purpose", "sub", "iat", "exp", "jti", "firstName"})
+        monkeypatch.setattr(conf, "TROCTOKEN_ALLOWED_CLAIMS", names)
+        monkeypatch.setattr(troc, "TROCTOKEN_ALLOWED_CLAIMS", names)
+        session, _ = await enter(backend, {"firstName": "A"})
+        assert session["firstName"] == "A"
+        assert not troc._EXPECTED_CLAIMS & session.keys()
+
 
 def test_ignored_claims_logged_by_name_only(backend, caplog):
     with caplog.at_level(logging.INFO, logger=__name__):
         backend._merge_claims({}, {"groups": ["private-value"], "iat": 1, "email": EMAIL})
     assert "groups" in caplog.text
     assert "private-value" not in caplog.text
+
+
+async def _login_claims(backend) -> dict:
+    """Log in and return the data given to the JWT issuer."""
+    seen = {}
+
+    def create_token(data):
+        seen.update(data)
+        return "jwt", "refresh", int(time.time()) + 60, "Bearer"
+
+    backend._idp.create_token = create_token
+    await backend.authenticate(_request(backend, {}, "login"))
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_login_jwt_carries_local_user_id(backend):
+    claims = await _login_claims(backend)
+    args = backend.remember.await_args.args
+    assert claims["user_id"] == RECORD["user_id"]
+    assert claims["id"] == EMAIL
+    assert args[1] == EMAIL
+    assert args[3].id == RECORD["user_id"]
+
+
+@pytest.mark.asyncio
+async def test_revoker_matches_login_claims(backend):
+    claims = await _login_claims(backend)
+    assert SessionRevoker._row_owner({"user_id": claims["user_id"]}, {RECORD["user_id"]}) == RECORD["user_id"]
+
+
+@pytest.mark.asyncio
+async def test_middleware_user_id_is_local_id(backend):
+    _, user = await _middleware(backend, {})
+    assert user.id == RECORD["user_id"]
