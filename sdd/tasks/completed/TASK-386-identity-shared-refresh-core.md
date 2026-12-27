@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-142 — Shared outbound OAuth2 manager, identity grants and resource server introspection
 **Spec**: `sdd/specs/oauth2-outbound-identity.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-385
@@ -256,10 +256,15 @@ See the blueprint test. Add one positive case: an expiring token is refreshed on
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-386
+- Feature: oauth2-outbound-identity
+- Implementation SHA: 1b5f8555cad0e1ae6c97c5fa4efcb180642ea7de
+- Closed at (UTC): 2026-12-27T10:31:12+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 418s · Tokens: n/a |

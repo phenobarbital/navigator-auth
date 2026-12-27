@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-142 — Shared outbound OAuth2 manager, identity grants and resource server introspection
 **Spec**: `sdd/specs/oauth2-outbound-identity.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-387
@@ -252,10 +252,15 @@ Cases: provider without device endpoint raises `configuration`; start returns ex
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-388
+- Feature: oauth2-outbound-identity
+- Implementation SHA: 8f1be1df262e8497c9f1cc88eb7e6cca551b9dbe
+- Closed at (UTC): 2026-12-27T10:43:31+00:00
+- Fix commits: a792d03a472396814782c2e3ec468066330cac93
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 675s · Tokens: n/a · Feedback: coder-feedback:278a812ce9cdab2c8b19cad3 (claim leak and retryable flag after a spent code; fixed in a792d03, regression test passes) |

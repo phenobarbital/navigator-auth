@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-142 — Shared outbound OAuth2 manager, identity grants and resource server introspection
 **Spec**: `sdd/specs/oauth2-outbound-identity.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-389
@@ -225,10 +225,34 @@ See the five numbered steps in the blueprint. Users 41/42, accounts `"A"`/`"B"`,
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-390
+- Feature: oauth2-outbound-identity
+- Implementation SHA: 531f89328ed1b531c9c9e15abcf91bf842a013a0
+- Closed at (UTC): 2026-12-27T10:54:17+00:00
+- Fix commits: 5c93d1bd87397c9e0ae0c1f0b3d5df1fe89e32ec
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| host_deferred | tests/test_outbound_oauth2.py::test_delegated_round_trip_live :: command=pytest tests/test_outbound_oauth2.py::test_delegated_round_trip_live :: prerequisite=NAVAUTH_TEST_REDIS_URL, NAVAUTH_TEST_PG_DSN (live Redis and migrated PostgreSQL) |
+| host_run | 2026-12-27 /sdd-done host run: `pytest tests/test_outbound_oauth2.py::test_delegated_round_trip_live -rA` — 1 passed (exit 0) against the local PostgreSQL (`conf.default_dsn`) and Redis (`conf.REDIS_URL`) |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 355s · Tokens: n/a · Feedback: coder-feedback:9de8caf0a230222aff83cda7 (live test ignored the users foreign key; fixed in 5c93d1b, checked against the DDL only) |
+
+### Source-to-test mapping (AC 9, spec §6)
+
+Recorded from the TASK-390 coder's report; the older unit tests are listed by name, not re-audited.
+
+| Donor behaviour | Tests |
+|---|---|
+| M1 descriptor validation | `test_outbound_descriptor` |
+| M1 code exchange, probe, callback ownership and binding | `test_outbound_code_binding`, `test_outbound_requires_a_binding`, `test_outbound_probe_outage_after_exchange_is_terminal`, `test_delegated_round_trip` |
+| M1 device flow | `test_outbound_device_poll`, `test_delegated_round_trip` |
+| M2 durable-first writes, selected row | `test_delegated_round_trip`, `tests/unit/identity/test_delegated_grants.py` |
+| M2 rotation and concurrent refresh | `test_delegated_rotation`, `test_delegated_round_trip` |
+| M2 o365 expiry and account handling | not covered |
+
+Intentional changes: disconnect is local first (the ordering is not asserted by the round trip; see
+`test_delegated_disconnect`), no sibling account is deleted, no plaintext token cache.
+Outstanding: `test_delegated_round_trip_live` has not been run.

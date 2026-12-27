@@ -984,6 +984,13 @@ if _oauth_scope_actions_raw.strip():
 # Resolved D5: default False (strict RFC 7662 claims only).
 OAUTH_INTROSPECT_INCLUDE_ABAC_SCOPES = config.getboolean("OAUTH_INTROSPECT_INCLUDE_ABAC_SCOPES", fallback=False)
 
+# FEAT-142: operator-only registry of confidential resource servers that may introspect a
+# foreign user access token issued for their exact audience. JSON list of
+# {"client_uid": "<uid>", "tenant_id": <positive int>, "resource": "https://..."}.
+# Empty (the default) disables foreign introspection. Validated when Oauth2Provider is built;
+# changing it requires restarting the workers.
+OAUTH_INTROSPECTION_RESOURCES = config.get("OAUTH_INTROSPECTION_RESOURCES", fallback="[]")
+
 # ---------------------------------------------------------------------------
 # OAuth2 Device Authorization Grant (RFC 8628) — FEAT-094 TASK-034
 # ---------------------------------------------------------------------------

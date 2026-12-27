@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-142 — Shared outbound OAuth2 manager, identity grants and resource server introspection
 **Spec**: `sdd/specs/oauth2-outbound-identity.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-386, TASK-388
@@ -277,10 +277,15 @@ Also run `pytest tests/test_outbound_oauth2.py -q` (written by TASK-383, TASK-38
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-389
+- Feature: oauth2-outbound-identity
+- Implementation SHA: 50cd56d132508732e8396436e98654fdd9978cd2
+- Closed at (UTC): 2026-12-27T10:46:40+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 127s · Tokens: n/a |

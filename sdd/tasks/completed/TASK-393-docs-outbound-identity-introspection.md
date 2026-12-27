@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-142 — Shared outbound OAuth2 manager, identity grants and resource server introspection
 **Spec**: `sdd/specs/oauth2-outbound-identity.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-389, TASK-390, TASK-392
@@ -252,10 +252,15 @@ Walk each example against the tests named in Implementation Notes. Confirm both 
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-393
+- Feature: oauth2-outbound-identity
+- Implementation SHA: a7e8976ed825e75934bb20a867a79f39ae7c25ad
+- Closed at (UTC): 2026-12-27T10:59:51+00:00
+- Fix commits: b7bfbe58d42272ab658ddb8d4f9f243d27c47d99
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 256s · Tokens: n/a · Feedback: coder-feedback:a2f43e4271e6b231d6c44ec6 (four statements contradicted the code; fixed in b7bfbe5, techwiki check ok) |

@@ -913,39 +913,42 @@ class ExternalAuth(BaseAuthBackend):
 
     async def exchange_code_for_tokens(self, request: web.Request, flow: dict) -> "TokenResponse":
         """Generic authorization_code exchange for the identity flow."""
+        from ..oauth2 import OAuth2ClientError, _normalize_token, _token_form  # lazy: avoids an import cycle
+
         code = request.rel_url.query.get("code")
         if not code:
             raise AuthException(f"{self._service_name}: no authorization code in callback")
         client_id, client_secret = self.get_identity_client()
         payload = await self.token_request(
             self._token_uri,
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": flow["redirect_uri"],
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
+            data=_token_form(
+                "authorization_code",
+                client_id=client_id,
+                client_secret=client_secret,
+                code=code,
+                redirect_uri=flow["redirect_uri"],
+            ),
         )
-        return TokenResponse.from_oauth_response(payload, scopes=self.identity_scopes())
+        try:
+            return _normalize_token(payload, scopes=self.identity_scopes(), require_bearer=False)
+        except OAuth2ClientError as err:
+            raise AuthException(f"{self._service_name}: unusable token response ({err.code})") from None
 
     async def refresh_identity_tokens(self, refresh_token: str) -> "TokenResponse":
         """Generic refresh_token grant; providers may rotate the token."""
+        from ..oauth2 import OAuth2ClientError, _normalize_token, _token_form  # lazy: avoids an import cycle
+
         client_id, client_secret = self.get_identity_client()
         payload = await self.token_request(
             self._token_uri,
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
+            data=_token_form(
+                "refresh_token", client_id=client_id, client_secret=client_secret, refresh_token=refresh_token
+            ),
         )
-        token = TokenResponse.from_oauth_response(payload)
-        if not token.refresh_token:
-            # provider did not rotate: keep using the current one
-            token.refresh_token = refresh_token
-        return token
+        try:
+            return _normalize_token(payload, previous_refresh_token=refresh_token, require_bearer=False)
+        except OAuth2ClientError as err:
+            raise AuthException(f"{self._service_name}: unusable token response ({err.code})") from None
 
     async def refresh_provider_tokens(self, token: "TokenResponse") -> Optional["TokenResponse"]:
         """Refresh a LOGIN grant, preserving what that grant was issued for.
@@ -1120,7 +1123,8 @@ class ExternalAuth(BaseAuthBackend):
             linked or refreshed — ``get_by_provider``'s newest-wins selection
             is deliberately NOT used here.
         """
-        from ..identity.store import IdentityStore
+        from ..identity.refresh import _run_to_completion
+        from ..identity.store import IdentityStore, is_delegated_grant
         from ..conf import IDENTITY_REFRESH_LEEWAY
 
         if leeway is None:
@@ -1132,7 +1136,7 @@ class ExternalAuth(BaseAuthBackend):
             session, session_user, provider_user_id = binding
             store = IdentityStore(request.app["authdb"])
             identity = await store.get_for_provider_account(session_user, self._service_name, provider_user_id)
-            if identity is None:
+            if identity is None or is_delegated_grant(identity):
                 return None
             token = store.decrypt_credential(identity)
             if not token.is_expiring(leeway):
@@ -1143,31 +1147,34 @@ class ExternalAuth(BaseAuthBackend):
                 # refresh token is single-use — spending the stale copy fails
                 # at the provider (issue:9f45626c2eb4).
                 identity = await store.get_for_provider_account(session_user, self._service_name, provider_user_id)
-                if identity is None:
+                if identity is None or is_delegated_grant(identity):
                     # Unlinked while we waited: nothing left to refresh.
                     return None
                 token = store.decrypt_credential(identity)
                 if not token.is_expiring(leeway):
                     return token
-                try:
-                    refreshed = await self.refresh_provider_tokens(token)
-                except Exception as err:  # pylint: disable=W0703
-                    self.logger.warning(f"{self._service_name}: provider token refresh " f"failed: {err}")
-                    refreshed = None
-                if refreshed is None:
-                    # "Expiring" (within leeway) is not "expired": a
-                    # credential that is still valid right now remains usable
-                    # when no refresh is possible. Only a truly expired one
-                    # yields None.
-                    if not token.is_expiring(0):
-                        return token
-                    return None
-                # The vault is the system of record: persist BEFORE publishing
-                # to the session, so a failed write never leaves the session
-                # advertising a credential the vault does not hold.
-                await store.update_tokens(identity, refreshed)
-                self._publish_refreshed(session, refreshed)
-                return refreshed
+                async def rotate() -> Optional["TokenResponse"]:
+                    try:
+                        refreshed = await self.refresh_provider_tokens(token)
+                    except Exception as err:  # pylint: disable=W0703
+                        self.logger.warning(f"{self._service_name}: provider token refresh " f"failed: {err}")
+                        refreshed = None
+                    if refreshed is None:
+                        # "Expiring" (within leeway) is not "expired": a
+                        # credential that is still valid right now remains usable
+                        # when no refresh is possible. Only a truly expired one
+                        # yields None.
+                        if not token.is_expiring(0):
+                            return token
+                        return None
+                    # The vault is the system of record: persist BEFORE publishing
+                    # to the session, so a failed write never leaves the session
+                    # advertising a credential the vault does not hold.
+                    await store.update_tokens(identity, refreshed)
+                    self._publish_refreshed(session, refreshed)
+                    return refreshed
+
+                return await _run_to_completion(rotate())
         except Exception as err:  # pylint: disable=W0703
             self.logger.warning(f"{self._service_name}: cannot obtain a live provider token: {err}")
             return None
