@@ -7,6 +7,7 @@ from typing import List, Optional, Set, Pattern, Dict, Any
 import logging
 import re
 import fnmatch
+from uuid import UUID
 from enum import Enum
 from dataclasses import dataclass, field
 from navigator_auth.libs.parser import is_parseable
@@ -124,6 +125,43 @@ class ResourcePattern:
         return hash((self.resource_type, self.pattern))
 
 
+class CredentialSubjectError(ValueError):
+    """Report invalid credential policy configuration without echoing input."""
+
+
+_AUTH_METHODS = frozenset({"apikey", "bearer", "cookie", "django", "partner", "token"})
+_I64_MIN = -(2 ** 63)
+_I64_MAX = 2 ** 63 - 1
+_CREDENTIAL_SUBJECT_ERROR = "Invalid credential subject selector"
+
+
+def _credential_error() -> CredentialSubjectError:
+    """Create the constant error used for invalid credential selectors."""
+    return CredentialSubjectError(_CREDENTIAL_SUBJECT_ERROR)
+
+
+def _normalize_api_key_identity(value: tuple) -> tuple[int, Optional[str]]:
+    """Validate and normalize one owner/device selector or request identity."""
+    if type(value) is not tuple or len(value) != 2:
+        raise _credential_error()
+    user_id, device_id = value
+    if isinstance(user_id, bool) or not isinstance(user_id, int):
+        raise _credential_error()
+    if not _I64_MIN <= user_id <= _I64_MAX:
+        raise _credential_error()
+    if device_id is None:
+        return user_id, None
+    if not isinstance(device_id, str):
+        raise _credential_error()
+    try:
+        normalized_device_id = str(UUID(device_id))
+    except (AttributeError, TypeError, ValueError):
+        raise _credential_error() from None
+    if normalized_device_id != device_id.lower():
+        raise _credential_error()
+    return user_id, normalized_device_id
+
+
 @dataclass
 class SubjectSpec:
     """Specification for policy subjects (who the policy applies to)."""
@@ -132,16 +170,70 @@ class SubjectSpec:
     roles: Set[str] = field(default_factory=set)
     exclude_groups: Set[str] = field(default_factory=set)
     exclude_users: Set[str] = field(default_factory=set)
+    auth_methods: Optional[Set[str]] = None
+    api_keys: Optional[Set[tuple[int, Optional[str]]]] = None
+
+    def __post_init__(self) -> None:
+        """Validate direct inputs and normalize owner and device alternatives."""
+        if self.auth_methods is not None:
+            if not isinstance(self.auth_methods, set) or not self.auth_methods:
+                raise _credential_error()
+            if any(not isinstance(method, str) or method not in _AUTH_METHODS for method in self.auth_methods):
+                raise _credential_error()
+            self.auth_methods = set(self.auth_methods)
+
+        if self.api_keys is not None:
+            if not isinstance(self.api_keys, set) or not self.api_keys:
+                raise _credential_error()
+            self.api_keys = {
+                _normalize_api_key_identity(identity)
+                for identity in self.api_keys
+            }
+
+        if self.api_keys is not None and self.auth_methods is not None and "apikey" not in self.auth_methods:
+            raise _credential_error()
 
     @classmethod
     def from_dict(cls, data: dict) -> 'SubjectSpec':
         """Create SubjectSpec from YAML dict."""
+        auth_methods = None
+        if 'auth_methods' in data:
+            raw_methods = data['auth_methods']
+            if not isinstance(raw_methods, list) or not raw_methods:
+                raise _credential_error()
+            auth_methods = set()
+            for method in raw_methods:
+                if not isinstance(method, str):
+                    raise _credential_error()
+                auth_methods.add(method)
+
+        api_keys = None
+        if 'api_keys' in data:
+            raw_api_keys = data['api_keys']
+            if not isinstance(raw_api_keys, list) or not raw_api_keys:
+                raise _credential_error()
+            api_keys = set()
+            for selector in raw_api_keys:
+                if not isinstance(selector, dict):
+                    raise _credential_error()
+                if 'user_id' not in selector or set(selector) - {'user_id', 'device_id'}:
+                    raise _credential_error()
+                if 'device_id' in selector and selector['device_id'] is None:
+                    raise _credential_error()
+                api_keys.add(
+                    _normalize_api_key_identity(
+                        (selector['user_id'], selector.get('device_id'))
+                    )
+                )
+
         return cls(
             groups=set(data.get('groups', [])),
             users=set(data.get('users', [])),
             roles=set(data.get('roles', [])),
             exclude_groups=set(data.get('exclude_groups', [])),
-            exclude_users=set(data.get('exclude_users', []))
+            exclude_users=set(data.get('exclude_users', [])),
+            auth_methods=auth_methods,
+            api_keys=api_keys,
         )
 
     def matches_user(
@@ -150,6 +242,9 @@ class SubjectSpec:
         user_groups: Set[str],
         user_roles: Set[str] = None,
         authenticated: bool = True,
+        *,
+        auth_mechanism: Optional[str] = None,
+        api_key_identity: Optional[tuple[int, str]] = None,
     ) -> bool:
         """Check if user matches this subject specification.
 
@@ -172,7 +267,32 @@ class SubjectSpec:
         if self.exclude_groups & user_groups:
             return False
 
+        constrained = self.auth_methods is not None or self.api_keys is not None
+        if constrained:
+            if not authenticated:
+                return False
+            if self.auth_methods is not None:
+                if not isinstance(auth_mechanism, str) or auth_mechanism not in self.auth_methods:
+                    return False
+            if self.api_keys is not None:
+                if auth_mechanism != 'apikey':
+                    return False
+                try:
+                    owner, device_id = _normalize_api_key_identity(api_key_identity)
+                except CredentialSubjectError:
+                    return False
+                if device_id is None:
+                    return False
+                if not any(
+                    allowed_owner == owner and (allowed_device is None or allowed_device == device_id)
+                    for allowed_owner, allowed_device in self.api_keys
+                ):
+                    return False
+
         # Check inclusions
+        if constrained and not (self.groups or self.users or self.roles):
+            return True
+
         # Wildcard group means any authenticated user
         if '*' in self.groups and authenticated:
             return True

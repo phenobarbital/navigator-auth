@@ -109,12 +109,35 @@ class ResourcePolicy(AbstractPolicy):
     def matches_subject(self, ctx: EvalContext) -> bool:
         """Check if the context's user matches the policy subjects."""
         try:
-            username = ctx.userinfo.get('username', '')
-            user_groups = set(ctx.userinfo.get('groups', []))
-            user_roles = set(ctx.userinfo.get('roles', []))
+            info = getattr(ctx, "userinfo", None) or {}
+            if not isinstance(info, dict):
+                return False
+            username = info.get("username", getattr(getattr(ctx, "user", None), "username", ""))
+            user_groups = set(info.get("groups") or ())
+            user_roles = set(info.get("roles") or ())
+            verified = subject_is_authenticated(ctx)
+            mech = getattr(ctx, "auth_mechanism", None) if verified else None
+            pair = getattr(ctx, "api_key_identity", None) if verified else None
+            if not isinstance(mech, str):
+                mech = None
+            if (
+                type(pair) is not tuple
+                or len(pair) != 2
+                or isinstance(pair[0], bool)
+                or not isinstance(pair[0], int)
+                or not isinstance(pair[1], str)
+            ):
+                pair = None
             # "*" means any authenticated user; a deny policy still covers everyone.
-            authenticated = self.effect == PolicyEffect.DENY or subject_is_authenticated(ctx)
-            return self._subjects.matches_user(username, user_groups, user_roles, authenticated=authenticated)
+            authenticated = self.effect == PolicyEffect.DENY or verified
+            return self._subjects.matches_user(
+                username,
+                user_groups,
+                user_roles,
+                authenticated=authenticated,
+                auth_mechanism=mech,
+                api_key_identity=pair,
+            )
         except (KeyError, TypeError, AttributeError):
             return False
 
