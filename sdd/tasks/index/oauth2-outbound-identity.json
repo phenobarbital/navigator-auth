@@ -187,7 +187,7 @@
       "feature_id": "FEAT-142",
       "feature": "oauth2-outbound-identity",
       "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -197,8 +197,9 @@
       "parallelism_notes": "Exercises get_valid_token and revoke from TASK-389 together with the code and device flows; serialized after it (and through it after TASK-388) because it appends to tests/test_outbound_oauth2.py.",
       "assigned_to": null,
       "started_at": "2026-12-27T10:12:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-390-delegated-round-trip-integration.md"
+      "completed_at": "2026-12-27T10:54:17+00:00",
+      "file": "sdd/tasks/completed/TASK-390-delegated-round-trip-integration.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-391",
