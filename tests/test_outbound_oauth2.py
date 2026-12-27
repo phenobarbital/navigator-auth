@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+import navigator_auth.oauth2 as outbound
 from navigator_auth.oauth2 import (
     OAuth2ClientError,
     OAuth2ProviderDescriptor,
@@ -194,10 +195,16 @@ class _FlowStore:
     async def set(self, key, payload, ttl):
         self.records[key] = dict(payload)
 
+    async def get(self, key):
+        return self.records.get(key)
+
     async def getdel(self, key):
         record = self.records.pop(key, None)
         await asyncio.sleep(0)
         return record
+
+    async def delete(self, key):
+        self.records.pop(key, None)
 
 
 class _ManagerResponse:
@@ -220,18 +227,24 @@ class _ManagerResponse:
 class _ManagerSession:
     """Recording session double that exercises both manager network legs."""
 
-    def __init__(self, token_payload=None, probe_payload=None):
+    def __init__(self, token_payload=None, probe_payload=None, responses=None):
         self.token_payload = token_payload or {"access_token": "access-secret", "scope": "read"}
         self.probe_payload = probe_payload or {
             "id": "external-account",
             "name": "Alice",
             "email": "alice@example.com",
         }
+        self.responses = list(responses or [])
         self.post_calls = []
         self.get_calls = []
 
     def post(self, url, **kwargs):
         self.post_calls.append((url, kwargs))
+        if self.responses:
+            response = self.responses.pop(0)
+            if isinstance(response, BaseException):
+                raise response
+            return response
         return _ManagerResponse(200, self.token_payload)
 
     def get(self, url, **kwargs):
@@ -260,7 +273,7 @@ class _ManagerStore:
         }
 
 
-def _manager(*, client_type="public", session=None, store=None):
+def _manager(*, client_type="public", session=None, store=None, device_authorization_url=None, device_pkce=False):
     descriptor = OAuth2ProviderDescriptor.model_validate(
         {
             **VALID,
@@ -272,6 +285,8 @@ def _manager(*, client_type="public", session=None, store=None):
                 "email_path": "email",
             },
             "extra_authorize_params": {"prompt": "consent"},
+            "device_authorization_url": device_authorization_url,
+            "device_pkce": device_pkce,
         }
     )
     return StandardOAuth2Manager(
@@ -420,3 +435,238 @@ async def test_outbound_rejects_non_scalar_account_id(account_id):
     assert excinfo.value.code == "invalid_response"
     assert "account id" in str(excinfo.value)
     assert store.saved == []
+
+
+@pytest.mark.asyncio
+async def test_outbound_device_poll(monkeypatch):
+    """Use a virtual clock for pending, terminal, concurrent, and cancelled device polls."""
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(outbound, "_now", lambda: clock["now"])
+    device_url = "https://idp.example.com/device"
+    start_payload = {
+        "device_code": "provider-device-secret",
+        "user_code": "USER-CODE",
+        "verification_uri": "https://idp.example.com/activate",
+        "verification_uri_complete": "https://idp.example.com/activate?code=USER-CODE",
+        "expires_in": 900,
+        "interval": 5,
+    }
+
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await _manager().start_device_authorization(user_id=41, binding="channel-binding")
+    assert excinfo.value.code == "configuration"
+
+    malformed_session = _ManagerSession(responses=[_ManagerResponse(200, {"user_code": "USER-CODE", "expires_in": 30})])
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await _manager(session=malformed_session, device_authorization_url=device_url).start_device_authorization(
+            user_id=41,
+            binding="channel-binding",
+        )
+    assert excinfo.value.code == "invalid_response"
+
+    session = _ManagerSession(
+        responses=[
+            _ManagerResponse(200, start_payload),
+            _ManagerResponse(400, {"error": "authorization_pending"}),
+            _ManagerResponse(400, {"error": "slow_down"}),
+            _ManagerResponse(400, {"error": "slow_down"}),
+            asyncio.TimeoutError(),
+            _ManagerResponse(400, {"error": "access_denied"}),
+        ]
+    )
+    manager = _manager(session=session, device_authorization_url=device_url)
+    started = await manager.start_device_authorization(user_id=41, binding="channel-binding")
+    assert set(started) == {
+        "handle",
+        "verification_uri",
+        "verification_uri_complete",
+        "user_code",
+        "expires_in",
+        "interval",
+    }
+    assert started["expires_in"] == 600
+    assert "device_code" not in started
+    assert "provider-device-secret" not in str(started)
+    start_form = session.post_calls[0][1]["data"]
+    assert "client_secret" not in start_form
+    assert "code_challenge" not in start_form
+
+    handle = started["handle"]
+    assert await manager.complete_device_authorization(handle, user_id=41, binding="channel-binding") == {
+        "status": "pending",
+        "interval": 5,
+    }
+    assert len(session.post_calls) == 1
+
+    clock["now"] += 5
+    assert await manager.complete_device_authorization(handle, user_id=41, binding="channel-binding") == {
+        "status": "pending",
+        "interval": 5,
+    }
+    assert manager._flows.records[f"oauth2out:device:{handle}"]["next_poll_at"] == 1_010.0
+    assert "code_verifier" not in session.post_calls[1][1]["data"]
+
+    clock["now"] += 5
+    assert await manager.complete_device_authorization(handle, user_id=41, binding="channel-binding") == {
+        "status": "pending",
+        "interval": 10,
+    }
+    assert manager._flows.records[f"oauth2out:device:{handle}"]["next_poll_at"] == 1_020.0
+
+    clock["now"] += 10
+    assert await manager.complete_device_authorization(handle, user_id=41, binding="channel-binding") == {
+        "status": "pending",
+        "interval": 15,
+    }
+    assert manager._flows.records[f"oauth2out:device:{handle}"]["next_poll_at"] == 1_035.0
+
+    clock["now"] += 15
+    assert await manager.complete_device_authorization(handle, user_id=41, binding="channel-binding") == {
+        "status": "pending",
+        "interval": 15,
+    }
+    assert manager._flows.records[f"oauth2out:device:{handle}"]["next_poll_at"] == 1_055.0
+
+    clock["now"] += 20
+    assert await manager.complete_device_authorization(handle, user_id=41, binding="channel-binding") == {
+        "status": "denied"
+    }
+    assert await manager.complete_device_authorization(handle, user_id=41, binding="channel-binding") == {
+        "status": "expired"
+    }
+
+    mismatch_session = _ManagerSession(responses=[_ManagerResponse(200, start_payload)])
+    mismatch_manager = _manager(session=mismatch_session, device_authorization_url=device_url)
+    mismatch = await mismatch_manager.start_device_authorization(user_id=41, binding="channel-binding")
+    for wrong_user, wrong_binding in ((42, "channel-binding"), (41, "other-channel")):
+        with pytest.raises(OAuth2ClientError) as excinfo:
+            await mismatch_manager.complete_device_authorization(
+                mismatch["handle"], user_id=wrong_user, binding=wrong_binding
+            )
+        assert excinfo.value.code == "invalid_state"
+    assert await mismatch_manager.complete_device_authorization(
+        mismatch["handle"], user_id=41, binding="channel-binding"
+    ) == {"status": "pending", "interval": 5}
+
+    confidential_session = _ManagerSession(responses=[_ManagerResponse(200, start_payload)])
+    confidential_manager = _manager(
+        client_type="confidential",
+        session=confidential_session,
+        device_authorization_url=device_url,
+    )
+    await confidential_manager.start_device_authorization(user_id=41, binding="channel-binding")
+    assert confidential_session.post_calls[0][1]["data"]["client_secret"] == "client-secret"
+
+    expiry_session = _ManagerSession(responses=[_ManagerResponse(200, {**start_payload, "expires_in": 1})])
+    expiry_manager = _manager(session=expiry_session, device_authorization_url=device_url)
+    expiring = await expiry_manager.start_device_authorization(user_id=41, binding="channel-binding")
+    clock["now"] += 601
+    assert await expiry_manager.complete_device_authorization(
+        expiring["handle"], user_id=41, binding="channel-binding"
+    ) == {"status": "expired"}
+
+    clock["now"] += 1
+    pkce_session = _ManagerSession(
+        responses=[
+            _ManagerResponse(200, start_payload),
+            _ManagerResponse(200, {"access_token": "access-secret", "scope": "read"}),
+        ]
+    )
+    pkce_store = _ManagerStore()
+    pkce_manager = _manager(
+        session=pkce_session,
+        store=pkce_store,
+        device_authorization_url=device_url,
+        device_pkce=True,
+    )
+    pkce = await pkce_manager.start_device_authorization(user_id=41, binding="channel-binding")
+    assert pkce_session.post_calls[0][1]["data"]["code_challenge_method"] == "S256"
+    clock["now"] += 5
+    completed = await pkce_manager.complete_device_authorization(pkce["handle"], user_id=41, binding="channel-binding")
+    assert completed["status"] == "completed"
+    assert completed["account_id"] == "external-account"
+    assert pkce_session.post_calls[1][1]["data"]["code_verifier"]
+    assert len(pkce_store.saved) == 1
+    assert await pkce_manager.complete_device_authorization(pkce["handle"], user_id=41, binding="channel-binding") == {
+        "status": "expired"
+    }
+    assert len(pkce_store.saved) == 1
+
+    persistence_session = _ManagerSession(
+        responses=[
+            _ManagerResponse(200, start_payload),
+            _ManagerResponse(200, {"access_token": "access-secret", "scope": "read"}),
+        ]
+    )
+    persistence_manager = _manager(
+        session=persistence_session,
+        store=_ManagerStore(fail=True),
+        device_authorization_url=device_url,
+    )
+    persistence = await persistence_manager.start_device_authorization(user_id=41, binding="channel-binding")
+    clock["now"] += 5
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await persistence_manager.complete_device_authorization(
+            persistence["handle"], user_id=41, binding="channel-binding"
+        )
+    assert excinfo.value.code == "persistence"
+    assert await persistence_manager.complete_device_authorization(
+        persistence["handle"], user_id=41, binding="channel-binding"
+    ) == {"status": "expired"}
+
+    concurrent_session = _ManagerSession(
+        responses=[
+            _ManagerResponse(200, start_payload),
+            _ManagerResponse(200, {"access_token": "access-secret", "scope": "read"}),
+        ]
+    )
+    concurrent_store = _ManagerStore()
+    concurrent_manager = _manager(
+        session=concurrent_session,
+        store=concurrent_store,
+        device_authorization_url=device_url,
+    )
+    concurrent = await concurrent_manager.start_device_authorization(user_id=41, binding="channel-binding")
+    clock["now"] += 5
+    outcomes = await asyncio.gather(
+        concurrent_manager.complete_device_authorization(concurrent["handle"], user_id=41, binding="channel-binding"),
+        concurrent_manager.complete_device_authorization(concurrent["handle"], user_id=41, binding="channel-binding"),
+    )
+    assert sum(outcome["status"] == "completed" for outcome in outcomes) == 1
+    assert sum(outcome["status"] == "pending" for outcome in outcomes) == 1
+    assert len(concurrent_session.post_calls) == 2
+    assert len(concurrent_store.saved) == 1
+
+    class _BlockingResponse:
+        """Block the token response until the test cancels the device poll."""
+
+        def __init__(self):
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
+            self.status = 200
+
+        async def __aenter__(self):
+            self.entered.set()
+            await self.release.wait()
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return False
+
+        async def json(self):
+            return {"error": "authorization_pending"}
+
+    blocking = _BlockingResponse()
+    cancel_session = _ManagerSession(responses=[_ManagerResponse(200, start_payload), blocking])
+    cancel_manager = _manager(session=cancel_session, device_authorization_url=device_url)
+    cancellable = await cancel_manager.start_device_authorization(user_id=41, binding="channel-binding")
+    clock["now"] += 5
+    polling = asyncio.create_task(
+        cancel_manager.complete_device_authorization(cancellable["handle"], user_id=41, binding="channel-binding")
+    )
+    await blocking.entered.wait()
+    polling.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await polling
+    assert f"oauth2out:device:{cancellable['handle']}" in cancel_manager._flows.records
+    assert f"oauth2out:device-claim:{cancellable['handle']}" not in cancel_manager._flows.records

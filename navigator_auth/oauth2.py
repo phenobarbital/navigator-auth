@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import hmac
 import secrets
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Literal, Optional
 from urllib.parse import urlencode, urlsplit
@@ -57,6 +58,12 @@ _RESERVED_PARAMS = frozenset(
 _TIMEOUT = ClientTimeout(total=30)
 _CODE_PREFIX = "oauth2out:code:"
 _STATE_TTL = 600
+_DEVICE_PREFIX = "oauth2out:device:"
+_DEVICE_CLAIM_PREFIX = "oauth2out:device-claim:"
+_DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+_DEVICE_INTERVAL = 5
+_SLOW_DOWN_STEP = 5
+_now = time.time
 _GRANT_METADATA_KEYS = frozenset(
     {
         "display_name",
@@ -440,6 +447,249 @@ class StandardOAuth2Manager:
         except Exception:
             raise OAuth2ClientError("persistence", "unable to persist OAuth2 grant") from None
         return self._public(identity, metadata)
+
+    async def start_device_authorization(
+        self,
+        *,
+        user_id: int,
+        binding: str,
+        scopes: Sequence[str] | None = None,
+    ) -> dict:
+        """Return public device authorization values under an opaque local handle."""
+        url = self.descriptor.device_authorization_url
+        if not url:
+            raise OAuth2ClientError("configuration", "provider has no device authorization endpoint")
+        if not isinstance(binding, str) or not binding.strip():
+            raise OAuth2ClientError("configuration", "a session or channel binding is required")
+
+        requested_scopes = list(self.descriptor.default_scopes if scopes is None else scopes)
+        if not all(isinstance(scope, str) for scope in requested_scopes) or not set(requested_scopes).issubset(
+            self.descriptor.default_scopes
+        ):
+            raise OAuth2ClientError("configuration", "requested scopes are not allowed")
+
+        verifier = secrets.token_urlsafe(64) if self.descriptor.device_pkce else None
+        form: dict[str, Any] = {
+            "client_id": self._client_id,
+            "scope": " ".join(requested_scopes),
+        }
+        if self.descriptor.client_type == "confidential":
+            form["client_secret"] = self._client_secret
+        if verifier is not None:
+            form["code_challenge"] = generate_challenge(verifier)
+            form["code_challenge_method"] = "S256"
+
+        status, payload = await _post_form(self._session, url, form)
+        if status != 200 or payload.get("error") is not None:
+            raise OAuth2ClientError("invalid_response", "invalid device authorization response")
+
+        try:
+            device_code = payload["device_code"]
+            user_code = payload["user_code"]
+            verification_uri = payload["verification_uri"]
+            provider_expires_in = payload["expires_in"]
+            interval = payload.get("interval", _DEVICE_INTERVAL)
+            verification_uri_complete = payload.get("verification_uri_complete")
+            if (
+                not all(isinstance(value, str) and value for value in (device_code, user_code, verification_uri))
+                or isinstance(provider_expires_in, bool)
+                or not isinstance(provider_expires_in, int)
+                or provider_expires_in <= 0
+                or isinstance(interval, bool)
+                or not isinstance(interval, int)
+                or interval <= 0
+                or (
+                    verification_uri_complete is not None
+                    and (not isinstance(verification_uri_complete, str) or not verification_uri_complete)
+                )
+            ):
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            raise OAuth2ClientError("invalid_response", "invalid device authorization response") from None
+
+        expires_in = min(provider_expires_in, _STATE_TTL)
+        now = _now()
+        handle = secrets.token_urlsafe(32)
+        record = {
+            "user_id": user_id,
+            "binding": _digest(binding),
+            "provider": self.provider_id,
+            "device_code": device_code,
+            "verifier": verifier,
+            "scopes": requested_scopes,
+            "interval": interval,
+            "expires_at": now + expires_in,
+            "next_poll_at": now + interval,
+        }
+        await self._flows.set(
+            f"{_DEVICE_PREFIX}{handle}",
+            record,
+            ttl=max(1, int(record["expires_at"] - now)),
+        )
+
+        result = {
+            "handle": handle,
+            "verification_uri": verification_uri,
+            "user_code": user_code,
+            "expires_in": expires_in,
+            "interval": interval,
+        }
+        if verification_uri_complete is not None:
+            result["verification_uri_complete"] = verification_uri_complete
+        return result
+
+    async def complete_device_authorization(self, handle: str, *, user_id: int, binding: str) -> dict:
+        """Poll at most once per due interval and persist a successful grant exactly once."""
+        key = f"{_DEVICE_PREFIX}{handle}"
+        claim = f"{_DEVICE_CLAIM_PREFIX}{handle}"
+
+        preview = await self._flows.get(key)
+        if not isinstance(preview, Mapping):
+            active_claim = await self._flows.get(claim)
+            if isinstance(active_claim, Mapping):
+                interval = active_claim.get("interval", _DEVICE_INTERVAL)
+                return {"status": "pending", "interval": interval if isinstance(interval, int) else _DEVICE_INTERVAL}
+            return {"status": "expired"}
+
+        active_claim = await self._flows.get(claim)
+        if isinstance(active_claim, Mapping):
+            interval = active_claim.get("interval", _DEVICE_INTERVAL)
+            return {"status": "pending", "interval": interval if isinstance(interval, int) else _DEVICE_INTERVAL}
+
+        preview_interval = preview.get("interval", _DEVICE_INTERVAL)
+        if not isinstance(preview_interval, int) or isinstance(preview_interval, bool) or preview_interval <= 0:
+            preview_interval = _DEVICE_INTERVAL
+        await self._flows.set(
+            claim,
+            {"interval": preview_interval},
+            ttl=max(1, preview_interval + int(_TIMEOUT.total or _DEVICE_INTERVAL)),
+        )
+        record = await self._flows.getdel(key)
+        if not isinstance(record, Mapping):
+            return {"status": "pending", "interval": preview_interval}
+
+        expires_at = record.get("expires_at")
+        if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
+            await self._flows.delete(claim)
+            raise OAuth2ClientError("invalid_state", "invalid device authorization state")
+
+        async def restore() -> None:
+            remaining = max(1, int(expires_at - _now()))
+            await self._flows.set(key, dict(record), ttl=remaining)
+            await self._flows.delete(claim)
+
+        if (
+            record.get("provider") != self.provider_id
+            or record.get("user_id") != user_id
+            or not isinstance(binding, str)
+            or not isinstance(record.get("binding"), str)
+            or not hmac.compare_digest(record["binding"], _digest(binding))
+        ):
+            await restore()
+            raise OAuth2ClientError("invalid_state", "invalid device authorization state")
+
+        now = _now()
+        if now >= expires_at:
+            await self._flows.delete(claim)
+            return {"status": "expired"}
+
+        device_code = record.get("device_code")
+        verifier = record.get("verifier")
+        scopes = record.get("scopes")
+        interval = record.get("interval")
+        next_poll_at = record.get("next_poll_at")
+        if (
+            not isinstance(device_code, str)
+            or not device_code
+            or not isinstance(scopes, list)
+            or any(not isinstance(scope, str) for scope in scopes)
+            or not set(scopes).issubset(self.descriptor.default_scopes)
+            or isinstance(interval, bool)
+            or not isinstance(interval, int)
+            or interval <= 0
+            or isinstance(next_poll_at, bool)
+            or not isinstance(next_poll_at, (int, float))
+            or (self.descriptor.device_pkce and (not isinstance(verifier, str) or not verifier))
+            or (not self.descriptor.device_pkce and verifier is not None)
+        ):
+            await self._flows.delete(claim)
+            raise OAuth2ClientError("invalid_state", "invalid device authorization state")
+
+        if now < next_poll_at:
+            await restore()
+            return {"status": "pending", "interval": interval}
+
+        form = _token_form(
+            _DEVICE_GRANT,
+            client_id=self._client_id,
+            client_secret=self._client_secret,
+            include_secret=self.descriptor.client_type == "confidential",
+            device_code=device_code,
+            code_verifier=verifier,
+        )
+        try:
+            status, payload = await _post_form(self._session, self.descriptor.token_url, form)
+        except asyncio.CancelledError:
+            await restore()
+            raise
+        except OAuth2ClientError as error:
+            if error.code != "temporary":
+                await self._flows.delete(claim)
+                raise
+            record["next_poll_at"] = _now() + interval + _SLOW_DOWN_STEP
+            await restore()
+            return {"status": "pending", "interval": interval}
+
+        provider_error = payload.get("error")
+        if provider_error == "authorization_pending":
+            record["next_poll_at"] = _now() + interval
+            await restore()
+            return {"status": "pending", "interval": interval}
+        if provider_error == "slow_down":
+            record["interval"] = interval + _SLOW_DOWN_STEP
+            record["next_poll_at"] = _now() + record["interval"]
+            await restore()
+            return {"status": "pending", "interval": record["interval"]}
+        if provider_error == "access_denied":
+            await self._flows.delete(claim)
+            return {"status": "denied"}
+        if provider_error == "expired_token":
+            await self._flows.delete(claim)
+            return {"status": "expired"}
+        if status == 429 or status >= 500:
+            record["next_poll_at"] = _now() + interval + _SLOW_DOWN_STEP
+            await restore()
+            return {"status": "pending", "interval": interval}
+        if status != 200 or provider_error is not None:
+            await self._flows.delete(claim)
+            raise OAuth2ClientError("invalid_response", "invalid device token response")
+
+        scope = payload.get("scope")
+        if scope is not None and not isinstance(scope, str):
+            await self._flows.delete(claim)
+            raise OAuth2ClientError("invalid_response", "invalid device token response")
+        try:
+            token = _normalize_token(payload, scopes=None if isinstance(scope, str) else scopes)
+        except OAuth2ClientError:
+            await self._flows.delete(claim)
+            raise
+        except (TypeError, ValueError):
+            await self._flows.delete(claim)
+            raise OAuth2ClientError("invalid_response", "invalid device token response") from None
+
+        metadata = await self._verified_account(token)
+        try:
+            identity = await self._store.save_delegated_grant(
+                user_id,
+                self.provider_id,
+                token,
+                metadata=metadata,
+            )
+        except Exception:
+            await self._flows.delete(claim)
+            raise OAuth2ClientError("persistence", "unable to persist OAuth2 grant") from None
+        await self._flows.delete(claim)
+        return {"status": "completed", **self._public(identity, metadata)}
 
     async def _exchange_code(self, code: str, record: Mapping[str, Any]) -> TokenResponse:
         """One exchange attempt; the code is never retried."""
