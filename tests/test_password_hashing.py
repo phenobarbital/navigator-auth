@@ -2,13 +2,20 @@
 
 import asyncio
 import base64
+import logging
 import subprocess
 import sys
 import threading
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from navigator_auth.exceptions import AuthException, ConfigError
+from navigator_auth import conf as auth_conf
+from navigator_auth.backends.basic import BasicAuth
+from navigator_auth.backends.idp import IdentityProvider
+from navigator_auth.backends.oauth2.backend import Oauth2Provider
+from navigator_auth.exceptions import AuthException, ConfigError, FailedAuth, InvalidAuth
 from navigator_auth.libs import passwords
 
 
@@ -187,3 +194,284 @@ async def test_work_runs_off_loop_and_bounded() -> None:
             await cancelled_job
     finally:
         cancellation_gate.set()
+
+
+_PASSWORD = "synthetic-password"
+_LEGACY_HASH = (
+    "pbkdf2_sha256$80000$001122334455$"
+    "1iqmPKoVasyFHod6hCJZbQx47Owlat9DEES4JXAthD4="
+)
+
+
+class _PasswordConnection:
+    """Model the single conditional password update used during login."""
+
+    def __init__(self, row: dict, *, error: BaseException | None = None) -> None:
+        self.row = row
+        self.error = error
+        self.calls: list[tuple[str, tuple]] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return False
+
+    async def fetchval(self, sql: str, *args):
+        self.calls.append((sql, args))
+        if self.error is not None:
+            raise self.error
+        user_id, stored, new_hash = args
+        if self.row["user_id"] != user_id or self.row["password"] != stored:
+            return None
+        self.row["password"] = new_hash
+        return user_id
+
+
+class _PasswordPool:
+    """Return one isolated connection without installing a database fixture."""
+
+    def __init__(self, connection: _PasswordConnection) -> None:
+        self.connection = connection
+
+    async def acquire(self) -> _PasswordConnection:
+        return self.connection
+
+
+class _AsyncValue:
+    """Minimal async context manager for the MFA service and user lock."""
+
+    def __init__(self, value) -> None:
+        self.value = value
+
+    async def __aenter__(self):
+        return self.value
+
+    async def __aexit__(self, *_args):
+        return False
+
+
+def _identity_provider(row: dict, connection: _PasswordConnection) -> IdentityProvider:
+    """Build a real IdP verifier around isolated row and pool collaborators."""
+    provider = object.__new__(IdentityProvider)
+    provider.logger = logging.getLogger("test.password-upgrade")
+    provider.app = {"authdb": _PasswordPool(connection)}
+    provider.userid_attribute = "user_id"
+    provider.pwd_atrribute = "password"
+    provider.get_user = AsyncMock(side_effect=lambda _login: dict(row))
+    return provider
+
+
+def _basic_auth(provider: IdentityProvider) -> BasicAuth:
+    """Build BasicAuth around the supplied real identity provider methods."""
+    backend = object.__new__(BasicAuth)
+    backend._idp = provider
+    backend.logger = logging.getLogger("test.password-upgrade")
+    backend.userid_attribute = "user_id"
+    backend.username_attribute = "username"
+    backend.pwd_atrribute = "password"
+    return backend
+
+
+@pytest.mark.asyncio
+async def test_login_upgrades_legacy_hash() -> None:
+    """Check independent row and request values, then log in again."""
+    row = {
+        "user_id": 7,
+        "username": "alice",
+        "password": _LEGACY_HASH,
+        "is_active": True,
+    }
+    connection = _PasswordConnection(row)
+    provider = _identity_provider(row, connection)
+    provider.check_password = Mock(wraps=provider.check_password)
+    backend = _basic_auth(provider)
+
+    first = await backend.validate_user(login="alice", password=_PASSWORD)
+
+    provider.check_password.assert_called_once_with(_LEGACY_HASH, _PASSWORD, login="alice")
+    assert first is not row
+    assert first["password"] == row["password"]
+    assert row["password"].startswith("$argon2id$")
+    assert len(connection.calls) == 1
+    sql, arguments = connection.calls[0]
+    assert "WHERE user_id = $1 AND password = $2 RETURNING user_id" in sql
+    assert arguments[:2] == (7, _LEGACY_HASH)
+    assert arguments[2] == row["password"]
+
+    second = await backend.validate_user(login="alice", password=_PASSWORD)
+
+    assert second["password"] == row["password"]
+    assert provider.check_password.call_count == 2
+    assert len(connection.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_upgrade_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse the wrong password and skip ineligible upgrades."""
+    row = {"user_id": 7, "username": "alice", "password": _LEGACY_HASH}
+    connection = _PasswordConnection(row)
+    provider = _identity_provider(row, connection)
+    backend = _basic_auth(provider)
+
+    with pytest.raises(FailedAuth):
+        await backend.validate_user(login="alice", password="wrong-password")
+    assert connection.calls == []
+
+    row["password"] = passwords.hash_password(_PASSWORD)
+    current = await backend.validate_user(login="alice", password=_PASSWORD)
+    assert current["password"] == row["password"]
+    assert connection.calls == []
+
+    monkeypatch.setattr(passwords, "AUTH_PWD_ALGORITHM", passwords.PBKDF2_SHA256)
+    row["password"] = _LEGACY_HASH
+    compatible = await backend.validate_user(login="alice", password=_PASSWORD)
+    assert compatible["password"] == _LEGACY_HASH
+    assert connection.calls == []
+
+
+@pytest.mark.asyncio
+async def test_upgrade_lost_race_keeps_row() -> None:
+    """Preserve another writer's change and leave the request untouched."""
+    changed_hash = passwords.hash_password("changed-password")
+    row = {"user_id": 7, "password": changed_hash}
+    connection = _PasswordConnection(row)
+    provider = _identity_provider(row, connection)
+    request_user = SimpleNamespace(user_id=7, password=_LEGACY_HASH)
+
+    await provider.upgrade_password_hash(request_user, _LEGACY_HASH, _PASSWORD)
+
+    assert len(connection.calls) == 1
+    assert row["password"] == changed_hash
+    assert request_user.password == _LEGACY_HASH
+
+
+@pytest.mark.asyncio
+async def test_upgrade_failure_does_not_fail_login(caplog: pytest.LogCaptureFixture) -> None:
+    """Successful verification survives a storage failure."""
+    sensitive = f"storage leaked {_PASSWORD} {_LEGACY_HASH}"
+    row = {"user_id": 7, "username": "alice", "password": _LEGACY_HASH}
+    connection = _PasswordConnection(row, error=RuntimeError(sensitive))
+    provider = _identity_provider(row, connection)
+    backend = _basic_auth(provider)
+
+    with caplog.at_level(logging.WARNING, logger="test.password-upgrade"):
+        user = await backend.validate_user(login="alice", password=_PASSWORD)
+
+    assert user["password"] == _LEGACY_HASH
+    messages = [record.getMessage() for record in caplog.records if record.name == "test.password-upgrade"]
+    assert messages == ["Password upgrade failed: RuntimeError"]
+    assert sensitive not in caplog.text
+    assert _PASSWORD not in caplog.text
+    assert _LEGACY_HASH not in caplog.text
+
+    cancelled = _PasswordConnection(row, error=asyncio.CancelledError())
+    provider.app = {"authdb": _PasswordPool(cancelled)}
+    with pytest.raises(asyncio.CancelledError):
+        await provider.upgrade_password_hash(dict(row), _LEGACY_HASH, _PASSWORD)
+
+
+def test_idp_check_password_errors() -> None:
+    """Check null and unusable storage separately."""
+    provider = object.__new__(IdentityProvider)
+
+    with pytest.raises(InvalidAuth) as missing:
+        provider.check_password(None, _PASSWORD, login="alice")
+    assert missing.value.status == 412
+    assert _PASSWORD not in str(missing.value)
+
+    with pytest.raises(InvalidAuth) as unusable:
+        provider.check_password("unknown$stored$value", _PASSWORD, login="alice")
+    assert unusable.value.status == 401
+    assert _PASSWORD not in str(unusable.value)
+    assert "unknown$stored$value" not in str(unusable.value)
+
+
+@pytest.mark.asyncio
+async def test_mfa_login_with_legacy_hash(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first login sees consistent hashes without resetting security state."""
+    row = {
+        "user_id": 7,
+        "username": "alice",
+        "password": _LEGACY_HASH,
+        "is_active": True,
+    }
+    security_state = {
+        "sessions": ("session-1",),
+        "trusted_devices": ("device-1",),
+        "generation": 9,
+    }
+    connection = _PasswordConnection(row)
+    provider = _identity_provider(row, connection)
+    fresh_reads = []
+
+    def fresh_user(_uid, **_kwargs):
+        fresh = dict(row)
+        fresh_reads.append(fresh)
+        return fresh
+
+    provider.user_from_id = AsyncMock(side_effect=fresh_user)
+    backend = _basic_auth(provider)
+    backend.get_payload = AsyncMock(return_value=("alice", _PASSWORD))
+    backend.open_session = AsyncMock(return_value={"token": "session"})
+
+    security = SimpleNamespace(
+        user_lock=Mock(side_effect=lambda _uid: _AsyncValue(object())),
+        commit_before_session=AsyncMock(),
+    )
+    services = SimpleNamespace(
+        available=True,
+        backend=SimpleNamespace(_idp=provider),
+        security=security,
+        evaluate=AsyncMock(return_value=SimpleNamespace(state="none")),
+    )
+    monkeypatch.setattr(auth_conf, "AUTH_BASIC_2FA_ENABLED", True)
+    monkeypatch.setattr(
+        "navigator_auth.backends.basic.mfa_services_lease",
+        lambda _app: _AsyncValue(services),
+    )
+
+    result = await backend.authenticate(SimpleNamespace(app={}))
+
+    assert result == {"token": "session"}
+    assert row["password"].startswith("$argon2id$")
+    provider.user_from_id.assert_awaited_once()
+    assert len(fresh_reads) == 1
+    assert fresh_reads[0] is not row
+    assert fresh_reads[0]["password"] == row["password"]
+    assert security_state == {
+        "sessions": ("session-1",),
+        "trusted_devices": ("device-1",),
+        "generation": 9,
+    }
+    security.commit_before_session.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_oauth2_form_upgrades_legacy_hash() -> None:
+    """A form POST reaches the real IdP verifier and upgrades the row."""
+    row = {
+        "user_id": 7,
+        "username": "alice",
+        "password": _LEGACY_HASH,
+        "is_active": True,
+    }
+    connection = _PasswordConnection(row)
+    provider = _identity_provider(row, connection)
+    oauth = object.__new__(Oauth2Provider)
+    oauth._idp = provider
+    oauth._login_guard = None
+    oauth.logger = logging.getLogger("test.password-upgrade.oauth2")
+    oauth.get_login_form = AsyncMock(return_value=("alice", _PASSWORD, {}))
+    response = SimpleNamespace()
+    oauth._authorize_redirect = Mock(return_value=response)
+    oauth._create_user_session = AsyncMock(return_value=True)
+    oauth._publish_login = Mock()
+    oauth._set_login_device = Mock()
+
+    result = await oauth.auth_login(SimpleNamespace(method="POST"))
+
+    assert result is response
+    assert row["password"].startswith("$argon2id$")
+    assert len(connection.calls) == 1
+    oauth._create_user_session.assert_awaited_once()

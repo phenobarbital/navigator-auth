@@ -30,6 +30,7 @@ from ..exceptions import (
 )
 from ..responses import JSONResponse
 from ..libs.expiry import expiry_fields
+from navigator_auth.libs.passwords import run_password_work
 from ..libs.credential_envelope import CredentialHandshake, ENVELOPE_FIELD
 from ..libs.login_attempts import (
     Admission,
@@ -202,7 +203,8 @@ class BasicAuth(BaseAuthBackend):
         except (ValidationError, TypeError, ValueError) as ex:
             raise InvalidAuth(f"Invalid credentials on User {login}") from ex
         try:
-            if self._idp.check_password(pwd, password, login=login):
+            if await run_password_work(self._idp.check_password, pwd, password, login=login):
+                await self._idp.upgrade_password_hash(user, pwd, password)
                 # return the user Object
                 return user
             else:
