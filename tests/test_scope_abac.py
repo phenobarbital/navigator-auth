@@ -549,23 +549,27 @@ def test_native_credential_contract() -> None:
     assert "auth_methods" not in unconstrained_wire
     assert "api_keys" not in unconstrained_wire
 
-    direct_policy = [{
-        "name": "wire-contract",
-        "effect": "allow",
-        "resources": ["tool:credential"],
-        "actions": ["tool:execute"],
-        "subjects": {
-            "auth_methods": ["apikey"],
-            "api_keys": [{"user_id": 42, "device_id": device_a}],
-        },
-    }]
-    unconstrained = [{
-        "name": "unconstrained",
-        "effect": "allow",
-        "resources": ["tool:credential"],
-        "actions": ["tool:execute"],
-        "subjects": {},
-    }]
+    direct_policy = [
+        {
+            "name": "wire-contract",
+            "effect": "allow",
+            "resources": ["tool:credential"],
+            "actions": ["tool:execute"],
+            "subjects": {
+                "auth_methods": ["apikey"],
+                "api_keys": [{"user_id": 42, "device_id": device_a}],
+            },
+        }
+    ]
+    unconstrained = [
+        {
+            "name": "unconstrained",
+            "effect": "allow",
+            "resources": ["tool:credential"],
+            "actions": ["tool:execute"],
+            "subjects": {},
+        }
+    ]
     environment_context = evaluator._build_env_dict(environment)
     valid_context = {
         "username": "alice",
@@ -577,13 +581,16 @@ def test_native_credential_contract() -> None:
         "api_key_device_id": device_a,
         "action": "tool:execute",
     }
-    assert evaluate_single(
-        json.dumps(unconstrained),
-        "tool:credential",
-        "tool:execute",
-        valid_context,
-        environment_context,
-    )["allowed"] is True
+    assert (
+        evaluate_single(
+            json.dumps(unconstrained),
+            "tool:credential",
+            "tool:execute",
+            valid_context,
+            environment_context,
+        )["allowed"]
+        is True
+    )
 
     for malformed in (
         {**valid_context, "api_key_user_id": True},
@@ -608,20 +615,25 @@ def test_native_credential_contract() -> None:
         assert batch == {"allowed": [], "denied": ["tool:credential"]}
 
     for selector in ("auth_methods", "api_keys"):
-        empty_policy = [{
-            "name": f"empty-{selector}",
-            "effect": "allow",
-            "resources": ["tool:credential"],
-            "actions": ["tool:execute"],
-            "subjects": {selector: []},
-        }]
-        assert evaluate_single(
-            json.dumps(empty_policy),
-            "tool:credential",
-            "tool:execute",
-            valid_context,
-            environment_context,
-        )["allowed"] is False
+        empty_policy = [
+            {
+                "name": f"empty-{selector}",
+                "effect": "allow",
+                "resources": ["tool:credential"],
+                "actions": ["tool:execute"],
+                "subjects": {selector: []},
+            }
+        ]
+        assert (
+            evaluate_single(
+                json.dumps(empty_policy),
+                "tool:credential",
+                "tool:execute",
+                valid_context,
+                environment_context,
+            )["allowed"]
+            is False
+        )
 
 
 def test_credential_cache_isolation(monkeypatch) -> None:
@@ -632,19 +644,21 @@ def test_credential_cache_isolation(monkeypatch) -> None:
 
     def make_evaluator() -> PolicyEvaluator:
         evaluator = PolicyEvaluator()
-        evaluator.load_policies([
-            ResourcePolicy(
-                name="cache-credentials",
-                effect=PolicyEffect.ALLOW,
-                resources=["tool:credential"],
-                actions=["tool:execute"],
-                subjects={
-                    "groups": ["*"],
-                    "auth_methods": ["apikey"],
-                    "api_keys": [{"user_id": 42, "device_id": device_a}],
-                },
-            )
-        ])
+        evaluator.load_policies(
+            [
+                ResourcePolicy(
+                    name="cache-credentials",
+                    effect=PolicyEffect.ALLOW,
+                    resources=["tool:credential"],
+                    actions=["tool:execute"],
+                    subjects={
+                        "groups": ["*"],
+                        "auth_methods": ["apikey"],
+                        "api_keys": [{"user_id": 42, "device_id": device_a}],
+                    },
+                )
+            ]
+        )
         return evaluator
 
     def check(evaluator: PolicyEvaluator, context) -> bool:
@@ -680,11 +694,7 @@ def test_credential_cache_isolation(monkeypatch) -> None:
     for variant in variants:
         check(evaluator, variant)
     assert evaluator.get_stats()["cache_misses"] == misses_before + len(variants)
-    assert all(
-        not isinstance(component, MagicMock)
-        for cache_key in evaluator._cache
-        for component in cache_key
-    )
+    assert all(not isinstance(component, MagicMock) for cache_key in evaluator._cache for component in cache_key)
 
     batch_stats = evaluator.get_stats().copy()
     assert evaluator.filter_resources(
