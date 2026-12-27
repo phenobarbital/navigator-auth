@@ -130,8 +130,8 @@ class CredentialSubjectError(ValueError):
 
 
 _AUTH_METHODS = frozenset({"apikey", "bearer", "cookie", "django", "partner", "token"})
-_I64_MIN = -(2 ** 63)
-_I64_MAX = 2 ** 63 - 1
+_I64_MIN = -(2**63)
+_I64_MAX = 2**63 - 1
 _CREDENTIAL_SUBJECT_ERROR = "Invalid credential subject selector"
 _SUBJECTS_SHAPE_ERROR = "Policy subjects must be a mapping of known keys"
 _MEMBERSHIP_KEYS = ("groups", "users", "roles", "exclude_groups", "exclude_users")
@@ -201,10 +201,7 @@ class SubjectSpec:
         if self.api_keys is not None:
             if not isinstance(self.api_keys, set) or not self.api_keys:
                 raise _credential_error()
-            self.api_keys = {
-                _normalize_api_key_identity(identity)
-                for identity in self.api_keys
-            }
+            self.api_keys = {_normalize_api_key_identity(identity) for identity in self.api_keys}
 
         if self.api_keys is not None and self.auth_methods is not None and "apikey" not in self.auth_methods:
             raise _credential_error()
@@ -249,8 +246,8 @@ class SubjectSpec:
         cls.check_shape(data)
         data = data or {}
         auth_methods = None
-        if 'auth_methods' in data:
-            raw_methods = data['auth_methods']
+        if "auth_methods" in data:
+            raw_methods = data["auth_methods"]
             if not isinstance(raw_methods, list) or not raw_methods:
                 raise _credential_error()
             auth_methods = set()
@@ -260,30 +257,26 @@ class SubjectSpec:
                 auth_methods.add(method)
 
         api_keys = None
-        if 'api_keys' in data:
-            raw_api_keys = data['api_keys']
+        if "api_keys" in data:
+            raw_api_keys = data["api_keys"]
             if not isinstance(raw_api_keys, list) or not raw_api_keys:
                 raise _credential_error()
             api_keys = set()
             for selector in raw_api_keys:
                 if not isinstance(selector, dict):
                     raise _credential_error()
-                if 'user_id' not in selector or set(selector) - {'user_id', 'device_id'}:
+                if "user_id" not in selector or set(selector) - {"user_id", "device_id"}:
                     raise _credential_error()
-                if 'device_id' in selector and selector['device_id'] is None:
+                if "device_id" in selector and selector["device_id"] is None:
                     raise _credential_error()
-                api_keys.add(
-                    _normalize_api_key_identity(
-                        (selector['user_id'], selector.get('device_id'))
-                    )
-                )
+                api_keys.add(_normalize_api_key_identity((selector["user_id"], selector.get("device_id"))))
 
         return cls(
-            groups=_names(data.get('groups', ())),
-            users=_names(data.get('users', ())),
-            roles=_names(data.get('roles', ())),
-            exclude_groups=_names(data.get('exclude_groups', ())),
-            exclude_users=_names(data.get('exclude_users', ())),
+            groups=_names(data.get("groups", ())),
+            users=_names(data.get("users", ())),
+            roles=_names(data.get("roles", ())),
+            exclude_groups=_names(data.get("exclude_groups", ())),
+            exclude_users=_names(data.get("exclude_users", ())),
             auth_methods=auth_methods,
             api_keys=api_keys,
         )
@@ -327,7 +320,7 @@ class SubjectSpec:
                 if not isinstance(auth_mechanism, str) or auth_mechanism not in self.auth_methods:
                     return False
             if self.api_keys is not None:
-                if auth_mechanism != 'apikey':
+                if auth_mechanism != "apikey":
                     return False
                 try:
                     owner, device_id = _normalize_api_key_identity(api_key_identity)

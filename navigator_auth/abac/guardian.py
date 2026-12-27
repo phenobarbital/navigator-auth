@@ -341,9 +341,7 @@ class PEP(BaseHandler):
             }
             return self.json_response(response=msg, status=403)
 
-    async def _check_subject(
-        self, request: web.Request, pdp, data: dict, env: Environment
-    ) -> web.Response:
+    async def _check_subject(self, request: web.Request, pdp, data: dict, env: Environment) -> web.Response:
         """Answer a /check request for the named user from the policy evaluator.
 
         A caller may ask about themselves; only a superuser may ask about anyone
