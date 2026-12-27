@@ -123,6 +123,7 @@ addopts = [
 ]
 markers = [
   "xmlsec: marks tests requiring the xmlsec1 binary (pysaml2 signing/verification)",
+  "e2e: live tests against a running server (skipped when it is unreachable)",
 ]
 log_cli = true
 log_cli_level = "DEBUG"
