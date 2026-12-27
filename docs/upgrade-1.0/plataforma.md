@@ -144,6 +144,8 @@ Las variables con JSON van en una sola línea. En un `.env`, entre comillas simp
 `navigator_auth.mfa.policy.apply_tenant_policy(...)`, no con SQL. Empiece por `optional`. Antes de `enforced` ejecute,
 desde un checkout de navigator-auth, `python -m scripts.preflight_mfa --org-id N`: detecta a quién dejaría fuera.
 
+Para exigirlo a todos, con o sin organización, use `AUTH_MFA_MINIMUM_MODE=enforced` (revise antes con `--all`).
+
 ### Auditoría con OpenTelemetry
 
 ```bash

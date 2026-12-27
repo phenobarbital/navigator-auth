@@ -72,6 +72,7 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 | `AUTH_MFA_BACKUP_CODE_COUNT` | entero | `10` |
 | `AUTH_MFA_BACKUP_CODE_LENGTH` | entero | `8` |
 | `AUTH_MFA_LOCK_TIMEOUT` | texto | `5.0` |
+| `AUTH_MFA_MINIMUM_MODE` | texto | `off` |
 | `AUTH_MFA_NOTIFY_CALLBACK` | texto | — |
 | `AUTH_MFA_RETRY_INTERVAL` | entero | `15` |
 | `AUTH_MISSING_ACCOUNT` | texto | `create` |

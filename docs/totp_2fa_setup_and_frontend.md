@@ -54,6 +54,10 @@ Cambie la política con `navigator_auth.mfa.policy.apply_tenant_policy(...)`, no
 un `UPDATE` directo: así se revocan los dispositivos de confianza y se audita.
 Antes de pasar a `enforced` ejecute `python -m scripts.preflight_mfa --org-id N`.
 
+Para exigirlo a todos, también a quien no tiene organización y a los usuarios nuevos, use
+`AUTH_MFA_MINIMUM_MODE=enforced`: ninguna organización puede bajar de ese mínimo. Antes ejecute
+`python -m scripts.preflight_mfa --all`.
+
 Un superusuario en tenant `enforced` **debe** tener un factor fuerte (TOTP o passkey);
 no tiene el respaldo por correo.
 
