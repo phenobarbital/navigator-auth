@@ -92,7 +92,7 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 | `AUTH_PROBE_THRESHOLD` | entero | `20` |
 | `AUTH_PROBE_WINDOW` | entero | `60` |
 | `AUTH_PROTECTED_GROUPS` | texto | `superuser,security_admin` |
-| `AUTH_PWD_ALGORITHM` | texto | `pbkdf2_sha256` |
+| `AUTH_PWD_ALGORITHM` | texto | `argon2id` |
 | `AUTH_PWD_DIGEST` | texto | `sha256` |
 | `AUTH_PWD_LENGTH` | texto | `32` |
 | `AUTH_PWD_SALT_LENGTH` | texto | `6` |
@@ -297,6 +297,15 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 | `XFRAME_OPTIONS` | texto | `DENY` |
 | `XREFERER_POLICY` | booleano | `True` |
 | `XSS_PROTECTION` | texto | `1; mode=block` |
+
+### Contraseñas
+
+`AUTH_PWD_ALGORITHM` acepta `argon2id` (el valor por defecto) y `pbkdf2_sha256`. El primer
+valor escribe Argon2id; el segundo conserva PBKDF2 para instalaciones que lo requieren. En un
+despliegue gradual, instale primero la versión 1.2.0 en todos los nodos con
+`AUTH_PWD_ALGORITHM=pbkdf2_sha256`, mantenga esa etapa breve y después cambie todos los nodos a
+`argon2id`. Volver a una versión anterior a 1.2.0 tras actualizar hashes bloquea a esos usuarios
+hasta que restablezcan la contraseña.
 
 ## Leídas fuera de `conf.py`
 
