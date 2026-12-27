@@ -98,13 +98,36 @@ class TooManyAttempts(AuthException):
 
     Attributes:
         retry_after: Seconds until a new attempt is accepted.
+        unlock: Optional channel through which the client can leave the lock.
     """
 
     code = "too_many_attempts"
 
-    def __init__(self, message: str = None, retry_after: int = 0, status=429):
+    def __init__(
+        self,
+        message: str = None,
+        retry_after: int = 0,
+        status=429,
+        unlock: Optional[str] = None,
+    ):
+        """Initialize a lock response and its optional unlock channel."""
         super().__init__(message or "Too many failed login attempts, try again later.", status=status)
         self.retry_after = max(1, int(retry_after))
+        self.unlock = unlock
+
+
+class LoginChallengeRequired(AuthException):
+    """The login must carry proof of work before evaluating the password."""
+
+    code = "challenge_required"
+
+    def __init__(self, challenge: dict, status: int = 401) -> None:
+        super().__init__("Login challenge required", status=status)
+        self.challenge = challenge
+
+    def payload(self) -> dict:
+        """Return the challenge fields of the HTTP body."""
+        return dict(self.challenge)
 
 
 class AuthExpired(AuthException):
