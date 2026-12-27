@@ -7,6 +7,7 @@ from navigator_auth.handlers.model import ModelHandler
 from navigator_auth.abac.storages.pg import ModelPolicy
 from navigator.views import BaseView
 from navigator_auth.abac.mixin import ABACMixin, require_action
+from navigator_auth.abac.policies.resources import CredentialSubjectError
 from navigator_auth.exceptions import PolicyReloadError
 
 
@@ -92,7 +93,7 @@ class PolicyReloadView(ABACMixin, BaseView):
         pdp = self.request.app["abac"]
         try:
             count = await pdp.reload_policies()
-        except PolicyReloadError as exc:
+        except (PolicyReloadError, CredentialSubjectError) as exc:
             last = pdp.reload_status.last_success_at
             return web.json_response(
                 {

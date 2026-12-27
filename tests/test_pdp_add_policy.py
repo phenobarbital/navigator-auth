@@ -1,6 +1,8 @@
 """PDP.add_policy / PDP(policies=) are enforced by the evaluator (FEAT-109 M2)."""
 
 import asyncio
+import inspect
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -16,6 +18,7 @@ from navigator_auth.abac.policies.adapter import PolicyAdapter
 from navigator_auth.abac.policies.evaluator import PolicyLoader
 from navigator_auth.abac.policies.resource_policy import ResourcePolicy
 from navigator_auth.abac.policies.resources import CredentialSubjectError, ResourceType
+from navigator_auth.abac.policyhandler import PolicyReloadView
 from navigator_auth.abac.storages.yaml_storage import YAMLStorage
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 
@@ -490,3 +493,42 @@ async def test_tenant_evaluator_includes_registered(pdp_with_storage):
     evaluator = await pdp_with_storage._build_tenant_evaluator(5, 7)
 
     assert evaluator._index.get_by_name("public_dashboard") is not None
+
+
+@pytest.mark.asyncio
+async def test_startup_bad_legacy_yaml_row_keeps_db_rules(pdp_with_storage: PDP, tmp_path: Path) -> None:
+    """Without selectors, a bad row in one source does not drop the other source's rules."""
+    pdp = pdp_with_storage
+    db_deny = {
+        "name": "db_deny",
+        "policy_type": "resource",
+        "effect": "DENY",
+        "resources": ["uri:/admin/*"],
+        "actions": ["uri:read"],
+    }
+    pdp.storage.load_policies = AsyncMock(return_value=[db_deny])
+    pdp.yaml_storage = _write_policy_dir(tmp_path / "bad", {**_LEGACY_YAML_POLICY, "priority": "high"})
+
+    await pdp._load_policies()
+
+    assert [policy.name for policy in pdp.evaluator._index.all()] == ["db_deny"]
+    assert "DB and YAML storage" in pdp.reload_status.last_error
+
+
+@pytest.mark.asyncio
+async def test_reload_view_reports_credential_error_as_stale() -> None:
+    """A rejected selector yields the same stale 503 as any other failed reload."""
+    status = MagicMock(last_success_at=None)
+    pdp = MagicMock(reload_status=status)
+    pdp.reload_policies = AsyncMock(side_effect=CredentialSubjectError("Invalid credential subject selector"))
+    view = MagicMock()
+    view.request.app = {"abac": pdp}
+
+    response = await inspect.unwrap(PolicyReloadView.post)(view)
+
+    assert response.status == 503
+    assert json.loads(response.text) == {
+        "status": "stale",
+        "error": "Invalid credential subject selector",
+        "last_success_at": None,
+    }

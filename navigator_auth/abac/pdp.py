@@ -301,7 +301,7 @@ class PDP:
 
         attempt = datetime.now(timezone.utc)
         errors: list[str] = []
-        staged: list[dict] = []
+        sources: list[tuple[str, list[dict]]] = []
 
         def record_credential_failure(exc: CredentialSubjectError) -> None:
             """Record a credential failure without exposing selector values."""
@@ -321,7 +321,7 @@ class PDP:
         try:
             policies = await self.storage.load_policies()
             if policies:
-                staged.extend(policies)
+                sources.append(("DB storage", list(policies)))
         except CredentialSubjectError as exc:
             record_credential_failure(exc)
             raise
@@ -334,7 +334,7 @@ class PDP:
             try:
                 yaml_policies = await self.yaml_storage.load_policies()
                 if yaml_policies:
-                    staged.extend(yaml_policies)
+                    sources.append(("YAML storage", list(yaml_policies)))
             except CredentialSubjectError as exc:
                 record_credential_failure(exc)
                 raise
@@ -342,14 +342,25 @@ class PDP:
                 self.logger.error(f"Error loading policies from YAML storage: {exc}")
                 errors.append(f"YAML storage: {exc}")
 
+        staged = [row for _, rows in sources for row in rows]
         try:
-            self._load_policy_dicts(staged, "DB and YAML storage")
+            label = sources[0][0] if len(sources) == 1 else "DB and YAML storage"
+            self._load_policy_dicts(staged, label)
         except CredentialSubjectError as exc:
             record_credential_failure(exc)
             raise
         except Exception as exc:
             self.logger.error("Error loading policies from DB and YAML storage: %s", exc)
             errors.append(f"DB and YAML storage: {exc}")
+            # Without credential selectors there is nothing to publish atomically:
+            # one source's bad row must not drop the other source's rules.
+            if not any(isinstance(row, dict) and PolicyAdapter._has_credential_selectors(row) for row in staged):
+                for source, rows in sources:
+                    try:
+                        self._load_policy_dicts(rows, source)
+                    except Exception as source_exc:
+                        self.logger.error("Error loading policies from %s: %s", source, source_exc)
+                        errors.append(f"{source}: {source_exc}")
 
         if errors:
             self._reload_status = ReloadStatus(last_attempt_at=attempt, last_error="; ".join(errors))
@@ -556,7 +567,7 @@ class PDP:
             await self.yaml_storage.close()
 
     async def reload_policies(self) -> int:
-        """Reload every source atomically or raise PolicyReloadError."""
+        """Reload every source atomically or raise PolicyReloadError or CredentialSubjectError."""
         async with self._reload_lock:
             attempt = datetime.now(timezone.utc)
 
