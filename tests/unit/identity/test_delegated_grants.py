@@ -1,5 +1,7 @@
 """Delegated grants on the Identity Vault: exact accounts, rotation, disconnect (FEAT-142)."""
 
+import asyncio
+import contextvars
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import UUID
@@ -14,6 +16,7 @@ from navigator_auth.identity.refresh import _refresh_locked
 from navigator_auth.identity.store import IdentityStore
 from navigator_auth.identity.types import TokenResponse
 from navigator_auth.models import UserIdentity
+from navigator_auth.oauth2 import OAuth2ClientError, OAuth2ProviderDescriptor, StandardOAuth2Manager
 
 PROVIDER = "acme-tools"
 OWNER_1, OWNER_2 = 41, 42
@@ -448,3 +451,287 @@ async def test_refresh_core_persists_valid_expiring_token():
     assert await _refresh_locked(store, refresher, current, leeway=60) == (current, rotated)
     assert calls == ["old-refresh"]
     assert store.writes == [(current, rotated)]
+
+
+class _ProviderResponse:
+    """One scripted provider answer; a revocation success has no JSON body."""
+
+    def __init__(self, status: int, payload: dict | None) -> None:
+        self.status = status
+        self.payload = payload
+
+    async def __aenter__(self) -> "_ProviderResponse":
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback) -> bool:
+        return False
+
+    async def json(self):
+        if self.payload is None:
+            raise ValueError("empty body")
+        return self.payload
+
+
+class _ProviderSession:
+    """Records every provider request and replays ``answer``."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.answer: tuple[int, dict | None] | Exception = (200, {"access_token": "new-access"})
+        self.gate: asyncio.Event | None = None
+
+    def post(self, url, *, data, **kwargs):
+        del kwargs
+        self.calls.append((url, dict(data)))
+        answer = self.answer
+        gate = self.gate
+
+        class _Context:
+            async def __aenter__(self):
+                if gate is not None:
+                    await gate.wait()
+                if isinstance(answer, Exception):
+                    raise answer
+                return _ProviderResponse(*answer)
+
+            async def __aexit__(self, exc_type, exc, traceback):
+                return False
+
+        return _Context()
+
+
+@pytest.fixture
+def lifecycle(memory_store, monkeypatch: pytest.MonkeyPatch):
+    """The memory store with a mutually exclusive advisory lock and keyed row reads."""
+    store, _, rows = memory_store
+    held: set[str] = set()
+    acquired: list[str] = []
+
+    async def fetchval(connection, statement: str, key: str) -> bool:
+        del connection
+        if statement == store_module._REFRESH_UNLOCK:
+            held.discard(key)
+            return True
+        if key in held:
+            return False
+        held.add(key)
+        acquired.append(key)
+        return True
+
+    async def get_row(**criteria):
+        for row in rows:
+            if all(getattr(row, column) == value for column, value in criteria.items()):
+                return row
+        raise NoDataFound("no row")
+
+    monkeypatch.setattr(_Connection, "fetchval", fetchval)
+    monkeypatch.setattr(store_module, "_REFRESH_LOCK_POLL", 0.001)
+    monkeypatch.setattr(UserIdentity, "get", get_row)
+    # get_one assigns the class-wide connection; restore it after the test
+    monkeypatch.setattr(UserIdentity.Meta, "connection", None, raising=False)
+    return store, rows, acquired
+
+
+def _manager(store, session, **descriptor) -> StandardOAuth2Manager:
+    """A confidential-client manager over the shared store."""
+    values = {
+        "provider_id": PROVIDER,
+        "display_name": "Acme",
+        "authorization_url": "https://idp.example.com/authorize",
+        "token_url": "https://idp.example.com/token",
+        "revoke_url": "https://idp.example.com/revoke",
+        "default_scopes": ["read"],
+        "identity_probe": {"url": "https://idp.example.com/me", "account_id_path": "id"},
+        **descriptor,
+    }
+    return StandardOAuth2Manager(
+        OAuth2ProviderDescriptor.model_validate(values),
+        client_id="client-id",
+        client_secret="client-secret",
+        redirect_uri="https://app.example.com/callback",
+        session=session,
+        flows=None,
+        store=store,
+    )
+
+
+async def _save(store, account: str, *, expiring: bool = True, refresh: str | None = None) -> UserIdentity:
+    """Persist one grant, expiring within the default leeway unless stated otherwise."""
+    token = grant(account, access=f"{account}-access", refresh=refresh or f"{account}-refresh")
+    if expiring:
+        token.expires_at = datetime.now(timezone.utc) + timedelta(seconds=10)
+    return await store.save_delegated_grant(OWNER_1, PROVIDER, token, metadata={})
+
+
+async def _failure(awaitable) -> OAuth2ClientError:
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await awaitable
+    return excinfo.value
+
+
+@pytest.mark.asyncio
+async def test_delegated_rotation(lifecycle, monkeypatch: pytest.MonkeyPatch):
+    """Shared guard, reread, retained or rotated refresh token, invalid grant, failed write, concurrent disconnect."""
+    store, _, acquired = lifecycle
+    session = _ProviderSession()
+    first, second = _manager(store, session), _manager(store, session)
+
+    async def read(manager, account: str):
+        return await manager.get_valid_token(user_id=OWNER_1, account_id=account)
+
+    async def stored(account: str) -> TokenResponse:
+        row = await store.get_for_provider_account(OWNER_1, PROVIDER, account)
+        return store.decrypt_credential(row)
+
+    # a live token needs neither the provider nor the lock
+    await _save(store, "live", expiring=False)
+    acquired.clear()
+    assert (await read(first, "live")).access_token == "live-access"
+    assert session.calls == []
+    assert acquired == []
+
+    # two workers, one refresh; the omitted refresh token is retained; B is untouched
+    await _save(store, "A")
+    other = await _save(store, "B")
+    other_sealed = (other.access_token, other.refresh_token, other.refreshed_at)
+    acquired.clear()
+    session.answer = (200, {"access_token": "A-new", "expires_in": 3600})
+    session.gate = asyncio.Event()
+    tasks = [asyncio.create_task(read(manager, "A")) for manager in (first, second)]
+    await asyncio.sleep(0.02)
+    session.gate.set()
+    results = await asyncio.gather(*tasks)
+    session.gate = None
+    assert [token.access_token for token in results] == ["A-new", "A-new"]
+    assert len(session.calls) == 1
+    assert session.calls[0][1]["refresh_token"] == "A-refresh"
+    # one acquisition per caller, both on the exact (provider, user, account) key
+    assert acquired == [store_module._REFRESH_LOCK_KEY.format(provider=PROVIDER, user_id=OWNER_1, provider_user_id="A")] * 2
+    assert (await stored("A")).refresh_token == "A-refresh"
+    assert (other.access_token, other.refresh_token, other.refreshed_at) == other_sealed
+
+    # a rotated refresh token is committed before the method returns
+    await _save(store, "C")
+    session.answer = (200, {"access_token": "C-new", "refresh_token": "C-rotated", "expires_in": 3600})
+    acquired.clear()
+    assert (await read(first, "C")).access_token == "C-new"
+    assert len(acquired) == 1
+    assert (await stored("C")).refresh_token == "C-rotated"
+
+    # failures make exactly one request and leave the grant as it was
+    await _save(store, "D")
+    for answer, code, retryable in (
+        ((400, {"error": "invalid_grant"}), "relink_required", False),
+        ((503, {}), "temporary", True),
+        (asyncio.TimeoutError(), "temporary", True),
+        ((429, None), "temporary", True),
+        ((401, {"error": "invalid_client"}), "invalid_response", False),
+        ((200, {"token_type": "Bearer"}), "invalid_response", False),
+        ((200, {"access_token": "D-wide", "scope": "read write"}), "relink_required", False),
+    ):
+        session.answer = answer
+        session.calls.clear()
+        error = await _failure(read(first, "D"))
+        assert (error.code, error.retryable) == (code, retryable)
+        assert len(session.calls) == 1
+        assert (await stored("D")).access_token == "D-access"
+        assert (await stored("D")).refresh_token == "D-refresh"
+
+    # a failed vault write never returns the rotated secret
+    async def reject_write(connection, identity_id, provider_user_id, changes):
+        return False
+
+    async def broken_write(connection, identity_id, provider_user_id, changes):
+        raise RuntimeError("database unavailable")
+
+    for account, write in (("E", reject_write), ("F", broken_write)):
+        await _save(store, account)
+        session.answer = (200, {"access_token": "secret-new", "refresh_token": "secret-rotated"})
+        with monkeypatch.context() as patch:
+            patch.setattr(store_module, "_update_identity_row", write)
+            error = await _failure(read(first, account))
+        assert (error.code, error.retryable) == ("persistence", False)
+        assert "secret" not in str(error)
+
+    # a disconnect that lands while the caller waits stops the refresh
+    await _save(store, "G")
+    session.calls.clear()
+    async with store.refresh_lock(PROVIDER, OWNER_1, "G"):
+        waiting = asyncio.get_running_loop().create_task(read(first, "G"), context=contextvars.Context())
+        await asyncio.sleep(0.02)
+        await store.disconnect_grant(OWNER_1, PROVIDER, "G")
+    assert (await _failure(waiting)).code == "relink_required"
+    assert session.calls == []
+    assert (await _failure(read(first, "missing"))).code == "relink_required"
+
+    # a lock that stays taken is temporary
+    async def busy(connection, statement: str, key: str) -> bool:
+        return False
+
+    monkeypatch.setattr("navigator_auth.conf.IDENTITY_REFRESH_LOCK_TIMEOUT", 0)
+    monkeypatch.setattr(_Connection, "fetchval", busy)
+    error = await _failure(read(first, "D"))
+    assert (error.code, error.retryable) == ("temporary", True)
+    assert session.calls == []
+
+
+@pytest.mark.asyncio
+async def test_delegated_disconnect(lifecycle, monkeypatch: pytest.MonkeyPatch):
+    """Local commit failure, no revoke endpoint, remote timeout, refresh preference and idempotence."""
+    store, _, _ = lifecycle
+    session = _ProviderSession()
+    manager = _manager(store, session)
+
+    async def revoke(account: str, target: StandardOAuth2Manager = manager) -> dict:
+        return await target.revoke(user_id=OWNER_1, account_id=account)
+
+    async def read_row(account: str):
+        return await store.get_for_provider_account(OWNER_1, PROVIDER, account)
+
+    # a failed local commit never reaches the provider
+    await _save(store, "A")
+    await _save(store, "B")
+
+    async def fail_disconnect(user_id, provider, provider_user_id):
+        raise RuntimeError("database unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "disconnect_grant", fail_disconnect)
+        assert (await _failure(revoke("A"))).code == "persistence"
+    assert session.calls == []
+    assert await read_row("A") is not None
+
+    # remote timeout: the local disconnect stands and only A is cleared
+    session.answer = asyncio.TimeoutError()
+    result = await revoke("A")
+    assert result == {"local": "disconnected", "remote": "failed"}
+    assert await read_row("A") is None
+    assert await read_row("B") is not None
+    assert session.calls[-1][1]["token"] == "A-refresh"
+    assert session.calls[-1][1]["token_type_hint"] == "refresh_token"
+
+    session.calls.clear()
+    assert await revoke("A") == {"local": "already_disconnected", "remote": "skipped"}
+    assert session.calls == []
+
+    # an empty 200 body confirms; without a refresh token the access token is sent
+    row = await _save(store, "C")
+    row.refresh_token = None
+    session.answer = (200, None)
+    assert await revoke("C") == {"local": "disconnected", "remote": "confirmed"}
+    assert session.calls[-1][0] == "https://idp.example.com/revoke"
+    assert session.calls[-1][1]["token"] == "C-access"
+    assert session.calls[-1][1]["token_type_hint"] == "access_token"
+
+    await _save(store, "D")
+    session.answer = (503, None)
+    assert await revoke("D") == {"local": "disconnected", "remote": "failed"}
+
+    await _save(store, "E")
+    session.calls.clear()
+    assert await revoke("E", _manager(store, session, revoke_url=None)) == {
+        "local": "disconnected",
+        "remote": "skipped",
+    }
+    assert session.calls == []
+    assert await read_row("E") is None
