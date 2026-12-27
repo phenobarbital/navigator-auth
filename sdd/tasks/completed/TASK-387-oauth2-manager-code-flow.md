@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-142 — Shared outbound OAuth2 manager, identity grants and resource server introspection
 **Spec**: `sdd/specs/oauth2-outbound-identity.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-383, TASK-385
@@ -317,10 +317,15 @@ Cases for `test_outbound_code_binding` (split into several tests if clearer, kee
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-387
+- Feature: oauth2-outbound-identity
+- Implementation SHA: f00d7d5b7f727af1e835de5e9b371a7c280c1a82
+- Closed at (UTC): 2026-12-27T10:31:12+00:00
+- Fix commits: 3bdd9e28476362191d7a0e7ff45762e960b8b6a2
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 471s · Tokens: n/a · Feedback: coder-feedback:d68ae0ac4f7ab532101a861a (empty binding and non-scalar account id accepted; fixed in 3bdd9e2, regression tests pass) |
