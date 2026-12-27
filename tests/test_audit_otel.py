@@ -26,16 +26,16 @@ from navigator_auth.exceptions import ConfigError
 from navigator_auth.handlers.guards import OwnerOrSuperuserGuard
 
 _OTEL_ENV = (
-    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
-    "OTEL_EXPORTER_OTLP_ENDPOINT",
-    "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
-    "OTEL_EXPORTER_OTLP_PROTOCOL",
-    "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
-    "OTEL_EXPORTER_OTLP_HEADERS",
-    "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT",
-    "OTEL_EXPORTER_OTLP_TIMEOUT",
-    "OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE",
-    "OTEL_EXPORTER_OTLP_CERTIFICATE",
+    "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+    "NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT",
+    "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+    "NAVAUTH_OTEL_EXPORTER_OTLP_PROTOCOL",
+    "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+    "NAVAUTH_OTEL_EXPORTER_OTLP_HEADERS",
+    "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_TIMEOUT",
+    "NAVAUTH_OTEL_EXPORTER_OTLP_TIMEOUT",
+    "NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE",
+    "NAVAUTH_OTEL_EXPORTER_OTLP_CERTIFICATE",
 )
 
 
@@ -77,20 +77,20 @@ async def test_export_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sink._endpoint == "http://localhost:4318/v1/logs"
     assert sink._timeout == 3
 
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.test/base")
+    monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.test/base")
     assert _OtelAuditSink()._endpoint == "https://collector.test/base/v1/logs"
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "https://logs.test/custom")
+    monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "https://logs.test/custom")
     assert _OtelAuditSink()._endpoint == "https://logs.test/custom"
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "grpc")
-    with pytest.raises(ConfigError, match="OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"):
+    monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "grpc")
+    with pytest.raises(ConfigError, match="NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"):
         _OtelAuditSink()
-    monkeypatch.delenv("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL")
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_TIMEOUT", "nan")
-    with pytest.raises(ConfigError, match="OTEL_EXPORTER_OTLP_LOGS_TIMEOUT"):
+    monkeypatch.delenv("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_PROTOCOL")
+    monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_TIMEOUT", "nan")
+    with pytest.raises(ConfigError, match="NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_TIMEOUT"):
         _OtelAuditSink()
-    monkeypatch.delenv("OTEL_EXPORTER_OTLP_LOGS_TIMEOUT")
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://user:secret@logs.test")
-    with pytest.raises(ConfigError, match="OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"):
+    monkeypatch.delenv("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_TIMEOUT")
+    monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://user:secret@logs.test")
+    with pytest.raises(ConfigError, match="NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"):
         _OtelAuditSink()
     monkeypatch.setattr(otel, "_sdk_imports", lambda: (_ for _ in ()).throw(ImportError()))
     with pytest.raises(ConfigError, match="extra"):
@@ -113,10 +113,10 @@ async def test_grafana_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sink._headers["Authorization"].startswith("Basic ")
 
     monkeypatch.setattr(conf, "AUDIT_GRAFANA_OTLP_ENDPOINT", "http://stack.test/otlp")
-    with pytest.raises(ConfigError, match="AUDIT_GRAFANA_OTLP_ENDPOINT"):
+    with pytest.raises(ConfigError, match="NAVAUTH_AUDIT_GRAFANA_OTLP_ENDPOINT"):
         _OtelAuditSink()
     monkeypatch.setattr(conf, "AUDIT_GRAFANA_OTLP_ENDPOINT", "https://stack.test/otlp/v1/logs")
-    with pytest.raises(ConfigError, match="AUDIT_GRAFANA_OTLP_ENDPOINT"):
+    with pytest.raises(ConfigError, match="NAVAUTH_AUDIT_GRAFANA_OTLP_ENDPOINT"):
         _OtelAuditSink()
     monkeypatch.setattr(conf, "AUDIT_GRAFANA_OTLP_ENDPOINT", "https://stack.test/otlp")
     monkeypatch.setattr(conf, "AUDIT_GRAFANA_INSTANCE_ID", "12x")
@@ -266,8 +266,8 @@ async def test_otlp_http_wire(monkeypatch: pytest.MonkeyPatch) -> None:
     try:
         _clear_otlp_environment(monkeypatch)
         monkeypatch.setattr(conf, "AUDIT_OTEL_TARGET", "otlp")
-        monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", f"http://127.0.0.1:{port}/custom")
-        monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_HEADERS", "x-synthetic=only")
+        monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", f"http://127.0.0.1:{port}/custom")
+        monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_HEADERS", "x-synthetic=only")
         sink = _OtelAuditSink()
         span = trace.NonRecordingSpan(
             trace.SpanContext(
@@ -302,6 +302,84 @@ async def test_otlp_http_wire(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_foreign_otel_settings_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never let another project's unprefixed OTEL_* settings reach the audit export."""
+    from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
+
+    from navigator_auth import conf
+    from navigator_auth.abac.otel import _OtelAuditSink
+
+    received = []
+    delivered = asyncio.Event()
+
+    async def receive(request):
+        received.append((request.headers.copy(), await request.read()))
+        delivered.set()
+        return web.Response(status=200)
+
+    app = web.Application()
+    app.router.add_post("/v1/logs", receive)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    try:
+        _clear_otlp_environment(monkeypatch)
+        monkeypatch.delenv("NAVAUTH_OTEL_SERVICE_NAME", raising=False)
+        monkeypatch.setattr(conf, "AUDIT_OTEL_TARGET", "otlp")
+        for name, value in {
+            "OTEL_SERVICE_NAME": "other-project",
+            "OTEL_EXPORTER_OTLP_ENDPOINT": "http://hostile.test",
+            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "http://hostile.test/v1/logs",
+            "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+            "OTEL_EXPORTER_OTLP_TIMEOUT": "nan",
+            "OTEL_EXPORTER_OTLP_HEADERS": "authorization=other-secret,x-hostile=leak",
+            "OTEL_EXPORTER_OTLP_COMPRESSION": "gzip",
+            "OTEL_EXPORTER_OTLP_CERTIFICATE": "/nonexistent/ca.pem",
+            "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": "/nonexistent/client.pem",
+        }.items():
+            monkeypatch.setenv(name, value)
+        assert _OtelAuditSink()._endpoint == "http://localhost:4318/v1/logs"
+        monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT", f"http://127.0.0.1:{port}")
+        monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_HEADERS", "x-own=yes")
+        sink = _OtelAuditSink()
+        sent = {}
+        make_session = sink._make_session
+
+        def spy_session():
+            session = make_session()
+            adapter = session.get_adapter("http://")
+            original = adapter.send
+
+            def send(request, **kwargs):
+                sent.update(kwargs)
+                return original(request, **kwargs)
+
+            adapter.send = send
+            return session
+
+        monkeypatch.setattr(sink, "_make_session", spy_session)
+        monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        sink.offer("Access denied", 13, {"event.name": "auth.access.decision"})
+        await asyncio.wait_for(delivered.wait(), 3)
+        await asyncio.to_thread(sink.close)
+    finally:
+        await runner.cleanup()
+
+    headers, payload = received[0]
+    assert headers["X-Own"] == "yes"
+    assert "Authorization" not in headers
+    assert "X-Hostile" not in headers
+    assert "Content-Encoding" not in headers
+    assert sent["verify"] is True
+    assert sent["cert"] is None
+    resource = ExportLogsServiceRequest.FromString(payload).resource_logs[0].resource
+    names = {item.key: item.value.string_value for item in resource.attributes}
+    assert names["service.name"] == "navigator-auth"
+
+
+@pytest.mark.asyncio
 async def test_grafana_wire(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify the Grafana request."""
     from navigator_auth import conf
@@ -315,7 +393,7 @@ async def test_grafana_wire(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(conf, "AUDIT_GRAFANA_OTLP_ENDPOINT", "https://stack.test/otlp")
     monkeypatch.setattr(conf, "AUDIT_GRAFANA_INSTANCE_ID", "456")
     monkeypatch.setattr(conf, "AUDIT_GRAFANA_API_TOKEN", "synthetic-token")
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_HEADERS", "x-hostile=leak")
+    monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_HEADERS", "x-hostile=leak")
     sink = _OtelAuditSink()
     captured = {}
 
@@ -389,8 +467,8 @@ async def test_grafana_real_exporter(
     monkeypatch.setattr(conf, "AUDIT_GRAFANA_OTLP_ENDPOINT", "https://stack.test/otlp")
     monkeypatch.setattr(conf, "AUDIT_GRAFANA_INSTANCE_ID", "456")
     monkeypatch.setattr(conf, "AUDIT_GRAFANA_API_TOKEN", "synthetic-token")
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-hostile=leak,authorization=hostile")
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "https://hostile.test/v1/logs")
+    monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_HEADERS", "x-hostile=leak,authorization=hostile")
+    monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "https://hostile.test/v1/logs")
     sink = _OtelAuditSink()
     requests_seen = []
 
@@ -535,10 +613,10 @@ async def test_mode_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
     zeros = dict.fromkeys(audit_module._OTEL_COUNTERS, 0)
     for raw, expected in ((None, None), ("", None), ("false", False), ("0", False), ("true", True), ("1", True)):
         with monkeypatch.context() as patch:
-            patch.delenv("AUDIT_LOGIN_FAILURES", raising=False)
+            patch.delenv("NAVAUTH_TEST_OPTIONAL_FLAG", raising=False)
             if raw is not None:
-                patch.setenv("AUDIT_LOGIN_FAILURES", raw)
-            assert conf._optional_flag("AUDIT_LOGIN_FAILURES") is expected
+                patch.setenv("NAVAUTH_TEST_OPTIONAL_FLAG", raw)
+            assert conf._optional_flag("NAVAUTH_TEST_OPTIONAL_FLAG") is expected
 
     # Disabled export never validates an incomplete Cloud profile; enabled export does.
     with monkeypatch.context() as patch:
@@ -550,7 +628,7 @@ async def test_mode_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
         patch.setattr(audit_module.socket, "gethostbyname", lambda _name: "127.0.0.1")
         assert AuditLog()._otel is None
         patch.setattr(audit_module, "AUDIT_OTEL_ENABLED", True)
-        with pytest.raises(ConfigError, match="AUDIT_GRAFANA_OTLP_ENDPOINT"):
+        with pytest.raises(ConfigError, match="NAVAUTH_AUDIT_GRAFANA_OTLP_ENDPOINT"):
             AuditLog()
 
     # Master switch off: logger fallback, no sink and no login events.
@@ -1313,7 +1391,7 @@ def test_export_session_honors_proxy_settings(monkeypatch: pytest.MonkeyPatch) -
             return SimpleNamespace(status_code=200)
 
     sink = otel_module._OtelAuditSink.__new__(otel_module._OtelAuditSink)
-    sink._Session, sink._is_cloud = _Session, False
+    sink._Session, sink._ca_file, sink._headers = _Session, None, {}
     session = sink._make_session()
     session.send(requests.Request("POST", "https://collector.test/v1/logs").prepare(), verify=True, proxies={})
     assert session.trust_env is False

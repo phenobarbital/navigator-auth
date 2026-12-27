@@ -791,7 +791,7 @@ AUTH_MAIL_FROM = config.get("AUTH_MAIL_FROM")
 
 ## Audit Backend
 # this is the backend for saving Authentication information
-ENABLE_AUDIT_LOG = config.getboolean("ENABLE_AUDIT_LOG", fallback=True)
+ENABLE_AUDIT_LOG = config.getboolean("NAVAUTH_ENABLE_AUDIT_LOG", fallback=True)
 
 
 def _optional_flag(name: str) -> bool | None:
@@ -803,24 +803,24 @@ def _optional_flag(name: str) -> bool | None:
 
 
 # Export every audit event over OTLP alongside the configured backend.
-AUDIT_OTEL_ENABLED: bool = config.getboolean("AUDIT_OTEL_ENABLED", fallback=False)
-AUDIT_OTEL_INCLUDE_CLIENT_IP: bool = config.getboolean("AUDIT_OTEL_INCLUDE_CLIENT_IP", fallback=False)
+AUDIT_OTEL_ENABLED: bool = config.getboolean("NAVAUTH_AUDIT_OTEL_ENABLED", fallback=False)
+AUDIT_OTEL_INCLUDE_CLIENT_IP: bool = config.getboolean("NAVAUTH_AUDIT_OTEL_INCLUDE_CLIENT_IP", fallback=False)
 # Login outcome switches. Unset follows the effective OTLP activation.
-AUDIT_LOGIN_FAILURES: bool | None = _optional_flag("AUDIT_LOGIN_FAILURES")
-AUDIT_LOGIN_SUCCESSES: bool | None = _optional_flag("AUDIT_LOGIN_SUCCESSES")
+AUDIT_LOGIN_FAILURES: bool | None = _optional_flag("NAVAUTH_AUDIT_LOGIN_FAILURES")
+AUDIT_LOGIN_SUCCESSES: bool | None = _optional_flag("NAVAUTH_AUDIT_LOGIN_SUCCESSES")
 # OTLP audit destination. Raw and inert: validated only when an enabled sink is built.
-AUDIT_OTEL_TARGET: str = config.get("AUDIT_OTEL_TARGET", fallback="otlp")
-AUDIT_GRAFANA_OTLP_ENDPOINT: str | None = config.get("AUDIT_GRAFANA_OTLP_ENDPOINT")
-AUDIT_GRAFANA_INSTANCE_ID: str | None = config.get("AUDIT_GRAFANA_INSTANCE_ID")
-AUDIT_GRAFANA_API_TOKEN: str | None = config.get("AUDIT_GRAFANA_API_TOKEN")
+AUDIT_OTEL_TARGET: str = config.get("NAVAUTH_AUDIT_OTEL_TARGET", fallback="otlp")
+AUDIT_GRAFANA_OTLP_ENDPOINT: str | None = config.get("NAVAUTH_AUDIT_GRAFANA_OTLP_ENDPOINT")
+AUDIT_GRAFANA_INSTANCE_ID: str | None = config.get("NAVAUTH_AUDIT_GRAFANA_INSTANCE_ID")
+AUDIT_GRAFANA_API_TOKEN: str | None = config.get("NAVAUTH_AUDIT_GRAFANA_API_TOKEN")
 # Supported values:
 #   "log"    — Python logger only (no external dependency).
 #   "influx" — InfluxDB (time-series point write).
 #   "mongo"  — MongoDB (document insert).
 #   "otel"   — OTLP export only (no primary write; needs the "otel" extra).
 #   any asyncdb SQL driver name — "pg", "postgres", "mysql", "mysqlclient",
-#       "mariadb", "mssql", "sqlite", "duckdb", "oracle", ... (requires AUDIT_DSN).
-AUDIT_BACKEND = config.get("AUDIT_BACKEND", fallback="influx")
+#       "mariadb", "mssql", "sqlite", "duckdb", "oracle", ... (requires NAVAUTH_AUDIT_DSN).
+AUDIT_BACKEND = config.get("NAVAUTH_AUDIT_BACKEND", fallback="influx")
 
 # Driver-specific credentials.
 # For "influx":
@@ -832,16 +832,16 @@ INFLUX_CREDENTIALS = {
     "token": config.get("INFLUX_TOKEN"),
 }
 # For any asyncdb SQL/document driver (mongo, pg, mysql, mssql, oracle, ...):
-AUDIT_DSN = config.get("AUDIT_DSN", fallback=None)
+AUDIT_DSN = config.get("NAVAUTH_AUDIT_DSN", fallback=None)
 # Destination table (SQL) or collection (document/Mongo) name.
-AUDIT_TABLE = config.get("AUDIT_TABLE", fallback="audit_log")
+AUDIT_TABLE = config.get("NAVAUTH_AUDIT_TABLE", fallback="audit_log")
 # SQL bind placeholder dialect for drivers not auto-detected in
 # navigator_auth.abac.audit.SQL_PARAMSTYLES. One of:
 #   "numeric" ($1, $2 — asyncpg/Postgres)
 #   "format"  (%s     — MySQL/MariaDB)
 #   "qmark"   (?      — SQLite/MSSQL/DuckDB)
 #   "named"   (:1, :2 — Oracle)
-AUDIT_PARAMSTYLE = config.get("AUDIT_PARAMSTYLE", fallback="format")
+AUDIT_PARAMSTYLE = config.get("NAVAUTH_AUDIT_PARAMSTYLE", fallback="format")
 
 # Backwards-compatible alias
 AUDIT_CREDENTIALS = INFLUX_CREDENTIALS

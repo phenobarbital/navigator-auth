@@ -111,7 +111,7 @@ Un valor de `100000` deja margen para unos 42 000 arranques de proceso.
 Parta de [env.example](env.example). La lista completa está en [variables.md](variables.md).
 
 Las variables con JSON van en una sola línea. En un `.env`, entre comillas simples; en un Secret de Kubernetes
-(`stringData`), sin ellas. `VAULT_*` y `OTEL_*` se leen del entorno del proceso.
+(`stringData`), sin ellas. `VAULT_*` y `NAVAUTH_OTEL_*` se leen del entorno del proceso.
 
 ### Activar cada funcionalidad
 
@@ -126,7 +126,7 @@ Las variables con JSON van en una sola línea. En un `.env`, entre comillas simp
 | JWT de partner | `navigator_auth.backends.TokenAuth` | `AUTH_TOKEN_SECRET` | — |
 | Proveedor OAuth2 | `navigator_auth.backends.oauth2.Oauth2Provider` | `AUTH_ISSUER_URL`, `OAUTH_DCR_POLICY` | `oauth2` |
 | Token exchange | `navigator_auth.backends.TokenExchangeAuth` y el del proveedor | `TOKEN_EXCHANGE_PROVIDERS` | `identity` |
-| Auditoría OTEL | — | `AUDIT_BACKEND=otel` y el extra `otel` | — |
+| Auditoría OTEL | — | `NAVAUTH_AUDIT_BACKEND=otel` y el extra `otel` | — |
 
 ### Decisiones para producción
 
@@ -135,7 +135,7 @@ Las variables con JSON van en una sola línea. En un `.env`, entre comillas simp
   los límites por IP bloquean a todos. Demasiado amplio, un cliente puede falsificar su IP.
 - **`AUTH_ISSUER_URL`**: la URL pública. Sin ella, el emisor se deduce de la cabecera `Host`.
 - **`AUTH_TRUSTED_DOMAINS`**: los dominios a los que se puede redirigir tras el login.
-- **`AUDIT_BACKEND` vale `influx` por defecto.** Si no usa InfluxDB, cámbielo.
+- **`NAVAUTH_AUDIT_BACKEND` vale `influx` por defecto.** Si no usa InfluxDB, cámbielo.
 - **Logs del proxy**: oculte los parámetros `auth`, `apikey` y `token`.
 
 ### Política de MFA
@@ -149,11 +149,11 @@ Para exigirlo a todos, con o sin organización, use `AUTH_MFA_MINIMUM_MODE=enfor
 ### Auditoría con OpenTelemetry
 
 ```bash
-ENABLE_AUDIT_LOG=true
-AUDIT_BACKEND=otel
-OTEL_SERVICE_NAME=navigator-auth
-OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
-OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+NAVAUTH_ENABLE_AUDIT_LOG=true
+NAVAUTH_AUDIT_BACKEND=otel
+NAVAUTH_OTEL_SERVICE_NAME=navigator-auth
+NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+NAVAUTH_OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 ```
 
 ```yaml
@@ -170,10 +170,10 @@ service:
 
 | Modo | Variables | Úselo para |
 |---|---|---|
-| Solo OTEL | `AUDIT_BACKEND=otel` | Paneles y alertas |
-| SQL y copia a OTEL | `AUDIT_BACKEND=pg`, `AUDIT_DSN`, `AUDIT_OTEL_ENABLED=true` | Conservar los registros, con el detalle de cada API key |
-| Grafana Cloud sin collector | `AUDIT_OTEL_TARGET=grafana_cloud`, `AUDIT_GRAFANA_OTLP_ENDPOINT`, `AUDIT_GRAFANA_INSTANCE_ID`, `AUDIT_GRAFANA_API_TOKEN` | Despliegues sin collector propio |
-| Solo log | `AUDIT_BACKEND=log` | Desarrollo |
+| Solo OTEL | `NAVAUTH_AUDIT_BACKEND=otel` | Paneles y alertas |
+| SQL y copia a OTEL | `NAVAUTH_AUDIT_BACKEND=pg`, `NAVAUTH_AUDIT_DSN`, `NAVAUTH_AUDIT_OTEL_ENABLED=true` | Conservar los registros, con el detalle de cada API key |
+| Grafana Cloud sin collector | `NAVAUTH_AUDIT_OTEL_TARGET=grafana_cloud`, `NAVAUTH_AUDIT_GRAFANA_OTLP_ENDPOINT`, `NAVAUTH_AUDIT_GRAFANA_INSTANCE_ID`, `NAVAUTH_AUDIT_GRAFANA_API_TOKEN` | Despliegues sin collector propio |
+| Solo log | `NAVAUTH_AUDIT_BACKEND=log` | Desarrollo |
 
 La entrega por OTEL es de mejor esfuerzo: con la cola llena se pierden registros. Con SQL, cree la tabla **antes** de
 desplegar, porque `navauth self upgrade` no la crea:
@@ -188,8 +188,8 @@ ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS tenant text;  -- tablas anteriore
 CREATE INDEX IF NOT EXISTS idx_audit_log_tenant_ts ON audit_log (tenant, "timestamp" DESC);
 ```
 
-Para otro nombre use `AUDIT_TABLE`. Para comprobar OTEL, provoque un login fallido y busque `auth.login.failed` en Loki.
-La IP del cliente no se exporta salvo con `AUDIT_OTEL_INCLUDE_CLIENT_IP=true`. Más detalles en
+Para otro nombre use `NAVAUTH_AUDIT_TABLE`. Para comprobar OTEL, provoque un login fallido y busque `auth.login.failed` en Loki.
+La IP del cliente no se exporta salvo con `NAVAUTH_AUDIT_OTEL_INCLUDE_CLIENT_IP=true`. Más detalles en
 [audit-log-otel.md](../../wiki/abac/audit-log-otel.md) y [audit-log.md](../../documentation/audit-log.md).
 
 ### Panel y alerta de Grafana
@@ -214,10 +214,10 @@ los usuarios, tenants ni IP.
 
 1. En Grafana: *Dashboards → New → Import*, y suba `audit-log.dashboard.json`.
 2. Elija su origen Loki en *Audit logs*. No cambie el UID `navigator-auth-audit`: la alerta enlaza con él.
-3. Ponga en *Service* el valor de `OTEL_SERVICE_NAME` y en *Environment* el de `ENVIRONMENT`. Por defecto son
+3. Ponga en *Service* el valor de `NAVAUTH_OTEL_SERVICE_NAME` y en *Environment* el de `ENVIRONMENT`. Por defecto son
    `navigator-auth` y `production`.
 
-Si varias aplicaciones usan navigator-auth, dé a cada una su propio `OTEL_SERVICE_NAME`. Con el mismo nombre, sus
+Si varias aplicaciones usan navigator-auth, dé a cada una su propio `NAVAUTH_OTEL_SERVICE_NAME`. Con el mismo nombre, sus
 eventos se mezclan en el panel y en la alerta.
 
 **Alerta.** Importar el panel no la crea.

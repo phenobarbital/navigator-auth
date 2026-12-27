@@ -2,10 +2,10 @@
 
 The Policy Decision Point (:mod:`navigator_auth.abac.pdp`) records every access
 decision through :class:`AuditLog`. The destination is selected with the
-``AUDIT_BACKEND`` setting and can be one of three families:
+``NAVAUTH_AUDIT_BACKEND`` setting and can be one of three families:
 
 ============  ==========================================  =========================
-Family        ``AUDIT_BACKEND`` values                    Write mechanism
+Family        ``NAVAUTH_AUDIT_BACKEND`` values            Write mechanism
 ============  ==========================================  =========================
 logger        ``log``                                     Python ``logger.info``
 time-series   ``influx``                                  asyncdb point ``write``
@@ -34,7 +34,7 @@ an empty list with a warning (query the backing store directly).
 
 OTLP export
 -----------
-With ``AUDIT_BACKEND=otel`` or ``AUDIT_OTEL_ENABLED`` an allowlisted copy of
+With ``NAVAUTH_AUDIT_BACKEND=otel`` or ``NAVAUTH_AUDIT_OTEL_ENABLED`` an allowlisted copy of
 each event is queued for OTLP delivery, independently of the primary write.
 """
 
@@ -87,7 +87,7 @@ TIMESERIES_BACKENDS = frozenset({"influx"})
 DOCUMENT_BACKENDS = frozenset({"mongo", "documentdb"})
 
 #: SQL parameter placeholder dialects per asyncdb driver name. Any driver not
-#: listed here is still treated as SQL and falls back to ``AUDIT_PARAMSTYLE``.
+#: listed here is still treated as SQL and falls back to ``NAVAUTH_AUDIT_PARAMSTYLE``.
 SQL_PARAMSTYLES = {
     "pg": "numeric",        # asyncpg    -> $1, $2
     "postgres": "numeric",
@@ -114,7 +114,7 @@ def resolve_paramstyle(backend: str, default: str = "format") -> str:
     """Return the SQL placeholder dialect for an asyncdb ``backend`` driver.
 
     Known drivers are resolved from :data:`SQL_PARAMSTYLES`; unmapped drivers
-    fall back to ``default`` (configurable via ``AUDIT_PARAMSTYLE``).
+    fall back to ``default`` (configurable via ``NAVAUTH_AUDIT_PARAMSTYLE``).
     """
     return SQL_PARAMSTYLES.get(backend, default)
 
@@ -470,16 +470,16 @@ def _decision_attributes(answer: Any, status: str, user: Any, tenant: Any, conte
 class AuditLog:
     """Pluggable audit logger.
 
-    Supported AUDIT_BACKEND values
+    Supported NAVAUTH_AUDIT_BACKEND values
     ──────────────────────────────
     "log"     — Python logger only (no external dependency).
     "influx"  — InfluxDB via asyncdb influx driver (time-series point write).
     "mongo"   — MongoDB via asyncdb mongo driver (document insert).
     "otel"    — OTLP export only, no primary write.
     <driver>  — Any asyncdb SQL driver (e.g. "pg", "postgres", "mysql",
-                "mssql", "sqlite", "oracle"). Requires AUDIT_DSN to be set.
+                "mssql", "sqlite", "oracle"). Requires NAVAUTH_AUDIT_DSN to be set.
                 The placeholder dialect is auto-detected (see SQL_PARAMSTYLES)
-                and can be overridden with AUDIT_PARAMSTYLE for unlisted drivers.
+                and can be overridden with NAVAUTH_AUDIT_PARAMSTYLE for unlisted drivers.
     """
 
     _backend: str
@@ -611,9 +611,7 @@ class AuditLog:
         from asyncdb.exceptions import DriverError
 
         if not AUDIT_DSN:
-            raise ConfigError(
-                f"AUDIT_DSN is required when AUDIT_BACKEND='{self._backend}'"
-            )
+            raise ConfigError(f"NAVAUTH_AUDIT_DSN is required when NAVAUTH_AUDIT_BACKEND='{self._backend}'")
         try:
             self._driver = AsyncDB(self._backend, dsn=AUDIT_DSN)
         except DriverError as ex:

@@ -29,7 +29,7 @@ expiration migration ran expire 180 days after that upgrade.
 ### Request audit record
 
 Every non-excluded request that presents an API key writes an `apikey_usage`
-record through the configured `AUDIT_BACKEND` after the handler returns; a
+record through the configured `NAVAUTH_AUDIT_BACKEND` after the handler returns; a
 refusal is recorded before its response is returned. The default audit backend
 is `influx`; use `log` for the Python logger, or a supported asyncdb driver
 with its required audit configuration. A failed audit write is logged and does
