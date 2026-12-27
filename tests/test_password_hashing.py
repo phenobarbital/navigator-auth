@@ -25,9 +25,7 @@ def test_argon2id_format_and_roundtrip() -> None:
     assert parameters == "m=47104,t=1,p=1"
     salt = base64.b64decode(salt_field + "=" * (-len(salt_field) % 4))
     output = base64.b64decode(hash_field + "=" * (-len(hash_field) % 4))
-    second_salt = base64.b64decode(
-        second.split("$")[4] + "=" * (-len(second.split("$")[4]) % 4)
-    )
+    second_salt = base64.b64decode(second.split("$")[4] + "=" * (-len(second.split("$")[4]) % 4))
     assert len(salt) == 16
     assert len(output) == 32
     assert salt != second_salt
@@ -37,10 +35,7 @@ def test_argon2id_format_and_roundtrip() -> None:
 
 def test_pbkdf2_fixed_vector_verifies(monkeypatch: pytest.MonkeyPatch) -> None:
     """Read an independent 1.1.1 literal under the default writer."""
-    old_hash = (
-        "pbkdf2_sha256$80000$001122334455$"
-        "1iqmPKoVasyFHod6hCJZbQx47Owlat9DEES4JXAthD4="
-    )
+    old_hash = "pbkdf2_sha256$80000$001122334455$" "1iqmPKoVasyFHod6hCJZbQx47Owlat9DEES4JXAthD4="
     argon2_hash = passwords.hash_password("synthetic-password")
 
     assert passwords.verify_password(old_hash, "synthetic-password") is True
@@ -92,9 +87,7 @@ hashed = hash_password("synthetic-password")
 expected_prefix = "$argon2id$" if AUTH_PWD_ALGORITHM == "argon2id" else "pbkdf2_sha256$600000$"
 print(f"RESULT|{AUTH_PWD_ALGORITHM}|{hashed.startswith(expected_prefix)}|{needs_rehash('pbkdf2_sha256$80000$salt$hash')}")
 """
-    repository_root = next(
-        path for path in sys.path if path and passwords.__file__.startswith(path)
-    )
+    repository_root = next(path for path in sys.path if path and passwords.__file__.startswith(path))
 
     def run_probe() -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -158,10 +151,7 @@ async def test_work_runs_off_loop_and_bounded() -> None:
         while not all_slots_active.is_set():
             await asyncio.sleep(0)
 
-    jobs = [
-        asyncio.create_task(passwords.run_password_work(worker, value, suffix="!"))
-        for value in range(6)
-    ]
+    jobs = [asyncio.create_task(passwords.run_password_work(worker, value, suffix="!")) for value in range(6)]
     try:
         loop_advanced = asyncio.Event()
         asyncio.get_running_loop().call_soon(loop_advanced.set)

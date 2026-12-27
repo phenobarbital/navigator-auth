@@ -70,12 +70,7 @@ def verify_password(stored: str, password: str) -> bool:
             algorithm, encoded_iterations, salt, encoded_hash = stored.split("$")
             iterations = int(encoded_iterations)
             decoded_hash = base64.b64decode(encoded_hash, validate=True)
-            if (
-                algorithm != PBKDF2_SHA256
-                or iterations <= 0
-                or not salt
-                or len(decoded_hash) != AUTH_PWD_LENGTH
-            ):
+            if algorithm != PBKDF2_SHA256 or iterations <= 0 or not salt or len(decoded_hash) != AUTH_PWD_LENGTH:
                 raise ValueError
         except (TypeError, ValueError) as exc:
             raise AuthException("Invalid stored password") from exc
@@ -84,9 +79,7 @@ def verify_password(stored: str, password: str) -> bool:
 
     if stored.startswith(f"${ARGON2ID}$"):
         try:
-            empty, algorithm, version_field, parameters, salt_field, hash_field = (
-                stored.split("$")
-            )
+            empty, algorithm, version_field, parameters, salt_field, hash_field = stored.split("$")
             version_name, encoded_version = version_field.split("=", 1)
             parameter_values = {}
             for parameter in parameters.split(","):
@@ -129,11 +122,7 @@ def verify_password(stored: str, password: str) -> bool:
 
 def needs_rehash(stored: str) -> bool:
     """Return True only for PBKDF2 with the Argon2id writer selected."""
-    return (
-        AUTH_PWD_ALGORITHM == ARGON2ID
-        and isinstance(stored, str)
-        and stored.startswith(f"{PBKDF2_SHA256}$")
-    )
+    return AUTH_PWD_ALGORITHM == ARGON2ID and isinstance(stored, str) and stored.startswith(f"{PBKDF2_SHA256}$")
 
 
 async def run_password_work(func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
