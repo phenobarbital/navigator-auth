@@ -31,7 +31,9 @@ from ..exceptions import (
 from ..responses import JSONResponse
 from ..libs.expiry import expiry_fields
 from ..libs.credential_envelope import CredentialHandshake, ENVELOPE_FIELD
-from ..libs.login_attempts import LoginAttemptGuard, SECURITY_LOGGER
+from ..libs.login_attempts import LoginAttemptGuard, LoginProof, SECURITY_LOGGER, UNLOCK_FIELD
+from ..libs.login_device import LOGIN_DEVICE_KEY
+from ..libs.login_pow import POW_FIELD
 from ..authorizations._client_ip import limiter_client_ip, parse_proxies
 from ..identities import AuthUser
 from ..mfa.limiter import StrictRateLimiter
@@ -208,6 +210,39 @@ class BasicAuth(BaseAuthBackend):
             raise
         except Exception as err:
             raise InvalidAuth(f"Unknown Password Error: {err}") from err
+
+    async def _login_proof(self, request: web.Request) -> LoginProof:
+        """Read bounded proof strings from JSON and form POST bodies."""
+        if request.method != "POST":
+            return LoginProof()
+
+        if request.content_type == "application/json":
+            try:
+                data = await request.json()
+            except Exception:  # pylint: disable=W0703
+                return LoginProof()
+        elif request.content_type in (
+            "multipart/mixed",
+            "multipart/form-data",
+            "application/x-www-form-urlencoded",
+        ):
+            try:
+                data = await request.post()
+            except Exception:  # pylint: disable=W0703
+                return LoginProof()
+        else:
+            return LoginProof()
+
+        if not isinstance(data, Mapping):
+            return LoginProof()
+
+        work = data.get(POW_FIELD)
+        code = data.get(UNLOCK_FIELD)
+        if not isinstance(work, str) or len(work) > 256:
+            work = None
+        if not isinstance(code, str) or len(code) > 256:
+            code = None
+        return LoginProof(pow=work, unlock_code=code)
 
     async def get_payload(self, request):
         """Return ``[user, password]`` from the request, or ``[None, None]``.
@@ -422,7 +457,11 @@ class BasicAuth(BaseAuthBackend):
             }
             await self.auth_successful_callback(request, user, **args)
         ### check if any callbacks exists:
-        return {"token": token, **userdata}
+        result = {"token": token, **userdata}
+        guard = getattr(self, "_login_guard", None)
+        if guard is not None and guard.device_mode and self._is_password_login(extra):
+            result[LOGIN_DEVICE_KEY] = username
+        return result
 
     async def authenticate(self, request):
         """Authenticate, refresh or return the user credentials."""
@@ -438,16 +477,25 @@ class BasicAuth(BaseAuthBackend):
             # making validations
             login = user
             guard = getattr(self, "_login_guard", None)
+            admission = None
             if guard is not None:
-                await guard.check(request, login)  # TooManyAttempts when locked
+                admission = await guard.admit(request, login, await self._login_proof(request))
             try:
                 user = await self.validate_user(login=user, password=pwd)
             except IdentityStoreUnavailable as err:
                 # An outage, not a wrong password: never counted as a failed login.
                 raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
-            except (FailedAuth, UserNotFound):
+            except (FailedAuth, UserNotFound) as err:
                 if guard is not None:
-                    await guard.failure(request, login)
+                    if guard.device_mode:
+                        await guard.failure(
+                            request,
+                            login,
+                            admission,
+                            unknown_user=isinstance(err, UserNotFound),
+                        )
+                    else:
+                        await guard.failure(request, login)
                 raise
             except InvalidAuth:  # pylint: disable=W0706
                 raise
@@ -456,7 +504,10 @@ class BasicAuth(BaseAuthBackend):
             except Exception as err:
                 raise AuthException(str(err), status=500) from err
             if guard is not None:
-                await guard.success(request, login)
+                if guard.device_mode:
+                    await guard.success(request, login, admission, user=user)
+                else:
+                    await guard.success(request, login)
             if auth_conf.AUTH_BASIC_2FA_ENABLED:
                 session = await self._second_factor(request, user)
                 if session is not None:
