@@ -88,11 +88,12 @@ async def test_oauth2_form_challenge_and_lock_pages(provider, gate, pool, user, 
     response = await provider.auth_login(_request(_app()))
     assert response.status == 401
     locked_challenge = response.text.split('data-challenge="', 1)[1].split('"', 1)[0]
+    locked_bits = int(response.text.split('data-bits="', 1)[1].split('"', 1)[0])
     provider.get_login_form = AsyncMock(
         return_value=(
             user,
             "good",
-            {**data, "pow": solve({"challenge": locked_challenge, "bits": 3})},
+            {**data, "pow": solve({"challenge": locked_challenge, "bits": locked_bits})},
         )
     )
     response = await provider.auth_login(_request(_app()))
