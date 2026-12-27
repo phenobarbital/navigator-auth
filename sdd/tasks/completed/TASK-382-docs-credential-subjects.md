@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-118 - Credential constraints for ABAC resource policies
 **Spec**: `sdd/specs/abac-auth-methods.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-372, TASK-373, TASK-374, TASK-378, TASK-379, TASK-380, TASK-381
@@ -176,4 +176,15 @@ Verify the module reference and related page resolve. Walk through each YAML exa
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-382
+- Feature: abac-auth-methods
+- Implementation SHA: 8e4378a1c775de04a31b70995f0d393f5a3c6a4f
+- Closed at (UTC): 2026-12-27T13:32:01+00:00
+- Fix commits: c6b694884a64173928f1b87240e862a6004d143e
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 316s · Tokens: n/a |
