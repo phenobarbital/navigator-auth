@@ -61,9 +61,7 @@ async def test_oauth2_form_challenge_and_lock_pages(provider, gate, pool, user, 
     monkeypatch.setattr(gate, "decide_result", "session")
     data = _authorize_data()
     provider.get_login_form = AsyncMock(return_value=(user, "good", data))
-    provider._idp.authenticate_credentials = AsyncMock(
-        return_value={"user_id": 7, "is_active": True, "username": user}
-    )
+    provider._idp.authenticate_credentials = AsyncMock(return_value={"user_id": 7, "is_active": True, "username": user})
 
     await provider._login_guard.failure(_request(_app()), user)
     response = await provider.auth_login(_request(_app()))
@@ -76,7 +74,9 @@ async def test_oauth2_form_challenge_and_lock_pages(provider, gate, pool, user, 
     provider._create_user_session.assert_not_awaited()
 
     challenge = response.text.split('data-challenge="', 1)[1].split('"', 1)[0]
-    provider.get_login_form = AsyncMock(return_value=(user, "good", {**data, "pow": solve({"challenge": challenge, "bits": 3})}))
+    provider.get_login_form = AsyncMock(
+        return_value=(user, "good", {**data, "pow": solve({"challenge": challenge, "bits": 3})})
+    )
     response = await provider.auth_login(_request(_app()))
 
     assert response.status == 302
@@ -126,9 +126,7 @@ async def test_oauth2_form_shares_device_mode_counters(provider, pool, user, log
     monkeypatch.setattr(auth_conf, "AUTH_LOGIN_POW_BITS", 3)
     data = _authorize_data()
     provider.get_login_form = AsyncMock(return_value=(user, "bad", data))
-    provider._idp.authenticate_credentials = (
-        login_app.handler.backends["BasicAuth"]._idp.authenticate_credentials
-    )
+    provider._idp.authenticate_credentials = login_app.handler.backends["BasicAuth"]._idp.authenticate_credentials
 
     assert (await _login(login_app)).status == 403
     with pytest.raises(Exception):
