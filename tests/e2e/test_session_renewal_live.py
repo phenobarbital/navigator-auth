@@ -327,6 +327,25 @@ async def test_logout_ends_the_renewal_chain(credentials: tuple) -> None:  # pyl
         assert_not_extended(before, await live.lifetime())
 
 
+@pytest.mark.parametrize("how", ["query", "body"])
+async def test_logout_with_end_session_deletes_the_session(
+    credentials: tuple, how: str
+) -> None:  # pylint: disable=W0621
+    """With end_session a bearer logout also removes the session and its index from Redis."""
+    async with signed_in(credentials) as live:
+        if how == "query":
+            status, _, _ = await live.get(f"{LOGOUT}?end_session=true", headers=_bearer(live.token))
+        else:
+            status, _, _ = await live.post(LOGOUT, json={"end_session": True}, headers=_bearer(live.token))
+        assert status < 400, f"logout failed: HTTP {status}"
+        assert await live.redis.exists(f"session:{live.session_id}") == 0, "end_session left the session in Redis"
+        assert await live.redis.get(f"user:{live.identity}") != live.session_id, "the user index still points to it"
+
+        status, _, _ = await live.post(REFRESH, json={"refresh_token": live.refresh_token})
+        assert status == 401, f"a refresh token survived logout: HTTP {status}"
+        assert await live.redis.exists(f"session:{live.session_id}") == 0, "the session was recreated"
+
+
 @pytest.mark.parametrize("payload", [{}, {"refresh_token": ""}, {"refresh_token": 42}, ["not", "an", "object"]])
 async def test_refresh_exchange_rejects_malformed_bodies(
     credentials: tuple, payload: Any

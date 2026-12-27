@@ -417,8 +417,14 @@ class AuthHandler:
         without jti): delete the body refresh token of the session's user, then
         forget the session.
 
+        A bearer caller may ask for its session to be deleted as well with
+        ``end_session``: ``?end_session=true`` on either method, or
+        ``{"end_session": true}`` in a POST body. Other access tokens of the user
+        are not revoked by it.
+
         Raises:
-            web.HTTPServiceUnavailable: the revocation marker or a binding delete failed.
+            web.HTTPServiceUnavailable: the revocation marker, a binding delete or
+                the requested session delete failed.
         """
         response = web.json_response({"message": "Logout successful", "state": 202}, status=202)
         claims = None
@@ -473,10 +479,97 @@ class AuthHandler:
             forgot_cookie = getattr(self._session.storage, "forgot_cookie", None)
             if callable(forgot_cookie):
                 forgot_cookie(response)
+            if await self._wants_session_end(request):
+                await self._end_token_session(claims)
         except Exception as err:
             self.logger.error(f"Logout: token could not be revoked: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
         return response
+
+    @staticmethod
+    async def _wants_session_end(request: web.Request) -> bool:
+        """Tell whether a logout asked for its session to be deleted too.
+
+        Args:
+            request: The logout request.
+
+        Returns:
+            True for ``?end_session=`` set to 1/true/yes/on, or a POST JSON body
+            with ``"end_session": true``.
+        """
+        if request.query.get("end_session", "").strip().lower() in ("1", "true", "yes", "on"):
+            return True
+        # body_exists, not can_read_body: the refresh-binding cleanup has already
+        # consumed the stream, and aiohttp serves the cached bytes again.
+        if request.method == "POST" and request.body_exists:
+            try:
+                body = await request.json()
+            except Exception:  # pylint: disable=W0703
+                return False  # an unreadable body never fails the logout
+            return isinstance(body, dict) and body.get("end_session") is True
+        return False
+
+    async def _end_token_session(self, claims: dict) -> bool:
+        """Delete the session an access token belongs to, and its user index.
+
+        The session is the one named by the token (``session_id``), or the current
+        session of the token's identity when the token names none. It is deleted
+        only when its stored row belongs to the token's user; the ``user:`` index
+        is deleted only while it still points to that session, so a later login is
+        left alone.
+
+        Args:
+            claims: The verified claims of the bearer that is logging out.
+
+        Returns:
+            True when a session was deleted.
+
+        Raises:
+            RuntimeError: the session storage has no Redis pool.
+        """
+
+        def text(value: Any) -> Any:
+            return value.decode("utf-8") if isinstance(value, bytes) else value
+
+        conn = self._session_redis_client()
+        storage = self._session.storage
+        sid = claims.get(SESSION_ID)
+        identity = claims.get(SESSION_KEY)
+        if not sid and identity is not None:
+            sid = text(await conn.get(f"user:{identity}"))
+        if not sid:
+            return False
+        key = f"session:{sid}"
+        async with conn.pipeline() as pipe:
+            for _ in range(3):
+                try:
+                    await pipe.watch(key)
+                    raw = text(await pipe.get(key))
+                    if raw is None:
+                        return False
+                    try:
+                        row = storage._decoder(raw)
+                    except Exception:  # pylint: disable=W0703
+                        row = None  # each decoder has its own error type
+                    if not isinstance(row, dict):
+                        return False
+                    owner = claims.get("user_id")
+                    same_user = owner is not None and str(row.get("user_id")) == str(owner)
+                    same_identity = identity is not None and row.get(SESSION_KEY) == identity
+                    if not (same_user or same_identity):
+                        return False
+                    index = f"user:{row.get(SESSION_KEY)}"
+                    await pipe.watch(index)
+                    points_here = text(await pipe.get(index)) == sid
+                    pipe.multi()
+                    pipe.delete(key)
+                    if points_here:
+                        pipe.delete(index)
+                    await pipe.execute()
+                    return True
+                except WatchError:
+                    continue
+        raise RuntimeError("session is busy")
 
     def _session_redis_client(self) -> Any:
         """Return a Redis client backed by the session storage pool.

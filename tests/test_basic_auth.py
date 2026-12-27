@@ -1685,3 +1685,97 @@ async def test_handshake_before_startup_is_unavailable():
     backend = BasicAuth.__new__(BasicAuth)
     with pytest.raises(web.HTTPServiceUnavailable):
         await backend.handshake(None)
+
+
+# ---------------------------------------------------------------------------
+# Logout with end_session: the bearer caller also deletes its session
+# ---------------------------------------------------------------------------
+async def _session_keys(live_app: TestClient, data: dict) -> tuple:
+    """Return (session row exists, sid the user index points to)."""
+    conn = await _session_redis(live_app)
+    index = await conn.get(f"user:{data['id']}")
+    if isinstance(index, bytes):
+        index = index.decode("utf-8")
+    return bool(await conn.exists(f"session:{data['session_id']}")), index
+
+
+async def test_bearer_logout_keeps_the_session_by_default(live_app: TestClient):
+    """Without end_session a bearer logout leaves the session row and its index."""
+    data = await _login(live_app)
+    resp = await live_app.get("/api/v1/logout", headers=_bearer(data["token"]))
+    assert resp.status == 202, await resp.text()
+    live_app.session.cookie_jar.clear()
+    assert await _session_keys(live_app, data) == (True, data["session_id"])
+
+
+@pytest.mark.parametrize(
+    "method, url, body",
+    [
+        ("GET", "/api/v1/logout?end_session=true", None),
+        ("POST", "/api/v1/logout?end_session=1", None),
+        ("POST", "/api/v1/logout", {"end_session": True}),
+    ],
+)
+async def test_bearer_logout_with_end_session_deletes_the_session(live_app: TestClient, method, url, body):
+    """end_session removes the session row and the index that points to it."""
+    data = await _login(live_app)
+    kwargs = {"json": body} if body is not None else {}
+    resp = await live_app.request(method, url, headers=_bearer(data["token"]), **kwargs)
+    assert resp.status == 202, await resp.text()
+    live_app.session.cookie_jar.clear()
+    assert await _session_keys(live_app, data) == (False, None)
+    # The token is revoked as before, and its refresh token is gone with it.
+    resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(data["token"]))
+    assert resp.status == 401, await resp.text()
+    resp = await _refresh(live_app, data["refresh_token"])
+    assert resp.status == 401, await resp.text()
+
+
+@pytest.mark.parametrize(
+    "method, url, body",
+    [
+        ("GET", "/api/v1/logout?end_session=false", None),
+        ("POST", "/api/v1/logout", {"end_session": "true"}),
+        ("POST", "/api/v1/logout", {"refresh_token": "x"}),
+    ],
+)
+async def test_bearer_logout_ignores_a_false_or_malformed_end_session(live_app: TestClient, method, url, body):
+    """Only an explicit true asks for the session to be deleted."""
+    data = await _login(live_app)
+    kwargs = {"json": body} if body is not None else {}
+    resp = await live_app.request(method, url, headers=_bearer(data["token"]), **kwargs)
+    assert resp.status == 202, await resp.text()
+    live_app.session.cookie_jar.clear()
+    assert await _session_keys(live_app, data) == (True, data["session_id"])
+
+
+async def test_end_session_leaves_a_later_login_alone(live_app: TestClient):
+    """A token of a replaced session cannot delete the session of a later login."""
+    old = await _login(live_app)
+    live_app.session.cookie_jar.clear()
+    new = await _login(live_app)
+    if new["session_id"] == old["session_id"]:
+        pytest.skip("the second login reused the session id")
+    resp = await live_app.get("/api/v1/logout?end_session=true", headers=_bearer(old["token"]))
+    assert resp.status == 202, await resp.text()
+    live_app.session.cookie_jar.clear()
+    assert await _session_keys(live_app, new) == (True, new["session_id"])
+
+
+async def test_end_session_never_deletes_another_users_session(live_app: TestClient):
+    """A session row owned by someone else survives, even when the token names it."""
+    data = await _login(live_app)
+    conn = await _session_redis(live_app)
+    storage = live_app.server.app["auth"].session.storage
+    key = f"session:{data['session_id']}"
+    raw = await conn.get(key)
+    row = storage._decoder(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+    row.update({"user_id": -1, "id": "someone-else"})
+    await conn.set(key, storage._encoder(row), keepttl=True)
+    try:
+        resp = await live_app.get("/api/v1/logout?end_session=true", headers=_bearer(data["token"]))
+        assert resp.status == 202, await resp.text()
+        assert await conn.exists(key) == 1
+    finally:
+        live_app.session.cookie_jar.clear()
+        await conn.delete(key)
