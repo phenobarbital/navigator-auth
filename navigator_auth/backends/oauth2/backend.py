@@ -69,6 +69,8 @@ from ...conf import (
     OAUTH_REFRESH_ROTATION,
     OAUTH_SCOPES,
     # FEAT-094
+    # FEAT-142
+    OAUTH_INTROSPECTION_RESOURCES,
     OAUTH_DEVICE_CODE_TTL,
     OAUTH_DEVICE_REFRESH_CLIENT_ID,
     OAUTH_DEVICE_POLL_INTERVAL,
@@ -206,6 +208,76 @@ _STATE_PATTERN = re.compile(r"[\x20-\x7E]*")
 #: never lives in the identity-shared OAuth2 session. Validated by TASK-186.
 OAUTH2_EVENT_COOKIE: str = "nav_oauth2_event"
 OAUTH2_EVENT_KEY_PREFIX: str = "oauth2:event:"
+
+
+def _introspection_registry(raw: Any) -> dict[str, tuple[int, str]]:
+    """Validate the operator registry for foreign-token introspection.
+
+    Args:
+        raw: A JSON string, bytes, or an already parsed list of registry records.
+
+    Returns:
+        A mapping from public client UID to its tenant and exact resource URI.
+
+    Raises:
+        ConfigError: If the value is malformed or violates the registry policy.
+    """
+    if raw is None or raw == "" or raw == b"":
+        return {}
+
+    if isinstance(raw, (str, bytes)):
+        try:
+            raw = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            raise ConfigError("OAUTH_INTROSPECTION_RESOURCES: invalid JSON " f"({type(error).__name__})") from None
+
+    if not isinstance(raw, list):
+        raise ConfigError("OAUTH_INTROSPECTION_RESOURCES: value must be a list")
+
+    registry: dict[str, tuple[int, str]] = {}
+    resources: set[tuple[int, str]] = set()
+    expected_keys = {"client_uid", "tenant_id", "resource"}
+
+    for index, entry in enumerate(raw):
+        prefix = f"OAUTH_INTROSPECTION_RESOURCES[{index}]"
+        if not isinstance(entry, Mapping) or set(entry) != expected_keys:
+            raise ConfigError(f"{prefix}: entry must contain exactly client_uid, tenant_id and resource")
+
+        client_uid = entry["client_uid"]
+        if not isinstance(client_uid, str) or not client_uid:
+            raise ConfigError(f"{prefix}.client_uid: must be a nonempty string")
+        if client_uid in registry:
+            raise ConfigError(f"{prefix}.client_uid: duplicate client_uid")
+
+        tenant_id = entry["tenant_id"]
+        if isinstance(tenant_id, bool) or not isinstance(tenant_id, int) or tenant_id <= 0:
+            raise ConfigError(f"{prefix}.tenant_id: must be a positive integer")
+
+        resource = entry["resource"]
+        if not isinstance(resource, str) or not resource:
+            raise ConfigError(f"{prefix}.resource: must be an HTTPS URI")
+        try:
+            parsed = urlparse(resource)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{prefix}.resource: must be an HTTPS URI") from None
+        if (
+            parsed.scheme != "https"
+            or not parsed.netloc
+            or "@" in resource
+            or "*" in resource
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ConfigError(f"{prefix}.resource: must be an exact HTTPS URI without userinfo, query or fragment")
+
+        resource_key = (tenant_id, resource)
+        if resource_key in resources:
+            raise ConfigError(f"{prefix}.resource: duplicate tenant/resource binding")
+
+        registry[client_uid] = (tenant_id, resource)
+        resources.add(resource_key)
+
+    return registry
 
 
 def validate_resource_uri(resource: str) -> bool:
@@ -373,6 +445,10 @@ class Oauth2Provider(BaseAuthBackend):
         # FEAT-095 TASK-039: in-process cache of the built discovery documents,
         # keyed by issuer (a deployment can legitimately serve several hosts).
         self._metadata_cache: dict = {}
+        # FEAT-142: validated once at setup; empty disables foreign introspection.
+        self._introspection_resources: dict[str, tuple[int, str]] = _introspection_registry(
+            OAUTH_INTROSPECTION_RESOURCES
+        )
 
     def configure(self, app):
         router = app.router
