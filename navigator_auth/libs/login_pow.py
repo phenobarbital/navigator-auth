@@ -9,7 +9,6 @@ from typing import Optional
 from navigator_auth import conf as auth_conf
 from navigator_auth.libs.b64url import b64url_encode
 
-
 POW_FIELD: str = "pow"  #: request body field that carries the solution
 POW_TTL: int = 120  #: seconds a challenge can be redeemed
 POW_ALGORITHM: str = "SHA-256"
@@ -69,7 +68,10 @@ def verify_solution(username: str, solution: Optional[str], *, now: Optional[flo
     version, challenge_id, bits_text, expires_text, signature, counter = parts
     if version != "v1" or len(challenge_id) != 16:
         return None
-    if any(character not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for character in challenge_id):
+    if any(
+        character not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        for character in challenge_id
+    ):
         return None
     if len(signature) != 43 or any(
         character not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for character in signature
