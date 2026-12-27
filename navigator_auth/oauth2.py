@@ -264,8 +264,10 @@ def _normalize_token(
         raise OAuth2ClientError("invalid_response", "invalid token response")
 
     token_type = payload.get("token_type")
-    if require_bearer and token_type is not None and (
-        not isinstance(token_type, str) or (token_type and token_type.casefold() != "bearer")
+    if (
+        require_bearer
+        and token_type is not None
+        and (not isinstance(token_type, str) or (token_type and token_type.casefold() != "bearer"))
     ):
         raise OAuth2ClientError("invalid_response", "invalid token response")
 
