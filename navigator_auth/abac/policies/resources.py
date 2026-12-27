@@ -3,6 +3,7 @@ Resource.
 
 Evaluates a Resource Object.
 """
+
 from typing import List, Optional, Set, Pattern, Dict, Any, Mapping
 import logging
 import re

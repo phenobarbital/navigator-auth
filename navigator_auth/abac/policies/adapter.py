@@ -304,6 +304,7 @@ class PolicyAdapter:
         raw_subject = policy_dict.get("subject") or []
         if isinstance(raw_subject, str):
             raw_subject = [raw_subject]
+
         def names(value) -> set:
             items = [value] if isinstance(value, str) else value or []
             return {item for item in items if isinstance(item, str)}
