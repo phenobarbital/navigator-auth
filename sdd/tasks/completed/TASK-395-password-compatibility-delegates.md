@@ -214,3 +214,5 @@ Delivered the three declared files. Both validation commands pass, and so do the
 Closed as `partial`: the merge-tier check timed out twice at the engine's 60 s pytest runner limit (handles
 `02c0c30e:TASK-395:merge`, `merge-2`), with only passes and skips printed before the cut. A green full run is still
 pending.
+
+Full check rerun (supersedes `partial`): handle `364d2ae5:full:merge` on HEAD 0eb9467 with the pytest runner limit raised to 600 s: 341 passed, 6 skipped, 0 failed. Verification set to `verified`.

@@ -191,3 +191,5 @@ Model change with the correct old password, an authorized administrator setting 
 Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: n/a · Tokens: n/a
 
 Review fixes: none. Closed as `partial`: the merge-tier check (handle `02c0c30e:chunk4:merge`) timed out at the engine's 60 s pytest runner limit with only passes and skips printed. Database-backed tests are pending host verification (prerequisites: Redis, Postgres).
+
+Full check rerun (supersedes `partial`): handle `364d2ae5:full:merge` on HEAD 0eb9467 with the pytest runner limit raised to 600 s: 341 passed, 6 skipped, 0 failed. Verification set to `verified`.

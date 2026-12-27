@@ -305,3 +305,5 @@ Closed as `partial`: the merge-tier check on HEAD 7d93016 was red (59 failed, 27
 `argon2id` while `handlers/users/passwd.py` and `backends/idp` still hash with PBKDF2 and label the result with the
 setting, so logins answer 401 and the width test sees 72 characters. TASK-395 owns those files. The check must be
 green after TASK-395 and again at feature end.
+
+Full check rerun (supersedes `partial`): handle `364d2ae5:full:merge` on HEAD 0eb9467 with the pytest runner limit raised to 600 s: 341 passed, 6 skipped, 0 failed. Verification set to `verified`.
