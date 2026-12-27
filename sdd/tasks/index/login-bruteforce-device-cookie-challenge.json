@@ -168,7 +168,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -180,8 +180,9 @@
       "parallelism_notes": "TASK-362 supplies LOGIN_DEVICE_KEY and set_device_cookie. TASK-365 supplies LoginProof, admit and LoginChallengeRequired. TASK-366 supplies the extended failure and success methods.",
       "assigned_to": null,
       "started_at": "2026-12-27T10:13:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-367-login-device-basic-api.md"
+      "completed_at": "2026-12-27T11:13:29+00:00",
+      "file": "sdd/tasks/completed/TASK-367-login-device-basic-api.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-368",
