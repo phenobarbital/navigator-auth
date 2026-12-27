@@ -1080,9 +1080,17 @@ class _LiveHarness:
                 account_id,
             )
 
-    async def cleanup(self, user_id: int) -> None:
+    async def create_user(self) -> int:
+        """Insert a throwaway user: user_identities.user_id references auth.users."""
+        name = f"feat142-{uuid.uuid4().hex}"
         async with await self.pool.acquire() as conn:
-            await conn.execute("DELETE FROM auth.user_identities WHERE user_id = $1", user_id)
+            row = await conn.fetch_one("INSERT INTO auth.users (username) VALUES ($1) RETURNING user_id", name)
+        return row["user_id"]
+
+    async def cleanup(self, user_id: int) -> None:
+        """Delete a user made by create_user; its identities cascade."""
+        async with await self.pool.acquire() as conn:
+            await conn.fetch_one("DELETE FROM auth.users WHERE user_id = $1 RETURNING user_id", user_id)
 
 
 @pytest.mark.skipif(not LIVE, reason="needs NAVAUTH_TEST_REDIS_URL and NAVAUTH_TEST_PG_DSN")
@@ -1091,15 +1099,17 @@ async def test_delegated_round_trip_live(monkeypatch, caplog):
     """Same scenario on real Redis and PostgreSQL: the advisory lock serializes the refreshers."""
     asyncdb = pytest.importorskip("asyncdb")
     caplog.set_level(logging.DEBUG)
-    user = 10**6 + uuid.uuid4().int % 10**6  # throwaway ids; only these rows are created and removed
     pool = asyncdb.AsyncPool("pg", dsn=os.environ["NAVAUTH_TEST_PG_DSN"])
     await pool.connect()
     redis_pool = aioredis.ConnectionPool.from_url(os.environ["NAVAUTH_TEST_REDIS_URL"])
     harness = _LiveHarness(pool, IdentityFlowStore(redis_pool))
+    users: list[int] = []
     try:
-        await _round_trip(harness, monkeypatch, caplog, users=(user, user + 1))
+        for _ in range(2):
+            users.append(await harness.create_user())
+        await _round_trip(harness, monkeypatch, caplog, users=(users[0], users[1]))
     finally:
-        for owner in (user, user + 1):
+        for owner in users:
             await harness.cleanup(owner)
         await pool.close()
         await redis_pool.aclose()
