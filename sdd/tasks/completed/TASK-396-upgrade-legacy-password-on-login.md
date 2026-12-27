@@ -288,3 +288,5 @@ Use a synthetic legacy row and a distinct object returned by the IdP. Model fetc
 Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 476s · Tokens: n/a
 
 Review fixes: none. Closed as `partial`: the merge-tier check (handle `02c0c30e:chunk3:merge`) timed out at the engine's 60 s pytest runner limit with only passes and skips printed. Database-backed tests are pending host verification (prerequisites: Redis, Postgres).
+
+Final review fix e06c286 (supersedes `Review fixes: none`): the AC4 assertions could not fail; they now check the recorded DB statements and a session-revoker spy. `tests/test_password_hashing.py`: 13 passed. Feedback: coder-feedback:ff05636b1855f81b36643bf2.
