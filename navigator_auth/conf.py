@@ -284,10 +284,21 @@ AUTH_PROBE_IGNORE_IPS = [e.strip() for e in config.get("AUTH_PROBE_IGNORE_IPS", 
 # (HTTP 429 with Retry-After), unless AUTH_LOGIN_LOCKOUT is off. Counters live
 # in Redis (REDIS_AUTH_URL), shared by all workers; a Redis error lets the
 # login through. The client IP honours ALLOWED_IP_TRUSTED_PROXIES. 0 disables it.
-AUTH_LOGIN_MAX_ATTEMPTS = config.getint("AUTH_LOGIN_MAX_ATTEMPTS", fallback=20)
+AUTH_LOGIN_MAX_ATTEMPTS = config.getint("AUTH_LOGIN_MAX_ATTEMPTS", fallback=10)   # was 20
 AUTH_LOGIN_ATTEMPTS_WINDOW = config.getint("AUTH_LOGIN_ATTEMPTS_WINDOW", fallback=900)
 AUTH_LOGIN_LOCKOUT = config.getboolean("AUTH_LOGIN_LOCKOUT", fallback=True)
 AUTH_LOGIN_LOCKOUT_TTL = config.getint("AUTH_LOGIN_LOCKOUT_TTL", fallback=300)
+# Device cookie, proof-of-work challenge and per-user lock (off: user + IP lock as before).
+AUTH_LOGIN_DEVICE_COOKIE = config.getboolean("AUTH_LOGIN_DEVICE_COOKIE", fallback=False)
+# Failures by clients without the user's device cookie after which a login needs a proof of work.
+AUTH_LOGIN_CHALLENGE_ATTEMPTS = config.getint("AUTH_LOGIN_CHALLENGE_ATTEMPTS", fallback=5)
+# Leading zero bits of the first challenge; one more per further failure.
+AUTH_LOGIN_POW_BITS = config.getint("AUTH_LOGIN_POW_BITS", fallback=16)
+AUTH_LOGIN_DEVICE_TTL = config.getint("AUTH_LOGIN_DEVICE_TTL", fallback=2592000)
+# Different non-existent usernames tried with one device cookie that revoke it.
+AUTH_LOGIN_UNKNOWN_USERS = config.getint("AUTH_LOGIN_UNKNOWN_USERS", fallback=5)
+# Lifetime of an unlock code, and minimum time between two unlock e-mails for one user.
+AUTH_LOGIN_UNLOCK_TTL = config.getint("AUTH_LOGIN_UNLOCK_TTL", fallback=900)
 
 ### Protected system paths (protected_paths_middleware):
 # Hidden files (/.env, /.git/...), the env/, etc/ and logs/ top-level
