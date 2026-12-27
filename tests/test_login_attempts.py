@@ -3,6 +3,7 @@
 The guard tests need the Redis at ``REDIS_AUTH_URL``; they are skipped without it.
 """
 
+import asyncio
 import json
 import logging
 import uuid
@@ -23,14 +24,26 @@ from navigator_auth.backends.idp import IdentityProvider
 from navigator_auth.exceptions import (
     AuthException,
     IdentityStoreUnavailable,
+    LoginChallengeRequired,
     TooManyAttempts,
     UserNotFound,
+)
+from navigator_auth.libs.login_device import (
+    DEVICE_COOKIE,
+    decode_device_cookie,
+    encode_device_cookie,
 )
 from navigator_auth.libs.login_attempts import (
     KEY_PREFIX,
     SECURITY_LOGGER,
+    Admission,
     LoginAttemptGuard,
+    LoginProof,
+    _digest,
+    _unlock_code_hash,
+    _unlock_device_id,
 )
+from navigator_auth.libs.login_pow import POW_TTL, verify_solution
 
 pytestmark = pytest.mark.asyncio
 
@@ -38,9 +51,13 @@ LOGIN = "/api/v1/login"
 BASIC = {"X-Auth-Method": "BasicAuth"}
 
 
-def _req(remote: str = "203.0.113.7", forwarded: str = "") -> SimpleNamespace:
+def _req(
+    remote: str = "203.0.113.7",
+    forwarded: str = "",
+    cookies: dict | None = None,
+) -> SimpleNamespace:
     headers = {"X-Forwarded-For": forwarded} if forwarded else {}
-    return SimpleNamespace(remote=remote, headers=headers)
+    return SimpleNamespace(remote=remote, headers=headers, cookies=cookies or {})
 
 
 @pytest_asyncio.fixture
@@ -76,9 +93,248 @@ def _guard(pool, **kwargs) -> LoginAttemptGuard:
     return LoginAttemptGuard(pool, **options)
 
 
+def _user_key(kind: str, username: str) -> str:
+    return f"{KEY_PREFIX}{kind}:user:{_digest(username)}"
+
+
+def _solve(username: str, challenge: dict) -> str:
+    for counter in range(1, 1_000_000):
+        solution = f"{challenge['challenge']}.{counter}"
+        if verify_solution(username, solution) is not None:
+            return solution
+    raise AssertionError("challenge was not solved within the bounded test work")
+
+
 # ---------------------------------------------------------------------------
 # LoginAttemptGuard
 # ---------------------------------------------------------------------------
+async def test_login_models_are_frozen_and_redact_proofs() -> None:
+    proof = LoginProof(pow="pow-secret", unlock_code="unlock-secret")
+
+    assert LoginProof.model_config["frozen"] is True
+    assert Admission.model_config["frozen"] is True
+    assert "pow-secret" not in repr(proof)
+    assert "unlock-secret" not in repr(proof)
+
+
+async def test_login_policy_exception_payloads() -> None:
+    challenge = {"challenge": "v1.example", "bits": 3}
+    required = LoginChallengeRequired(challenge)
+    locked = TooManyAttempts(retry_after=0, unlock="email")
+
+    assert required.payload() == challenge
+    assert required.payload() is not challenge
+    assert required.status == 401 and required.code == "challenge_required"
+    assert locked.retry_after == 1 and locked.unlock == "email"
+
+
+async def test_legacy_mode_unchanged(pool, user) -> None:
+    guard = _guard(pool, device_mode=False)
+    request = _req()
+
+    assert guard.device_mode is False
+    assert await guard.admit(request, user) == Admission()
+    for _ in range(3):
+        await guard.failure(request, user)
+    with pytest.raises(TooManyAttempts):
+        await guard.admit(request, user)
+
+
+async def test_challenge_required_from_fifth_failure(
+    pool,
+    user,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(conf, "AUTH_LOGIN_POW_BITS", 3)
+    guard = _guard(
+        pool,
+        device_mode=True,
+        max_attempts=10,
+        challenge_attempts=5,
+    )
+    key = _user_key("fail", user)
+
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        await redis.set(key, "4", ex=60)
+    assert await guard.admit(_req(), user) == Admission()
+
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        await redis.set(key, "5", ex=60)
+    with pytest.raises(LoginChallengeRequired) as err:
+        await guard.admit(_req(), user)
+    assert err.value.status == 401
+    assert err.value.code == "challenge_required"
+    assert err.value.payload()["bits"] == 3
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        assert await redis.get(key) == "5"
+
+
+async def test_bits_grow_with_failures(pool, user, monkeypatch) -> None:
+    monkeypatch.setattr(conf, "AUTH_LOGIN_POW_BITS", 3)
+    guard = _guard(
+        pool,
+        device_mode=True,
+        max_attempts=10,
+        challenge_attempts=5,
+    )
+    key = _user_key("fail", user)
+
+    for failures, expected_bits in ((5, 3), (6, 4), (10, 8), (20, 8)):
+        async with aioredis.Redis(connection_pool=pool) as redis:
+            await redis.set(key, str(failures), ex=60)
+        with pytest.raises(LoginChallengeRequired) as err:
+            await guard.admit(_req(), user)
+        assert err.value.payload()["bits"] == expected_bits
+
+
+async def test_valid_proof_admits_and_is_single_use(
+    pool,
+    user,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(conf, "AUTH_LOGIN_POW_BITS", 3)
+    guard = _guard(
+        pool,
+        device_mode=True,
+        max_attempts=10,
+        challenge_attempts=5,
+    )
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        await redis.set(_user_key("fail", user), "5", ex=60)
+
+    with pytest.raises(LoginChallengeRequired) as err:
+        await guard.admit(_req(), user)
+    first_challenge = err.value.payload()
+    solution = _solve(user, first_challenge)
+    challenge_id = first_challenge["challenge"].split(".")[1]
+
+    results = await asyncio.gather(
+        guard.admit(_req(), user, LoginProof(pow=solution)),
+        guard.admit(_req(), user, LoginProof(pow=solution)),
+        return_exceptions=True,
+    )
+    admitted = [result for result in results if isinstance(result, Admission)]
+    rejected = [
+        result for result in results if isinstance(result, LoginChallengeRequired)
+    ]
+    assert admitted == [Admission()]
+    assert len(rejected) == 1
+    assert rejected[0].payload()["challenge"] != first_challenge["challenge"]
+
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        ttl = await redis.ttl(f"{KEY_PREFIX}pow:{challenge_id}")
+    assert 0 < ttl <= POW_TTL
+
+
+async def test_cookie_trust_foreign_owner_revocation_and_device_lock(
+    pool,
+    user,
+) -> None:
+    guard = _guard(
+        pool,
+        device_mode=True,
+        max_attempts=10,
+        challenge_attempts=5,
+    )
+    value = encode_device_cookie(user)
+    decoded = decode_device_cookie(value)
+    assert decoded is not None
+    request = _req(cookies={DEVICE_COOKIE: value})
+
+    foreign = await guard.admit(request, f"foreign-{user}")
+    assert foreign == Admission(cookie=decoded.nonce)
+    assert await guard.admit(request, user) == Admission(
+        device=decoded.nonce,
+        cookie=decoded.nonce,
+    )
+
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        await redis.set(f"{KEY_PREFIX}lock:device:{decoded.nonce}", "1", ex=30)
+    with pytest.raises(TooManyAttempts) as err:
+        await guard.admit(request, user)
+    assert 0 < err.value.retry_after <= 30
+    assert err.value.unlock is None
+
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        await redis.delete(f"{KEY_PREFIX}lock:device:{decoded.nonce}")
+        await redis.set(f"{KEY_PREFIX}revoked:device:{decoded.nonce}", "1", ex=30)
+    assert await guard.admit(request, user) == Admission(cookie=decoded.nonce)
+
+
+async def test_locked_untrusted_proof_returns_blind_admission(
+    pool,
+    user,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(conf, "AUTH_LOGIN_POW_BITS", 3)
+    guard = _guard(
+        pool,
+        device_mode=True,
+        max_attempts=10,
+        challenge_attempts=5,
+    )
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        await redis.set(_user_key("lock", user), "1", ex=30)
+
+    with pytest.raises(LoginChallengeRequired) as err:
+        await guard.admit(_req(), user)
+    assert err.value.payload()["bits"] == 8
+    solution = _solve(user, err.value.payload())
+    admission = await guard.admit(_req(), user, LoginProof(pow=solution))
+    assert admission.locked is True
+    assert 0 < admission.retry_after <= 30
+
+
+async def test_unlock_code_admits_as_distinct_trusted_device(pool, user) -> None:
+    guard = _guard(
+        pool,
+        device_mode=True,
+        max_attempts=10,
+        challenge_attempts=5,
+    )
+    code = "private-unlock-code"
+    unlock_key = f"{KEY_PREFIX}unlock:{_digest(user)}"
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        await redis.set(
+            unlock_key,
+            _unlock_code_hash(user, code),
+            ex=60,
+        )
+
+    wrong = await guard.admit(_req(), user, LoginProof(unlock_code="wrong"))
+    assert wrong == Admission()
+    correct = await guard.admit(_req(), user, LoginProof(unlock_code=code))
+    assert correct == Admission(device=_unlock_device_id(user, code))
+
+    async with aioredis.Redis(connection_pool=pool) as redis:
+        stored = await redis.get(unlock_key)
+    assert code not in unlock_key
+    assert stored is not None and code not in stored
+
+
+async def test_device_mode_redis_error_fails_open(user, caplog) -> None:
+    dead = aioredis.ConnectionPool.from_url(
+        "redis://127.0.0.1:1/0",
+        socket_connect_timeout=0.2,
+        decode_responses=True,
+    )
+    guard = _guard(
+        dead,
+        device_mode=True,
+        max_attempts=10,
+        challenge_attempts=5,
+    )
+    try:
+        with caplog.at_level(logging.WARNING, logger=SECURITY_LOGGER):
+            assert await guard.admit(_req(), user) == Admission()
+        assert any(
+            "Login admission failed:" in record.getMessage()
+            for record in caplog.records
+        )
+    finally:
+        await dead.disconnect()
+
+
 async def test_locks_client_at_threshold(pool, user):
     guard = _guard(pool)
     request = _req()
