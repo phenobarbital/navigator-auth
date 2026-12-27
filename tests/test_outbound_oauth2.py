@@ -1,10 +1,14 @@
 """Outbound OAuth2 descriptor and transport helper tests (FEAT-142)."""
 
+import asyncio
+from urllib.parse import parse_qs, urlsplit
+
 import pytest
 
 from navigator_auth.oauth2 import (
     OAuth2ClientError,
     OAuth2ProviderDescriptor,
+    StandardOAuth2Manager,
     _json_path,
     _normalize_token,
     _post_form,
@@ -179,3 +183,212 @@ async def test_post_form_enforces_transport_and_body_contract():
         )
     assert excinfo.value.code == "temporary"
     assert excinfo.value.retryable is True
+
+
+class _FlowStore:
+    """In-memory equivalent of the single-use flow-store operations."""
+
+    def __init__(self):
+        self.records = {}
+
+    async def set(self, key, payload, ttl):
+        self.records[key] = dict(payload)
+
+    async def getdel(self, key):
+        record = self.records.pop(key, None)
+        await asyncio.sleep(0)
+        return record
+
+
+class _ManagerResponse:
+    """Async response double for token and identity-probe calls."""
+
+    def __init__(self, status, payload):
+        self.status = status
+        self.payload = payload
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        return False
+
+    async def json(self):
+        return self.payload
+
+
+class _ManagerSession:
+    """Recording session double that exercises both manager network legs."""
+
+    def __init__(self, token_payload=None, probe_payload=None):
+        self.token_payload = token_payload or {"access_token": "access-secret", "scope": "read"}
+        self.probe_payload = probe_payload or {
+            "id": "external-account",
+            "name": "Alice",
+            "email": "alice@example.com",
+        }
+        self.post_calls = []
+        self.get_calls = []
+
+    def post(self, url, **kwargs):
+        self.post_calls.append((url, kwargs))
+        return _ManagerResponse(200, self.token_payload)
+
+    def get(self, url, **kwargs):
+        self.get_calls.append((url, kwargs))
+        return _ManagerResponse(200, self.probe_payload)
+
+
+class _ManagerStore:
+    """Grant-store double retaining the exact token and metadata passed to it."""
+
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.saved = []
+
+    async def save_delegated_grant(self, user_id, provider, token, *, metadata):
+        if self.fail:
+            raise RuntimeError("database is unavailable")
+        self.saved.append((user_id, provider, token, dict(metadata)))
+        return object()
+
+    def masked(self, identity):
+        return {
+            "provider_user_id": "external-account",
+            "scopes": ["read"],
+            "expires_at": None,
+        }
+
+
+def _manager(*, client_type="public", session=None, store=None):
+    descriptor = OAuth2ProviderDescriptor.model_validate(
+        {
+            **VALID,
+            "client_type": client_type,
+            "identity_probe": {
+                "url": "https://idp.example.com/me",
+                "account_id_path": "id",
+                "display_name_path": "name",
+                "email_path": "email",
+            },
+            "extra_authorize_params": {"prompt": "consent"},
+        }
+    )
+    return StandardOAuth2Manager(
+        descriptor,
+        client_id="client-id",
+        client_secret=None if client_type == "public" else "client-secret",
+        redirect_uri="https://app.example.com/callback",
+        session=session or _ManagerSession(),
+        flows=_FlowStore(),
+        store=store or _ManagerStore(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_outbound_code_binding(caplog):
+    """Authorization-code callbacks enforce ownership, binding, PKCE and one-use state."""
+    session = _ManagerSession()
+    store = _ManagerStore()
+    manager = _manager(session=session, store=store)
+
+    url, state = await manager.create_authorization_url(
+        user_id=41,
+        binding="browser-secret",
+        scopes=["read"],
+        resource="https://resource.example.com/api",
+    )
+    query = parse_qs(urlsplit(url).query)
+    assert query["code_challenge_method"] == ["S256"]
+    assert query["resource"] == ["https://resource.example.com/api"]
+    assert query["prompt"] == ["consent"]
+
+    second_url, second_state = await manager.create_authorization_url(user_id=41, binding="browser-secret", scopes=[])
+    assert parse_qs(urlsplit(second_url).query, keep_blank_values=True)["scope"] == [""]
+    assert manager._flows.records[f"oauth2out:code:{state}"]["scopes"] == ["read"]
+    assert manager._flows.records[f"oauth2out:code:{second_state}"]["scopes"] == []
+
+    result = await manager.handle_callback(user_id=41, binding="browser-secret", state=state, code="authorization-code")
+    assert result == {
+        "provider": "acme-tools",
+        "account_id": "external-account",
+        "display_name": "Alice",
+        "email": "alice@example.com",
+        "scopes": ["read"],
+        "expires_at": None,
+    }
+    form = session.post_calls[0][1]["data"]
+    assert "client_secret" not in form
+    assert form["resource"] == "https://resource.example.com/api"
+    assert form["code_verifier"]
+    assert len(store.saved) == 1
+
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await manager.handle_callback(user_id=41, binding="browser-secret", state=state, code="authorization-code")
+    assert excinfo.value.code == "invalid_state"
+    assert len(session.post_calls) == 1
+    assert "authorization-code" not in str(excinfo.value)
+
+    for wrong_user, wrong_binding in ((42, "browser-secret"), (41, "other-browser")):
+        _, bad_state = await manager.create_authorization_url(user_id=41, binding="browser-secret", scopes=["read"])
+        with pytest.raises(OAuth2ClientError) as excinfo:
+            await manager.handle_callback(
+                user_id=wrong_user,
+                binding=wrong_binding,
+                state=bad_state,
+                code="unused-code",
+            )
+        assert excinfo.value.code == "invalid_state"
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await manager.handle_callback(user_id=41, binding="browser-secret", state="unknown", code="unused")
+    assert excinfo.value.code == "invalid_state"
+
+    _, expired_state = await manager.create_authorization_url(user_id=41, binding="browser-secret")
+    manager._flows.records.pop(f"oauth2out:code:{expired_state}")
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await manager.handle_callback(user_id=41, binding="browser-secret", state=expired_state, code="expired-code")
+    assert excinfo.value.code == "invalid_state"
+
+    _, denied_state = await manager.create_authorization_url(user_id=41, binding="browser-secret")
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await manager.handle_callback(user_id=41, binding="browser-secret", state=denied_state, code=None)
+    assert excinfo.value.code == "access_denied"
+    assert len(session.post_calls) == 1
+
+    _, concurrent_state = await manager.create_authorization_url(user_id=41, binding="browser-secret")
+    outcomes = await asyncio.gather(
+        manager.handle_callback(user_id=41, binding="browser-secret", state=concurrent_state, code="one"),
+        manager.handle_callback(user_id=41, binding="browser-secret", state=concurrent_state, code="two"),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(outcome, dict) for outcome in outcomes) == 1
+    assert sum(getattr(outcome, "code", None) == "invalid_state" for outcome in outcomes) == 1
+    assert len(session.post_calls) == 2
+
+    missing_account_session = _ManagerSession(probe_payload={"name": "No ID"})
+    missing_account_manager = _manager(session=missing_account_session)
+    _, missing_account_state = await missing_account_manager.create_authorization_url(
+        user_id=41, binding="browser-secret"
+    )
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await missing_account_manager.handle_callback(
+            user_id=41, binding="browser-secret", state=missing_account_state, code="code"
+        )
+    assert excinfo.value.code == "invalid_response"
+
+    failing_store = _ManagerStore(fail=True)
+    failing_manager = _manager(store=failing_store)
+    _, failing_state = await failing_manager.create_authorization_url(user_id=41, binding="browser-secret")
+    with pytest.raises(OAuth2ClientError) as excinfo:
+        await failing_manager.handle_callback(user_id=41, binding="browser-secret", state=failing_state, code="code")
+    assert excinfo.value.code == "persistence"
+
+    confidential_session = _ManagerSession()
+    confidential_manager = _manager(client_type="confidential", session=confidential_session)
+    _, confidential_state = await confidential_manager.create_authorization_url(user_id=41, binding="browser-secret")
+    await confidential_manager.handle_callback(
+        user_id=41, binding="browser-secret", state=confidential_state, code="confidential-code"
+    )
+    assert confidential_session.post_calls[0][1]["data"]["client_secret"] == "client-secret"
+    for secret in ("access-secret", "authorization-code", "confidential-code"):
+        assert secret not in caplog.text
