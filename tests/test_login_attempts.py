@@ -157,7 +157,9 @@ async def test_legacy_mode_unchanged(pool, user) -> None:
     request = _req()
 
     assert guard.device_mode is False
-    assert await guard.admit(request, user) == Admission()
+    admission = await guard.admit(request, user)
+    assert (admission.device, admission.cookie, admission.locked) == (None, None, False)
+    await guard.release(user, admission)
     for _ in range(3):
         await guard.failure(request, user)
     with pytest.raises(TooManyAttempts):

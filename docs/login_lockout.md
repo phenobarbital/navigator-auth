@@ -11,6 +11,11 @@ When `AUTH_LOGIN_DEVICE_COOKIE=false`, password logins use the legacy rules belo
 In legacy mode, a lock is never placed per user alone, so knowing a username is not enough to lock its owner out.
 A correct password resets the client's counter. Unknown usernames are counted like wrong passwords.
 
+Attempts still being checked count towards the client's limit, so parallel requests cannot pass it. Once the failures
+plus the attempts in flight reach `AUTH_LOGIN_MAX_ATTEMPTS`, further ones from that client for that user are refused
+with `429` and `Retry-After: 1`, even with a right password. A service account that opens more than that many logins at
+once from one address must retry, or reuse its token. With `AUTH_LOGIN_LOCKOUT=false` nothing is refused.
+
 ## Device mode
 
 Set `AUTH_LOGIN_DEVICE_COOKIE=true` to protect password logins with a user-bound device cookie, proof of work and

@@ -416,3 +416,48 @@ async def test_proof_fields_are_bounded_the_same_way_everywhere() -> None:
     for value in ("", "x" * 257, 7, ["x"], None, "\u00e9"):
         assert LoginProof.from_body({"pow": value, "unlock_code": value}) == LoginProof()
     assert LoginProof.from_body(["pow"]) == LoginProof()
+
+
+# ---------------------------------------------------------------------------
+# Legacy mode (no device cookie): reservations per user and client IP
+# ---------------------------------------------------------------------------
+async def _legacy_burst(guard, size: int, username: str, remote: str = "198.51.100.7") -> list:
+    return await asyncio.gather(
+        *(guard.admit(_req(remote), username) for _ in range(size)),
+        return_exceptions=True,
+    )
+
+
+async def test_legacy_burst_stops_at_the_lock(pool, user) -> None:  # noqa: F811
+    """A parallel burst from one client evaluates no more passwords than the lock allows."""
+    guard = _guard(pool, device_mode=False, max_attempts=10)
+    results = await _legacy_burst(guard, 40, user)
+    admitted = [result for result in results if isinstance(result, Admission)]
+    refused = [result for result in results if isinstance(result, TooManyAttempts)]
+    assert (len(admitted), len(refused)) == (10, 30)
+    assert {error.retry_after for error in refused} == {1}
+
+    locks = [await guard.failure(_req("198.51.100.7"), user, admission) for admission in admitted]
+    assert locks == [False] * 9 + [True]
+    assert await _pending(pool, "pair", admitted[0].pair) == 0
+
+
+async def test_legacy_released_attempts_are_given_back(pool, user) -> None:  # noqa: F811
+    """An outage or a success returns the slot, and another client has its own."""
+    guard = _guard(pool, device_mode=False, max_attempts=3)
+    held = [result for result in await _legacy_burst(guard, 3, user) if isinstance(result, Admission)]
+    assert len(held) == 3
+    with pytest.raises(TooManyAttempts):
+        await guard.admit(_req("198.51.100.7"), user)
+    await guard.release(user, await guard.admit(_req("198.51.100.8"), user))
+
+    for admission in held:
+        await guard.release(user, admission)
+    assert await _pending(pool, "pair", held[0].pair) == 0
+    await guard.release(user, await guard.admit(_req("198.51.100.7"), user))
+
+
+async def test_legacy_lockout_off_reserves_nothing(pool, user) -> None:  # noqa: F811
+    guard = _guard(pool, device_mode=False, max_attempts=3, lockout=False)
+    results = await _legacy_burst(guard, 10, user)
+    assert results == [Admission()] * 10

@@ -528,7 +528,7 @@ class BasicAuth(BaseAuthBackend):
                         unknown_user=isinstance(err, UserNotFound),
                     )
                 else:
-                    await guard.failure(request, login)
+                    await guard.failure(request, login, admission)
             raise
         except InvalidAuth:  # pylint: disable=W0706
             raise

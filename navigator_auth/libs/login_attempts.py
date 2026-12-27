@@ -26,9 +26,10 @@ digests: no key or value holds a raw username, address, cookie or code.
   the user for untrusted clients only. Under that lock a password is checked
   blindly: the answer is always 429, and a right one mails an unlock code.
 
-In device mode admission also **reserves** the attempt, in the same Redis step
-that reads the counter, so attempts still being checked count towards both
-thresholds and a parallel burst cannot pass them. A counted failure replaces its
+In both modes admission also **reserves** the attempt, in the same Redis step
+that reads the counter, so attempts still being checked count towards the
+thresholds and a parallel burst cannot pass them. Legacy mode reserves per user
+and client IP, and only while ``AUTH_LOGIN_LOCKOUT`` is on. A counted failure replaces its
 reservation; every other outcome gives it back (:meth:`LoginAttemptGuard.release`),
 and one left by a crashed worker expires after ``RESERVATION_TTL`` seconds.
 
@@ -70,8 +71,10 @@ _STORE_ERRORS = (aioredis.RedisError, OSError, asyncio.TimeoutError)
 # Results of _ADMIT_LUA.
 _ADMITTED, _OWES_PROOF, _SATURATED, _BLIND, _DEVICE_LOCKED = range(5)
 
-# KEYS: user counter, user+ip counter, lock. ARGV: window, threshold, lock ttl, lock on/off.
+# KEYS: user counter, user+ip counter, lock, user+ip reservations.
+# ARGV: window, threshold, lock ttl, lock on/off, reservation id.
 _FAILURE_LUA = """
+redis.call('ZREM', KEYS[4], ARGV[5])
 local user = redis.call('INCR', KEYS[1])
 if user == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
 local pair = redis.call('INCR', KEYS[2])
@@ -269,6 +272,7 @@ class Admission(BaseModel):
         locked: The user is locked: the password is checked blindly.
         retry_after: Seconds left on that lock.
         reservation: Id under which the attempt counts as in flight.
+        pair: Legacy mode only: digest of the user and client IP it counts against.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -278,6 +282,7 @@ class Admission(BaseModel):
     locked: bool = False
     retry_after: int = 0
     reservation: Optional[str] = None
+    pair: Optional[str] = None
 
 
 class LoginAttemptGuard:
@@ -387,7 +392,7 @@ class LoginAttemptGuard:
     ) -> Admission:
         """Classify an attempt before its password is evaluated.
 
-        Legacy mode delegates to :meth:`check`. Device mode identifies trusted
+        Legacy mode refuses a locked client and reserves the attempt. Device mode identifies trusted
         devices, checks their locks, and requires single-use proof of work from
         untrusted clients after the configured threshold.
 
@@ -402,13 +407,12 @@ class LoginAttemptGuard:
             :meth:`success`, and always to :meth:`release` afterwards.
 
         Raises:
-            TooManyAttempts: A trusted device is locked, or the attempts already in
+            TooManyAttempts: The client or trusted device is locked, or the attempts already in
                 flight for this client use up what is left before the lock.
             LoginChallengeRequired: An untrusted client owes fresh proof of work.
         """
         if not self.device_mode:
-            await self.check(request, username)
-            return Admission()
+            return await self._admit_pair(request, username)
         if self._skip(username):
             return Admission()
         # A JSON body can carry a number or a list: bind it as the counters do
@@ -467,6 +471,47 @@ class LoginAttemptGuard:
         extra_bits = 5 if lock_ttl > 0 else min(max(failures - self.challenge_attempts, 0), 5)
         raise LoginChallengeRequired(issue_challenge(username, int(auth_conf.AUTH_LOGIN_POW_BITS) + extra_bits))
 
+    async def _admit_pair(self, request: web.Request, username: str) -> Admission:
+        """Legacy admission: refuse a locked client, else reserve the attempt."""
+        if self._skip(username) or not self.lockout:
+            return Admission()
+        _, _, pair_key, lock_key = self._keys(request, username)
+        pair = pair_key.rsplit(":", 1)[1]
+        admission = Admission(pair=pair, reservation=secrets.token_urlsafe(12))
+        self._reserved.add(admission.reservation)
+        try:
+            # No challenge threshold: the script only checks the lock and reserves.
+            result, _, lock_ttl = await self._eval(
+                _ADMIT_LUA,
+                4,
+                pair_key,
+                lock_key,
+                f"{KEY_PREFIX}pending:pair:{pair}",
+                f"{KEY_PREFIX}pow:",
+                "1",
+                str(self.max_attempts),
+                "0",
+                admission.reservation,
+                str(RESERVATION_TTL),
+                "0",
+                str(POW_TTL),
+            )
+        except _STORE_ERRORS as err:
+            self._reserved.discard(admission.reservation)
+            self.logger.warning(
+                "Login guard: Redis error on check, letting the login through: %s",
+                type(err).__name__,
+            )
+            return Admission()
+        except BaseException:
+            # Cancelled: Redis may hold a reservation the caller will never see.
+            await self.release(username, admission)
+            raise
+        if result == _ADMITTED:
+            return admission
+        self._reserved.discard(admission.reservation)
+        raise TooManyAttempts(retry_after=1 if result == _SATURATED else lock_ttl)
+
     @staticmethod
     def _target(username: Any, device: Optional[str]) -> tuple[str, str]:
         """Return the kind and id that name the counter, lock and reservations of a client."""
@@ -517,7 +562,7 @@ class LoginAttemptGuard:
         if reservation is None or reservation not in self._reserved:
             return
         self._reserved.discard(reservation)
-        kind, target = self._target(username, admission.device)
+        kind, target = ("pair", admission.pair) if admission.pair else self._target(username, admission.device)
 
         async def drop() -> None:
             try:
@@ -653,19 +698,24 @@ class LoginAttemptGuard:
         if self._skip(username):
             return False
         client, user_key, pair_key, lock_key = self._keys(request, username)
+        reservation = admission.reservation if admission is not None else None
+        self._reserved.discard(reservation)
         try:
-            async with aioredis.Redis(connection_pool=self._pool) as redis:
-                user_count, _, locked = await redis.eval(
+            user_count, _, locked = await self._finish(
+                self._eval(
                     _FAILURE_LUA,
-                    3,
+                    4,
                     user_key,
                     pair_key,
                     lock_key,
+                    f"{KEY_PREFIX}pending:pair:{pair_key.rsplit(':', 1)[1]}",
                     str(self.window),
                     str(self.max_attempts),
                     str(self.lockout_ttl),
                     "1" if self.lockout else "0",
+                    reservation or "",
                 )
+            )
         except Exception as err:  # pylint: disable=W0703
             self.logger.warning(
                 "Login guard: Redis error, failure not counted: %s", type(err).__name__

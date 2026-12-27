@@ -16,6 +16,10 @@
   `AUTH_USER_VIEW` are covered at login; derive any other custom model from
   `navigator_auth.libs.safe_model.SafeModel`.
 
+- With `AUTH_LOGIN_DEVICE_COOKIE` off, parallel logins can no longer pass the per user and IP lock: attempts still
+  being checked count towards `AUTH_LOGIN_MAX_ATTEMPTS`. More than that many simultaneous logins of one user from one
+  address get `429` with `Retry-After: 1`.
+
 - Enable `AUTH_LOGIN_DEVICE_COOKIE` for per-device limits, proof-of-work challenges and e-mail unlock on BasicAuth and
   OAuth2 password logins. Attempts still being checked count towards the challenge and the lock, so a parallel burst
   cannot pass them, and an unlock code stays valid until the login, second factor included, is complete.

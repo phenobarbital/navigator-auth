@@ -71,7 +71,8 @@ guesses than the same requests one after another:
 A failure turns its reservation into a counted one. A success, a database outage (`503`) and a cancelled request give
 it back. The reservations of a worker that crashed expire after 60 seconds. Several clients that log in with the same
 account at the same moment, without its device cookie, can therefore meet a challenge: let them reuse a session or keep
-the cookie. Legacy mode does not reserve attempts.
+the cookie. Legacy mode reserves attempts per user and client IP against its lock
+(see [the lockout notes](../../docs/login_lockout.md)).
 
 An untrusted success does not reset `fail:user`: that counter describes an attack. A valid cookie is trusted only for
 the username whose owner tag it carries. An unlock code is temporarily trusted for its own user and receives its own
