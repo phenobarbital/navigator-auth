@@ -197,10 +197,7 @@ async def test_work_runs_off_loop_and_bounded() -> None:
 
 
 _PASSWORD = "synthetic-password"
-_LEGACY_HASH = (
-    "pbkdf2_sha256$80000$001122334455$"
-    "1iqmPKoVasyFHod6hCJZbQx47Owlat9DEES4JXAthD4="
-)
+_LEGACY_HASH = "pbkdf2_sha256$80000$001122334455$" "1iqmPKoVasyFHod6hCJZbQx47Owlat9DEES4JXAthD4="
 
 
 class _PasswordConnection:
