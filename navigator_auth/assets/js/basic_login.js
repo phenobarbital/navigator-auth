@@ -5,7 +5,8 @@
  * It never logs or stores the password, the envelope or the token.
  *
  * @typedef {{kid: string, alg: string, public_key: string, expires_in: number}} Handshake
- * @typedef {{fetch?: typeof fetch, method?: "POST"|"GET", usernameField?: string, passwordField?: string}} LoginOptions
+ * @typedef {{fetch?: typeof fetch, method?: "POST"|"GET", usernameField?: string, passwordField?: string,
+ *            unlockCode?: string, signal?: AbortSignal}} LoginOptions
  */
 
 const HKDF_INFO = "navigator-auth/basic-login/v1";
@@ -99,29 +100,75 @@ export async function encryptCredentials(handshake, username, password, options 
   return `${header}.${toBase64Url(iv)}.${toBase64Url(ciphertext)}`;
 }
 
+/** @param {Uint8Array} digest @param {number} bits */
+function hasLeadingZeroBits(digest, bits) {
+  const full = Math.floor(bits / 8);
+  for (let index = 0; index < full; index++) {
+    if (digest[index] !== 0) return false;
+  }
+  const rest = bits % 8;
+  return rest === 0 || digest[full] >> (8 - rest) === 0;
+}
+
+/**
+ * Find the counter of a proof-of-work challenge.
+ * @param {{challenge: string, bits: number}} challenge  body of a 401 challenge_required answer
+ * @param {{crypto?: Crypto, signal?: AbortSignal}} [options]
+ * @returns {Promise<string>} the solution "<challenge>.<counter>"
+ * @throws {Error} without WebCrypto or for a malformed challenge; the signal's reason when aborted.
+ */
+export async function solveChallenge(challenge, options = {}) {
+  const subtle = (options.crypto ?? globalThis.crypto)?.subtle;
+  if (!subtle) throw new Error("WebCrypto is not available: a secure context (HTTPS) or Node >= 20 is required");
+  const { challenge: prefix, bits } = challenge ?? {};
+  if (typeof prefix !== "string" || !Number.isInteger(bits) || bits < 1 || bits > 32) {
+    throw new Error("Invalid proof-of-work challenge");
+  }
+  for (let counter = 0; ; counter++) {
+    options.signal?.throwIfAborted();
+    const solution = `${prefix}.${counter}`;
+    const digest = new Uint8Array(await subtle.digest("SHA-256", encoder.encode(solution)));
+    if (hasLeadingZeroBits(digest, bits)) return solution;
+  }
+}
+
 /**
  * Handshake + envelope + login on {baseUrl}/api/v1/login with "X-Auth-Method: BasicAuth".
  * There is no plaintext fallback: when the handshake fails the promise rejects.
+ * A first 401 "challenge_required" answer is solved and the login is repeated once, with a new handshake.
+ * The proof and options.unlockCode travel in a POST body, also when options.method is "GET".
+ * options.signal cancels the proof-of-work search (not the requests).
  * @param {string} baseUrl
  * @param {string} username
  * @param {string} password
  * @param {LoginOptions} [options]
  * @returns {Promise<object>} the login response body (token, refresh_token, expires_in, expires_at, ...).
- * @throws {Error} with .status and .body for any non-200 answer (the MFA challenge included).
+ * @throws {Error} with .status and .body for any non-200 answer (the MFA challenge and a second
+ * challenge_required included).
  */
 export async function basicLogin(baseUrl, username, password, options = {}) {
   const send = options.fetch ?? globalThis.fetch;
-  const handshake = await requestHandshake(baseUrl, options);
-  const credentials = await encryptCredentials(handshake, username, password, options);
   const url = endpoint(baseUrl, "/api/v1/login");
   const headers = { "X-Auth-Method": "BasicAuth" };
-  const response =
-    options.method === "GET"
-      ? await send(`${url}?${new URLSearchParams({ credentials })}`, { headers })
-      : await send(url, {
-          method: "POST",
-          headers: { ...headers, "Content-Type": "application/json" },
-          body: JSON.stringify({ credentials }),
-        });
-  return readJson(response, "Login");
+  let pow;
+  for (let attempt = 0; ; attempt++) {
+    // A handshake key is single use: the retry needs a new key and a new envelope.
+    const handshake = await requestHandshake(baseUrl, options);
+    const credentials = await encryptCredentials(handshake, username, password, options);
+    // The server reads the proof and the unlock code from the body only, never from the query string.
+    const response =
+      options.method === "GET" && !pow && !options.unlockCode
+        ? await send(`${url}?${new URLSearchParams({ credentials })}`, { headers })
+        : await send(url, {
+            method: "POST",
+            headers: { ...headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ credentials, pow, unlock_code: options.unlockCode || undefined }),
+          });
+    try {
+      return await readJson(response, "Login");
+    } catch (error) {
+      if (attempt || error.status !== 401 || error.body?.code !== "challenge_required") throw error;
+      pow = await solveChallenge(error.body, options);
+    }
+  }
 }
