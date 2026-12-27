@@ -20,6 +20,7 @@ from navigator_auth.conf import ALLOWED_IP_TRUSTED_PROXIES, AUTH_EXCLUDE_LIST_KE
 from navigator_auth.abac.required_policies import require_policy
 from navigator_auth.decorators import first_party_only, policy_allows
 from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth, MFARefused, UserNotFound
+from navigator_auth.libs.passwords import run_password_work
 from navigator_auth.mfa.login import SecondFactorGate, VerifyRefused
 from navigator_auth.mfa.exceptions import MfaStorageError
 from navigator_auth.mfa.services import MFA_APP_KEY, MfaServices, mfa_services_lease
@@ -178,14 +179,16 @@ class MfaHandler:
         return services, session, record
 
     @staticmethod
-    def _fresh_password_ok(services: Any, record: Any, password: Optional[str]) -> bool:
-        """Check the password supplied in this request against the stored hash."""
+    async def _fresh_password_ok(services: Any, record: Any, password: Optional[str]) -> bool:
+        """Check the password supplied in this request against the stored hash, off the event loop."""
         if not password:
             return False
         try:
             stored = record["password"] if isinstance(record, dict) else getattr(record, "password", None)
             username = record.get("username") if isinstance(record, dict) else getattr(record, "username", None)
-            return services.backend._idp.check_password(stored, password, login=username)
+            return await run_password_work(
+                services.backend._idp.check_password, stored, password, login=username
+            )
         except (InvalidAuth, ValueError, TypeError, AttributeError):
             return False
 
@@ -266,7 +269,7 @@ class MfaHandler:
             _remote(request)
         ):
             return _error("rate_limited", 429)
-        if not self._fresh_password_ok(services, record, body.get("password")):
+        if not await self._fresh_password_ok(services, record, body.get("password")):
             return _error("invalid_credentials", 403)
         try:
             if await services.state.has_strong_factor(record) and not await self._strong_factor_proof(
@@ -362,7 +365,7 @@ class MfaHandler:
             _remote(request)
         ):
             return _error("rate_limited", 429)
-        if not self._fresh_password_ok(services, record, body.get("password")):
+        if not await self._fresh_password_ok(services, record, body.get("password")):
             return _error("invalid_credentials", 403)
         try:
             if not await services.providers[PROVIDER_TOTP].is_enrolled(record):
@@ -425,7 +428,7 @@ class MfaHandler:
             _remote(request)
         ):
             return _error("rate_limited", 429)
-        if not self._fresh_password_ok(services, record, body.get("password")):
+        if not await self._fresh_password_ok(services, record, body.get("password")):
             return _error("invalid_credentials", 403)
         try:
             if not await services.state.has_strong_factor(record):
