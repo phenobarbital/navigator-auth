@@ -45,7 +45,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -53,8 +53,9 @@
       "parallelism_notes": "Only conf.py changes. The config getters and legacy guard tests already exist.",
       "assigned_to": null,
       "started_at": "2026-12-27T10:13:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-361-login-device-settings.md"
+      "completed_at": "2026-12-27T10:20:42+00:00",
+      "file": "sdd/tasks/completed/TASK-361-login-device-settings.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-362",
