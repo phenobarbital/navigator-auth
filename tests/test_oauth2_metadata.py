@@ -312,13 +312,13 @@ class TestMetadataHandlers:
         provider, _, _ = configured_provider
         assert provider._metadata_cache == {}
         await provider.as_metadata(_mock_request())
-        assert "https://auth.example.com" in provider._metadata_cache
+        assert provider._metadata_cache.get("https://auth.example.com") is not None
         first = provider._metadata_cache["https://auth.example.com"]["as"]
         await provider.as_metadata(_mock_request())
         assert provider._metadata_cache["https://auth.example.com"]["as"] is first
         # A different host gets its own entry (multi-host deployments).
         await provider.as_metadata(_mock_request("other.example.com"))
-        assert "https://other.example.com" in provider._metadata_cache
+        assert provider._metadata_cache.get("https://other.example.com") is not None
 
     @pytest.mark.asyncio
     async def test_handler_document_issuer_matches_request_host(

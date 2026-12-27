@@ -1,6 +1,7 @@
 """Unit tests for the identity-link flow (generic + Azure override)."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import urlparse
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
@@ -212,7 +213,9 @@ class TestAzureIdentityLink:
         backend.get_msal_app = MagicMock(return_value=msal_app)
         request = make_mocked_request("GET", "/link/azure")
         response = await backend.authorize_identity(request, 7, "/manage")
-        assert response.headers["Location"].startswith("https://login.microsoftonline.com")
+        parsed_location = urlparse(response.headers["Location"])
+        assert parsed_location.scheme == "https"
+        assert parsed_location.hostname == "login.microsoftonline.com"
         payload = flow_store.storage["idlink:msal-state"]
         assert payload["user_id"] == 7
         assert payload["extra"]["msal_flow"]["state"] == "msal-state"

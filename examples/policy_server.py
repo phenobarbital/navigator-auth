@@ -31,6 +31,7 @@ Environment variables for audit logging:
     AUDIT_BACKEND=pg        Use PostgreSQL (requires AUDIT_DSN)
 """
 
+import logging
 import os
 from pathlib import Path
 
@@ -535,7 +536,8 @@ async def login_submit(request):
 
                 token = data["token"]
     except Exception as exc:
-        body = LOGIN_HTML.format(error=f'<p class="error">Auth service error: {exc}</p>')
+        logging.exception("Auth service error during login: %s", exc)
+        body = LOGIN_HTML.format(error='<p class="error">Auth service error.</p>')
         return web.Response(text=body, content_type="text/html")
 
     # Set token cookie and redirect to index

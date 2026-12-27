@@ -2047,9 +2047,13 @@ class Oauth2Provider(BaseAuthBackend):
         """Resolve an omitted callback only for a single registered URI."""
         registered = client.redirect_uris
         if not redirect_uri and len(registered) == 1:
-            redirect_uri = registered[0]
-        if redirect_uri and redirect_uri in registered and "#" not in redirect_uri:
-            return redirect_uri
+            candidate = registered[0]
+            return candidate if candidate and "#" not in candidate else None
+        if not redirect_uri:
+            return None
+        for candidate in registered:
+            if candidate == redirect_uri and "#" not in candidate:
+                return candidate
         return None
 
     def _validate_authorization_proof(self, client, data: Mapping) -> Optional[web.Response]:

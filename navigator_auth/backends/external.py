@@ -4,8 +4,10 @@ Abstract Model to any Oauth2 or external Auth Support.
 """
 
 import asyncio
+from contextvars import ContextVar
 import hashlib
 import hmac
+import re
 import secrets
 from typing import Any, Optional
 from datetime import datetime
@@ -98,6 +100,13 @@ OAUTH2_DEVICE_RESUME_COOKIE: str = "nav_oauth2_device_{handle}"
 LOGIN_BINDING_COOKIE: str = "nav_login_{handle}"
 #: Flow-record field holding the digest of that cookie's value.
 LOGIN_BINDING_FIELD: str = "_nav_browser_digest"
+#: Allowed characters for opaque device-resume cookie handles.
+_DEVICE_RESUME_HANDLE_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+#: Task-local storage for in-flight login cookie bindings (avoids reading back from request).
+_pending_login: ContextVar[Optional[tuple[int, str, str, int]]] = ContextVar("_nav_pending_login", default=None)
+#: Task-local storage for validated device-resume cookie handles.
+_pending_device_resume: ContextVar[Optional[tuple[int, str]]] = ContextVar("_nav_pending_device_resume", default=None)
+
 #: Set on the request by ``_start_login``: (state, cookie value, ttl).
 LOGIN_STARTED = "_nav_login_started"
 #: Set on the request by ``_claim_login``: the state whose cookie is spent.
@@ -496,11 +505,15 @@ class ExternalAuth(BaseAuthBackend):
         """
         binding, digest = self._new_login_binding()
         await self._flow_store.set(key, {**payload, LOGIN_BINDING_FIELD: digest}, ttl=ttl)
-        request[LOGIN_STARTED] = (state, binding, ttl)
+        _pending_login.set((id(request), state, binding, ttl))
 
     def _bind_login_browser(self, request: web.Request, response: web.StreamResponse) -> web.StreamResponse:
         """Set the cookie of the flow started on this request; return the response."""
-        state, binding, ttl = request[LOGIN_STARTED]
+        pending = _pending_login.get()
+        if pending is None or pending[0] != id(request):
+            raise KeyError(LOGIN_STARTED)
+        _pending_login.set(None)
+        _, state, binding, ttl = pending
         self._set_login_cookie(response, state, binding, ttl)
         return response
 
@@ -592,6 +605,14 @@ class ExternalAuth(BaseAuthBackend):
         self._clear_login_cookie(response, state)
         return response
 
+    @staticmethod
+    def _set_device_resume(request: web.Request, record: dict, handle: str) -> None:
+        """Attach a validated device-resume continuation to the current request."""
+        if not isinstance(handle, str) or not _DEVICE_RESUME_HANDLE_RE.fullmatch(handle):
+            raise web.HTTPBadRequest(reason="Invalid device login continuation.")
+        request["_nav_device_resume"] = record
+        _pending_device_resume.set((id(request), handle))
+
     async def _bind_device_resume(self, request: web.Request, flow: dict) -> None:
         """Claim and validate a device continuation before creating a session.
 
@@ -602,6 +623,8 @@ class ExternalAuth(BaseAuthBackend):
         handle = flow.get("_nav_device_resume")
         if not handle:
             return
+        if not isinstance(handle, str) or not _DEVICE_RESUME_HANDLE_RE.fullmatch(handle):
+            raise web.HTTPBadRequest(reason="Invalid device login continuation.")
         cookie_name = OAUTH2_DEVICE_RESUME_COOKIE.format(handle=handle)
         binding = request.cookies.get(cookie_name)
         if not binding:
@@ -618,8 +641,7 @@ class ExternalAuth(BaseAuthBackend):
             record.get("browser_digest", ""), digest
         ):
             raise web.HTTPBadRequest(reason="Invalid device login continuation.")
-        request["_nav_device_resume"] = record
-        request["_nav_device_resume_handle"] = handle
+        ExternalAuth._set_device_resume(request, record, handle)
 
     async def _finish_device_resume(self, request: web.Request, flow: dict):
         """Return a successful provider login to the original device review."""
@@ -632,7 +654,12 @@ class ExternalAuth(BaseAuthBackend):
         # 303 as a plain response: aiohttp deprecates returning an HTTPException.
         location = location.with_query(user_code=record["user_code"])
         response = web.Response(status=303, headers={hdrs.LOCATION: str(location)})
-        response.del_cookie(OAUTH2_DEVICE_RESUME_COOKIE.format(handle=request["_nav_device_resume_handle"]), path="/")
+        pending = _pending_device_resume.get()
+        _pending_device_resume.set(None)
+        if pending is not None and pending[0] == id(request):
+            _, handle = pending
+            if _DEVICE_RESUME_HANDLE_RE.fullmatch(handle):
+                response.del_cookie(OAUTH2_DEVICE_RESUME_COOKIE.format(handle=handle), path="/")
         # The device review page authenticates by session cookie.
         await write_session_cookie(request, response)
         return response
