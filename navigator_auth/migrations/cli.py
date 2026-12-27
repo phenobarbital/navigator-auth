@@ -89,19 +89,37 @@ def resolve_dsn(args: argparse.Namespace, *, getpass_fn: Callable[[str], str] = 
     return conf.default_dsn, "default_dsn"
 
 
+def _format_host(host: str) -> str:
+    """Wrap IPv6 literals in brackets for URL formatting."""
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]"
+    return host
+
+
 def _build_dsn(user: str, password: str) -> str:
     """Build a ``postgres://`` DSN with every component percent-encoded.
 
     IPv6 host literals are wrapped in brackets; the database name is encoded so that
     ``/``, ``?`` or ``#`` in it cannot corrupt the URL.
     """
-    host = str(conf.DBHOST)
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
+    host = _format_host(str(conf.DBHOST))
     return (
         f"postgres://{quote(user, safe='')}:{quote(password, safe='')}"
         f"@{host}:{conf.DBPORT}/{quote(str(conf.DBNAME), safe='')}"
     )
+
+
+def _describe_target(args: argparse.Namespace) -> str:
+    """Return ``user@host:port/database`` for the resolved target without reading credentials."""
+    if args.dsn:
+        return _describe(args.dsn)
+    if conf.AUTH_ADMIN_DSN:
+        return _describe(conf.AUTH_ADMIN_DSN)
+    user = args.user or conf.AUTH_ADMIN_USER
+    if user:
+        host = _format_host(str(conf.DBHOST))
+        return _describe(f"postgres://{quote(user, safe='')}@{host}:{conf.DBPORT}/{quote(str(conf.DBNAME), safe='')}")
+    return _describe(conf.default_dsn)
 
 
 def _describe(dsn: str) -> str:
@@ -252,7 +270,7 @@ async def run(args: argparse.Namespace, *, connect: Callable[[str], Awaitable[An
         print(f"navauth: configuration error: {error}", file=sys.stderr)
         return EXIT_CONFIG
 
-    print(f"navauth: {label} → {_describe(dsn)}")
+    print(f"navauth: {label} → {_describe_target(args)}")
     connector = connect or _default_connect
     try:
         conn = await connector(dsn)

@@ -78,8 +78,7 @@ async def test_upstream_return_carries_the_session_cookie(monkeypatch, path):
         await backend.remember(request, "someone", {"user_id": 7}, user)
         if path == "authorize":
             return await backend._resume_oauth2_authorize(request, "flow-1", RedirectResponse("/home"))
-        request["_nav_device_resume"] = {"provider": "azure", "user_code": "BCDFBCDF"}
-        request["_nav_device_resume_handle"] = "handle-1"
+        ExternalAuth._set_device_resume(request, {"provider": "azure", "user_code": "BCDFBCDF"}, "handle-1")
         return await backend._finish_device_resume(request, {})
 
     async def page(request):

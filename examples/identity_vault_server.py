@@ -461,10 +461,11 @@ async def provider_whoami(request: web.Request, *, session=None, user=None) -> w
     try:
         credential = await idp.get_user_identity_credential(user_id, provider)
     except UserNotFound as err:
+        logging.warning("Credential lookup failed for provider %s: %s", provider, err)
         raise web.HTTPNotFound(
-            text=json.dumps({"error": str(err), "provider": provider}),
+            text=json.dumps({"error": "No linked credential found for this provider.", "provider": provider}),
             content_type="application/json",
-        )
+        ) from None
     url = PROVIDER_USERINFO.get(provider)
     if not url and provider == "odoo":
         url = f"{(ODOO_DOMAIN or '').rstrip('/')}{ODOO_USERINFO_PATH}"
@@ -576,15 +577,16 @@ async def token_claims(request: web.Request, *, session=None, user=None) -> web.
     try:
         claims = _jwt_claims(token)
     except ValueError as err:
+        logging.debug("Cannot decode provider token claims: %s", err)
         raise web.HTTPUnprocessableEntity(
             text=json.dumps(
                 {
-                    "error": str(err),
+                    "error": "Token is not a JWT.",
                     "hint": "this provider issues opaque access tokens " "(GitHub does); only a JWT carries iat/exp",
                 }
             ),
             content_type="application/json",
-        )
+        ) from None
 
     iat, exp = claims.get("iat"), claims.get("exp")
     lifetime = exp - iat if isinstance(iat, int) and isinstance(exp, int) else None
@@ -698,7 +700,7 @@ def check_vault_keys() -> bool:
 def print_banner(app: web.Application) -> None:
     """Show what got mounted — including the routes ``setup_handlers`` added."""
     print(f"\n  navigator-auth Identity Vault example — {BASE_URL}/\n")
-    print(f"  Basic login .......... {DEMO_USER['username']} / {DEMO_PASSWORD_DISPLAY}")
+    print(f"  Basic login .......... {DEMO_USER['username']} (set EXAMPLE_PASSWORD to override default)")
     print(f"  OAuth2 client ........ {CLIENT_ID} (public, PKCE S256)")
     enabled = ", ".join(CONFIGURED) or "(none configured)"
     print(f"  External providers ... {enabled}")
