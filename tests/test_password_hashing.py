@@ -393,14 +393,14 @@ async def test_mfa_login_with_legacy_hash(monkeypatch: pytest.MonkeyPatch) -> No
         "password": _LEGACY_HASH,
         "is_active": True,
     }
-    security_state = {
-        "sessions": ("session-1",),
-        "trusted_devices": ("device-1",),
-        "generation": 9,
-    }
     connection = _PasswordConnection(row)
     provider = _identity_provider(row, connection)
     fresh_reads = []
+    revoker = Mock()
+    monkeypatch.setattr(
+        "navigator_auth.handlers.recovery.handler.PasswordRecoveryHandler.session_revoker",
+        revoker,
+    )
 
     def fresh_user(_uid, **_kwargs):
         fresh = dict(row)
@@ -436,11 +436,12 @@ async def test_mfa_login_with_legacy_hash(monkeypatch: pytest.MonkeyPatch) -> No
     assert len(fresh_reads) == 1
     assert fresh_reads[0] is not row
     assert fresh_reads[0]["password"] == row["password"]
-    assert security_state == {
-        "sessions": ("session-1",),
-        "trusted_devices": ("device-1",),
-        "generation": 9,
-    }
+    # No session revocation, and the password update is the only database statement,
+    # so neither the security generation nor trusted devices are touched.
+    revoker.assert_not_called()
+    assert [sql.split(" SET ")[1] for sql, _args in connection.calls] == [
+        "password = $3 WHERE user_id = $1 AND password = $2 RETURNING user_id"
+    ]
     security.commit_before_session.assert_awaited_once()
 
 
