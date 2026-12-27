@@ -67,9 +67,7 @@ def encode_device_cookie(username: str, *, now: Optional[float] = None) -> str:
     owner = owner_tag(username)
     nonce = b64url_encode(secrets.token_bytes(16))
     unsigned = f"v1.{owner}.{nonce}.{expires_at}"
-    signature = b64url_encode(
-        hmac.new(_login_device_key(), unsigned.encode("ascii"), hashlib.sha256).digest()
-    )
+    signature = b64url_encode(hmac.new(_login_device_key(), unsigned.encode("ascii"), hashlib.sha256).digest())
     return f"{unsigned}.{signature}"
 
 
