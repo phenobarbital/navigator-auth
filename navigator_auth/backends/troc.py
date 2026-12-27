@@ -174,6 +174,8 @@ class TrocToken(BaseAuthBackend):
         The token states who the user is; what the user may do comes from the
         user store. A claim outside ``TROCTOKEN_ALLOWED_CLAIMS`` is dropped, and
         an allowed one never replaces a value of the user record.
+        A protocol field (``_EXPECTED_CLAIMS``) is never merged, even when the
+        allow-list names it.
 
         Args:
             userinfo: Session data built from the user record.
@@ -182,7 +184,11 @@ class TrocToken(BaseAuthBackend):
         Returns:
             A new dict with both.
         """
-        allowed = {key: value for key, value in claims.items() if key in TROCTOKEN_ALLOWED_CLAIMS}
+        allowed = {
+            key: value
+            for key, value in claims.items()
+            if key in TROCTOKEN_ALLOWED_CLAIMS and key not in _EXPECTED_CLAIMS
+        }
         ignored = claims.keys() - allowed.keys() - _EXPECTED_CLAIMS
         if ignored:
             self.logger.info(f"TrocToken: ignored claims not in TROCTOKEN_ALLOWED_CLAIMS: {sorted(ignored)}")

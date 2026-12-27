@@ -176,6 +176,17 @@ class TestSessionClaims:
         assert session["first_name"] == "Real"
         assert "other" not in session
 
+    async def test_protocol_fields_never_merged(self, backend, enter, monkeypatch):
+        """An allow-list that names protocol fields does not put them in the session."""
+        from navigator_auth import conf
+
+        names = frozenset({"iss", "aud", "purpose", "sub", "iat", "exp", "jti", "firstName"})
+        monkeypatch.setattr(conf, "TROCTOKEN_ALLOWED_CLAIMS", names)
+        monkeypatch.setattr(troc, "TROCTOKEN_ALLOWED_CLAIMS", names)
+        session, _ = await enter(backend, {"firstName": "A"})
+        assert session["firstName"] == "A"
+        assert not troc._EXPECTED_CLAIMS & session.keys()
+
 
 def test_ignored_claims_logged_by_name_only(backend, caplog):
     with caplog.at_level(logging.INFO, logger=__name__):
