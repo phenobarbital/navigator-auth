@@ -55,11 +55,7 @@ async def _refresh_locked(
     if rotated.provider_user_id and rotated.provider_user_id != current.provider_user_id:
         raise ConfigError(f"{provider}: refresh returned a different external account")
     stored_scopes = getattr(current, "scopes", token.scopes)
-    if (
-        stored_scopes
-        and rotated.scopes
-        and not set(rotated.scopes).issubset(set(stored_scopes))
-    ):
+    if stored_scopes and rotated.scopes and not set(rotated.scopes).issubset(set(stored_scopes)):
         raise ConfigError(f"{provider}: refresh returned broader scopes")
     current = await store.update_tokens(current, rotated)
     return current, rotated
