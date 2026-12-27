@@ -13,10 +13,21 @@ import pytest_asyncio
 from aiohttp import DummyCookieJar, web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
+from navigator_auth import AuthHandler
+from navigator_auth.abac.context import EvalContext, snapshot_request_credentials
+from navigator_auth.abac.guardian import Guardian
+from navigator_auth.abac.pdp import PDP
+from navigator_auth.abac.policies.resource_policy import ResourcePolicy
+from navigator_auth.abac.policies.resources import ResourceType
 from navigator_auth.backends import abstract
 from navigator_auth.backends.api import _APIKEY_ROW, BEARER_CHALLENGE_KEY, APIKeyAuth
-from navigator_auth.conf import AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
-from navigator_auth.decorators import allow_apikeys
+from navigator_auth.conf import (
+    AUTH_API_KEY_IDENTITY_KEY,
+    AUTH_MECHANISM_APIKEY,
+    AUTH_MECHANISM_KEY,
+    AUTH_SESSION_OBJECT,
+)
+from navigator_auth.decorators import allow_apikeys, apikey_required
 from navigator_auth.exceptions import AuthExpired, FailedAuth, InvalidAuth, UserNotFound
 from navigator_auth.handlers.apikeys import APIKeyHandler
 from navigator_auth.libs.cipher import Cipher
@@ -561,8 +572,6 @@ async def apikey_app():
     is set before startup. The key secret is ``SECRET`` on both sides of the codec.
     """
 
-    from navigator_auth import AuthHandler
-
     store = FakeKeyStore()
 
     async def marked(request: web.Request) -> web.Response:
@@ -812,3 +821,181 @@ async def test_key_decoded_once_per_request(api_key_row, no_session):
     backend._decode_key = MagicMock(wraps=backend._decode_key)
     assert (await backend.auth_middleware(request, handler)).status == 200
     backend._decode_key.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_validated_key_context(
+    api_key_row: dict, no_session: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Trace verified evidence to both evaluators and refuse the next revoked request."""
+    policy = ResourcePolicy(
+        name="validated-key",
+        resources=["uri:/resource"],
+        actions=["uri:read"],
+        subjects={"api_keys": [{"user_id": 7, "device_id": DEVICE}]},
+    )
+    audit = SimpleNamespace(log=AsyncMock())
+    with patch("navigator_auth.abac.pdp.AuditLog", return_value=audit):
+        pdp = PDP(storage=MagicMock())
+    pdp.add_policy(policy)
+
+    backend = make_backend()
+    auth = AuthHandler(
+        secure_cookies=False,
+        enable_authdb=False,
+        backends=(),
+        authz_backends=(),
+    )
+    handler = marked_handler()
+    request = make_request(
+        dict(api_key_row),
+        handler=handler,
+        headers={"X-API-KEY": make_key(), "Authorization": "Bearer other"},
+    )
+
+    async def auth_chain(served: web.Request) -> web.StreamResponse:
+        return await auth.auth_middleware(served, handler)
+
+    with patch.object(auth._idp, "get_payload", AsyncMock()) as bearer:
+        response = await backend.auth_middleware(request, auth_chain)
+    assert response.status == 200
+    bearer.assert_not_awaited()
+    served = handler.await_args.args[0]
+    session = served["userdata"]
+    userinfo = session[AUTH_SESSION_OBJECT]
+    expected_evidence = (AUTH_MECHANISM_APIKEY, (7, DEVICE))
+    assert snapshot_request_credentials(served, served.user, userinfo) == expected_evidence
+    ctx = EvalContext(served, served.user, userinfo, session)
+    assert (ctx.auth_mechanism, ctx.api_key_identity) == expected_evidence
+    assert ctx.userinfo == userinfo
+    assert (ctx.auth_method, ctx.mfa) == (None, False)
+
+    with patch.object(pdp.evaluator, "check_access", wraps=pdp.evaluator.check_access) as check_access:
+        single = await pdp.authorize(served, session=session, user=served.user)
+        guardian = Guardian(pdp)
+        get_session = AsyncMock(return_value=None)
+        monkeypatch.setattr("navigator_auth.abac.guardian.get_session", get_session)
+        batch = await guardian.filter_resources(
+            ["/resource"], served, resource_type=ResourceType.URI, action="uri:read"
+        )
+        assert bool(single.effect) is True
+        assert batch.allowed == ["/resource"]
+        assert batch.denied == []
+        get_session.assert_awaited_once_with(served, new=False)
+        assert check_access.call_count == 1
+
+        revoked_handler = marked_handler()
+        revoked = make_request(
+            None,
+            handler=revoked_handler,
+            headers={"X-API-KEY": make_key(), "Authorization": "Bearer other"},
+        )
+        with pytest.raises(web.HTTPUnauthorized) as refusal:
+            await backend.auth_middleware(revoked, auth_chain)
+        assert body(refusal.value)["code"] == "apikey_invalid"
+        assert AUTH_API_KEY_IDENTITY_KEY not in revoked
+        revoked_handler.assert_not_awaited()
+        assert check_access.call_count == 1
+
+    refusal_cases = [
+        ("invalid-decode", dict(api_key_row), "not-a-key", True, "default", 401),
+        ("unknown", None, make_key(), True, "default", 401),
+        ("stored-mismatch", {**api_key_row, "api_key": "different"}, make_key(), True, "default", 401),
+        (
+            "expired",
+            {**api_key_row, "expired": True, "expires_at": datetime.now(timezone.utc) - timedelta(days=1)},
+            make_key(),
+            True,
+            "default",
+            401,
+        ),
+        ("missing-owner", dict(api_key_row), make_key(), True, None, 403),
+        ("disabled-owner", dict(api_key_row), make_key(), True, {"user_id": 7, "is_active": False}, 403),
+        ("lookup-failure", RuntimeError("private-detail"), make_key(), True, "default", 503),
+        ("not-opted-in", dict(api_key_row), make_key(), False, "default", 403),
+    ]
+    for label, row, key, opted_in, owner, expected_status in refusal_cases:
+        candidate_handler = marked_handler() if opted_in else plain_handler()
+        candidate_backend = make_backend(owner if isinstance(owner, dict) else None)
+        if owner is None:
+            candidate_backend.validate_user = AsyncMock(return_value=None)
+        candidate = make_request(row, handler=candidate_handler, headers={"X-API-KEY": key})
+        with pytest.raises(web.HTTPException) as caught:
+            await candidate_backend.auth_middleware(candidate, candidate_handler)
+        assert caught.value.status == expected_status, label
+        assert AUTH_API_KEY_IDENTITY_KEY not in candidate, label
+        assert snapshot_request_credentials(candidate, None, {}) == (None, None), label
+        candidate_handler.assert_not_awaited()
+
+    missing_key = make_request(dict(api_key_row), handler=marked_handler())
+    assert await make_backend().authorize(missing_key) is None
+    assert AUTH_API_KEY_IDENTITY_KEY not in missing_key
+
+    query_handler = marked_handler()
+    query_request = make_request(
+        dict(api_key_row), handler=query_handler, path=f"/resource?apikey={make_key()}"
+    )
+    await make_backend().auth_middleware(query_request, query_handler)
+    query_served = query_handler.await_args.args[0]
+    assert query_served[AUTH_API_KEY_IDENTITY_KEY] == (7, DEVICE)
+    assert not query_served.query
+
+    decorated_handler = apikey_required()(AsyncMock(return_value=web.Response()))
+    decorator_request = make_request(
+        dict(api_key_row), handler=decorated_handler, headers={"X-API-KEY": make_key()}
+    )
+    decorator_request.app["auth"] = SimpleNamespace(backends={"APIKeyAuth": make_backend()})
+    await decorated_handler(decorator_request)
+    assert decorator_request[AUTH_API_KEY_IDENTITY_KEY] == (7, DEVICE)
+    assert snapshot_request_credentials(
+        decorator_request,
+        None,
+        decorator_request["userdata"][AUTH_SESSION_OBJECT],
+    ) == (None, None)
+
+    fabricated = make_request(dict(api_key_row), handler=marked_handler())
+    fabricated["authenticated"] = True
+    fabricated[AUTH_MECHANISM_KEY] = "bearer"
+    fabricated[AUTH_API_KEY_IDENTITY_KEY] = (7, DEVICE)
+    fabricated[_APIKEY_ROW] = {"user_id": 7, "device_id": DEVICE, "name": "usage"}
+    fabricated["userdata"] = {
+        "auth_method": "apikey",
+        AUTH_SESSION_OBJECT: {"user_id": 7, "username": "jdoe", "auth_method": "password"},
+    }
+    fabricated.user = SimpleNamespace(user_id=7, username="jdoe", is_authenticated=True)
+    fabricated_userinfo = fabricated["userdata"][AUTH_SESSION_OBJECT]
+    assert snapshot_request_credentials(fabricated, fabricated.user, fabricated_userinfo) == ("bearer", None)
+
+    def key_rule_allows(candidate: web.Request, user: object, info: dict, state: dict) -> bool:
+        candidate_ctx = EvalContext(candidate, user, info, state)
+        return pdp.evaluator.check_access(
+            candidate_ctx, ResourceType.URI, "/resource", "uri:read"
+        ).allowed
+
+    assert not key_rule_allows(
+        decorator_request,
+        None,
+        decorator_request["userdata"][AUTH_SESSION_OBJECT],
+        decorator_request["userdata"],
+    )
+    assert not key_rule_allows(fabricated, fabricated.user, fabricated_userinfo, fabricated["userdata"])
+
+    owner_cases = [
+        ({"user_id": "7"}, SimpleNamespace(user_id="7"), (7, DEVICE)),
+        ({}, SimpleNamespace(username="jdoe"), (7, DEVICE)),
+        ({"user_id": True}, SimpleNamespace(user_id=7), None),
+        ({"user_id": "7"}, SimpleNamespace(user_id=8), None),
+        ({"user_id": []}, SimpleNamespace(user_id=7), None),
+        ({"user_id": "7"}, SimpleNamespace(user_id=object()), None),
+    ]
+    for owner_info, owner_user, expected_pair in owner_cases:
+        owner_request = make_request(dict(api_key_row), handler=marked_handler())
+        owner_request["authenticated"] = True
+        owner_request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_APIKEY
+        owner_request[AUTH_API_KEY_IDENTITY_KEY] = (7, DEVICE)
+        assert snapshot_request_credentials(owner_request, owner_user, owner_info) == (
+            AUTH_MECHANISM_APIKEY,
+            expected_pair,
+        )
+
+    no_session.assert_not_awaited()
