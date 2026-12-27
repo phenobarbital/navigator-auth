@@ -385,9 +385,9 @@ async def test_tenth_failure_locks_untrusted_only(pool, user, caplog) -> None:
     cookie = encode_device_cookie(user)
     decoded = decode_device_cookie(cookie)
     assert decoded is not None
-    assert _plain(
-        await guard.admit(_req(cookies={DEVICE_COOKIE: cookie}), user)
-    ) == Admission(device=decoded.nonce, cookie=decoded.nonce)
+    assert _plain(await guard.admit(_req(cookies={DEVICE_COOKIE: cookie}), user)) == Admission(
+        device=decoded.nonce, cookie=decoded.nonce
+    )
 
     async with aioredis.Redis(connection_pool=pool) as redis:
         assert await redis.get(_user_key("fail", user)) is None

@@ -137,7 +137,7 @@ async def test_get_user_binds_the_username(payload, model) -> None:
     conn = _Conn()
     with pytest.raises(UserNotFound):
         await _idp(conn, model).get_user(payload)
-    (sql, args), = conn.calls
+    ((sql, args),) = conn.calls
     assert sql.endswith("WHERE username = $1")
     assert args == (payload,)
     assert payload not in sql
@@ -186,7 +186,7 @@ async def test_oauth2_client_lookup_binds_the_client_id(payload) -> None:
     conn = _Conn()
     request = SimpleNamespace(app={"authdb": _pool(conn)})
     assert await PostgresClientStorage().get_client(payload, request=request) is None
-    (sql, args), = conn.calls
+    ((sql, args),) = conn.calls
     assert sql.endswith("WHERE client_uid = $1") and args == (payload,)
 
 
@@ -202,7 +202,7 @@ async def test_client_access_filter_is_bound() -> None:
     conn = _Conn()
     request = SimpleNamespace(app={"authdb": _pool(conn)})
     assert await PostgresClientAccessStorage().check("3", "' OR 1=1 --\"", request=request) is False
-    (sql, args), = conn.calls
+    ((sql, args),) = conn.calls
     assert sql == "SELECT * FROM auth.client_access WHERE user_id = $1 AND client_uid = $2"
     assert args == (3, "' OR 1=1 --\"")
 
@@ -214,7 +214,7 @@ async def test_filter_binds_lists_and_keeps_null_operators() -> None:
         _connection=conn, group_name=["a", "b'] OR 1=1 --", None], client_id="null", created_by="!null", page="1"
     )
     assert [row.group_name for row in rows] == ["a"]
-    (sql, args), = conn.calls
+    ((sql, args),) = conn.calls
     assert sql == (
         "SELECT * FROM auth.groups WHERE (group_name IN ($1, $2) OR group_name IS NULL)"
         " AND client_id IS NULL AND created_by IS NOT NULL"

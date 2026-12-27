@@ -173,7 +173,8 @@ async def test_success_and_release_free_the_attempt(guard, pool, user, trusted) 
 
 
 @pytest.mark.parametrize(
-    ("error", "status"), [(IdentityStoreUnavailable("down"), 503), (InvalidAuth("bad"), None), (RuntimeError("x"), None)]
+    ("error", "status"),
+    [(IdentityStoreUnavailable("down"), 503), (InvalidAuth("bad"), None), (RuntimeError("x"), None)],
 )
 async def test_uncounted_api_outcomes_free_the_attempt(login_app, guard, pool, error, status) -> None:  # noqa: F811
     """An identity-store outage is neither a failure nor an attempt in flight."""
@@ -181,9 +182,7 @@ async def test_uncounted_api_outcomes_free_the_attempt(login_app, guard, pool, e
     backend._login_guard = guard
     backend.validate_user = AsyncMock(side_effect=error)
     for _ in range(6):
-        response = await login_app.post(
-            LOGIN, json={"username": login_app.username, "password": "x"}, headers=BASIC
-        )
+        response = await login_app.post(LOGIN, json={"username": login_app.username, "password": "x"}, headers=BASIC)
         assert response.status == status or status is None
         assert "challenge_required" not in await response.text()
     assert await _pending(pool, "user", _digest(login_app.username)) == 0
@@ -260,7 +259,9 @@ async def test_a_failure_is_counted_even_when_the_client_hangs_up(guard, pool, u
     assert await _pending(pool, "user", _digest(user)) == 0
 
 
-async def test_a_crashed_worker_holds_attempts_only_until_they_expire(guard, pool, user, monkeypatch) -> None:  # noqa: F811
+async def test_a_crashed_worker_holds_attempts_only_until_they_expire(
+    guard, pool, user, monkeypatch
+) -> None:  # noqa: F811
     """Nobody releases these attempts: the TTL does."""
     monkeypatch.setattr(login_attempts, "RESERVATION_TTL", 1)
     assert _count(await _burst(guard, 10, user), Admission) == 5
@@ -388,9 +389,7 @@ async def test_oauth2_form_uses_the_code_up_on_completion(
 ) -> None:
     """Each completed form login deletes the code; the pending second factor does not."""
     provider._login_guard = guard
-    provider._idp.authenticate_credentials = AsyncMock(
-        return_value={"user_id": 7, "is_active": True, "username": user}
-    )
+    provider._idp.authenticate_credentials = AsyncMock(return_value={"user_id": 7, "is_active": True, "username": user})
     data = {**AUTHORIZE_PARAMS, "unlock_code": "the-code"}
     provider.get_login_form = AsyncMock(return_value=(user, "good", data))
     key = await _store_code(pool, user, "the-code")
