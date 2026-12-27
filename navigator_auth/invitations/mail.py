@@ -94,6 +94,25 @@ async def send_sessions_revoked(user: Mapping[str, Any]) -> None:
         raise RuntimeError("Unable to render or send session notice") from None
 
 
+async def send_login_unlock(user: Mapping[str, Any], code: str, minutes: int) -> None:
+    """Render and send the login unlock code notification.
+
+    Raises:
+        RuntimeError: Rendering or delivery failed. The log names only the
+            exception type and never includes the unlock code.
+    """
+    try:
+        parser = template_parser()
+        params = {"user": user, "code": code, "minutes": minutes}
+        subject = await parser.render_async("email/login_unlock.subject.txt", params)
+        html = await parser.render_async("email/login_unlock.html", params)
+        text = await parser.render_async("email/login_unlock.txt", params)
+        await send_mail(user["email"], subject, html, text)
+    except Exception as exc:
+        logger.error("Login unlock delivery failed: %s", type(exc).__name__)
+        raise RuntimeError("Unable to send login unlock message") from None
+
+
 class InvitationMailer:
     """Issue and send first-access and password-reset links."""
 
