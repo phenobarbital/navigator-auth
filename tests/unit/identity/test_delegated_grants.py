@@ -1,13 +1,16 @@
 """Delegated grants on the Identity Vault: exact accounts, rotation, disconnect (FEAT-142)."""
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 from asyncdb.exceptions import NoDataFound
 
 import navigator_auth.identity.store as store_module
+from navigator_auth.exceptions import ConfigError, UserNotFound
 from navigator_auth.identity.crypto import IdentityCipher
+from navigator_auth.identity.refresh import _refresh_locked
 from navigator_auth.identity.store import IdentityStore
 from navigator_auth.identity.types import TokenResponse
 from navigator_auth.models import UserIdentity
@@ -300,3 +303,148 @@ async def test_delegated_grant_io_failures_remain_caller_visible(
         await store.disconnect_grant(OWNER_1, PROVIDER, "A")
     assert row.enabled is True
     assert row.access_token is not None
+
+
+def _refresh_row(**changes):
+    """Build the original or re-read row for a guarded refresh test."""
+    values = {
+        "identity_id": "identity-1",
+        "user_id": OWNER_1,
+        "auth_provider": PROVIDER,
+        "provider_user_id": "A",
+        "refreshed_at": datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc),
+        "enabled": True,
+    }
+    values.update(changes)
+    return SimpleNamespace(**values)
+
+
+def _refresh_token(
+    *,
+    account: str = "A",
+    access_token: str = "old-access",
+    refresh_token: str = "old-refresh",
+    scopes: list[str] | None = None,
+) -> TokenResponse:
+    """Build an expiring identity token for the guarded core tests."""
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        provider_user_id=account,
+        scopes=["read"] if scopes is None else scopes,
+        expires_at=datetime.now(timezone.utc) + timedelta(seconds=10),
+    )
+
+
+class _RefreshCoreStore:
+    """Small store double for the lock-owning refresh core."""
+
+    def __init__(self, current, token: TokenResponse) -> None:
+        self.current = current
+        self.token = token
+        self.writes: list[tuple[object, TokenResponse]] = []
+
+    async def get_one(self, user_id, identity_id):
+        """Return the row seen after the caller acquired its guard."""
+        del user_id, identity_id
+        return self.current
+
+    def decrypt_credential(self, current) -> TokenResponse:
+        """Return the stored credential for the current row."""
+        assert current is self.current
+        return self.token
+
+    async def update_tokens(self, current, token: TokenResponse):
+        """Record the keyed write that the core requests."""
+        self.writes.append((current, token))
+        return current
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"enabled": False},
+        {"identity_id": "identity-2"},
+        {"user_id": OWNER_2},
+        {"auth_provider": "other-provider"},
+        {"provider_user_id": "B"},
+    ],
+    ids=["disabled", "identity", "owner", "provider", "account"],
+)
+async def test_refresh_core_rechecks_after_wait(changes):
+    """A disabled or re-bound grant is never refreshed after the wait."""
+    identity = _refresh_row()
+    store = _RefreshCoreStore(_refresh_row(**changes), _refresh_token())
+    calls: list[str] = []
+
+    async def refresher(refresh_token: str) -> TokenResponse:
+        calls.append(refresh_token)
+        return _refresh_token(access_token="new-access")
+
+    with pytest.raises(UserNotFound):
+        await _refresh_locked(store, refresher, identity, leeway=60)
+
+    assert calls == []
+    assert store.writes == []
+
+
+@pytest.mark.asyncio
+async def test_refresh_core_returns_renewal_completed_while_waiting():
+    """An explicit renewal returns the current credential without a second call."""
+    identity = _refresh_row()
+    current = _refresh_row(refreshed_at=identity.refreshed_at + timedelta(seconds=1))
+    stored = _refresh_token(access_token="renewed-access")
+    store = _RefreshCoreStore(current, stored)
+    calls: list[str] = []
+
+    async def refresher(refresh_token: str) -> TokenResponse:
+        calls.append(refresh_token)
+        return _refresh_token(access_token="unexpected")
+
+    assert await _refresh_locked(store, refresher, identity) == (current, stored)
+    assert calls == []
+    assert store.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rotated", "message"),
+    [
+        (_refresh_token(account="B"), "different external account"),
+        (_refresh_token(scopes=["read", "write"]), "broader scopes"),
+    ],
+    ids=["changed-account", "broader-scope"],
+)
+async def test_refresh_core_rejects_unsafe_provider_response(rotated, message):
+    """A provider response cannot rebind the account or widen its grant."""
+    stored = _refresh_token()
+    store = _RefreshCoreStore(_refresh_row(), stored)
+    calls: list[str] = []
+
+    async def refresher(refresh_token: str) -> TokenResponse:
+        calls.append(refresh_token)
+        return rotated
+
+    with pytest.raises(ConfigError, match=message):
+        await _refresh_locked(store, refresher, _refresh_row(), leeway=60)
+
+    assert calls == ["old-refresh"]
+    assert store.writes == []
+
+
+@pytest.mark.asyncio
+async def test_refresh_core_persists_valid_expiring_token():
+    """An expiring grant persists and returns its valid rotated credential."""
+    current = _refresh_row()
+    rotated = _refresh_token(access_token="new-access", refresh_token="new-refresh")
+    store = _RefreshCoreStore(current, _refresh_token())
+    calls: list[str] = []
+
+    async def refresher(refresh_token: str) -> TokenResponse:
+        calls.append(refresh_token)
+        return rotated
+
+    assert await _refresh_locked(store, refresher, current, leeway=60) == (current, rotated)
+    assert calls == ["old-refresh"]
+    assert store.writes == [(current, rotated)]

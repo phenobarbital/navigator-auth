@@ -1,9 +1,64 @@
 """Serialized refresh of a linked identity's stored credential."""
+from collections.abc import Awaitable, Callable
 from typing import Any, Optional
 
 from ..exceptions import ConfigError, UserNotFound
 from .store import IdentityStore
 from .types import TokenResponse
+
+
+async def _refresh_locked(
+    store: IdentityStore,
+    refresher: Callable[[str], Awaitable[TokenResponse]],
+    identity: Any,
+    *,
+    leeway: Optional[int] = None,
+) -> tuple[Any, TokenResponse]:
+    """Reread one grant and refresh it if still needed.
+
+    The caller holds the account guard.
+
+    Args:
+        store: Store the row was read from.
+        refresher: Performs the refresh grant for a refresh token.
+        identity: The row as the caller read it before waiting for the guard.
+        leeway: As in ``refresh_linked_identity``.
+
+    Raises:
+        UserNotFound: The grant was unlinked, disabled or re-bound while the
+            caller waited.
+        ConfigError: No refresh token is stored, or the provider answered for
+            another account or with a broader scope.
+    """
+    provider = identity.auth_provider
+    current = await store.get_one(identity.user_id, identity.identity_id)
+    if current is None or not getattr(current, "enabled", True):
+        raise UserNotFound(f"{provider}: identity {identity.identity_id} is no longer linked")
+    if (
+        getattr(current, "identity_id", None) != identity.identity_id
+        or getattr(current, "user_id", None) != identity.user_id
+        or getattr(current, "auth_provider", None) != provider
+        or getattr(current, "provider_user_id", None) != identity.provider_user_id
+    ):
+        raise UserNotFound(f"{provider}: identity {identity.identity_id} is no longer linked")
+    token = store.decrypt_credential(current)
+    if leeway is None:
+        if current.refreshed_at != identity.refreshed_at:
+            return current, token
+    elif not token.is_expiring(leeway=leeway):
+        return current, token
+    if not token.refresh_token:
+        raise ConfigError(
+            f"{provider}: credential expired and no refresh token stored; the identity must be re-linked."
+        )
+    rotated = await refresher(token.refresh_token)
+    if rotated.provider_user_id and rotated.provider_user_id != current.provider_user_id:
+        raise ConfigError(f"{provider}: refresh returned a different external account")
+    stored_scopes = getattr(current, "scopes", token.scopes)
+    if stored_scopes and rotated.scopes and not set(rotated.scopes).issubset(set(stored_scopes)):
+        raise ConfigError(f"{provider}: refresh returned broader scopes")
+    current = await store.update_tokens(current, rotated)
+    return current, rotated
 
 
 async def refresh_linked_identity(
@@ -42,23 +97,10 @@ async def refresh_linked_identity(
         IdentityRefreshBusy: Another worker kept the credential locked past
             ``IDENTITY_REFRESH_LOCK_TIMEOUT``.
     """
-    provider = identity.auth_provider
     async with backend.refresh_guard(identity.user_id, identity.provider_user_id, store=store):
-        current = await store.get_one(identity.user_id, identity.identity_id)
-        if current is None or not getattr(current, "enabled", True):
-            raise UserNotFound(f"{provider}: identity {identity.identity_id} is no longer linked")
-        token = store.decrypt_credential(current)
-        if leeway is None:
-            if current.refreshed_at != identity.refreshed_at:
-                # renewed by another caller while this one waited
-                return current, token
-        elif not token.is_expiring(leeway=leeway):
-            return current, token
-        if not token.refresh_token:
-            raise ConfigError(
-                f"{provider}: credential expired and no refresh token stored; "
-                "the identity must be re-linked."
-            )
-        token = await backend.refresh_identity_tokens(token.refresh_token)
-        current = await store.update_tokens(current, token)
-        return current, token
+        return await _refresh_locked(
+            store,
+            backend.refresh_identity_tokens,
+            identity,
+            leeway=leeway,
+        )
