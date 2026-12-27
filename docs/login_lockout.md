@@ -1,14 +1,27 @@
 # Failed-login lockout
 
-Password logins are counted in Redis (`REDIS_AUTH_URL`), shared by all worker processes:
+When `AUTH_LOGIN_DEVICE_COOKIE=false`, password logins use the legacy rules below. Counters are stored in Redis
+(`REDIS_AUTH_URL`), shared by all worker processes:
 
-| Counter | Reaches `AUTH_LOGIN_MAX_ATTEMPTS` | Effect |
+| Legacy counter | Reaches `AUTH_LOGIN_MAX_ATTEMPTS` | Effect |
 |---|---|---|
 | per user | failures from any client | one warning on the `navigator_auth.security` logger per window |
 | per user + client IP | failures from one client | that client is refused for that user: `429` with `Retry-After` |
 
-A lock is never placed per user alone, so knowing a username is not enough to lock its owner out.
+In legacy mode, a lock is never placed per user alone, so knowing a username is not enough to lock its owner out.
 A correct password resets the client's counter. Unknown usernames are counted like wrong passwords.
+
+## Device mode
+
+Set `AUTH_LOGIN_DEVICE_COOKIE=true` to protect password logins with a user-bound device cookie, proof of work and
+e-mail recovery. Clients without the matching device cookie share a per-user counter across IP addresses. A trusted device
+has its own counter and remains usable while untrusted clients are locked. The full protocol, wire formats and
+rollout guidance are in [Password login attack protection](../wiki/users/login-attack-protection.md).
+
+The global default for `AUTH_LOGIN_MAX_ATTEMPTS` is **10** in both legacy and device modes. Set it explicitly to `20`
+if a deployment needs the former threshold. In device mode, the first four untrusted failures are evaluated normally;
+from the fifth, the client must solve a server-issued challenge, and the tenth failure locks untrusted clients for
+that username. The owner can still log in from a trusted device.
 
 ## Where it applies
 
@@ -32,10 +45,14 @@ X-AUTH-CODE: too_many_attempts
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `AUTH_LOGIN_MAX_ATTEMPTS` | `20` | Failures that trigger the warning and the lock. `0` disables the feature. |
+| `AUTH_LOGIN_MAX_ATTEMPTS` | `10` | Failures that trigger the warning and the lock in either mode. `0` disables the feature. |
 | `AUTH_LOGIN_ATTEMPTS_WINDOW` | `900` | Counting window, in seconds. |
 | `AUTH_LOGIN_LOCKOUT` | `true` | `false` keeps the warning and never answers `429`. |
 | `AUTH_LOGIN_LOCKOUT_TTL` | `300` | Seconds a locked client waits. |
+
+When device mode is enabled, also review `AUTH_LOGIN_CHALLENGE_ATTEMPTS` (`5`), `AUTH_LOGIN_POW_BITS` (`16`),
+`AUTH_LOGIN_DEVICE_TTL` (`2592000` seconds), `AUTH_LOGIN_UNKNOWN_USERS` (`5`) and `AUTH_LOGIN_UNLOCK_TTL`
+(`900` seconds). These settings and the client protocol are described in the linked guide.
 
 ## Notes
 
