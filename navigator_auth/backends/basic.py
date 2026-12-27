@@ -31,7 +31,13 @@ from ..exceptions import (
 from ..responses import JSONResponse
 from ..libs.expiry import expiry_fields
 from ..libs.credential_envelope import CredentialHandshake, ENVELOPE_FIELD
-from ..libs.login_attempts import LoginAttemptGuard, LoginProof, SECURITY_LOGGER, UNLOCK_FIELD
+from ..libs.login_attempts import (
+    LoginAttemptGuard,
+    LoginProof,
+    SECURITY_LOGGER,
+    UNLOCK_FIELD,
+    is_credential_text,
+)
 from ..libs.login_device import LOGIN_DEVICE_KEY
 from ..libs.login_pow import POW_FIELD
 from ..authorizations._client_ip import limiter_client_ip, parse_proxies
@@ -473,6 +479,8 @@ class BasicAuth(BaseAuthBackend):
             raise AuthException(str(err), status=400) from err
         if not pwd and not user:
             raise InvalidAuth("Basic Auth: Missing Credentials", status=401)
+        elif any(value is not None and not is_credential_text(value) for value in (user, pwd)):
+            raise InvalidAuth("Basic Auth: Invalid Credentials", status=400)
         else:
             # making validations
             login = user

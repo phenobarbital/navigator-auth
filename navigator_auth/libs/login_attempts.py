@@ -25,7 +25,7 @@ from typing import Any, Optional
 
 import redis.asyncio as aioredis
 from aiohttp import web
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .. import conf as auth_conf
 from ..authorizations._client_ip import limiter_client_ip, parse_proxies
@@ -163,6 +163,21 @@ def _redis_text(value: Any) -> str:
     return value.decode("utf-8") if isinstance(value, bytes) else str(value)
 
 
+def is_credential_text(value: Any) -> bool:
+    """Whether a submitted credential is a string that can be encoded.
+
+    A list reaches the user lookup as ``ANY(ARRAY[...])`` but is counted under
+    a different name, and a lone surrogate breaks every digest of it.
+    """
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 class LoginProof(BaseModel):
     """What a login request carries besides its credentials."""
 
@@ -170,6 +185,12 @@ class LoginProof(BaseModel):
 
     pow: Optional[str] = Field(default=None, repr=False)
     unlock_code: Optional[str] = Field(default=None, repr=False)
+
+    @field_validator("pow", "unlock_code")
+    @classmethod
+    def _ascii_only(cls, value: Optional[str]) -> Optional[str]:
+        """Drop a value no genuine solution or code can have."""
+        return value if value is None or value.isascii() else None
 
 
 class Admission(BaseModel):
@@ -390,7 +411,9 @@ class LoginAttemptGuard:
                                 5,
                             )
                             challenge_bits = int(auth_conf.AUTH_LOGIN_POW_BITS) + (5 if lock_ttl > 0 else increment)
-        except Exception as err:  # pylint: disable=W0703
+        except (aioredis.RedisError, OSError, asyncio.TimeoutError) as err:
+            # Only a store outage lets the login through: any other error must
+            # not skip the lock and the challenge.
             self.logger.warning("Login admission failed: %s", type(err).__name__)
             return Admission()
 

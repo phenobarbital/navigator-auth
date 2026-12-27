@@ -1120,3 +1120,22 @@ async def test_non_string_username_is_challenged_not_crashed(device_guard) -> No
         with pytest.raises(LoginChallengeRequired) as challenged:
             await device_guard.admit(request, number)
         assert challenged.value.payload()["challenge"]
+
+
+@pytest.mark.parametrize("field", ["username", "password"])
+@pytest.mark.parametrize("value", [["alice", "other"], {"a": 1}, 1234, "alice\ud800"])
+async def test_non_text_credential_is_refused(login_app, field, value):
+    """A credential that is not encodable text never reaches the guard or the lookup."""
+    body = {"username": "alice", "password": "bad", field: value}
+    response = await login_app.client.post("/api/v1/login", json=body, headers={"X-Auth-Method": "BasicAuth"})
+
+    assert response.status == 400
+
+
+async def test_unencodable_unlock_code_keeps_the_challenge(device_guard, user):
+    """A lone surrogate in the unlock code cannot make admission fail open."""
+    for _ in range(device_guard.challenge_attempts):
+        await device_guard.failure(_req(), user, Admission())
+
+    with pytest.raises(LoginChallengeRequired):
+        await device_guard.admit(_req(), user, LoginProof(unlock_code="\ud800", pow="\ud800"))

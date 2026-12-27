@@ -122,7 +122,12 @@ from ...exceptions import (
     LoginChallengeRequired,
     ConfigError,
 )
-from ...libs.login_attempts import UNLOCK_FIELD, LoginAttemptGuard, LoginProof
+from ...libs.login_attempts import (
+    UNLOCK_FIELD,
+    LoginAttemptGuard,
+    LoginProof,
+    is_credential_text,
+)
 from ...libs.login_device import set_device_cookie
 from ...libs.login_pow import POW_FIELD
 from ...responses import JSONResponse, RedirectResponse
@@ -2200,7 +2205,7 @@ class Oauth2Provider(BaseAuthBackend):
                 data = {}
             username = data.get("username")
             password = data.get("password")
-            if not username or not password:
+            if not username or not password or not (is_credential_text(username) and is_credential_text(password)):
                 self.logger.error("Oauth2: Invalid username or password")
                 raise self.auth_error(reason="Oauth2: Invalid username or password", status=400)
             return (username, password, data)
