@@ -182,7 +182,7 @@
       "feature_id": "FEAT-118",
       "feature": "abac-auth-methods",
       "spec": "sdd/specs/abac-auth-methods.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -193,8 +193,9 @@
       "parallelism_notes": "TASK-372 provides AUTH_API_KEY_IDENTITY_KEY and snapshot_request_credentials. TASK-378 supplies credential-aware decisions for the warm grant and batch assertions.",
       "assigned_to": null,
       "started_at": "2026-12-27T10:13:32+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-379-abac-verified-key-tests.md"
+      "completed_at": "2026-12-27T13:25:53+00:00",
+      "file": "sdd/tasks/completed/TASK-379-abac-verified-key-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-380",

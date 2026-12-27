@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-118 - Credential constraints for ABAC resource policies
 **Spec**: `sdd/specs/abac-auth-methods.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-372, TASK-378
@@ -175,4 +175,15 @@ Check `navigator_auth.rs_pep.CREDENTIAL_SUBJECTS_V1 is True` in this worktree be
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-379
+- Feature: abac-auth-methods
+- Implementation SHA: 4776b8c21b773dd3de3f23af9663284689ef8a27
+- Closed at (UTC): 2026-12-27T13:25:52+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 465s · Tokens: n/a |
