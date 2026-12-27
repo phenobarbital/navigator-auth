@@ -3,6 +3,7 @@
 The outbound direction only: a local user authorizes an external provider.
 The inbound authorization server lives in ``navigator_auth.backends.oauth2``.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -199,8 +200,7 @@ def _normalize_token(
 
     token_type = payload.get("token_type")
     if token_type is not None and (
-        not isinstance(token_type, str)
-        or (token_type and token_type.casefold() != "bearer")
+        not isinstance(token_type, str) or (token_type and token_type.casefold() != "bearer")
     ):
         raise OAuth2ClientError("invalid_response", "invalid token response")
 
