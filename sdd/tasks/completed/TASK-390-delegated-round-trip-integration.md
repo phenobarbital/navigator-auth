@@ -237,6 +237,7 @@ See the five numbered steps in the blueprint. Users 41/42, accounts `"A"`/`"B"`,
 | validation_refs | 1 |
 | fix_commits | 1 |
 | host_deferred | tests/test_outbound_oauth2.py::test_delegated_round_trip_live :: command=pytest tests/test_outbound_oauth2.py::test_delegated_round_trip_live :: prerequisite=NAVAUTH_TEST_REDIS_URL, NAVAUTH_TEST_PG_DSN (live Redis and migrated PostgreSQL) |
+| host_run | 2026-12-27 /sdd-done host run: `pytest tests/test_outbound_oauth2.py::test_delegated_round_trip_live -rA` — 1 passed (exit 0) against the local PostgreSQL (`conf.default_dsn`) and Redis (`conf.REDIS_URL`) |
 | seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 355s · Tokens: n/a · Feedback: coder-feedback:9de8caf0a230222aff83cda7 (live test ignored the users foreign key; fixed in 5c93d1b, checked against the DDL only) |
 
 ### Source-to-test mapping (AC 9, spec §6)
