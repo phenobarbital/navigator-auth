@@ -1,3 +1,15 @@
+# 1.1.0
+
+## Breaking changes
+
+- The default for `AUTH_LOGIN_MAX_ATTEMPTS` falls from 20 to 10 in both modes. Explicitly set it to 20 to retain the
+  former threshold.
+
+## Security
+
+- Enable `AUTH_LOGIN_DEVICE_COOKIE` for per-device limits, proof-of-work challenges and e-mail unlock on BasicAuth and
+  OAuth2 password logins.
+
 # 1.0.0
 
 ## Breaking changes
