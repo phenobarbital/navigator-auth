@@ -115,8 +115,7 @@ For `GET /api/reports/monthly`:
 
 A bearer or cookie request to `/api/reports/monthly` is allowed when the subject is
 authenticated. Its groups are not checked, because the rule names none. An `apikey`
-request is not allowed by this rule. The rule replaces the whole `subjects` mapping,
-so it has no `api_keys` entry.
+request is not allowed by this rule.
 
 ### Owner only
 
@@ -194,13 +193,13 @@ request, so `bearer` adds a method that the pair can never satisfy. Use `[apikey
 - **Replacing a key.** A full pair names one issued key. Replacing that key means editing the rule to name the new device. An owner-only entry survives the replacement.
 - **Revocation.** `APIKeyAuth.authorize()` checks every key request against the live row before `PDP.authorize` runs. A revoked or expired key is refused on its next request, so a cached grant cannot be reused for it. To evict cached decisions by hand, call `PolicyEvaluator.invalidate_cache` with the username or the numeric owner ID. The owner match evicts every variant for that owner.
 - **Successful loads clear the cache.** Each successful policy load clears the whole decision cache. A failed load keeps the cache and the active rules.
-- **Fixed error text.** Errors use fixed messages such as `Invalid credential subject selector` and `Native credential subjects are unavailable`. Neither the message nor the log shows the planted value.
+- **Fixed error text.** Errors use fixed messages such as `Invalid credential subject selector` and `Native credential subjects are unavailable`. Neither the message nor the log shows the rejected value.
 
 ## Rejected and failed loads
 
 - Both YAML readers, `YAMLStorage` and `PolicyLoader`, raise `CredentialSubjectError` for a selector outside `subjects`, for a constrained entry without a name, for `conditions: null` on a constrained entry, and for a malformed selector. A constrained entry is never skipped silently.
-- A batch that contains any rejected constrained row publishes nothing. Startup stages the database and YAML rows together, so a YAML error keeps the database rows out too.
-- A reload that fails raises `CredentialSubjectError`. The previous decisions, the index and the tenant evaluators stay in place. The reload status records `Invalid credential subject policy`.
+- A batch that contains any rejected constrained row publishes nothing. Startup stages the database and YAML rows together, so a credential subject error in YAML keeps the database rows out too.
+- A reload rejected for a credential subject error raises `CredentialSubjectError`. The previous decisions, the index and the tenant evaluators stay in place. The reload status records `Invalid credential subject policy`.
 - `PDP.add_policy` re-raises the same error, and changes nothing.
 
 ## Rollout and rollback
