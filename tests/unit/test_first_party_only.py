@@ -3,6 +3,7 @@
 import inspect
 import re
 import secrets
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -10,12 +11,14 @@ import pytest
 from aiohttp import hdrs, web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from asyncdb.models import Model
-from navigator_session import AUTH_SESSION_OBJECT, SESSION_KEY
+from navigator_session import AUTH_SESSION_OBJECT, SESSION_KEY, SESSION_OBJECT, SESSION_STORAGE
 
 from navigator_auth import AuthHandler, conf
 from navigator_auth.abac.pdp import PDP
 from navigator_auth.abac.policies.adapter import PolicyAdapter
 from navigator_auth.abac.storages.yaml_storage import YAMLStorage
+from navigator_auth.backends.oauth2.backend import Oauth2Provider
+from navigator_auth.backends.oauth2.models import DeviceCodeStatus
 from navigator_auth.backends.passkey import PasskeyAuth
 from tests.fixtures.passkey import RP_CONFIG
 from tests.test_clients_endpoint import PACK, TEST_POLICY
@@ -108,6 +111,116 @@ async def test_missing_scope_is_403(scope):
 @pytest.mark.asyncio
 async def test_options_is_not_checked():
     assert (await View(_request("OPTIONS", authenticated=False)).options()).status == 200
+
+
+# ---------------------------------------------------------------------------
+# Impersonation (FEAT-146, spec §3 Module 3): an impersonator is not the user in person.
+# ---------------------------------------------------------------------------
+
+ACTOR = {"user_id": 7, "username": "admin@example.com"}
+IMPERSONATED = "Not available while impersonating"
+
+
+def _cookie_request(session, method="GET"):
+    """Cookie request: a session store is installed and ``session`` is what it holds."""
+    request = _request(method)
+    request[SESSION_STORAGE] = MagicMock(load_session=AsyncMock(return_value=None))
+    if session is not None:
+        request[SESSION_OBJECT] = session
+    return request
+
+
+@pytest.mark.parametrize("call", SHAPES)
+@pytest.mark.asyncio
+async def test_first_party_refuses_impersonation(call):
+    bearer = _request(claims={"user_id": 1, "act": {"sub": "7"}})
+    cookie = _cookie_request({"impersonator": dict(ACTOR)})
+    for request in (bearer, cookie):
+        with pytest.raises(web.HTTPForbidden) as refused:
+            await call(request)
+        assert refused.value.reason == IMPERSONATED
+        assert refused.value.headers[hdrs.CACHE_CONTROL] == "no-store"
+
+
+@pytest.mark.parametrize("session", [None, {}, {"user": "alice"}])
+@pytest.mark.asyncio
+async def test_cookie_session_without_actor_passes(session):
+    assert (await func(_cookie_request(session))).status == 200
+
+
+@pytest.mark.asyncio
+async def test_session_rebuilt_from_claims_is_refused():
+    with pytest.raises(web.HTTPForbidden) as refused:
+        await func(_cookie_request({"act": {"sub": "7"}}))
+    assert refused.value.reason == IMPERSONATED
+
+
+@pytest.mark.asyncio
+async def test_impersonator_lookup_failure_propagates():
+    handler = AsyncMock(return_value=web.Response())
+    request = _cookie_request(None)
+    request[SESSION_STORAGE].load_session.side_effect = ConnectionError("store down")
+    with pytest.raises(RuntimeError, match="store down"):
+        await first_party_only()(handler)(request)
+    handler.assert_not_awaited()
+
+
+class _FormRequest(dict):
+    """Browser POST carrying a cookie session; the OAuth2 routes read no more than this."""
+
+    def __init__(self, form):
+        super().__init__({SESSION_STORAGE: MagicMock(), SESSION_OBJECT: {"impersonator": dict(ACTOR)}})
+        self.method = "POST"
+        self.query = {}
+        self._form = form
+
+    async def post(self):
+        return self._form
+
+
+def _oauth_provider(form):
+    """Provider whose collaborators all succeed, so only the impersonation check can refuse."""
+    provider = Oauth2Provider.__new__(Oauth2Provider)
+    provider.get_payload = AsyncMock(return_value=form)
+    provider.check_session = AsyncMock(return_value=None)
+    provider.client_storage = MagicMock(get_client=AsyncMock(return_value=MagicMock()))
+    provider.code_storage = MagicMock(save_code=AsyncMock())
+    provider.grant_storage = MagicMock(save_grant=AsyncMock())
+    provider._issue_code = AsyncMock()
+    provider._registered_redirect = MagicMock(return_value="https://app/cb")
+    provider._validate_client_grant = MagicMock(return_value=None)
+    provider._validate_authorization_proof = MagicMock(return_value=None)
+    pending = SimpleNamespace(
+        status=DeviceCodeStatus.PENDING, expires_at=datetime.now() + timedelta(minutes=5), client_id="app"
+    )
+    provider.device_code_storage = SimpleNamespace(
+        get_by_user_code=AsyncMock(return_value=pending), approve=AsyncMock(), deny=AsyncMock(), update=AsyncMock()
+    )
+    provider._client_source_ip = MagicMock(return_value="127.0.0.1")
+    provider._parser = MagicMock(view=AsyncMock(side_effect=lambda **kw: web.Response(status=kw["status"])))
+    provider.device_uri = "/oauth2/device"
+    return provider
+
+
+@pytest.mark.parametrize(
+    "method, form",
+    [
+        ("authorize", {"client_id": "app", "response_type": "code"}),
+        ("consent", {"action": "approve", "client_id": "app", "redirect_uri": "https://app/cb"}),
+        ("device_verification", {"action": "approve", "user_code": "ABCD-EFGH", "decision_nonce": "n"}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_oauth_grants_refuse_impersonation(method, form):
+    provider = _oauth_provider(form)
+    response = await getattr(provider, method)(_FormRequest(form))
+    assert response.status == 403
+    provider.check_session.assert_not_awaited()
+    provider._issue_code.assert_not_awaited()
+    provider.code_storage.save_code.assert_not_awaited()
+    provider.grant_storage.save_grant.assert_not_awaited()
+    for decision in ("approve", "deny", "update"):
+        getattr(provider.device_code_storage, decision).assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

@@ -1,10 +1,10 @@
 from functools import wraps
 import inspect
 from typing import Any, Optional, TypeVar, Union
-from collections.abc import Callable, Awaitable
+from collections.abc import Callable, Awaitable, Mapping
 from aiohttp import web, hdrs
 from aiohttp.abc import AbstractView
-from navigator_session import get_session
+from navigator_session import SESSION_STORAGE, get_session
 from navconfig.logging import logger
 from .exceptions import AuthException, MfaSignal
 from .conf import AUTH_SESSION_OBJECT, AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_KEY
@@ -481,13 +481,31 @@ def _check_first_party(request: web.Request, scope: Optional[str], content_type:
     raise web.HTTPForbidden(reason="Not available to OAuth2 clients", headers=headers)
 
 
+async def impersonator_of(request: web.Request) -> Optional[Any]:
+    """Return the actor of an impersonated request, or None.
+
+    Reads the bearer ``act`` claim, else the session of a cookie request. A
+    session store failure propagates, so callers fail closed.
+    """
+    claims = request.get("userdata")
+    if isinstance(claims, Mapping) and claims:
+        return claims.get("act")
+    if request.get(SESSION_STORAGE) is None:
+        return None  # no session middleware: there is no cookie session to impersonate with
+    session = await get_session(request, None, new=False, ignore_cookie=False)
+    if not isinstance(session, Mapping):
+        return None
+    return session.get("impersonator") or session.get("act")
+
+
 def first_party_only(scope: Optional[str] = None, content_type: str = "application/json") -> Callable[[F], F]:
     """Restrict the handler to the user in person, refusing OAuth2 clients.
 
     An access token issued to an OAuth2 client authenticates as the user who
     granted it, so ownership checks alone cannot tell the two apart. This
     decorator refuses those tokens. Login tokens, session cookies and API keys
-    are first-party and pass.
+    are first-party and pass. An impersonated request (see
+    :func:`impersonator_of`) is refused too: it is not the user in person.
 
     It says nothing about *whose* data is served: combine it with
     ``OwnerOrSuperuserGuard`` or an owner-bound query. Works on functions,
@@ -511,7 +529,8 @@ def first_party_only(scope: Optional[str] = None, content_type: str = "applicati
     Raises:
         web.HTTPUnauthorized: The request is not authenticated, or presents an
             ``Authorization`` header no authentication middleware resolved.
-        web.HTTPForbidden: An OAuth2 client's token, without ``scope``.
+        web.HTTPForbidden: An OAuth2 client's token, without ``scope``, or an
+            impersonated request.
         ValueError: No ``web.Request`` was found in the handler arguments.
     """
 
@@ -524,6 +543,11 @@ def first_party_only(scope: Optional[str] = None, content_type: str = "applicati
             # avoid check on OPTION method:
             if request.method != hdrs.METH_OPTIONS:
                 _check_first_party(request, scope, content_type)
+                if await impersonator_of(request) is not None:
+                    raise web.HTTPForbidden(
+                        reason="Not available while impersonating",
+                        headers={hdrs.CONTENT_TYPE: content_type, hdrs.CACHE_CONTROL: "no-store"},
+                    )
             return await func(*args, **kwargs)
 
         return _wrap
