@@ -2364,6 +2364,20 @@ class AuthHandler:
             return False
         return audience[1] in RESOURCE_ROUTE_AUDIENCES
 
+    async def _bearer_user(self, payload: dict) -> Any:
+        """Load the user a bearer payload names: username claim, else numeric user id, else email.
+
+        A numeric user id is never looked up as a username: another account may be named that number.
+        """
+        if username := payload.get(self._idp.username_attribute):
+            return await self._idp.get_user(str(username))
+        user_id = payload.get(self._idp.userid_attribute)
+        if str(user_id).isdecimal():
+            return await self._idp.user_from_id(int(user_id))
+        if uid := user_id or payload.get("email"):
+            return await self._idp.get_user(str(uid))
+        return None
+
     def _is_token_user(self, user: Any, user_id: int) -> bool:
         """Tell whether a user record (mapping or model) is the one with ``user_id``."""
         attribute = self._idp.userid_attribute
@@ -2517,32 +2531,18 @@ class AuthHandler:
                     try:
                         session = await get_session(request, payload, new=True)
 
-                        uid = token_user_id
-                        if uid is None:
-                            try:
-                                uid = payload[self._idp.username_attribute]
-                            except KeyError:
-                                try:
-                                    uid = payload[self._idp.user_attribute]
-                                except KeyError:
-                                    try:
-                                        uid = payload[self._idp.userid_attribute]
-                                    except KeyError:
-                                        uid = payload.get("email")
-
                         user = None
-                        if uid:
-                            try:
-                                if token_user_id is not None:
-                                    user = await self._idp.user_from_id(token_user_id)
-                                else:
-                                    user = await self._idp.get_user(str(uid))
-                            except Exception as ex:
-                                self.logger.warning(f"Could not fetch user {uid} for recreated session: {ex}")
+                        try:
+                            if token_user_id is not None:
+                                user = await self._idp.user_from_id(token_user_id)
+                            else:
+                                user = await self._bearer_user(payload)
+                        except Exception as ex:
+                            self.logger.warning(f"Could not fetch user for recreated session: {type(ex).__name__}")
 
                         if not user:
                             raise self.Unauthorized(
-                                reason=f"Unable to resolve user object for '{uid}' from token payload.",
+                                reason="Unable to resolve user object from token payload.",
                             )
                         try:
                             await session.save_encoded_data(request, "user", user)
@@ -2570,20 +2570,16 @@ class AuthHandler:
                     try:
                         user = await self.get_session_user(session)
                         if not user:
-                            if uid := (
-                                payload.get(self._idp.username_attribute)
-                                or payload.get(self._idp.userid_attribute)
-                                or payload.get("email")
-                            ):
-                                try:
-                                    if token_user_id is not None:
-                                        user = await self._idp.user_from_id(token_user_id)
-                                    else:
-                                        user = await self._idp.get_user(str(uid))
+                            try:
+                                if token_user_id is not None:
+                                    user = await self._idp.user_from_id(token_user_id)
+                                else:
+                                    user = await self._bearer_user(payload)
+                                if user:
                                     await session.save_encoded_data(request, "user", user)
                                     user.is_authenticated = True
-                                except Exception as ex:
-                                    self.logger.warning(f"Could not resolve user '{uid}' from payload: {ex}")
+                            except Exception as ex:
+                                self.logger.warning(f"Could not resolve user from payload: {type(ex).__name__}")
                         if not user:
                             raise self.Unauthorized(
                                 reason="Unable to resolve user object from session or token payload.",
@@ -2600,7 +2596,9 @@ class AuthHandler:
                     except web.HTTPException:
                         raise
                     except Exception as ex:  # pylint: disable=W0703
-                        self.logger.error(f"Missing User Object from Session: {ex}")
+                        # Fail closed: a request whose user cannot be established never reaches the handler.
+                        self.logger.error(f"Missing User Object from Session: {type(ex).__name__}")
+                        raise self.Unauthorized(reason="Unable to resolve user object from session.") from ex
             elif self.secure_cookies is True:
                 # No bearer token: fall back to the session cookie. This branch
                 # exists precisely for cookie-based sessions (the browser leg of
