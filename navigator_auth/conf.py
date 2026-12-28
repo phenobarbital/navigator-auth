@@ -514,9 +514,11 @@ def _validate_resource_settings(
 
 def _resource_int_setting(name: str, fallback: int, *, minimum: int, maximum: int | None = None) -> int:
     """Read and bound one integer resource setting."""
+    # config.getint() swallows bad input and returns the fallback, so parse the raw value here.
+    raw = config.get(name, fallback=None)
     try:
-        value = config.getint(name, fallback=fallback)
-    except (TypeError, ValueError):
+        value = fallback if raw is None or str(raw).strip() == "" else int(str(raw).strip())
+    except ValueError:
         raise ConfigError(f"Invalid {name}") from None
 
     if value < minimum or (maximum is not None and value > maximum):

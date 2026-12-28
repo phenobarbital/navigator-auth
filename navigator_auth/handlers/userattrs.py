@@ -730,6 +730,13 @@ class UserIdentityHandler(OwnerOrSuperuserGuard, ModelHandler):
             web.HTTPBadRequest: a vault-managed column was named.
         """
         self._reject_readonly(data)
+        if (
+            "auth_provider" in data
+            and getattr(model, "azure_tenant_id", None) is not None
+            and data["auth_provider"] != model.auth_provider
+        ):
+            # FEAT-144: the tenant binding belongs to the provider it was verified against.
+            self.error(response={"error": "auth_provider of a verified identity is read-only"}, status=400)
         if "auth_data" in data and is_delegated_grant(model):
             # rewriting it would drop the marker that keeps the grant off the other credential paths
             self.error(response={"error": "auth_data of a delegated grant is read-only"}, status=400)

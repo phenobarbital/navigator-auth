@@ -27,9 +27,8 @@ from navigator_auth.backends.entra_resource import (
     EntraResourceAuth,
     is_microsoft_issuer,
 )
-from navigator_auth.backends.jwksutils import JWKSUnavailable
 from navigator_auth.conf import AUTH_MECHANISM_ENTRA, AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
-from navigator_auth.decorators import allow_entra_bearer
+from navigator_auth.decorators import allow_entra_bearer, allowed_groups, is_superuser
 from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth
 from navigator_auth.handlers.userattrs import UserIdentityHandler
 from navigator_auth.identity import store as store_module
@@ -770,3 +769,45 @@ async def test_entra_only_route_keeps_the_key_rules(monkeypatch, resource_keypai
     with pytest.raises(refusal):
         await auth.resource_middleware(request, handler)
     auth._entra_resource.check_credentials.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_entra_identity_passes_authorization_decorators():
+    """Decorators read the verified identity instead of a session that does not exist."""
+
+    @allowed_groups(["finance"])
+    async def grouped(request):
+        return web.Response(status=204)
+
+    @is_superuser()
+    async def admin(request):
+        return web.Response(status=204)
+
+    request = make_mocked_request("GET", "/resource", app=web.Application())
+    request["authenticated"] = True
+    request["_navauth_resource_auth_done"] = True
+    request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_ENTRA
+    request["userdata"] = {AUTH_SESSION_OBJECT: {"user_id": 7, "groups": ["finance"]}}
+    request.user = MagicMock(is_superuser=False, superuser=False, groups=[])
+    session_reader = AsyncMock(side_effect=AssertionError("resource identity read a session"))
+    with patch("navigator_auth.decorators.get_session", session_reader):
+        assert (await grouped(request)).status == 204
+        with pytest.raises(web.HTTPForbidden):
+            await admin(request)
+    session_reader.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header", ["Bearer", "bearer ", "Bearer    "])
+async def test_empty_bearer_is_refused(header):
+    """An empty bearer on a marked route never continues as an anonymous request."""
+    auth = AuthHandler(enable_authdb=False, backends=(), authz_backends=())
+
+    @allow_entra_bearer
+    async def handler(request):
+        raise AssertionError("empty bearer reached the handler")
+
+    request = make_mocked_request("GET", "/resource", headers={"Authorization": header}, app=web.Application())
+    request.match_info._route = MagicMock(handler=handler)
+    with pytest.raises(web.HTTPUnauthorized):
+        await auth.resource_middleware(request, handler)

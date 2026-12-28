@@ -124,19 +124,21 @@ def test_resource_settings(monkeypatch):
         [SECOND_TENANT],
     ) == (["api://app"], [V2_AUDIENCE])
 
-    def invalid_integer(name, fallback):
-        raise ValueError("private-invalid-value")
+    # A real raw value: config.getint() would swallow these and return the fallback.
+    for bad in ("private-invalid-value", "1.5", "0h"):
+        monkeypatch.setattr(conf.config, "get", lambda name, fallback=None, bad=bad: bad)
+        with pytest.raises(ConfigError) as non_integer:
+            conf._resource_int_setting("JWKS_CACHE_TTL", 3600, minimum=1)
+        assert "JWKS_CACHE_TTL" in str(non_integer.value)
+        assert bad not in str(non_integer.value)
 
-    monkeypatch.setattr(conf.config, "getint", invalid_integer)
-    with pytest.raises(ConfigError) as non_integer:
-        conf._resource_int_setting("JWKS_CACHE_TTL", 3600, minimum=1)
-    assert "JWKS_CACHE_TTL" in str(non_integer.value)
-    assert "private-invalid-value" not in str(non_integer.value)
+    monkeypatch.setattr(conf.config, "get", lambda name, fallback=None: " ")
+    assert conf._resource_int_setting("JWKS_CACHE_TTL", 3600, minimum=1) == 3600
 
-    monkeypatch.setattr(conf.config, "getint", lambda name, fallback: 0)
+    monkeypatch.setattr(conf.config, "get", lambda name, fallback=None: "0")
     with pytest.raises(ConfigError, match="JWKS_KID_REFRESH_MIN_SECONDS"):
         conf._resource_int_setting("JWKS_KID_REFRESH_MIN_SECONDS", 60, minimum=1)
 
-    monkeypatch.setattr(conf.config, "getint", lambda name, fallback: 721)
+    monkeypatch.setattr(conf.config, "get", lambda name, fallback=None: "721")
     with pytest.raises(ConfigError, match="APIKEY_ROTATION_GRACE_HOURS"):
         conf._resource_int_setting("APIKEY_ROTATION_GRACE_HOURS", 168, minimum=0, maximum=720)

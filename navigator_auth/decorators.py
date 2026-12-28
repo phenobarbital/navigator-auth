@@ -7,7 +7,7 @@ from aiohttp.abc import AbstractView
 from navigator_session import get_session
 from navconfig.logging import logger
 from .exceptions import AuthException, MfaSignal
-from .conf import AUTH_SESSION_OBJECT, AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_KEY
+from .conf import AUTH_SESSION_OBJECT, AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_ENTRA, AUTH_MECHANISM_KEY
 from .exclusions import is_excluded
 from .backends.noauth import AnonymousUser
 from .vault.integration import _attach_vault_to_request
@@ -31,6 +31,29 @@ def _is_path_excluded(request: web.Request) -> bool:
 
 
 F = TypeVar("F", bound=Callable[..., Any])
+
+
+class _RequestIdentity(dict):
+    """The verified identity of a resource credential, shaped like a session."""
+
+    def __init__(self, userdata: dict, user: object) -> None:
+        super().__init__(userdata)
+        self._user = user
+
+    def decode(self, key: str) -> Any:
+        """Return the verified user, or a stored value."""
+        return self._user if key == "user" else self[key]
+
+
+async def _policy_session(request: web.Request) -> Any:
+    """Return what authorization decorators read: the session, or the verified resource identity."""
+    from .backends.api import RESOURCE_AUTH_DONE
+
+    mechanisms = (AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_ENTRA)
+    if request.get(RESOURCE_AUTH_DONE) is True and request.get(AUTH_MECHANISM_KEY) in mechanisms:
+        # FEAT-144: a resource credential has no session and never reads one.
+        return _RequestIdentity(request["userdata"], request.user)
+    return await get_session(request)
 
 
 def get_auth(app) -> Awaitable:
@@ -365,7 +388,7 @@ def is_superuser(content_type: str = "application/json") -> Callable:
                         hdrs.CONNECTION: "keep-alive",
                     },
                 )
-            session = await get_session(request)
+            session = await _policy_session(request)
             userinfo = {}
             user = None
             try:
@@ -404,7 +427,7 @@ def is_superuser(content_type: str = "application/json") -> Callable:
                         hdrs.CONNECTION: "keep-alive",
                     },
                 )
-            session = await get_session(request)
+            session = await _policy_session(request)
             userinfo = {}
             user = None
             try:
@@ -538,7 +561,7 @@ def allowed_groups(groups: list, content_type: str = "application/json") -> Call
                     },
                 )
             else:
-                session = await get_session(request)
+                session = await _policy_session(request)
                 member = False
                 try:
                     userinfo = session[AUTH_SESSION_OBJECT]
@@ -592,7 +615,7 @@ def allowed_programs(programs: list, content_type: str = "application/json") -> 
                         hdrs.CONNECTION: "keep-alive",
                     },
                 )
-            session = await get_session(request)
+            session = await _policy_session(request)
             try:
                 userinfo = session[AUTH_SESSION_OBJECT]
             except KeyError:
@@ -629,7 +652,7 @@ def allowed_programs(programs: list, content_type: str = "application/json") -> 
                         hdrs.CONNECTION: "keep-alive",
                     },
                 )
-            session = await get_session(request)
+            session = await _policy_session(request)
             try:
                 userinfo = session[AUTH_SESSION_OBJECT]
             except KeyError:
@@ -826,7 +849,7 @@ def allowed_organizations(org: list, content_type: str = "application/json") -> 
                     reason=f"Access Denied to Handler {handler!s}",
                     headers={hdrs.CONTENT_TYPE: content_type, hdrs.CONNECTION: "keep-alive"},
                 )
-            session = await get_session(request)
+            session = await _policy_session(request)
             member = False
             try:
                 user = session.decode("user")
@@ -862,7 +885,7 @@ def allowed_organizations(org: list, content_type: str = "application/json") -> 
                     reason=f"Access Denied to Handler {method!s}",
                     headers={hdrs.CONTENT_TYPE: content_type, hdrs.CONNECTION: "keep-alive"},
                 )
-            session = await get_session(request)
+            session = await _policy_session(request)
             member = False
             try:
                 user = session.decode("user")
@@ -925,7 +948,7 @@ def is_restricted(users: list = None, groups: list = None, content_type: str = "
                     },
                 )
             # 1. Get Session
-            session = await get_session(request)
+            session = await _policy_session(request)
             # 2. Extract User Info
             username = None
             user_groups = set()
@@ -992,7 +1015,7 @@ def is_restricted(users: list = None, groups: list = None, content_type: str = "
                     },
                 )
             # 1. Get Session
-            session = await get_session(request)
+            session = await _policy_session(request)
             # 2. Extract User Info
             username = None
             user_groups = set()

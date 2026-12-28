@@ -2275,6 +2275,9 @@ class AuthHandler:
         authorization = request.headers.get(hdrs.AUTHORIZATION, "")
         words = authorization.split(None, 1)
         if len(words) != 2 or words[0].lower() != "bearer":
+            if [word.lower() for word in words] == ["bearer"]:
+                # FEAT-144: an empty bearer is a refused credential, never an anonymous request.
+                raise self.Unauthorized(reason="Invalid token for this resource", code="invalid_token")
             return await handler(request)
         if not is_microsoft_issuer(words[1]):
             return await self._navigator_resource_request(request, handler)
