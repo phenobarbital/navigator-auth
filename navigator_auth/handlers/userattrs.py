@@ -378,7 +378,9 @@ class UserIdentityHandler(OwnerOrSuperuserGuard, ModelHandler):
     pk: str = "identity_id"
 
     owner_column: str = "user_id"
-    credential_columns = frozenset({"access_token", "refresh_token", "id_token", "key_version"})
+    credential_columns = frozenset(
+        {"access_token", "refresh_token", "id_token", "key_version", "azure_tenant_id"}
+    )
     public_columns = frozenset(
         {
             "identity_id",
@@ -414,6 +416,7 @@ class UserIdentityHandler(OwnerOrSuperuserGuard, ModelHandler):
             "refresh_token",
             "id_token",
             "key_version",
+            "azure_tenant_id",
             "provider_user_id",
             "token_type",
             "expires_at",

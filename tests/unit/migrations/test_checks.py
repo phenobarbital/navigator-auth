@@ -390,6 +390,37 @@ async def test_api_keys_rotation_postcondition(fake_conn):
     await check_postconditions(configured({"attnotnull": False}, good_index), file)
 
 
+@pytest.mark.asyncio
+async def test_azure_identity_tenant_postcondition(fake_conn):
+    """Identity 011 fails when the column or the lookup index is missing."""
+    file = _file("identity", "011_azure_identity_tenant.sql")
+    good_index = {
+        "indisvalid": True,
+        "unfiltered": True,
+        "indnkeyatts": 3,
+        "indnatts": 3,
+        "columns": ["auth_provider", "azure_tenant_id", "provider_user_id"],
+    }
+
+    def configured(column, index):
+        conn = type(fake_conn)()
+        conn.respond("FROM pg_index", index)
+        conn.respond("pg_attribute", column)
+        return conn
+
+    with pytest.raises(MigrationError, match="auth.user_identities.azure_tenant_id is missing"):
+        await check_postconditions(configured(None, good_index), file)
+
+    with pytest.raises(MigrationError, match="idx_user_identities_azure_resource"):
+        await check_postconditions(configured({"attnotnull": False}, None), file)
+
+    wrong_order = {**good_index, "columns": ["azure_tenant_id", "auth_provider", "provider_user_id"]}
+    with pytest.raises(MigrationError, match="wrong definition"):
+        await check_postconditions(configured({"attnotnull": False}, wrong_order), file)
+
+    await check_postconditions(configured({"attnotnull": False}, good_index), file)
+
+
 def test_api_keys_expiration_migration_sql():
     """The file guards the absent table and the second run, and adds both columns."""
     sql = (set_dir("identity") / "009_api_keys_expiration.sql").read_text()

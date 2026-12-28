@@ -106,6 +106,8 @@ class UserIdentity(SafeModel):
     refreshed_at: datetime = Column(required=False, repr=False)
     enabled: bool = Column(required=False, default=True)
     key_version: int = Column(required=False, repr=False)
+    # FEAT-144: tenant of the verified Azure sign-in that bound this row; never written through the API.
+    azure_tenant_id: Optional[UUID] = Column(required=False, repr=False)
     created_at: datetime = Column(
         required=False, default=datetime.now, repr=False
     )

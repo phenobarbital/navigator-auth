@@ -134,6 +134,14 @@ _PARTIAL_INDEX_SQL = (
     "FROM pg_index i LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] "
     "WHERE i.indexrelid = to_regclass($1) AND i.indrelid = to_regclass($2)"
 )
+_ORDERED_INDEX_SQL = (
+    "SELECT i.indisvalid, i.indpred IS NULL AS unfiltered, i.indnkeyatts, i.indnatts, "
+    "ARRAY(SELECT a.attname FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) "
+    "JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum "
+    "WHERE k.ord <= i.indnkeyatts ORDER BY k.ord) AS columns "
+    "FROM pg_index i "
+    "WHERE i.indexrelid = to_regclass($1) AND i.indrelid = to_regclass($2)"
+)
 _FK_SQL = (
     "SELECT EXISTS (SELECT 1 FROM pg_constraint c "
     "JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey) "
@@ -330,6 +338,28 @@ async def _identity_010_unmet(conn: Any) -> list[str]:
     return unmet
 
 
+async def _identity_011_unmet(conn: Any) -> list[str]:
+    """Return what migration 011 left undone on ``auth.user_identities``."""
+    unmet: list[str] = []
+    if await column_not_null(conn, "auth", "user_identities", "azure_tenant_id") is None:
+        unmet.append("auth.user_identities.azure_tenant_id is missing")
+    index = await conn.fetchrow(
+        _ORDERED_INDEX_SQL,
+        qualified("auth", "idx_user_identities_azure_resource"),
+        qualified("auth", "user_identities"),
+    )
+    expected_columns = ("auth_provider", "azure_tenant_id", "provider_user_id")
+    if index is None or not (
+        index["indisvalid"]
+        and index["unfiltered"]
+        and index["indnkeyatts"] == 3
+        and index["indnatts"] == 3
+        and tuple(index["columns"]) == expected_columns
+    ):
+        unmet.append("index idx_user_identities_azure_resource is missing or has the wrong definition")
+    return unmet
+
+
 async def _tables_unmet(conn: Any, schema: str, tables: tuple[str, ...]) -> list[str]:
     """Return names of tables absent from ``schema``."""
     return [f"{schema}.{table} is missing" for table in tables if not await relation_exists(conn, schema, table)]
@@ -363,6 +393,8 @@ async def check_postconditions(conn: Any, file: MigrationFile) -> None:
             and await column_not_null(conn, "auth", "api_keys", "expires_at") is None
         ):
             unmet = ["auth.api_keys.expires_at is missing"]
+    elif key == ("identity", "011_azure_identity_tenant.sql"):
+        unmet = await _identity_011_unmet(conn)
     elif key == ("identity", "010_api_keys_rotation.sql"):
         # An absent table is fine: it belongs to the platform and is optional.
         if await relation_exists(conn, "auth", "api_keys"):
