@@ -89,7 +89,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -99,8 +99,9 @@
       "parallelism_notes": "Reads JWKS_CACHE_TTL and JWKS_KID_REFRESH_MIN_SECONDS created by TASK-401 (navigator_auth/conf.py).",
       "assigned_to": null,
       "started_at": "2026-12-28T15:45:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-402-jwks-ttl-cache.md"
+      "completed_at": "2026-12-28T16:29:10+00:00",
+      "file": "sdd/tasks/completed/TASK-402-jwks-ttl-cache.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-403",
