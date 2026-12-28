@@ -916,10 +916,7 @@ async def test_revocation_kills_impersonation(live):
         actor: "impersonation-purge-actor",
     }
     untouched = "impersonation-untouched"
-    keys = [
-        f"auth:impersonation:{uid}"
-        for uid in (target, actor)
-    ]
+    keys = [f"auth:impersonation:{uid}" for uid in (target, actor)]
     try:
         await conn.sadd(keys[0], direct[target], purged[target])
         await conn.sadd(keys[1], direct[actor], purged[actor])

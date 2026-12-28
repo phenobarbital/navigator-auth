@@ -153,9 +153,7 @@ class SessionRevoker:
                 type(exc).__name__,
             )
 
-    async def revoke_impersonations(
-        self, request, user_id: int, failures: Optional[list[str]] = None
-    ) -> int:
+    async def revoke_impersonations(self, request, user_id: int, failures: Optional[list[str]] = None) -> int:
         """Delete the impersonation sessions a user opened or is the target of.
 
         Never raises. The set is deleted last, so a failed run can be repeated.
