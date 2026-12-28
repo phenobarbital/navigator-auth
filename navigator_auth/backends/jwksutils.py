@@ -61,8 +61,8 @@ def _validate_jwks(document: dict) -> None:
     if not isinstance(document, dict):
         raise ValueError("JWKS document must be an object")
     keys = document.get("keys")
-    if not isinstance(keys, list) or not keys or not all(isinstance(key, dict) for key in keys):
-        raise ValueError("JWKS document must contain a non-empty list of key objects")
+    if not isinstance(keys, list) or not keys or not all(isinstance(key, dict) and key for key in keys):
+        raise ValueError("JWKS document must contain a non-empty list of non-empty key objects")
 
 
 def _cached_document(url: str, validate: Callable[[dict], None], *, force: bool = False) -> dict:
