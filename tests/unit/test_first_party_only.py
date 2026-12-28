@@ -156,11 +156,11 @@ async def test_session_rebuilt_from_claims_is_refused():
 
 
 @pytest.mark.asyncio
-async def test_impersonator_lookup_failure_propagates():
+async def test_impersonator_lookup_failure_is_unavailable():
     handler = AsyncMock(return_value=web.Response())
     request = _cookie_request(None)
     request[SESSION_STORAGE].load_session.side_effect = ConnectionError("store down")
-    with pytest.raises(RuntimeError, match="store down"):
+    with pytest.raises(web.HTTPServiceUnavailable):
         await first_party_only()(handler)(request)
     handler.assert_not_awaited()
 

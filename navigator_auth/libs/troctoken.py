@@ -23,6 +23,8 @@ _HEADER = {"alg": "dir", "enc": "A256GCM", "typ": "troctoken-v2"}
 #: Login ticket that opens an impersonation session. A replica that does not know it refuses the ticket.
 _IMPERSONATION_TYPE = "troctoken-v2-imp"
 _DEFAULT_DURATION, _MIN_DURATION, _MAX_DURATION = 3600, 60, 28800
+#: Redis set of the session ids opened by impersonation, per target and per actor. Lives ``_MAX_DURATION``.
+_IMPERSONATION_PREFIX = "auth:impersonation:"
 _SUBJECT = re.compile(r"[1-9][0-9]{0,18}", re.ASCII)
 _MAX_USER_ID = 2**63 - 1
 _DISPLAY_CLAIMS = frozenset({"firstName", "lastName", "timestamp"})

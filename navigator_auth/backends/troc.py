@@ -13,6 +13,7 @@ from navigator_session import AUTH_SESSION_OBJECT, SESSION_STORAGE
 from ..exceptions import (
     AuthException,
     FailedAuth,
+    IdentityStoreUnavailable,
     InvalidAuth,
     MfaSignal,
     TooManyAttempts,
@@ -21,6 +22,7 @@ from ..exceptions import (
 from ..events import publish
 from ..events.dispatcher import new_trace
 from ..events.types import UserImpersonated
+from ..security_state.active import is_group_superuser
 from ..conf import (
     AUTH_MECHANISM_PARTNER,
     AUTH_SUCCESSFUL_CALLBACKS,
@@ -32,17 +34,13 @@ from ..conf import (
 from ..libs.expiry import expiry_fields
 from ..libs.token_replay import claim_jti
 from ..libs.troc_keys import ACCESS, LOGIN, TrocKeyRing
-from ..libs.troctoken import TrocTokenCodec
+from ..libs.troctoken import _IMPERSONATION_PREFIX, _MAX_DURATION, TrocTokenCodec
 from .abstract import BaseAuthBackend, user_is_active
 from .basic import BasicUser
 
 #: Claims read by the backend itself or already known from the user record;
 #: leaving them out of the session is expected and not worth a log line.
 _EXPECTED_CLAIMS: frozenset = frozenset({"iss", "aud", "purpose", "sub", "iat", "exp", "jti", "act", "dur"})
-
-#: Session ids opened by impersonation, per user. Mirrors handlers/recovery/revoke.py (importing it would be circular).
-_IMPERSONATION_PREFIX = "auth:impersonation:"
-_IMPERSONATION_TTL = 28800  # the longest impersonation
 
 _SCHEME = "troctoken"
 _LOGIN_PATH = "/api/v1/login"
@@ -214,6 +212,17 @@ class TrocToken(BaseAuthBackend):
             self.logger.warning("TrocToken: rejected an already used token")
             raise InvalidAuth("Invalid Token")
 
+    @staticmethod
+    def _stamp_token(userdata: dict, usr, token: str, scheme: str, exp: float) -> None:
+        """Record the issued token and its expiry on the identity and the login data."""
+        expiry = expiry_fields(exp)
+        usr.access_token = token
+        usr.token_type = scheme
+        usr.expires_in = expiry["expires_in"]
+        usr.expires_at = expiry["expires_at"]
+        userdata.update(expiry)
+        userdata["token_type"] = scheme
+
     async def authenticate(self, request):
         """Resolve and authorize a login subject before consumption and session issue.
 
@@ -254,14 +263,8 @@ class TrocToken(BaseAuthBackend):
             }
             token, refresh_token, exp, scheme = self._idp.create_token(data=payload)
             await self._idp.index_token(token, user[self.userid_attribute])
-            _expiry = expiry_fields(exp)
-            usr.access_token = token
-            usr.token_type = scheme
-            usr.expires_in = _expiry["expires_in"]
-            usr.expires_at = _expiry["expires_at"]
             userdata["refresh_token"] = refresh_token
-            userdata.update(_expiry)
-            userdata["token_type"] = scheme
+            self._stamp_token(userdata, usr, token, scheme, exp)
             try:
                 if user and self._callbacks:
                     args = {
@@ -297,12 +300,21 @@ class TrocToken(BaseAuthBackend):
         from ..decorators import _check_superuser  # late: decorators imports the backends
 
         actor_id = int(claims["act"])
-        actor = await self._authorized_user(request, actor_id)
-        user = await self._authorized_user(request, userid)
+        try:
+            actor = await self._authorized_user(request, actor_id)
+            user = await self._authorized_user(request, userid)
+        except InvalidAuth:
+            self.logger.warning(f"TrocToken: impersonation refused: actor={actor_id} target={userid}")
+            raise
         userdata = self.get_userdata(user)
-        if not _check_superuser(self.get_userdata(actor)[AUTH_SESSION_OBJECT]) or _check_superuser(
+        refused = not _check_superuser(self.get_userdata(actor)[AUTH_SESSION_OBJECT]) or _check_superuser(
             userdata[AUTH_SESSION_OBJECT]
-        ):
+        )
+        try:
+            refused = refused or await is_group_superuser(request.app, userid)
+        except IdentityStoreUnavailable:
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from None
+        if refused:
             self.logger.warning(f"TrocToken: impersonation refused: actor={actor_id} target={userid}")
             raise InvalidAuth("Invalid Token")
         await self._consume_token(claims)
@@ -334,13 +346,7 @@ class TrocToken(BaseAuthBackend):
             # The last call owns the jti record, so the target goes last.
             await self._idp.index_token(token, actor_id)
             await self._idp.index_token(token, userid)
-            _expiry = expiry_fields(exp)
-            usr.access_token = token
-            usr.token_type = scheme
-            usr.expires_in = _expiry["expires_in"]
-            usr.expires_at = _expiry["expires_at"]
-            userdata.update(_expiry)
-            userdata["token_type"] = scheme
+            self._stamp_token(userdata, usr, token, scheme, exp)
             try:
                 fields = self._login_fields(userdata, user)
                 if fields:
@@ -391,7 +397,7 @@ class TrocToken(BaseAuthBackend):
         async with aioredis.Redis(connection_pool=storage._redis) as redis:
             for owner in owners:
                 await redis.sadd(f"{_IMPERSONATION_PREFIX}{owner}", session.session_id)
-                await redis.expire(f"{_IMPERSONATION_PREFIX}{owner}", _IMPERSONATION_TTL)
+                await redis.expire(f"{_IMPERSONATION_PREFIX}{owner}", _MAX_DURATION)
 
     async def check_credentials(self, request: web.Request, userid: int, data: dict):
         """Require the active matching user from storage."""

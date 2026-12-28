@@ -30,6 +30,7 @@ from navigator_auth.backends.troc import TrocToken
 from navigator_auth.events.types import EVENT_TYPES, UserImpersonated
 from navigator_auth.exceptions import InvalidAuth
 from navigator_auth.handlers.recovery.revoke import SessionRevoker
+from navigator_auth.handlers.users import session as session_module
 from navigator_auth.handlers.users.session import UserSession
 from navigator_auth.libs.csrf import generate_csrf_token
 from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_decode, _b64url_encode
@@ -94,8 +95,10 @@ def _record(**fields) -> dict:
 
 
 @pytest.fixture
-def backend(codec) -> TrocToken:
+def backend(codec, monkeypatch) -> TrocToken:
     """A TrocToken backend with the real user mapping and a stubbed identity store."""
+    for module in (troc, session_module):
+        monkeypatch.setattr(module, "is_group_superuser", AsyncMock(return_value=False))
     obj = TrocToken.__new__(TrocToken)
     obj.logger = logging.getLogger(__name__)
     obj.userid_attribute = "user_id"
@@ -440,6 +443,8 @@ async def test_no_refresh_token_no_vault(live, monkeypatch):
     monkeypatch.setattr(auth_module, "load_vault_for_session", vault)
     publish = MagicMock()
     monkeypatch.setattr(troc, "publish", publish)
+    login_publish = MagicMock()
+    monkeypatch.setattr(abstract, "publish", login_publish)
     log = MagicMock()
     monkeypatch.setattr(live.auth.backends["TrocToken"].logger, "info", log)
     ticket = await _ticket(live)
@@ -466,6 +471,7 @@ async def test_no_refresh_token_no_vault(live, monkeypatch):
         assert await redis.sismember(f"auth:impersonation:{live.target_id}", sid)
     assert await _keys(live, "auth:refresh_binding:*") <= bindings
     vault.assert_not_awaited()
+    login_publish.assert_not_called()
     event = publish.call_args.args[1]
     assert isinstance(event, UserImpersonated)
     assert (event.actor_user_id, event.user_id, event.duration) == (live.actor_id, live.target_id, 1800)
@@ -605,8 +611,7 @@ async def _cookie_of(env, ticket: str) -> dict:
 
 @pytest.mark.asyncio
 async def test_cookie_cannot_drop_the_impersonator(live, monkeypatch):
-    # in_session calls json_data() without a request and crashes today; the stub lets the guard be reached.
-    monkeypatch.setattr(UserSession, "json_data", AsyncMock(return_value={"impersonator": None}))
+    monkeypatch.setattr(conf, "AUTH_SESSION_WRITABLE_KEYS", frozenset({"impersonator", "theme"}))
     cookies = await _cookie_of(live, await _ticket(live, 600))
     # The holder of the cookies can always send a valid CSRF token, so CSRF is not the control here.
     sid = live.storage._decoder(cookies[live.storage.__name__])["session_id"]
@@ -614,7 +619,7 @@ async def test_cookie_cannot_drop_the_impersonator(live, monkeypatch):
     cookies[conf.CSRF_COOKIE_NAME] = csrf
     headers = {conf.CSRF_HEADER_NAME: csrf}
 
-    written = await live.client.put("/api/v2/user/in_session", json={}, cookies=cookies, headers=headers)
+    written = await live.client.put("/api/v2/user/in_session", json={"theme": "dark"}, cookies=cookies, headers=headers)
     live.client.session.cookie_jar.clear()
     assert written.status == 403
     assert "impersonating" in written.reason + await written.text()
@@ -631,27 +636,72 @@ async def test_cookie_cannot_drop_the_impersonator(live, monkeypatch):
         {AUTH_SESSION_OBJECT: {"superuser": True, "user_id": 1}},
         {"user_id": 1},
         {"impersonator": None},
+        {"created": 9999999999},
         {"_vault": "x"},
+        {"not_listed": "x"},
     ],
-    ids=["userinfo", "user-id", "impersonator", "private"],
+    ids=["userinfo", "user-id", "impersonator", "lifetime", "private", "unlisted"],
 )
 async def test_in_session_refuses_reserved_keys(live, monkeypatch, payload):
-    """An ordinary login cannot write the keys the server trusts, once the body is readable."""
-    body = AsyncMock(return_value=payload)
-    monkeypatch.setattr(UserSession, "json_data", body)
+    """A login cannot write trusted or unlisted keys, even when the setting names a trusted one."""
+    listed = frozenset(payload) - {"not_listed"} | {"theme"}
+    monkeypatch.setattr(conf, "AUTH_SESSION_WRITABLE_KEYS", listed)
     login = await _password_login(live.client, _TARGET_NAME)
 
     written = await live.client.put("/api/v2/user/in_session", json=payload, headers=_bearer(login))
     live.client.session.cookie_jar.clear()
     assert written.status == 403
-    assert "Reserved session keys" in written.reason + await written.text()
+    assert "cannot be written" in written.reason + await written.text()
     issued = await live.client.post(f"/api/v2/user/gen_token/{live.actor_id}", headers=_bearer(login))
+    live.client.session.cookie_jar.clear()
     assert issued.status == 403
 
-    body.return_value = {"theme": "dark"}
-    allowed = await live.client.put("/api/v2/user/in_session", json={"theme": "dark"}, headers=_bearer(login))
+
+@pytest.mark.asyncio
+async def test_in_session_writes_listed_keys(live, monkeypatch):
+    monkeypatch.setattr(conf, "AUTH_SESSION_WRITABLE_KEYS", frozenset({"theme"}))
+    login = await _password_login(live.client, _TARGET_NAME)
+
+    written = await live.client.put("/api/v2/user/in_session", json={"theme": "dark"}, headers=_bearer(login))
     live.client.session.cookie_jar.clear()
-    assert allowed.status == 200
+    assert written.status == 200, await written.text()
+    read = await live.client.get("/api/v2/user/session", headers=_bearer(login))
+    live.client.session.cookie_jar.clear()
+    assert (await read.json())["theme"] == "dark"
+    empty = await live.client.put("/api/v2/user/in_session", data="not json", headers=_bearer(login))
+    live.client.session.cookie_jar.clear()
+    assert empty.status == 406
+
+
+@pytest.mark.asyncio
+async def test_group_only_superuser_cannot_be_impersonated(live):
+    """The default user mapping carries no groups: the stored membership still counts."""
+    pool = live.client.server.app["authdb"]
+    ticket = await _ticket(live, 600)
+    async with await pool.acquire() as conn:
+        group_id = await conn.fetchval("SELECT group_id FROM auth.groups WHERE group_name = 'superuser'")
+    created = group_id is None
+    if created:
+        async with await pool.acquire() as conn:
+            group_id = await conn.fetchval(
+                "INSERT INTO auth.groups (group_name) VALUES ('superuser') RETURNING group_id"
+            )
+    try:
+        await pool.execute(
+            f"INSERT INTO auth.user_groups (user_id, group_id) VALUES ({int(live.target_id)}, {int(group_id)})"
+        )
+        async with await pool.acquire() as conn:
+            assert await conn.fetchval("SELECT count(*) FROM auth.user_groups WHERE user_id = $1", live.target_id)
+        issued = await live.client.post(f"/api/v2/user/gen_token/{live.target_id}", headers=_bearer(live.actor))
+        live.client.session.cookie_jar.clear()
+        assert issued.status == 403
+        redeemed = await live.client.get("/api/v1/login", params={"auth": ticket}, allow_redirects=False)
+        live.client.session.cookie_jar.clear()
+        assert redeemed.status == 401
+    finally:
+        await pool.execute(f"DELETE FROM auth.user_groups WHERE user_id = {int(live.target_id)}")
+        if created:
+            await pool.execute("DELETE FROM auth.groups WHERE group_name = 'superuser'")
 
 
 @pytest.mark.asyncio

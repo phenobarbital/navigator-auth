@@ -5,9 +5,11 @@ from asyncdb.exceptions import NoDataFound
 from datamodel.exceptions import ValidationError
 from navigator_session import get_session, SESSION_KEY, AUTH_SESSION_OBJECT
 from navigator.views import BaseHandler
+from ... import conf
 from ...decorators import _check_superuser, allowed_groups, first_party_only, impersonator_of
 from ...backends.abstract import user_is_active
 from ...events.types import user_fields
+from ...security_state.active import is_group_superuser
 from ...exceptions import AuthException, UserNotFound
 from ...libs.login_attempts import is_credential_text
 from ...libs.troctoken import _DEFAULT_DURATION, _MAX_DURATION, _MIN_DURATION
@@ -28,7 +30,7 @@ from ..recovery.revoke import RevocationError
 
 _USERS = f"{AUTH_DB_SCHEMA}.{AUTH_USERS_TABLE}"
 _BLANK_PASSWORD = "Password must be a non-empty text"
-#: Session keys the server trusts for identity or authorization. Keys starting with "_" are reserved too.
+#: Session keys the server trusts, refused even when allow-listed. Keys starting with "_" are reserved too.
 _RESERVED_SESSION_KEYS = frozenset(
     {
         AUTH_SESSION_OBJECT,
@@ -57,6 +59,14 @@ _RESERVED_SESSION_KEYS = frozenset(
         "external_issued_at",
         "external_expires_at",
         "external_provider_user_id",
+        "created",
+        "last_visit",
+        "roles",
+        "programs",
+        "permissions",
+        "scopes",
+        "org_id",
+        "client_id",
     }
 )
 
@@ -72,7 +82,7 @@ class UserSession(BaseHandler):
         try:
             session = await get_session(request)
         except (ValueError, RuntimeError) as err:
-            return self.critical(reason="Error Decoding Session", request=self.request, exception=err)
+            return self.critical(reason="Error Decoding Session", request=request, exception=err)
         if not session:
             headers = {
                 "x-status": "Empty",
@@ -97,18 +107,18 @@ class UserSession(BaseHandler):
     async def in_session(self, request: web.Request):
         """Adding (put) information (persistence) to User Session.
 
-        Keys that carry identity or authorization are refused, as is any
-        request made while impersonating.
+        Only the keys of ``AUTH_SESSION_WRITABLE_KEYS`` can be written, never one
+        that carries identity or authorization, and never while impersonating.
         """
         session = await self.session(request)
         if await impersonator_of(request) is not None:
             return self.error(reason="Not available while impersonating", status=403)
-        try:
-            data = await self.json_data()
-        except (TypeError, ValueError, AuthException):
+        data = await self.json_data(request)
+        if not isinstance(data, dict) or not data:
             return self.error(reason="Invalid or Empty Session Data", status=406)
-        if any(k in _RESERVED_SESSION_KEYS or k.startswith("_") for k in data):
-            return self.error(reason="Reserved session keys cannot be written", status=403)
+        writable = conf.AUTH_SESSION_WRITABLE_KEYS - _RESERVED_SESSION_KEYS
+        if any(k not in writable or k.startswith("_") for k in data):
+            return self.error(reason="Session key cannot be written", status=403)
         for k, value in data.items():
             session[k] = value
         headers = {"x-status": "OK", "x-message": "Session Saved"}
@@ -145,6 +155,8 @@ class UserSession(BaseHandler):
                 if int(user[backend.userid_attribute]) != userid or not user_is_active(user):
                     raise web.HTTPForbidden(reason="Access Denied")
                 if _check_superuser(backend.get_userdata(user)[AUTH_SESSION_OBJECT]):
+                    raise web.HTTPForbidden(reason="Access Denied")
+                if await is_group_superuser(request.app, userid):
                     raise web.HTTPForbidden(reason="Access Denied")
             except UserNotFound:
                 raise web.HTTPForbidden(reason="Access Denied") from None

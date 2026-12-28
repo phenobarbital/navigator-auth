@@ -485,14 +485,22 @@ async def impersonator_of(request: web.Request) -> Optional[Any]:
     """Return the actor of an impersonated request, or None.
 
     Reads the bearer ``act`` claim, else the session of a cookie request. A
-    session store failure propagates, so callers fail closed.
+    session that cannot be read refuses the request with 503. The storage of
+    ``navigator_session`` reports some read errors as "no session"; such a
+    request carries no cookie identity either.
+
+    Raises:
+        web.HTTPServiceUnavailable: The session could not be read.
     """
     claims = request.get("userdata")
     if isinstance(claims, Mapping) and claims:
         return claims.get("act")
     if request.get(SESSION_STORAGE) is None:
         return None  # no session middleware: there is no cookie session to impersonate with
-    session = await get_session(request, None, new=False, ignore_cookie=False)
+    try:
+        session = await get_session(request, None, new=False, ignore_cookie=False)
+    except Exception as err:  # pylint: disable=W0703
+        raise web.HTTPServiceUnavailable(reason="Session temporarily unavailable") from err
     if not isinstance(session, Mapping):
         return None
     return session.get("impersonator") or session.get("act")

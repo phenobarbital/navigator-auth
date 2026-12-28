@@ -30,6 +30,7 @@ from navigator_auth.backends.troc import TrocToken
 from navigator_auth.conf import REDIS_AUTH_URL
 from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth, UserNotFound
 from navigator_auth.handlers import setup_handlers
+from navigator_auth.handlers.users import session as session_module
 from navigator_auth.handlers.users.session import UserSession
 from navigator_auth.libs.cipher import Cipher
 from navigator_auth.libs.token_replay import JTI_MAX_LENGTH, JTI_TTL_MARGIN, claim_jti, get_jti
@@ -404,6 +405,12 @@ async def test_middleware_does_not_spend_token(backend):
         troc.claim_jti = original_claim
     assert backend._set_user_request.call_count == 2
     claim.assert_not_awaited()
+
+
+@pytest.fixture(autouse=True)
+def _no_group_superuser(monkeypatch):
+    """The issuer tests stub the identity store, so they have no membership table either."""
+    monkeypatch.setattr(session_module, "is_group_superuser", AsyncMock(return_value=False))
 
 
 def _issuer_session(*, superuser=True) -> SessionData:

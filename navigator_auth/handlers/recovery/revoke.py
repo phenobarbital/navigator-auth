@@ -31,6 +31,7 @@ from navigator_session import SESSION_KEY
 from redis.client import NEVER_DECODE
 
 from navigator_auth.conf import AUTH_SESSION_OBJECT
+from navigator_auth.libs.troctoken import _IMPERSONATION_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -42,10 +43,6 @@ JTI_INDEX_PREFIX = "auth:user:jti:"
 REFRESH_EPOCH_PREFIX = "auth:refresh_epoch:"
 # Must cover the whole refresh-binding lifetime so every binding present at revocation remains refused.
 REFRESH_EPOCH_TTL = 7776000  # the lifetime of a refresh binding
-
-# Session ids opened by impersonation, per target and per actor. Mirrored in
-# backends/troc.py, which writes them.
-_IMPERSONATION_PREFIX = "auth:impersonation:"
 
 # Key prefixes purged by ``purge_user_sessions``. Bytes: the scan reads raw replies.
 _ROW_KINDS = {b"session:": "session", b"auth:refresh_binding:": "refresh_binding"}
@@ -305,15 +302,13 @@ class SessionRevoker:
         if not counts:
             return counts
         targets = set(counts)
-        impersonation_failures = []
         for uid in targets:
-            counts[uid]["session"] += await self.revoke_impersonations(request, uid, impersonation_failures)
+            counts[uid]["session"] += await self.revoke_impersonations(request, uid, failures)
         # Bindings are written with json.dumps by AuthHandler, not by the session storage.
         decoders = {
             "session": getattr(self._session_storage(request), "_decoder", None) or json.loads,
             "refresh_binding": json.loads,
         }
-        scan_failed = False
         try:
             async with aioredis.Redis(connection_pool=self._pool_for(request)) as redis:
                 async for kind, key, raw in self._scan_rows(redis):
@@ -331,13 +326,8 @@ class SessionRevoker:
                     except Exception as exc:  # pylint: disable=W0703
                         self._record_delete_failure(failures, exc)
         except Exception as exc:  # pylint: disable=W0703
-            scan_failed = True
             failures.append("session_scan")
             logger.warning("SessionRevoker: session scan failed: %s", type(exc).__name__)
-        if not scan_failed:
-            for failure in impersonation_failures:
-                if failure not in failures:
-                    failures.append(failure)
         return counts
 
     @staticmethod
