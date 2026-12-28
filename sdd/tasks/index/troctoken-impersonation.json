@@ -76,7 +76,7 @@
       "feature_id": "FEAT-146",
       "feature": "troctoken-impersonation",
       "spec": "sdd/specs/troctoken-impersonation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -84,8 +84,9 @@
       "parallelism_notes": "No dependencies: tests seed the Redis keys directly.",
       "assigned_to": null,
       "started_at": "2026-12-28T20:26:38+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-416-revoke-impersonation-sessions.md"
+      "completed_at": "2026-12-28T20:40:47+00:00",
+      "file": "sdd/tasks/completed/TASK-416-revoke-impersonation-sessions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-417",
