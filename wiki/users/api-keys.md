@@ -49,9 +49,61 @@ restart workers after changing it.
 ### Management policy
 
 Users manage their own keys without a policy. A superuser needs the default
-`api_keys_admin_access` policy to read, create, and revoke keys of another
-user. The management endpoints require a cookie or bearer session;
+`api_keys_admin_access` policy to read, create, revoke, and rotate keys of
+another user. A custom replacement policy must allow the `apikey:rotate`
+action for an administrator to rotate another user's key. The management
+endpoints require a cookie or bearer session;
 they do not accept API keys.
+
+### API key as the Basic password
+
+An opted-in resource can accept an API key as the password in an
+`Authorization: Basic` credential. Mark that function or class-based view
+with `@allow_basic_apikeys()` or `AllowBasicAPIKeysMixin`; this marker is
+independent of `@allow_apikeys()` and permits only the Basic-password
+transport.
+
+Use this transport only over HTTPS. Basic encoding is not encryption: the
+password is the API key and must never cross an unencrypted connection. The
+Basic username is ignored and may be empty. For example, the following sends
+an ignored username and a key as the password:
+
+```bash
+curl --user 'ignored:<api_key>' https://<auth-host>/reports
+```
+
+On a Basic-key route, malformed Basic credentials and unknown, revoked, or
+mismatched key passwords return `401` with `apikey_invalid`; an expired key
+returns `401 apikey_expired`. The selected Basic credential never falls back to
+a cookie, another credential, or anonymous access. On an unmarked route,
+Basic keeps its ordinary login behavior instead of being read as an API key.
+
+### Rotating a key
+
+Rotate a live key with a cookie or first-party bearer session. The endpoint
+creates a successor for the same owner and returns its `api_key` only in this
+`201` response. The optional JSON body accepts `name`, `duration_days`, and
+`grace_hours`.
+
+```http
+POST /api/v1/api_keys/<device_id>/rotate
+Authorization: Bearer <session-or-bearer-token>
+Content-Type: application/json
+
+{"name": "reporting-next", "grace_hours": 24}
+```
+
+The response includes the new `device_id`, `rotated_from`, `api_key`, and
+`previous_expires_at`. During a nonzero grace period, the predecessor works
+until the earlier of its existing expiry and the grace deadline. With
+`grace_hours: 0`, the predecessor is revoked immediately. A predecessor is
+spent after one successor, even if that successor is later revoked or expires.
+
+Store the returned key and new `device_id` before replacing the caller's
+credential. Device-specific policies or inventories must be updated for the
+new device ID. If the response is lost, do not retry the predecessor: it may
+already have a successor and returns `409 apikey_not_rotatable`. Rotate the
+successor instead.
 
 ### Responses and routes
 
@@ -61,6 +113,8 @@ they do not accept API keys.
 | A key is malformed, unknown, or revoked | 401 | `apikey_invalid` | `API Key: Invalid Token` |
 | A key is expired | 401 | `apikey_expired` | `API Key expired` |
 | The key owner is missing or disabled | 403 | `user_disabled` | `User account is disabled` |
+| A Basic credential on a Basic-key route is malformed, unknown, revoked, or mismatched | 401 | `apikey_invalid` | `API Key: Invalid Token` |
+| A key is revoked, expired, or already has a successor when rotated | 409 | `apikey_not_rotatable` | `{"error":"apikey_not_rotatable"}` |
 | A key is sent to `/api/v1/login` | 403 | none in the response | `Access Denied`; with `X-Auth-Method: APIKeyAuth`, `API Keys cannot be used to log in` |
 | The device JWT of an API-key row, live or revoked, is used as a bearer token | 401 | `device_token_disabled` | `Device tokens are no longer accepted` |
 
