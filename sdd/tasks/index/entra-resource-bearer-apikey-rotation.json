@@ -70,7 +70,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -78,8 +78,9 @@
       "parallelism_notes": "No dependency: first task; only one to modify navigator_auth/decorators.py and navigator_auth/conf.py.",
       "assigned_to": null,
       "started_at": "2026-12-28T15:45:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-401-resource-markers-settings.md"
+      "completed_at": "2026-12-28T16:11:18+00:00",
+      "file": "sdd/tasks/completed/TASK-401-resource-markers-settings.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-402",
