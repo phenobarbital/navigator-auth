@@ -383,7 +383,7 @@ standard Base64 codec and the installed credential envelope implementation.
 - [x] Support both header names with encryption enabled, as requested.
 - [ ] Q1. Confirm the proposed literal `encrypted:` wrapper in §2 before approval. The draft
   preserves FEAT-135's mandatory encryption. Allowing a conventional Base64 username/password
-  with the flag enabled would explicitly change that guarantee.
+  with the flag enabled would explicitly change that guarantee.: confirmed.
 
 ## 9. Design Research Cross-Check
 
