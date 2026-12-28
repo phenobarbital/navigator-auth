@@ -17,7 +17,7 @@ import random
 import time
 from datetime import datetime
 from typing import Any, Optional, Tuple, Union
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from redis.exceptions import WatchError
 import importlib
 import orjson
@@ -44,7 +44,7 @@ from .migrations.startup import warn_pending_migrations
 from .security_state import setup_security_state_tables
 from .backends.idp import IdentityProvider
 from .backends.abstract import user_is_active
-from .backends.api import RESOURCE_AUTH_DONE, APIKeyAuth, route_marked
+from .backends.api import BEARER_CHALLENGE_KEY, RESOURCE_AUTH_DONE, APIKeyAuth, route_marked
 from .backends.entra_resource import (
     ENTRA_AUDIT_CLAIMS,
     EntraResourceAuth,
@@ -141,6 +141,9 @@ from .abac.audit import AuditLog, login_outcomes
 
 url = logging.getLogger("urllib3.connectionpool")
 url.setLevel(logging.WARNING)
+
+# FEAT-144: request flag set by resource_middleware for an explicit Navigator Bearer.
+_RESOURCE_BEARER = "navigator_auth.resource_bearer"
 
 # Lifetime of a refresh binding: 90 days.
 REFRESH_BINDING_TTL = 7776000
@@ -2271,7 +2274,11 @@ class AuthHandler:
 
         authorization = request.headers.get(hdrs.AUTHORIZATION, "")
         words = authorization.split(None, 1)
-        if not entra_marked or len(words) != 2 or words[0].lower() != "bearer" or not is_microsoft_issuer(words[1]):
+        if len(words) != 2 or words[0].lower() != "bearer":
+            return await handler(request)
+        if not is_microsoft_issuer(words[1]):
+            return await self._navigator_resource_request(request, handler)
+        if not entra_marked:
             return await handler(request)
 
         outcome, status = "invalid", 500
@@ -2319,6 +2326,49 @@ class AuthHandler:
             raise
         finally:
             await self._audit_entra_resource(request, outcome, status)
+
+    async def _navigator_resource_request(
+        self,
+        request: web.Request,
+        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+    ) -> web.StreamResponse:
+        """Validate an explicit Navigator Bearer on a marked resource route before any other shortcut."""
+
+        async def resume(served: web.Request) -> web.StreamResponse:
+            served[RESOURCE_AUTH_DONE] = True
+            return await handler(served)
+
+        request[_RESOURCE_BEARER] = True
+        request[BEARER_CHALLENGE_KEY] = True
+        return await self.auth_middleware(request, resume)
+
+    def _resource_token_allowed(self, payload: dict) -> bool:
+        """Tell whether a validated JWT may act as a user on a resource route.
+
+        A first-party JWT (no ``aud``, no ``client_id``) passes. Any other token needs a numeric
+        ``user_id`` and the ``user`` audience marker, alone or bound to a resource registered in
+        ``OAUTH_INTROSPECTION_RESOURCES``. Without a registered resource, a bound token is refused.
+        """
+        if "aud" not in payload and "client_id" not in payload:
+            return True
+        if not str(payload.get("user_id")).isdecimal():
+            return False
+        audience = payload.get("aud")
+        if audience == "user":
+            return True
+        if not isinstance(audience, list) or len(audience) != 2 or audience[0] != "user":
+            return False
+        registry = getattr(self.backends.get("Oauth2Provider"), "_introspection_resources", {})
+        return any(audience[1] == resource for _, resource in registry.values())
+
+    def _is_token_user(self, user: Any, user_id: int) -> bool:
+        """Tell whether a user record (mapping or model) is the one with ``user_id``."""
+        attribute = self._idp.userid_attribute
+        if isinstance(user, Mapping):
+            value = user.get(attribute, user.get("user_id"))
+        else:
+            value = getattr(user, attribute, getattr(user, "user_id", None))
+        return str(value) == str(user_id)
 
     async def _audit_entra_resource(self, request: web.Request, outcome: str, status: int) -> None:
         """Write one secret-free audit record for a selected Entra credential."""
@@ -2386,7 +2436,9 @@ class AuthHandler:
         """
         if request.get(RESOURCE_AUTH_DONE) is True:
             return await handler(request)
-        if await self.verify_exceptions(request):
+        # FEAT-144: an explicit Bearer on a resource route takes no host, IP or anonymous shortcut.
+        resource = request.get(_RESOURCE_BEARER) is True
+        if not resource and await self.verify_exceptions(request):
             # Still attempt authentication if a token is present,
             # so downstream middlewares (e.g. ABAC) see authenticated=True.
             # An API-key request keeps its identity: a bearer sent along must not replace it.
@@ -2426,6 +2478,13 @@ class AuthHandler:
             code = err.code or "invalid_token"
             self.logger.error(f"Auth Middleware: {code}: {err}")
             raise self.Unauthorized(reason=err.message, exception=err, code=code) from err
+        token_user_id = None
+        if resource:
+            # No payload must not fall back to the session cookie.
+            if not payload or not self._resource_token_allowed(payload):
+                raise self.Unauthorized(reason="Invalid token for this resource", code="invalid_token")
+            if str(payload.get("user_id")).isdecimal():
+                token_user_id = int(payload["user_id"])
         if payload and await self._device_token_revoked(request, payload):
             raise self.Unauthorized(reason="Token has been revoked", code="token_revoked")
         if payload and await self._token_is_revoked(payload):
@@ -2455,21 +2514,26 @@ class AuthHandler:
                     try:
                         session = await get_session(request, payload, new=True)
 
-                        try:
-                            uid = payload[self._idp.username_attribute]
-                        except KeyError:
+                        uid = token_user_id
+                        if uid is None:
                             try:
-                                uid = payload[self._idp.user_attribute]
+                                uid = payload[self._idp.username_attribute]
                             except KeyError:
                                 try:
-                                    uid = payload[self._idp.userid_attribute]
+                                    uid = payload[self._idp.user_attribute]
                                 except KeyError:
-                                    uid = payload.get("email")
+                                    try:
+                                        uid = payload[self._idp.userid_attribute]
+                                    except KeyError:
+                                        uid = payload.get("email")
 
                         user = None
                         if uid:
                             try:
-                                user = await self._idp.get_user(str(uid))
+                                if token_user_id is not None:
+                                    user = await self._idp.user_from_id(token_user_id)
+                                else:
+                                    user = await self._idp.get_user(str(uid))
                             except Exception as ex:
                                 self.logger.warning(f"Could not fetch user {uid} for recreated session: {ex}")
 
@@ -2509,7 +2573,10 @@ class AuthHandler:
                                 or payload.get("email")
                             ):
                                 try:
-                                    user = await self._idp.get_user(str(uid))
+                                    if token_user_id is not None:
+                                        user = await self._idp.user_from_id(token_user_id)
+                                    else:
+                                        user = await self._idp.get_user(str(uid))
                                     await session.save_encoded_data(request, "user", user)
                                     user.is_authenticated = True
                                 except Exception as ex:
@@ -2518,6 +2585,8 @@ class AuthHandler:
                             raise self.Unauthorized(
                                 reason="Unable to resolve user object from session or token payload.",
                             )
+                        if token_user_id is not None and not self._is_token_user(user, token_user_id):
+                            raise self.Unauthorized(reason="Session does not match the token", code="invalid_token")
                         if not await self._user_enabled(request, payload, user):
                             raise self.Unauthorized(reason="User account is disabled", code="user_disabled")
                         request.user = user
@@ -2566,5 +2635,7 @@ class AuthHandler:
         # An OAuth2 access token is a delegated credential: authenticated is
         # not enough. Handlers that declare scopes check them themselves; the
         # rest need the baseline (navigator_auth.scopes).
+        if resource and request.get("authenticated") is not True:
+            raise self.Unauthorized(reason="There is no Session or Authentication is missing")
         enforce_baseline(request)
         return await handler(request)
