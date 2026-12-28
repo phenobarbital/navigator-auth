@@ -5,7 +5,6 @@ import pytest
 
 from navigator_auth.backends import jwksutils
 
-
 DISCOVERY_URL = "https://issuer.example/.well-known/openid-configuration"
 JWKS_URL = "https://issuer.example/keys"
 OTHER_JWKS_URL = "https://other.example/keys"
@@ -46,9 +45,7 @@ def clock(monkeypatch):
 
 def test_jwks_ttl_and_kid_refresh(clock, monkeypatch):
     responses = {
-        DISCOVERY_URL: deque(
-            [_Response({"jwks_uri": JWKS_URL}) for _ in range(5)]
-        ),
+        DISCOVERY_URL: deque([_Response({"jwks_uri": JWKS_URL}) for _ in range(5)]),
         JWKS_URL: deque(
             [
                 _Response({"keys": [{"kid": "old"}]}),

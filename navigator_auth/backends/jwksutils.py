@@ -15,7 +15,6 @@ from cryptography.x509 import load_der_x509_certificate
 
 from ..conf import JWKS_CACHE_TTL, JWKS_KID_REFRESH_MIN_SECONDS
 
-
 class InvalidToken(Exception):
     pass
 
