@@ -139,6 +139,4 @@ def test_resource_settings(monkeypatch):
 
     monkeypatch.setattr(conf.config, "getint", lambda name, fallback: 721)
     with pytest.raises(ConfigError, match="APIKEY_ROTATION_GRACE_HOURS"):
-        conf._resource_int_setting(
-            "APIKEY_ROTATION_GRACE_HOURS", 168, minimum=0, maximum=720
-        )
+        conf._resource_int_setting("APIKEY_ROTATION_GRACE_HOURS", 168, minimum=0, maximum=720)

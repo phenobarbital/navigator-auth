@@ -500,8 +500,10 @@ def _validate_resource_settings(
             continue
 
         scheme, separator, resource = audience.partition("://")
-        valid_scheme = bool(scheme) and scheme[0].isalpha() and all(
-            character.isalnum() or character in "+-." for character in scheme
+        valid_scheme = (
+            bool(scheme)
+            and scheme[0].isalpha()
+            and all(character.isalnum() or character in "+-." for character in scheme)
         )
         if not separator or not resource or not valid_scheme or any(character.isspace() for character in resource):
             raise ConfigError("Invalid ENTRA_RESOURCE_AUDIENCES")
@@ -510,9 +512,7 @@ def _validate_resource_settings(
     return v1_audiences, v2_audiences
 
 
-def _resource_int_setting(
-    name: str, fallback: int, *, minimum: int, maximum: int | None = None
-) -> int:
+def _resource_int_setting(name: str, fallback: int, *, minimum: int, maximum: int | None = None) -> int:
     """Read and bound one integer resource setting."""
     try:
         value = config.getint(name, fallback=fallback)
@@ -537,12 +537,8 @@ ENTRA_RESOURCE_AUDIENCES_V1, ENTRA_RESOURCE_AUDIENCES_V2 = _validate_resource_se
     ENTRA_RESOURCE_CLIENT_IDS,
 )
 JWKS_CACHE_TTL = _resource_int_setting("JWKS_CACHE_TTL", 3600, minimum=1)
-JWKS_KID_REFRESH_MIN_SECONDS = _resource_int_setting(
-    "JWKS_KID_REFRESH_MIN_SECONDS", 60, minimum=1
-)
-APIKEY_ROTATION_GRACE_HOURS = _resource_int_setting(
-    "APIKEY_ROTATION_GRACE_HOURS", 168, minimum=0, maximum=720
-)
+JWKS_KID_REFRESH_MIN_SECONDS = _resource_int_setting("JWKS_KID_REFRESH_MIN_SECONDS", 60, minimum=1)
+APIKEY_ROTATION_GRACE_HOURS = _resource_int_setting("APIKEY_ROTATION_GRACE_HOURS", 168, minimum=0, maximum=720)
 
 
 default_scopes = "User.Read,User.Read.All,User.ReadBasic.All,openid"
