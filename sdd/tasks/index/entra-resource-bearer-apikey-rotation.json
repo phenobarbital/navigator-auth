@@ -192,7 +192,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -202,8 +202,9 @@
       "parallelism_notes": "Writes and reads UserIdentity.azure_tenant_id created by TASK-406 (navigator_auth/models.py, migration 011) and appends to tests/test_entra_resource_bearer.py created by TASK-406.",
       "assigned_to": null,
       "started_at": "2026-12-28T15:45:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-407-azure-tenant-binding-lookup.md"
+      "completed_at": "2026-12-28T16:34:05+00:00",
+      "file": "sdd/tasks/completed/TASK-407-azure-tenant-binding-lookup.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-408",
