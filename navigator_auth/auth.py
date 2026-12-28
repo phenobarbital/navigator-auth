@@ -44,6 +44,7 @@ from .migrations.startup import warn_pending_migrations
 from .security_state import setup_security_state_tables
 from .backends.idp import IdentityProvider
 from .backends.abstract import user_is_active
+from .backends.api import RESOURCE_AUTH_DONE, APIKeyAuth, route_marked
 from .security_state.active import is_user_enabled, setup_active_cache
 from .backends.basic import BASIC_HEADER_LOGIN, BasicAuth
 from .backends.external import ExternalAuth
@@ -1799,6 +1800,8 @@ class AuthHandler:
         setup_handlers(self.app, router)
         # the backend add a middleware to the app
         mdl = self.app.middlewares
+        # FEAT-144: resource credentials are selected once, before any backend middleware.
+        mdl.append(self.resource_middleware)
         # if authentication backend needs initialization
         for name, backend in self.backends.items():
             try:
@@ -2218,6 +2221,42 @@ class AuthHandler:
         except IdentityStoreUnavailable as err:
             raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
 
+    @staticmethod
+    def _is_open_route(request: web.Request) -> bool:
+        """Tell whether the route is excluded, static or a system route (host grants do not count)."""
+        if is_excluded(request) or request.path.startswith("/static/"):
+            return True
+        route = getattr(request.match_info, "route", None)
+        return isinstance(route, SystemRoute) or isinstance(getattr(route, "resource", None), StaticResource)
+
+    @web.middleware
+    async def resource_middleware(
+        self,
+        request: web.Request,
+        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+    ) -> web.StreamResponse:
+        """Select the credential of a marked resource route once; a selected credential succeeds or ends the request."""
+        if request.method == hdrs.METH_OPTIONS:
+            return await handler(request)
+        if not route_marked(request, "__allow_basic_apikeys__") or self._is_open_route(request):
+            return await handler(request)
+        backend = self.backends.get("APIKeyAuth")
+        if backend is None:
+            # Fail closed: without the key backend no presented key can be verified.
+            scheme = request.headers.get(hdrs.AUTHORIZATION, "").split(None, 1)[:1]
+            if APIKeyAuth._explicit_key(request)[0] or [word.lower() for word in scheme] == ["basic"]:
+                raise APIKeyAuth._refusal(401, "apikey_invalid", "API Key: Invalid Token")
+            return await handler(request)
+        transport, key = backend.resource_key(request, basic=True)
+        if transport is None:
+            return await handler(request)
+
+        async def resume(served: web.Request) -> web.StreamResponse:
+            served[RESOURCE_AUTH_DONE] = True
+            return await handler(served)
+
+        return await backend._apikey_request(request, resume, key, transport=transport)
+
     @web.middleware
     async def auth_middleware(
         self,
@@ -2249,6 +2288,8 @@ class AuthHandler:
         Basic Auth Middleware.
         Description: Basic Authentication for Basic, Token and Django.
         """
+        if request.get(RESOURCE_AUTH_DONE) is True:
+            return await handler(request)
         if await self.verify_exceptions(request):
             # Still attempt authentication if a token is present,
             # so downstream middlewares (e.g. ABAC) see authenticated=True.
