@@ -3,11 +3,12 @@
 import json
 from collections.abc import Awaitable, Callable
 from typing import Optional
+from uuid import uuid4
 
 from aiohttp import hdrs
 from aiohttp import web
 import redis.asyncio as aioredis
-from navigator_session import AUTH_SESSION_OBJECT
+from navigator_session import AUTH_SESSION_OBJECT, SESSION_STORAGE
 
 from ..exceptions import (
     AuthException,
@@ -17,6 +18,9 @@ from ..exceptions import (
     TooManyAttempts,
     UserNotFound,
 )
+from ..events import publish
+from ..events.dispatcher import new_trace
+from ..events.types import UserImpersonated
 from ..conf import (
     AUTH_MECHANISM_PARTNER,
     AUTH_SUCCESSFUL_CALLBACKS,
@@ -34,7 +38,11 @@ from .basic import BasicUser
 
 #: Claims read by the backend itself or already known from the user record;
 #: leaving them out of the session is expected and not worth a log line.
-_EXPECTED_CLAIMS: frozenset = frozenset({"iss", "aud", "purpose", "sub", "iat", "exp", "jti"})
+_EXPECTED_CLAIMS: frozenset = frozenset({"iss", "aud", "purpose", "sub", "iat", "exp", "jti", "act", "dur"})
+
+#: Session ids opened by impersonation, per user. Mirrors handlers/recovery/revoke.py (importing it would be circular).
+_IMPERSONATION_PREFIX = "auth:impersonation:"
+_IMPERSONATION_TTL = 28800  # the longest impersonation
 
 _SCHEME = "troctoken"
 _LOGIN_PATH = "/api/v1/login"
@@ -209,6 +217,8 @@ class TrocToken(BaseAuthBackend):
     async def authenticate(self, request):
         """Resolve and authorize a login subject before consumption and session issue.
 
+        An impersonation ticket (``act`` claim) is handled by :meth:`_impersonate`.
+
         Returns:
             The login data, or a redirect response when the request carries
             ``redirect_uri``.
@@ -218,6 +228,8 @@ class TrocToken(BaseAuthBackend):
         if not token or request.method not in _LOGIN_METHODS or request.path != _LOGIN_PATH:
             raise InvalidAuth("Invalid Token")
         data, userid = await self.get_token(token, purpose=LOGIN)
+        if "act" in data:
+            return await self._impersonate(request, data, userid)
         user = await self._authorized_user(request, userid)
         await self._consume_token(data)
         try:
@@ -271,6 +283,115 @@ class TrocToken(BaseAuthBackend):
             # The ticket is already spent: a failing session or token store is an outage.
             self.logger.error(f"TrocToken: authentication failed: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from None
+
+    async def _impersonate(self, request: web.Request, claims: dict, userid: int):
+        """Open the capped session of a superuser acting as another user.
+
+        Returns:
+            The login data without refresh token, or a redirect response.
+
+        Raises:
+            InvalidAuth: The actor is not an active superuser, or the target is one.
+            web.HTTPServiceUnavailable: The session could not be completed; nothing is left behind.
+        """
+        from ..decorators import _check_superuser  # late: decorators imports the backends
+
+        actor_id = int(claims["act"])
+        actor = await self._authorized_user(request, actor_id)
+        user = await self._authorized_user(request, userid)
+        userdata = self.get_userdata(user)
+        if not _check_superuser(self.get_userdata(actor)[AUTH_SESSION_OBJECT]) or _check_superuser(
+            userdata[AUTH_SESSION_OBJECT]
+        ):
+            self.logger.warning(f"TrocToken: impersonation refused: actor={actor_id} target={userid}")
+            raise InvalidAuth("Invalid Token")
+        await self._consume_token(claims)
+        storage, session, sid = request.get(SESSION_STORAGE), None, uuid4().hex
+        identity = f"impersonation:{sid}"
+        try:
+            username = user[self.username_attribute]
+            userdata[self.session_key_property] = identity
+            userdata[self.session_id_property] = sid
+            userdata["impersonator"] = {"user_id": actor_id, "username": actor[self.username_attribute]}
+            userdata["auth_method"] = "impersonation"
+            usr = await self.create_user(userdata[AUTH_SESSION_OBJECT])
+            usr.id = userid
+            usr.set(self.username_attribute, username)
+            session = await self.remember(request, identity, userdata, usr)
+            if session is None:
+                raise RuntimeError("session not created")
+            ttl = min(claims["dur"], int(storage.max_age))
+            payload = {
+                self.user_property: userid,
+                self.username_attribute: username,
+                "user_id": userid,
+                self.session_key_property: identity,
+                self.session_id_property: sid,
+                "act": {"sub": str(actor_id)},
+            }
+            token, _, exp, scheme = self._idp.create_token(data=payload, expiration=ttl)
+            await self._cap_session(storage, request, session, identity, exp, (userid, actor_id))
+            # The last call owns the jti record, so the target goes last.
+            await self._idp.index_token(token, actor_id)
+            await self._idp.index_token(token, userid)
+            _expiry = expiry_fields(exp)
+            usr.access_token = token
+            usr.token_type = scheme
+            usr.expires_in = _expiry["expires_in"]
+            usr.expires_at = _expiry["expires_at"]
+            userdata.update(_expiry)
+            userdata["token_type"] = scheme
+            try:
+                fields = self._login_fields(userdata, user)
+                if fields:
+                    publish(
+                        self._app,
+                        UserImpersonated(  # pylint: disable=E1123
+                            trace_context=new_trace(), actor_user_id=actor_id, duration=ttl, **fields
+                        ),
+                    )
+            except Exception as err:  # pylint: disable=W0703
+                self.logger.warning(f"TrocToken: unable to publish impersonation event: {type(err).__name__}")
+            self.logger.info(f"TrocToken: impersonation opened: actor={actor_id} target={userid} duration={ttl}")
+            if "redirect_uri" in request.query:
+                redirect = request.query.get("redirect_uri") or TROCTOKEN_REDIRECT_URI
+                response = self.uri_redirect(request, token=token, uri=redirect)
+                # Loads the capped row, so the cookie gets the remaining time and nothing re-saves the old snapshot.
+                if await storage.load_session(request, userdata, response=response) is None:
+                    raise RuntimeError("session not loaded")
+                return response
+            return {"token": token, **userdata}
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"TrocToken: impersonation failed: {type(err).__name__}")
+            if session is not None:
+                await storage.invalidate(request, session)
+            if storage is not None:
+                await self._drop_session(storage, sid, identity)
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from None
+
+    async def _drop_session(self, storage, sid: str, identity: str) -> None:
+        """Delete the session and its index, also when a failed ``remember`` returned no session."""
+        try:
+            async with aioredis.Redis(connection_pool=storage._redis) as redis:
+                await redis.delete(f"session:{sid}", f"user:{identity}")
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"TrocToken: cannot delete a failed session: {type(err).__name__}")
+
+    async def _cap_session(self, storage, request, session, identity: str, deadline: float, owners: tuple) -> None:
+        """Save the session, end it at the deadline and register it for revocation."""
+
+        async def no_writes(pipe, row):
+            return lambda pipe: None
+
+        if await storage.save_session(request, None, session) is False:
+            raise RuntimeError("session not saved")
+        session.is_changed = False  # the renewed row is newer than this snapshot
+        if not await storage.renew_session(session.session_id, identity, deadline=deadline, prepare=no_writes):
+            raise RuntimeError("session not capped")
+        async with aioredis.Redis(connection_pool=storage._redis) as redis:
+            for owner in owners:
+                await redis.sadd(f"{_IMPERSONATION_PREFIX}{owner}", session.session_id)
+                await redis.expire(f"{_IMPERSONATION_PREFIX}{owner}", _IMPERSONATION_TTL)
 
     async def check_credentials(self, request: web.Request, userid: int, data: dict):
         """Require the active matching user from storage."""
