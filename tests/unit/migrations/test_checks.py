@@ -349,6 +349,47 @@ async def test_api_keys_expiration_postcondition(fake_conn):
     await check_postconditions(fake_conn, file)
 
 
+@pytest.mark.asyncio
+async def test_api_keys_rotation_postcondition(fake_conn):
+    """Identity 010 fails only when the table exists without the column or the unique partial index."""
+    file = _file("identity", "010_api_keys_rotation.sql")
+    good_index = {
+        "indisunique": True,
+        "indisvalid": True,
+        "indnatts": 1,
+        "attname": "rotated_from",
+        "predicate": "(rotated_from IS NOT NULL)",
+    }
+
+    def configured(column, index):
+        conn = type(fake_conn)()
+        conn.relations = {"auth.api_keys"}
+        # The index query joins pg_attribute too, so its marker is registered first.
+        conn.respond("pg_index", index)
+        conn.respond("pg_attribute", column)
+        return conn
+
+    # Table absent: a completed no-op, the table belongs to the platform.
+    await check_postconditions(type(fake_conn)(), file)
+
+    with pytest.raises(MigrationError, match="auth.api_keys.rotated_from is missing"):
+        await check_postconditions(configured(None, good_index), file)
+
+    wrong = [
+        None,
+        {**good_index, "indisunique": False},
+        {**good_index, "indisvalid": False},
+        {**good_index, "indnatts": 2},
+        {**good_index, "attname": "device_id"},
+        {**good_index, "predicate": None},
+    ]
+    for index in wrong:
+        with pytest.raises(MigrationError, match="uq_api_keys_rotated_from is missing or has the wrong definition"):
+            await check_postconditions(configured({"attnotnull": False}, index), file)
+
+    await check_postconditions(configured({"attnotnull": False}, good_index), file)
+
+
 def test_api_keys_expiration_migration_sql():
     """The file guards the absent table and the second run, and adds both columns."""
     sql = (set_dir("identity") / "009_api_keys_expiration.sql").read_text()
