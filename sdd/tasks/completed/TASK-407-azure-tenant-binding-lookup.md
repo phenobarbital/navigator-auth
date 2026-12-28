@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-144 — Entra resource bearer, Basic-transported API keys and API-key rotation
 **Spec**: `sdd/specs/entra-resource-bearer-apikey-rotation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-406
@@ -262,10 +262,15 @@ def test_tenant_evidence_requires_matching_profile():
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-407
+- Feature: entra-resource-bearer-apikey-rotation
+- Implementation SHA: 8dc77b0082847dc7afe87546ed119d2ecc5c3d89
+- Closed at (UTC): 2026-12-28T16:34:05+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 2 · Duration: 196s · Tokens: n/a |

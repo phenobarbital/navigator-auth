@@ -3,6 +3,7 @@
 Description: Backend Authentication/Authorization using Okta Service.
 """
 
+import asyncio
 import secrets
 from urllib.parse import quote
 from aiohttp import web
@@ -27,7 +28,6 @@ from ..conf import (
     ADFS_CLAIM_MAPPING,
     ADFS_CALLBACK_REDIRECT_URL,
     ADFS_LOGIN_REDIRECT_URL,
-    AZURE_SESSION_TIMEOUT,
     AZURE_AD_SERVER,
     AUTH_EXCLUDE_LIST_KEY,
     ADFS_MAPPING,
@@ -236,7 +236,13 @@ class ADFSAuth(ExternalAuth):
                 "require_iat": False,
                 "require_nbf": False,
             }
-            public_key = get_public_key(access_token, self.tenant_id, self.discovery_oid_uri)
+            public_key = await asyncio.get_running_loop().run_in_executor(
+                None,
+                get_public_key,
+                access_token,
+                self.tenant_id,
+                self.discovery_oid_uri,
+            )
             # Validate token and extract claims
             data = jwt.decode(
                 access_token,

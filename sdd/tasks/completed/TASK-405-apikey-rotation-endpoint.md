@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-144 — Entra resource bearer, Basic-transported API keys and API-key rotation
 **Spec**: `sdd/specs/entra-resource-bearer-apikey-rotation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-401, TASK-404
@@ -277,10 +277,16 @@ async def test_rotate_grace_zero_revokes():
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-405
+- Feature: entra-resource-bearer-apikey-rotation
+- Implementation SHA: 96806f6e21be52f733a4a4f814c2bbbf76e7f5e8
+- Closed at (UTC): 2026-12-28T16:35:19+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_apikey_rotation.py::test_rotate_concurrently; tests/test_apikey_rotation.py::test_resource_migrations_010_live :: command=pytest tests/test_apikey_rotation.py -q :: prerequisite=NAVAUTH_MIGRATIONS_TEST_DSN |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 247s · Tokens: n/a |

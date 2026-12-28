@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-144 — Entra resource bearer, Basic-transported API keys and API-key rotation
 **Spec**: `sdd/specs/entra-resource-bearer-apikey-rotation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-404
@@ -263,10 +263,16 @@ async def test_resource_migrations_011_live():
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-406
+- Feature: entra-resource-bearer-apikey-rotation
+- Implementation SHA: d5386de9984587ff36dd50b3ce8ebbbcce8735dc
+- Closed at (UTC): 2026-12-28T16:02:52+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_token_exchange_integration.py (4 tests) :: command=pytest tests/test_token_exchange_integration.py -q :: prerequisite=local PostgreSQL with identity migration 011 applied; tests/test_entra_resource_bearer.py::test_resource_migrations_011_live :: command=pytest tests/test_entra_resource_bearer.py -q :: prerequisite=NAVAUTH_MIGRATIONS_TEST_DSN |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 716s · Tokens: n/a |

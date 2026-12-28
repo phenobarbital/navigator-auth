@@ -103,6 +103,8 @@ repair exits with code `2`.
 | identity | `007_public_api_keys_expiration.sql` | FEAT-127 | `expiration` column on `public.api_keys` when the table exists without it; revoked keys are expired |
 | identity | `008_vw_users.sql` | — | `auth.user_attributes` table and `auth.vw_users` view, each created only when absent; an existing view is never replaced |
 | identity | `009_api_keys_expiration.sql` | FEAT-138 | `duration_days` and `expires_at` on `auth.api_keys` when the table exists without them; existing keys expire 180 days after the migration |
+| identity | `010_api_keys_rotation.sql` | FEAT-144 | `rotated_from` and unique partial index `uq_api_keys_rotated_from` on `auth.api_keys` when the table exists |
+| identity | `011_azure_identity_tenant.sql` | FEAT-144 | `azure_tenant_id` column and lookup index `idx_user_identities_azure_resource` on `auth.user_identities`; existing links stay unbound |
 | passkey | `001_passkey_credentials.sql` | FEAT-101 | WebAuthn credential and handle tables |
 | mfa | `001_mfa_tables.sql` | FEAT-106 | MFA policy, enrollment, backup-code, trusted-device, audit, and security tables |
 | mfa | `002_mfa_secrets.sql` | FEAT-106 | Encrypted MFA seed storage and vault-seed relocation |

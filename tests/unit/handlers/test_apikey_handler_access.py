@@ -73,7 +73,7 @@ def _permissive_pdp():
         POLICY,
         description="API key administration",
         effect=PolicyEffect.ALLOW,
-        actions=["apikey:read", "apikey:create", "apikey:revoke"],
+        actions=["apikey:read", "apikey:create", "apikey:revoke", "apikey:rotate"],
         groups=["superuser"],
         priority=1,
     )
@@ -94,6 +94,7 @@ def _row(device_id=DEVICE_ID, user_id=7, revoked=False):
         "revoked": revoked,
         "duration_days": 180,
         "expires_at": None,
+        "rotated_from": None,
     }
 
 
@@ -133,7 +134,7 @@ class FakeConnection:
             self.rows[row["device_id"]] = row
             if not self.insert_returns_row:
                 return None
-            return {name: row[name] for name in APIKeyHandler.public_columns}
+            return {name: row.get(name) for name in APIKeyHandler.public_columns}
         if sql.startswith("SELECT"):
             return self.rows.get(args[0])
         if sql.startswith("UPDATE"):

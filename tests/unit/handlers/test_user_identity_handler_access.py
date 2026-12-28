@@ -335,6 +335,19 @@ class TestReadonlyColumns:
         up.assert_awaited_once()
 
 
+class TestVerifiedIdentityProvider:
+    @pytest.mark.asyncio
+    async def test_provider_of_a_bound_row_cannot_change(self):
+        row = _Row()
+        row.auth_provider, row.azure_tenant_id = "azure", "11111111-1111-1111-1111-111111111111"
+        with _patch_sessions(_session()), patch("navigator.views.ModelView._set_update", new=AsyncMock()) as up:
+            with pytest.raises(web.HTTPBadRequest):
+                await _wh()._set_update(row, {"auth_provider": "github"})
+            up.assert_not_awaited()
+            await _wh()._set_update(row, {"auth_provider": "azure"})
+        up.assert_awaited_once()
+
+
 class TestWriteOwnership:
     @pytest.mark.asyncio
     async def test_put_forces_owner(self):

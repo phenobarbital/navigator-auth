@@ -4,10 +4,9 @@ from aiohttp import web
 from asyncdb.exceptions import NoDataFound
 from asyncdb.exceptions import DriverError
 from datamodel.exceptions import ValidationError
-from navigator_session import get_session, AUTH_SESSION_OBJECT
 from ..identity.store import carries_delegated_marker, is_delegated_grant
 from ..decorators import first_party_only
-from ..models import UserAccount, UserIdentity, VwUserIdentity
+from ..models import UserAccount, UserIdentity
 from ..conf import AUTH_USER_IDENTITY_MODEL
 
 # from .model import ModelHandler
@@ -378,7 +377,7 @@ class UserIdentityHandler(OwnerOrSuperuserGuard, ModelHandler):
     pk: str = "identity_id"
 
     owner_column: str = "user_id"
-    credential_columns = frozenset({"access_token", "refresh_token", "id_token", "key_version"})
+    credential_columns = frozenset({"access_token", "refresh_token", "id_token", "key_version", "azure_tenant_id"})
     public_columns = frozenset(
         {
             "identity_id",
@@ -414,6 +413,7 @@ class UserIdentityHandler(OwnerOrSuperuserGuard, ModelHandler):
             "refresh_token",
             "id_token",
             "key_version",
+            "azure_tenant_id",
             "provider_user_id",
             "token_type",
             "expires_at",
@@ -729,6 +729,13 @@ class UserIdentityHandler(OwnerOrSuperuserGuard, ModelHandler):
             web.HTTPBadRequest: a vault-managed column was named.
         """
         self._reject_readonly(data)
+        if (
+            "auth_provider" in data
+            and getattr(model, "azure_tenant_id", None) is not None
+            and data["auth_provider"] != model.auth_provider
+        ):
+            # FEAT-144: the tenant binding belongs to the provider it was verified against.
+            self.error(response={"error": "auth_provider of a verified identity is read-only"}, status=400)
         if "auth_data" in data and is_delegated_grant(model):
             # rewriting it would drop the marker that keeps the grant off the other credential paths
             self.error(response={"error": "auth_data of a delegated grant is read-only"}, status=400)

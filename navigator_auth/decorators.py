@@ -33,6 +33,19 @@ def _is_path_excluded(request: web.Request) -> bool:
 F = TypeVar("F", bound=Callable[..., Any])
 
 
+def _resource_identity(request: web.Request) -> Optional[dict]:
+    """Return the identity of a resource credential (imported late: the backends import this module)."""
+    from .backends.api import resource_identity
+
+    return resource_identity(request)
+
+
+async def _policy_session(request: web.Request) -> Any:
+    """Return what authorization decorators read: the session, or the verified resource identity."""
+    identity = _resource_identity(request)
+    return identity if identity is not None else await get_session(request)
+
+
 def get_auth(app) -> Awaitable:
     try:
         return app["auth"]
@@ -125,7 +138,8 @@ def user_session() -> Callable[[F], F]:
             # avoid check on OPTION method:
             if request.method == hdrs.METH_OPTIONS:
                 return await handler(*args, **kwargs)
-            session = await get_session(request, new=False)
+            identity = _resource_identity(request)
+            session = identity if identity is not None else await get_session(request, new=False)
             try:
                 user = session.decode("user")
             except (AttributeError, TypeError, RuntimeError):
@@ -136,7 +150,9 @@ def user_session() -> Callable[[F], F]:
             if not user and hasattr(request, "user") and request.user is not None:
                 user = request.user
             request["session"] = session
-            _attach_vault_to_request(request, session)
+            # A resource credential has no session, so no vault is opened for it.
+            if identity is None:
+                _attach_vault_to_request(request, session)
             # Attach session and user to the request, as _method_wrapper does;
             # a middleware-attached user must never be replaced with None.
             request.session = session
@@ -156,7 +172,8 @@ def user_session() -> Callable[[F], F]:
             # avoid check on OPTION method:
             if request.method == hdrs.METH_OPTIONS:
                 return await method(self, *args, **kwargs)
-            session = await get_session(request, new=False)
+            identity = _resource_identity(request)
+            session = identity if identity is not None else await get_session(request, new=False)
             try:
                 user = session.decode("user")
             except (AttributeError, TypeError, RuntimeError):
@@ -169,7 +186,9 @@ def user_session() -> Callable[[F], F]:
             self.user = user
             request.session = session
             request.user = user
-            _attach_vault_to_request(request, session)
+            # A resource credential has no session, so no vault is opened for it.
+            if identity is None:
+                _attach_vault_to_request(request, session)
             return await method(self, *args, **kwargs)
 
         return wrapped_method
@@ -365,7 +384,7 @@ def is_superuser(content_type: str = "application/json") -> Callable:
                         hdrs.CONNECTION: "keep-alive",
                     },
                 )
-            session = await get_session(request)
+            session = await _policy_session(request)
             userinfo = {}
             user = None
             try:
@@ -404,7 +423,7 @@ def is_superuser(content_type: str = "application/json") -> Callable:
                         hdrs.CONNECTION: "keep-alive",
                     },
                 )
-            session = await get_session(request)
+            session = await _policy_session(request)
             userinfo = {}
             user = None
             try:
@@ -538,7 +557,7 @@ def allowed_groups(groups: list, content_type: str = "application/json") -> Call
                     },
                 )
             else:
-                session = await get_session(request)
+                session = await _policy_session(request)
                 member = False
                 try:
                     userinfo = session[AUTH_SESSION_OBJECT]
@@ -592,7 +611,7 @@ def allowed_programs(programs: list, content_type: str = "application/json") -> 
                         hdrs.CONNECTION: "keep-alive",
                     },
                 )
-            session = await get_session(request)
+            session = await _policy_session(request)
             try:
                 userinfo = session[AUTH_SESSION_OBJECT]
             except KeyError:
@@ -629,7 +648,7 @@ def allowed_programs(programs: list, content_type: str = "application/json") -> 
                         hdrs.CONNECTION: "keep-alive",
                     },
                 )
-            session = await get_session(request)
+            session = await _policy_session(request)
             try:
                 userinfo = session[AUTH_SESSION_OBJECT]
             except KeyError:
@@ -689,6 +708,57 @@ class AllowAPIKeysMixin:
     """Class-based views inheriting this accept API keys."""
 
     __allow_apikeys__: bool = True
+
+
+def allow_basic_apikeys(handler: F = None) -> F:
+    """Mark a handler as reachable with an API key sent as the Basic password.
+
+    Sets ``__allow_basic_apikeys__ = True`` and returns the handler itself, without a wrapper.
+    Independent of :func:`allow_apikeys`: a route accepts only the transports it is marked for.
+
+    Args:
+        handler: The function or view class. When omitted, the decorator itself is returned.
+
+    Returns:
+        The same handler, marked, or the decorator when used as a factory.
+    """
+
+    def _mark(target: F) -> F:
+        target.__allow_basic_apikeys__ = True
+        return target
+
+    return _mark if handler is None else _mark(handler)
+
+
+def allow_entra_bearer(handler: F = None) -> F:
+    """Mark a handler as reachable with an Entra access token for the configured resource.
+
+    Sets ``__allow_entra_bearer__ = True`` and returns the handler itself, without a wrapper.
+
+    Args:
+        handler: The function or view class. When omitted, the decorator itself is returned.
+
+    Returns:
+        The same handler, marked, or the decorator when used as a factory.
+    """
+
+    def _mark(target: F) -> F:
+        target.__allow_entra_bearer__ = True
+        return target
+
+    return _mark if handler is None else _mark(handler)
+
+
+class AllowBasicAPIKeysMixin:
+    """Class-based views inheriting this accept an API key as the Basic password."""
+
+    __allow_basic_apikeys__: bool = True
+
+
+class AllowEntraBearerMixin:
+    """Class-based views inheriting this accept an Entra resource access token."""
+
+    __allow_entra_bearer__: bool = True
 
 
 async def _authorize_apikey(request: web.Request, content_type: str) -> None:
@@ -775,7 +845,7 @@ def allowed_organizations(org: list, content_type: str = "application/json") -> 
                     reason=f"Access Denied to Handler {handler!s}",
                     headers={hdrs.CONTENT_TYPE: content_type, hdrs.CONNECTION: "keep-alive"},
                 )
-            session = await get_session(request)
+            session = await _policy_session(request)
             member = False
             try:
                 user = session.decode("user")
@@ -811,7 +881,7 @@ def allowed_organizations(org: list, content_type: str = "application/json") -> 
                     reason=f"Access Denied to Handler {method!s}",
                     headers={hdrs.CONTENT_TYPE: content_type, hdrs.CONNECTION: "keep-alive"},
                 )
-            session = await get_session(request)
+            session = await _policy_session(request)
             member = False
             try:
                 user = session.decode("user")
@@ -874,7 +944,7 @@ def is_restricted(users: list = None, groups: list = None, content_type: str = "
                     },
                 )
             # 1. Get Session
-            session = await get_session(request)
+            session = await _policy_session(request)
             # 2. Extract User Info
             username = None
             user_groups = set()
@@ -941,7 +1011,7 @@ def is_restricted(users: list = None, groups: list = None, content_type: str = "
                     },
                 )
             # 1. Get Session
-            session = await get_session(request)
+            session = await _policy_session(request)
             # 2. Extract User Info
             username = None
             user_groups = set()
@@ -1295,10 +1365,12 @@ async def _abac_eval_context(request: web.Request) -> Any:
     """Build an ``EvalContext`` for the current request, as the PDP does."""
     from navigator_auth.abac.context import EvalContext
 
-    try:
-        session = await get_session(request, new=False)
-    except RuntimeError:
-        session = None
+    session = _resource_identity(request)
+    if session is None:
+        try:
+            session = await get_session(request, new=False)
+        except RuntimeError:
+            session = None
     user = None
     userinfo = None
     if session is not None:

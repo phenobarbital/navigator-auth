@@ -1239,7 +1239,7 @@ class ExternalAuth(BaseAuthBackend):
             )
         try:
             token = await self.exchange_code_for_tokens(request, flow)
-            userinfo = await self.get_identity_userinfo(token)
+            userinfo = token.userinfo or await self.get_identity_userinfo(token)
             if not token.provider_user_id:
                 token.provider_user_id = self.get_identity_userid(userinfo)
             store = IdentityStore(request.app["authdb"])
@@ -1724,9 +1724,9 @@ class ExternalAuth(BaseAuthBackend):
                     return user
                 else:
                     raise UserNotFound(f"Cannot create User {login}")
-            except ValueError as ex:
+            except ValueError:
                 self.logger.error(f"Wrong Payload for {login!s}: {data!s}")
-            except TypeError as ex:
+            except TypeError:
                 self.logger.error(f"Payload error for {login!s}")
             except ValidationError as ex:
                 self.logger.error(f"Invalid User Information {login!s}")

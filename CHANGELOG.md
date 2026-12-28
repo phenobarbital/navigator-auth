@@ -1,3 +1,49 @@
+# 1.2.0
+
+## Breaking changes
+
+- Run `navauth self upgrade` **before deploying** this release, even if no
+  route opts in. Migrations `010` and `011` add API-key rotation lineage and
+  verified Azure tenant evidence, and the new code reads those columns: without
+  `011`, Azure token-exchange logins fail with `400`.
+- Legacy Azure identity links without verified tenant evidence must be linked
+  again through a trusted Azure sign-in before they can authenticate an Entra
+  resource token.
+- Custom replacements for `api_keys_admin_access` must permit `apikey:rotate`
+  for administrators who rotate another user's key.
+
+## Features
+
+- Opted-in routes can accept an API key carried as the password of an HTTPS
+  Basic credential, with the Basic username ignored.
+- Opted-in routes can validate delegated Microsoft Entra resource bearer
+  tokens for one configured tenant and map them to an existing linked user.
+- API keys can rotate to a successor with a bounded grace period; every
+  successor receives a new device ID and its secret is returned once.
+- JWKS and discovery documents use a TTL cache with a bounded refresh for an
+  unknown key ID.
+- Navigator OAuth2 server tokens can authenticate resource routes and remain
+  subject to their declared scopes.
+
+## Configuration
+
+- `RESOURCE_ROUTE_AUDIENCES` (empty by default) lists this application's own
+  resource URIs. A resource-bound OAuth2 user token is accepted on an opted-in
+  route only for one of them.
+
+## Changed behaviour
+
+- A bearer request whose session user cannot be resolved now gets `401` (`503`
+  when the user store is unavailable) instead of reaching the handler.
+- A numeric `user_id` claim is no longer looked up as a username.
+
+## Migrations
+
+- `identity/010_api_keys_rotation.sql` records an API key's single predecessor
+  for rotation.
+- `identity/011_azure_identity_tenant.sql` records the verified Azure tenant
+  needed to trust an identity for resource bearer authentication.
+
 # 1.1.0
 
 ## Breaking changes
