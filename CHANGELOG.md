@@ -1,3 +1,10 @@
+# 1.2.1
+
+## Fixes
+
+- A JWKS response containing an empty key object (`{"keys": [{}]}`) is now
+  rejected, so it can no longer replace the last usable cached signing keys.
+
 # 1.2.0
 
 ## Breaking changes

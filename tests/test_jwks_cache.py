@@ -182,3 +182,13 @@ def test_jwks_concurrent_refresh(clock, monkeypatch):
     assert len(errors) == 10
     assert all(isinstance(error, jwksutils.JWKSUnavailable) for error in errors)
     assert calls[OTHER_JWKS_URL] == 1
+
+
+def test_jwks_empty_object_preserves_cached_document(clock, monkeypatch):
+    """An empty key object must not evict the last usable document."""
+    key = {"kid": "known"}
+    documents = iter([{"keys": [key]}, {"keys": [{}]}])
+    monkeypatch.setattr(jwksutils.requests, "get", lambda url, timeout: _Response(next(documents)))
+    assert jwksutils.get_jwk("known", jwks_url=JWKS_URL) == key
+    clock.t += jwksutils.JWKS_CACHE_TTL + 1
+    assert jwksutils.get_jwk("known", jwks_url=JWKS_URL) == key
