@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-144 — Entra resource bearer, Basic-transported API keys and API-key rotation
 **Spec**: `sdd/specs/entra-resource-bearer-apikey-rotation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-401, TASK-402, TASK-405, TASK-407, TASK-408, TASK-409
@@ -222,10 +222,15 @@ No pytest for this task; the techwiki check is the validation. If any test asser
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-410
+- Feature: entra-resource-bearer-apikey-rotation
+- Implementation SHA: afb998d754c37d67eb89fba0eb914ae2594b7970
+- Closed at (UTC): 2026-12-28T17:08:03+00:00
+- Fix commits: 1c5518c84b0416a27f26bbdc91061afc5d75e753
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 397s · Tokens: n/a |
