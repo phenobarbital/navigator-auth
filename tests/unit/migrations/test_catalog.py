@@ -39,6 +39,7 @@ RELEASED = {
     ("identity", "008_vw_users.sql"): "7dd60f0329891dcdd27c9684dbe44c7e8c4a205e70d04da3cc5d594deb912735",
     ("identity", "009_api_keys_expiration.sql"): "dff48396063ec774a92344e92e6344da7a14c3376030d3336e3ec6cbed409a05",
     ("identity", "010_api_keys_rotation.sql"): "190afea39b127dd208b980315c7631702f321b86ddcb61fd7ac2841502fa3820",
+    ("identity", "011_azure_identity_tenant.sql"): "71e008054904f85c7a1f7675a23953c279dbab2834dd3f9ac31c6befff4f8a82",
     ("passkey", "001_passkey_credentials.sql"): "56ec735aed75c85101da1ef9e60ca3f227ce8a1a135f0c9a0a4e0ae8eef3c710",
 }
 
