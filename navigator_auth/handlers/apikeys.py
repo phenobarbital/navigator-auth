@@ -241,10 +241,7 @@ class APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
             )
             # After the commit the successor exists: its one-time key must still reach the caller.
             if result is None:
-                if (
-                    isinstance(err, asyncpg.exceptions.UniqueViolationError)
-                    and err.constraint_name == _LINEAGE_INDEX
-                ):
+                if isinstance(err, asyncpg.exceptions.UniqueViolationError) and err.constraint_name == _LINEAGE_INDEX:
                     raise self._not_rotatable() from err
                 raise web.HTTPServiceUnavailable(reason="API key store unavailable") from err
         return self.json_response(result, status=201, headers={"Cache-Control": "no-store"})
@@ -287,9 +284,7 @@ class APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
 
     def _not_rotatable(self) -> web.HTTPConflict:
         """Return the 409 of a spent predecessor (``BaseHandler.error`` has no 409)."""
-        return web.HTTPConflict(
-            text=json_encoder({"error": "apikey_not_rotatable"}), content_type="application/json"
-        )
+        return web.HTTPConflict(text=json_encoder({"error": "apikey_not_rotatable"}), content_type="application/json")
 
     async def _rotate_locked(self, conn: Any, device_id: UUID, caller: int, changes: dict) -> dict:
         """Replace one key inside a transaction of ``conn``; return the response body once committed."""

@@ -445,9 +445,7 @@ async def _insert(conn: asyncpg.Connection, expires_in: timedelta = timedelta(da
 
 async def _blocked(conn: asyncpg.Connection, count: int) -> None:
     """Wait until ``count`` backends of this database wait for a lock."""
-    sql = (
-        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
-    )
+    sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
     for _ in range(100):
         await conn.execute("SELECT pg_stat_clear_snapshot()")
         if await conn.fetchval(sql) >= count:
