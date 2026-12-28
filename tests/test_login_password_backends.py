@@ -163,9 +163,9 @@ def _assert_no_fallback(client) -> None:
     client.anonymous.assert_not_awaited()
 
 
-async def _assert_refused(client, **request) -> None:
+async def _assert_refused(client, *, method: str, url: str, **kwargs) -> None:
     """Assert a terminal refusal never mints a login token or falls back."""
-    response = await client.request(allow_redirects=False, **request)
+    response = await client.request(method, url, allow_redirects=False, **kwargs)
     assert response.status in (400, 401, 403)
     assert response.headers["Cache-Control"] == "no-store"
     assert "token" not in await response.text()
