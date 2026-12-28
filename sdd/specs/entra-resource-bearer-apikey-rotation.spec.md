@@ -13,7 +13,7 @@ docs:
 **Feature ID**: FEAT-144
 **Date**: 2026-12-28
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 1.2.0
 
 ---
@@ -49,15 +49,15 @@ This feature is released together with QuerySource FEAT-188.
   resource route as the user who consented; proven by a test and documented.
 - G5: an API key can be rotated: one call issues the successor and schedules the end of the old key
   after a grace period.
-- G6: nothing changes for routes that do not opt in.
+- G6: preserve credential eligibility and login behavior on routes without the new markers.
 
 ### Non-Goals (explicitly out of scope)
 
 - Per-key scopes. A key acts as its owner; authorisation stays with the owner's policies.
-- Multi-tenant Entra acceptance. The allow-list exists, and its default is the single home tenant.
+- Multi-tenant Entra acceptance. Configure one home tenant for this release.
 - Creating users or linking identities from a resource token. An unlinked caller is refused.
 - App-only Entra tokens (client credentials, `roles` claim without `scp`).
-- Changing the lifetime of an existing key (`PATCH` stays `405`) or reviving a revoked or expired key.
+- Editing the lifetime of an existing key outside rotation (`PATCH` stays `405`) or reviving a revoked or expired key.
 - Expiry notifications.
 - Any OData or Power BI code: that lives in QuerySource.
 
@@ -73,51 +73,57 @@ This feature is released together with QuerySource FEAT-188.
 
 ### Overview
 
-Three independent additions, all opt-in per route, plus one cache fix.
+**Route selection.** Use independent handler attributes for header/query keys (`allow_apikeys`),
+Basic passwords (`allow_basic_apikeys`) and Entra access tokens (`allow_entra_bearer`). Marking a
+route permits that transport. The handler still requires authentication and its usual authorization.
+The transport markers never exempt a route from authentication, CSRF, policy checks or OAuth scopes.
 
-**Opt-in markers.** Two markers follow the `allow_apikeys` pattern (attribute on the handler, no
-wrapper): `allow_basic_apikeys` sets `__allow_basic_apikeys__` and `allow_entra_bearer` sets
-`__allow_entra_bearer__`. `allow_basic_apikeys` implies nothing about header keys and the reverse: a
-route already open to `X-API-KEY` does not start accepting Basic.
+**Dispatch once.** In `AuthHandler.setup` install one aiohttp resource middleware before the
+configured authentication backend middlewares. Preserve protected paths and the existing OPTIONS,
+static, system and explicitly excluded route behavior. On other routes with either new marker,
+select credentials in this order, independent of backend registration order.
 
-**Basic-transported key.** When the matched handler carries `__allow_basic_apikeys__` and the request
-has `Authorization: Basic <b64(user:password)>` whose password decodes as an API key
-(`APIKeyAuth._decode_key`), the request follows the existing key path: `authorize`, request-scoped
-identity, usage record, no session. The user part is ignored. A Basic password that is not a key is
-left untouched for whatever else handles Basic. `?apikey=` behaviour does not change.
+| Input | Action |
+|---|---|
+| Duplicate Authorization or key headers, empty explicit key or repeated query key | Reject with 401 before dispatch. |
+| `X-API-KEY`, else `?apikey=` | Use `APIKeyAuth` and require `__allow_apikeys__`. A simultaneous Authorization header cannot replace the key owner. QuerySource rejects query keys in its outer middleware. |
+| Basic on a Basic-key route | Use the password only, including for an empty username. Require a valid API key. |
+| Bearer on an Entra route with Microsoft issuer | Verify using the resource-only verifier in M4. Empty audiences disable verification and yield 401 for this credential. |
+| Other Bearer | Keep Navigator's bearer validation, revocation, owner and scope checks (M6). Reject malformed or empty bearers. |
+| No matching transport | Preserve the existing route behavior. Unmarked Basic remains available to login. |
 
-**Entra resource bearer.** A new backend, `EntraResourceAuth`, verifies a bearer only on handlers
-carrying `__allow_entra_bearer__`, and only when the unverified `iss` is a Microsoft issuer. It checks,
-in order: signature (JWKS of the token's tenant), `exp`/`nbf`, `aud` in `ENTRA_RESOURCE_AUDIENCES`, `tid` in
-`ENTRA_RESOURCE_TENANTS`, `iss` equal to the v1 or v2 issuer built from that `tid`, `scp` containing
-`ENTRA_RESOURCE_SCOPE`, and `appid`/`azp` in `ENTRA_RESOURCE_CLIENT_IDS` when that list is not empty. It
-never calls Graph. The caller is the user whose enabled Azure identity has `provider_user_id == oid`;
-when the identity stores a tenant, it must equal `tid`. Zero or several matches, a disabled user or a
-missing `oid` → `401`. On success the request state is the same as for a key, with
-`request[AUTH_MECHANISM_KEY] == AUTH_MECHANISM_ENTRA` and no session written.
+A selected credential succeeds or terminates the request. Never retry a failure with a cookie,
+another credential, anonymous access or host/IP authorization. An unavailable key backend cannot
+authorize a key. On success retain the verified user through every downstream middleware. Delegate to
+the next middleware exactly once, including ABAC. A cookie may authenticate an otherwise eligible
+request with no explicit credential.
 
-**Rotation.** `POST /api/v1/api_keys/{device_id}/rotate` creates the successor for the same owner and,
-in the same transaction, shortens the old key to `now() + grace` (never extends it). `grace_hours` is
-0–720, default `APIKEY_ROTATION_GRACE_HOURS` (168); 0 revokes the old key at once. The successor gets
-a new `device_id`, records `rotated_from`, and its secret is returned once. A revoked, expired or
-already-rotated key cannot be rotated.
+**Entra trust boundary.** Accept delegated access for exactly one configured tenant and a matching
+version-specific resource. Verify the signed token before reading an identity. Resolve the verified
+`(tid, oid)` against one enabled, non-delegated Azure link and an active local user. A link needs
+tenant evidence recorded during a trusted Azure sign-in or explicit link. Require re-verification of
+legacy links with no such evidence. Never create an account, link one, read a cookie, contact Graph
+or write a session while processing a resource bearer.
 
-**JWKS cache.** `jwksutils.get_jwks` keeps its signature and stays synchronous (callers already run it
-in an executor) but its unbounded `lru_cache` becomes a TTL cache; `get_jwk` refetches once on an unknown
-`kid`, at most once per `JWKS_KID_REFRESH_MIN_SECONDS` per document.
+**Rotation.** `POST /api/v1/api_keys/{device_id}/rotate` issues one successor for the same owner.
+The old key ends at the earlier of its current expiry and the grace deadline. Zero grace revokes it
+immediately. A predecessor remains spent even if its successor subsequently expires or is revoked.
+
+**JWKS.** Keep the synchronous helper API for executor callers. Bound both discovery and key caching,
+coalesce concurrent fetches and throttle refreshes caused by unknown key IDs per document.
 
 ### Integration Points
 
-| Existing Component | Integration Type | Notes |
-|---|---|---|
-| `APIKeyAuth.get_payload` / `_apikey_request` | modifies | Basic transport, gated by the new marker |
-| `ExternalAuth._verify_jwt` | uses | signature, `exp`, `aud`, issuer list |
-| `IdentityStore.find_user_by_provider_account` | uses | `oid` → `user_id` |
-| `BaseAuthBackend._set_user_request` | uses | request-scoped identity |
-| `APIKeyHandler` | extends | rotate action |
-| `OwnerOrSuperuserGuard.authorize_row` | uses | new action `apikey:rotate` |
-| `jwksutils` | modifies | TTL and `kid` refresh |
-| `scopes.requires_scopes` | documents | what a resource route must declare for OAuth2 tokens |
+| Existing component | Change |
+|---|---|
+| `AuthHandler.setup` and `_auth_middleware` | Run resource selection before local JWT decoding. Preserve the selected identity through authorization. |
+| `APIKeyAuth.get_payload`, `auth_middleware` and `_apikey_request` | Preserve transport provenance through authorization and the usage audit. |
+| `AzureAuth`, `TokenResponse` and `IdentityStore` | Persist trusted tenant evidence and add an unambiguous resource lookup. |
+| `BaseAuthBackend` | Reuse user validation, projection and `_set_user_request` without installing external login routes. |
+| `Guardian.get_user` and `SubjectSpec` | Use the verified request identity and recognize the Entra mechanism. |
+| `APIKeyHandler` and `api_keys_admin_access` | Authorize and transact rotation using the existing owner guard. |
+| `jwksutils` and `ADFSAuth.auth_callback` | Bound lookup and move synchronous network work off the event loop. |
+| `requires_scopes` and `enforce_baseline` | Enforce the Navigator OAuth2 scope ceiling even with another authorization backend enabled. |
 
 ### Contract delivered to QuerySource FEAT-188
 
@@ -135,12 +141,18 @@ in an executor) but its unbounded `lru_cache` becomes a TTL cache; `get_jwk` ref
 | Key | Default | Meaning |
 |---|---|---|
 | `ENTRA_RESOURCE_AUDIENCES` | empty | accepted `aud` values (Application ID URI for v1 tokens, API client id for v2). Empty disables the backend |
-| `ENTRA_RESOURCE_TENANTS` | `[AZURE_ADFS_TENANT_ID]` | accepted `tid` values; `common` / `organizations` are never accepted here |
+| `ENTRA_RESOURCE_TENANTS` | `[AZURE_ADFS_TENANT_ID]` if a GUID, else empty | exactly one tenant GUID when enabled |
 | `ENTRA_RESOURCE_SCOPE` | `user_impersonation` | scope that `scp` must contain |
-| `ENTRA_RESOURCE_CLIENT_IDS` | empty | accepted `appid`/`azp`; empty = any client |
+| `ENTRA_RESOURCE_CLIENT_IDS` | empty | permitted client GUIDs. Empty permits any verified delegated client |
 | `JWKS_CACHE_TTL` | `3600` | seconds a JWKS document is reused |
 | `JWKS_KID_REFRESH_MIN_SECONDS` | `60` | minimum spacing of refetches caused by an unknown `kid` |
-| `APIKEY_ROTATION_GRACE_HOURS` | `168` | default life left to a rotated key |
+| `APIKEY_ROTATION_GRACE_HOURS` | `168` | default maximum hours left to a predecessor |
+
+Read lists as trimmed comma-separated values. With audiences configured, reject startup for an
+empty, alias or multi-tenant selection, invalid client GUIDs, unsupported audience formats or an
+empty or multi-token scope. Partition accepted audiences by URI (v1) and GUID (v2). An empty
+partition disables that version. Require positive integer cache settings and integer grace in
+0–720. The default `AZURE_ADFS_TENANT_ID=common` alone can never enable resource verification.
 
 ---
 
@@ -151,11 +163,11 @@ in an executor) but its unbounded `lru_cache` becomes a TTL cache; `get_jwk` ref
 | Module | Eligible? | Decided patterns / exact contracts | Why not (if no) |
 |---|---|---|---|
 | M1: markers and constants | yes | names and attributes fixed below | — |
-| M2: JWKS cache | yes | signatures unchanged, rules fixed below | — |
+| M2: JWKS cache | yes | existing calls preserved, refresh rules below | — |
 | M3: Basic-transported key | yes | decision order fixed below | — |
-| M4: Entra resource backend | no | — | where the backend hooks into the request pipeline must be decided after reading `_auth_middleware` past line 2260 (unverified, §6) |
+| M4: Entra resource backend | no | — | requires coordinated verification, identity persistence and policy changes |
 | M5: rotation | yes | endpoint, SQL effects and status codes fixed below | — |
-| M6: OAuth2 token on resource routes | no | — | a failing proof turns into a fix whose shape is unknown |
+| M6: OAuth2 token on resource routes | no | — | requires full issuer, middleware and session integration |
 | M7: docs and release | yes | pages listed below | — |
 
 ### Module 1: Markers and constants
@@ -184,97 +196,196 @@ in an executor) but its unbounded `lru_cache` becomes a TTL cache; `get_jwk` ref
   ```
 
 ### Module 2: JWKS cache
-- **Path**: `navigator_auth/backends/jwksutils.py`
-- **Depends on**: Module 1 (settings)
-- **Rules**: replace `@functools.lru_cache` on `get_jwks` with a module-level dict keyed by the resolved
-  JWKS URI holding `(document, fetched_at)` under a `threading.Lock` (the functions run in executor
-  threads). A failed refetch keeps serving the cached document until it is older than twice the TTL.
-  Discovery metadata keeps its own cache.
-- **Interface Skeleton**:
+- **Path**: `navigator_auth/backends/jwksutils.py`, `navigator_auth/backends/adfs.py`
+- **Depends on**: Module 1
+- **Rules**
+  - Preserve the positional signatures of `get_jwks`, `get_jwk` and `get_public_key`. A static
+    `jwks_url` skips discovery. Cache discovery by resolved discovery URL and keys by resolved JWKS
+    URI. Use monotonic time and bounded per-process caches (128 entries each). Never cache by token
+    or unknown `kid`. `clear_jwks_cache()` and the existing `get_jwks.cache_clear()` alias reset both
+    caches, retry state and refresh timestamps.
+  - Synchronize lookup and publication per URL across executor threads. Concurrent misses share a
+    single fetch and result, including failures. Do not hold a global lock during network I/O.
+    Bound requests with explicit timeouts. Reject invalid HTTP responses, missing discovery URIs
+    and malformed or empty key sets before replacing a good entry.
+  - A warm miss for a non-empty `kid` permits one refresh and one retry. A cold or TTL fetch already
+    tried the network on that lookup. Reserve the cooldown before I/O, including failed attempts.
+    Suppress further forced refreshes for `JWKS_KID_REFRESH_MIN_SECONDS` across all IDs for that
+    URI. Back off failed scheduled and discovery fetches too. A missing key after lookup raises
+    `InvalidToken("Unknown kid")`. Never substitute a different key.
+  - During transient fetch failures only, keep the last good document for already known keys until
+    age reaches twice the TTL. A failure never resets its age. A successful replacement drops removed
+    keys immediately. No usable document means verification fails closed.
+  - Distinguish an unavailable document from a successful lookup with no matching key. Keep
+    `InvalidToken` compatibility by using a specific subclass for upstream unavailability.
+  - Offload the entire synchronous discovery and lookup chain in every async caller, including
+    `ADFSAuth.auth_callback`. Preserve existing Azure and Google verification behavior.
+- **Interface Skeleton**
   ```python
-  # navigator_auth/backends/jwksutils.py
-  def get_jwks(tenant_id: str = None, discovery_url: str = None, jwks_url: str = None,
-               *, force: bool = False) -> dict:      # modifies :94-110
-      """Cached JWKS document; ``force`` refetches, subject to JWKS_KID_REFRESH_MIN_SECONDS."""
+  def get_jwks(tenant_id: str | None = None, discovery_url: str | None = None,
+               jwks_url: str | None = None, *, force: bool = False) -> dict:
+      """Return the document. Forced fetches respect the per-URI cooldown."""
 
-  def get_jwk(kid, tenant_id: str = None, discovery_url: str = None, jwks_url: str = None):  # modifies :114
-      """Look up ``kid``; on a miss refetch once, then raise InvalidToken("Unknown kid")."""
+  def get_jwk(kid: str, tenant_id: str | None = None, discovery_url: str | None = None,
+              jwks_url: str | None = None) -> dict:
+      """Resolve a signing key or raise InvalidToken."""
 
   def clear_jwks_cache() -> None:
-      """Drop every cached document (tests)."""
+      """Reset the process-local cache and refresh limits between tests."""
   ```
 
 ### Module 3: Basic-transported key
-- **Path**: `navigator_auth/backends/api.py`
+- **Path**: `navigator_auth/auth.py`, `navigator_auth/backends/api.py`, `navigator_auth/abac/guardian.py`
 - **Depends on**: Module 1
-- **Rules**:
-  - In `get_payload`, before the Bearer branch: scheme `Basic` **and** the matched handler has
-    `__allow_basic_apikeys__` **and** the decoded password passes `_decode_key` → return `["api", password]`.
-    Anything else in a Basic header → `[None, None]` (not an error: BasicAuth owns that header).
-  - `X-API-KEY` wins when both are present. A Basic key on a handler without the marker is not treated
-    as a key at all, so it yields the route's normal answer, never `apikey_not_allowed`.
-  - `_apikey_request` accepts the request when the key came by header and the handler has
-    `__allow_apikeys__`, or came by Basic and the handler has `__allow_basic_apikeys__`.
-  - The usage record gains `transport`: `header` | `basic` | `query`. The Basic user name is never logged.
-- **Interface Skeleton**:
+- **Rules**
+  - Implement §2 dispatch with `@web.middleware` and the `(request, handler)` signature. Read the
+    resolved `request.match_info.handler`, including the serving method for a class view. Reuse
+    the configured `APIKeyAuth` instance. Keep its ordinary middleware for existing routes.
+  - Share extraction between dispatch, `get_payload` and `authorize`. Carry the selected transport
+    (`header`, `query` or `basic`) explicitly to `_apikey_request` and `_record_usage`. Keep the public
+    `[mech, token]` shape and reuse the extracted key for one decode and one row check. Avoid storing
+    the password or Basic username in request state.
+  - Parse Basic case-insensitively with strict base64, split on the first colon and discard the
+    username. On a marked resource route malformed Basic or a non-key password returns
+    `401 apikey_invalid`. Ordinary password login remains on unmarked routes. Never exchange a key
+    for a login session. Header/query keys still require their own marker or get `403 apikey_not_allowed`.
+  - Preserve the existing stored-key comparison, expiry, revocation, disabled-owner and availability
+    responses. Publish `AUTH_API_KEY_IDENTITY_KEY`, owner userdata and the same authenticated user
+    as the header path. Sanitize consumed query parameters. Audit each selected key once, including
+    refusal and handler exceptions. Never log the Basic header or either field.
+  - Mark completion privately only after successful resource authentication. At the start of
+    `APIKeyAuth.auth_middleware`, pass completed requests through before resetting `request.user`,
+    parsing again or invoking `check_credentials`. In `AuthHandler._auth_middleware` preserve the
+    completed principal before `verify_exceptions` and its best-effort JWT decode. Never trust a
+    bare `authenticated` flag for this shortcut. In `Guardian.get_user` prefer the verified
+    request-scoped identity before any session read. Retain the existing key evidence checks.
+- **Interface Skeleton**
   ```python
-  # navigator_auth/backends/api.py
   @staticmethod
-  def _basic_password(header: str) -> Optional[str]:
-      """Password of a Basic header, or None when the header is not well-formed Basic."""
+  def _basic_password(header: str) -> str | None:
+      """Extract a Basic password, returning None for malformed input."""
 
-  async def get_payload(self, request):   # modifies :88-121; still returns [mech, token]
+  async def get_payload(self, request: web.Request) -> list[str | None]:
+      """Return the existing two-element credential projection."""
   ```
 
 ### Module 4: Entra resource backend
-- **Path**: `navigator_auth/backends/entra_resource.py` (new), `navigator_auth/backends/__init__.py`
-- **Depends on**: Module 1, Module 2
-- **Rules**: as §2 "Entra resource bearer". Failures answer `401` with code `entra_invalid` and one of
-  the reasons `bad_signature`, `expired`, `wrong_audience`, `wrong_tenant`, `wrong_issuer`, `missing_scope`,
-  `wrong_client`, `unknown_subject`, `ambiguous_subject`, `user_disabled` in the log only; the response body
-  does not say which. A token whose unverified issuer is not Microsoft's is not this backend's and
-  passes through untouched. A request authenticated here writes one audit record with `tid`, `oid`,
-  `appid`, outcome and status; the token is never logged.
-- **Interface Skeleton**:
-  ```python
-  # navigator_auth/backends/entra_resource.py  (new)
-  class EntraResourceAuth(ExternalAuth):   # ExternalAuth._verify_jwt verified: backends/external.py:1500
-      """Resource-server verification of delegated Entra access tokens. Never opens a session."""
-      _service_name: str = "entra_resource"
+- **Path**: `backends/entra_resource.py` (new), `backends/__init__.py`,
+  `auth.py`, `backends/azure.py`, `identity/types.py`, `identity/store.py`, `models.py`,
+  `handlers/userattrs.py`, `abac/guardian.py`, `abac/policies/resources.py`,
+  `migrations/sql/identity/011_azure_identity_tenant.sql` (new) and `migrations/checks.py`
+  under `navigator_auth/`.
+- **Depends on**: Modules 2, 3 and 5 (migration sequence)
+- **Resource verification**
+  - Extend M3's dispatch with a resource-only `EntraResourceAuth` instance constructed by
+    `AuthHandler` with the normal user model and attributes. Keep it outside the login backend
+    registry. Implement the base lifecycle and `check_credentials` contract. Do not mount login,
+    callback or exchange routes. Use the existing PyJWT dependency and M2 key lookup.
+  - Inspect an unverified issuer only to select the verifier. Match the exact Microsoft issuer
+    hosts `sts.windows.net` and `login.microsoftonline.com`. Require a configured tenant GUID,
+    matching `tid`, supported `ver`, exact issuer, `RS256` and a nonempty string `kid` before
+    network I/O. Use only configured tenant and fixed version paths to build discovery URLs.
+    Ignore token-supplied key URLs. Invalid input must never trigger arbitrary discovery.
+  - Use tenant-specific discovery under `https://login.microsoftonline.com/{tenant}`. Match
+    discovery issuer, select an RSA signing key, check compatible `use` and `alg` when present,
+    and enforce any key issuer restriction after substituting the configured tenant for
+    `{tenantid}`. Recheck all claims against the verified payload. Require the exact tuple below.
 
-      def enabled(self) -> bool:
-          """True when ENTRA_RESOURCE_AUDIENCES is not empty."""
-      async def verify_resource_token(self, token: str) -> dict:
-          """Verified claims. Raises InvalidAuth(<reason>)."""
-      async def resolve_user(self, request: web.Request, claims: Mapping[str, Any]) -> dict:
-          """userdata of the single enabled user linked to (tid, oid).
-          Uses IdentityStore.find_user_by_provider_account  # verified: identity/store.py:984
-          and validate_user / get_userdata as APIKeyAuth.authorize does (backends/api.py:244-250)."""
-      async def auth_middleware(self, app, handler): ...
-          # per request: marker check, verify, resolve, self._set_user_request(request, user,
-          # AUTH_MECHANISM_ENTRA) (verified: backends/abstract.py:549), request["userdata"],
-          # request["entra_claims"]
+    | `ver` | Discovery suffix | Exact `iss` | Allowed scalar `aud` | Client GUID |
+    |---|---|---|---|---|
+    | `1.0` | `/.well-known/openid-configuration` | `https://sts.windows.net/{tid}/` | configured Application ID URI | `appid` |
+    | `2.0` | `/v2.0/.well-known/openid-configuration` | `https://login.microsoftonline.com/{tid}/v2.0` | configured API client GUID | `azp` |
+
+  - Require numeric `exp` and `nbf` and enforce both with 30 seconds of clock tolerance. Validate
+    `iat` if present. Require GUID `tid` and `oid`, the version's client claim and an exact
+    space-delimited scope in string `scp`. Apply the client allow-list when populated. Reject app-only
+    tokens, missing or malformed claims, wrong versions and cross-version substitutions.
+    Follow Microsoft's [access token validation](https://learn.microsoft.com/en-us/entra/identity-platform/access-tokens)
+    and [claim checks](https://learn.microsoft.com/en-us/entra/identity-platform/claims-validation).
+- **Verified linking and lookup**
+  - Migration 011 idempotently adds nullable UUID `azure_tenant_id` to `auth.user_identities`, with a lookup index
+    on `(auth_provider, azure_tenant_id, provider_user_id)`. Add the field to `UserIdentity` and
+    `UserIdentityHandler.readonly_columns`. Keep it outside public writable profiles. Guard changes
+    to provider/owner on a bound row. Clear the binding on unlink, account replacement or conversion
+    to a delegated grant. Never infer the tenant from editable `auth_data`, a UPN or current settings.
+  - Only a trusted Azure authorization-code login or explicit link may establish the binding.
+    Require validated ID-token claims for the login app from that flow and a matching Graph profile
+    `id == oid`. Carry the verified tenant and object together as internal evidence through
+    `TokenResponse` to `save_linked_identity`. Exclude it from credential serialization and never
+    derive it from a caller's exchange payload. Persist it atomically with the matching link.
+    A refresh of the same identity preserves the binding. Unproven captures cannot overwrite,
+    create or transfer one. Existing login behavior remains available to unbound users.
+  - Leave legacy rows unbound until a verified sign-in or re-link. Query by `auth_provider='azure'`,
+    `azure_tenant_id=tid` and `provider_user_id=oid` with bound parameters. Require exactly one
+    enabled non-grant row, checking up to two matches before user selection. Reject ambiguity
+    even if one of the owners is inactive. Do not decrypt stored tokens. Resolve with
+    `validate_user(userid=...)`, `user_is_active`, `get_userdata` and `create_user`.
+- **Request and failure contract**
+  - Set `_set_user_request(request, user, AUTH_MECHANISM_ENTRA)`, `userdata` with the local user ID
+    at the top level and in `AUTH_SESSION_OBJECT`, and `auth_method="entra"` in userinfo.
+    Publish only the NA-2 claims, normalizing `azp` to `appid` and using null for absent
+    `preferred_username`. Never fabricate device IDs, API-key evidence, Navigator OAuth scopes
+    or session assurance. Extend `_AUTH_METHODS` and M3's Guardian path for verified Entra users.
+  - Invalid credentials and unmatched subjects return one generic `401 entra_invalid`. Use safe
+    reason codes internally for malformed tokens, signature/time/issuer/audience/tenant/client/scope
+    failures, unknown or ambiguous links and disabled users. Infrastructure failures with no
+    usable cache or identity store return sanitized 503. Audit once per selected request, including
+    outcome and final status. Include `tid`, `oid` and client only after validation.
+- **Interface Skeleton**
+  ```python
+  class EntraResourceAuth(BaseAuthBackend):
+      """Verify delegated access to a resource without creating a session."""
+
+      async def verify_resource_token(self, token: str) -> dict[str, Any]:
+          """Return validated resource claims or raise InvalidAuth."""
+
+      async def resolve_user(self, request: web.Request, claims: Mapping[str, Any]) -> dict[str, Any]:
+          """Resolve one verified Azure link to active local userdata."""
+
+  # IdentityStore
+  async def resolve_azure_resource_user(self, tenant_id: UUID, object_id: UUID) -> int:
+      """Return the sole linked user ID or refuse the request."""
   ```
 
 ### Module 5: API-key rotation
-- **Path**: `navigator_auth/handlers/apikeys.py`, `navigator_auth/handlers/guards.py` (superuser action
-  list, if the guard enumerates them), `navigator_auth/migrations/sql/identity/010_api_keys_rotation.sql`
-- **Depends on**: none
-- **Rules**:
-  - Route: the existing `/api/v1/api_keys/{id:.*}` view; `post` dispatches to `rotate` when the id ends in
-    `/rotate`, otherwise behaves as today.
-  - Body (all optional): `duration_days` (90–730, default the old key's), `grace_hours` (0–720), `name`
-    (default the old name).
-  - Authorisation: `authorize_row("apikey:rotate", owner, not_found_on_deny=True)`; session credential
-    only, as for the other management calls.
-  - One transaction: lock the old row; refuse `409` `apikey_not_rotatable` when it is revoked, expired or
-    already has a live successor; insert the successor with `rotated_from = old.device_id`; update the
-    old row to `expires_at = LEAST(expires_at, now() + grace)`, and `revoked = TRUE` when grace is 0.
-  - Response `201`: the successor's public columns, `api_key` (only here), `rotated_from` and
-    `previous_expires_at` (the old key's new end).
-  - Migration: `rotated_from uuid NULL` and a partial index on it; no-op when the table is absent or
-    the column exists (pattern of `009_api_keys_expiration.sql`). `_COLUMNS` and `APIKey` gain the column.
-- **Interface Skeleton**:
+- **Path**: `navigator_auth/handlers/apikeys.py`,
+  `navigator_auth/abac/default_policies/auth_model_admin_access.yaml`,
+  `navigator_auth/migrations/sql/identity/010_api_keys_rotation.sql` and `navigator_auth/migrations/checks.py`
+- **Depends on**: Module 1 (default grace)
+- **Rules**
+  - Dispatch only `POST /api/v1/api_keys/{device_id}/rotate` in the existing catch-all view. Parse
+    exactly one UUID segment before `/rotate`. Reject malformed or nested IDs with 404. Preserve
+    collection POST/PUT creation, single-key behavior and PATCH 405.
+  - Accept an omitted body or a JSON object with only `duration_days` (90–730, default predecessor
+    duration), `grace_hours` (0–720, default from settings), and `name` (trimmed, 1–60 characters,
+    default predecessor name). Reject invalid JSON, nulls, booleans, non-integer durations/grace,
+    unknown fields and attempted owner, secret or lineage overrides with 400.
+  - Preserve `@first_party_only()`, CSRF and `acting_user()`. Require a first-party session,
+    including an eligible first-party login bearer. Reject OAuth clients, resource credentials and
+    API keys even with a cookie. Add `apikey:rotate` to both `APIKeyHandler.superuser_actions` and
+    the packaged `api_keys_admin_access` policy. Keep custom policy denial effective.
+  - On **one acquired connection in one transaction**, select the predecessor `FOR UPDATE`.
+    Call `authorize_row("apikey:rotate", owner, not_found_on_deny=True)` before disclosing state.
+    Missing and forbidden rows both return 404. Use a single database timestamp sampled **after**
+    acquiring the lock (`clock_timestamp()`). Refuse revoked rows, `expires_at <= timestamp` or
+    **any** existing successor with `409 apikey_not_rotatable`. Check the successor in a fresh
+    statement after the lock. Never call per-statement `_fetch` inside this transaction.
+  - Generate a fresh UUID and secret with `APIKey` as in create. Copy the owner, set `created_by`
+    to the caller, `rotated_from` to the predecessor ID and successor expiry to issuance plus the
+    selected duration. Set the predecessor expiry to `LEAST(expires_at, timestamp + grace)`,
+    update `updated_at` and set `revoked = TRUE` for zero grace. Require both writes to affect
+    one row. Roll back on any failure or cancellation. Map only the named lineage uniqueness
+    conflict to 409 and other storage failures to a sanitized 503.
+  - After commit return `201` with `Cache-Control: no-store`, successor public fields including
+    `rotated_from`, the one-time `api_key` and `previous_expires_at` (the predecessor's effective
+    end). Never return `token` or expose secrets via GET, HEAD, metadata, logs, errors or retries.
+    Rotate the successor if the one-time response was lost.
+  - Add nullable UUID `rotated_from` to `auth.api_keys` and a **unique** partial index
+    `uq_api_keys_rotated_from` on `(rotated_from) WHERE rotated_from IS NOT NULL`. Skip an absent
+    optional table. Guard column and index independently so a partial migration is repairable.
+    Add the field to `APIKey` and `_COLUMNS`. For 010 and 011 check schema postconditions,
+    index definitions and catalog checksums. Preserve released migrations byte-for-byte.
+- **Interface Skeleton**
   ```python
   # navigator_auth/handlers/apikeys.py
   MAX_GRACE_HOURS: int = 720
@@ -290,43 +401,71 @@ in an executor) but its unbounded `lru_cache` becomes a TTL cache; `get_jwk` ref
   ```
 
 ### Module 6: OAuth2 token on resource routes
-- **Path**: `tests/test_resource_route_oauth_token.py` (new); source only if the proof fails
-- **Depends on**: none
-- **Responsibility**: prove with the real `AuthHandler` middleware that an authorization-code access
-  token of the OAuth2 server reaches a third-party route declaring `requires_scopes("<scope>")` as the
-  consenting user; that a token without the scope gets `403 insufficient_scope`; that a
-  client-credentials token is not treated as a user; and that a rotated-out refresh token cannot renew.
+- **Path**: `tests/test_resource_route_oauth_token.py` (new), `navigator_auth/auth.py`
+- **Depends on**: Module 4 for the combined middleware test
+- **Rules**
+  - Exercise `AuthHandler.setup` and a real public authorization-code client with PKCE S256.
+    Register a test read scope plus `offline_access` and allow the refresh-token grant. Prove a
+    user access token reaches a route declaring `requires_scopes` as the consenting user with no
+    browser session and with a different user's cookie. Use `first_party=True` for the combined
+    route after authentication. Entra `scp` and API-key use confer no Navigator client scopes.
+  - Process explicit Navigator bearers on the marked routes through the full validation path
+    before any host/IP or anonymous shortcut. Preserve signature, issuer, expiration, revocation,
+    generation, active-user, public-client and baseline checks. Require the issued `user` audience
+    marker for OAuth user access, accepting the issuer's scalar and resource-bound list shapes.
+    For a list, require the resource to match a trusted target supplied by the consuming application
+    before serving the route. Fail closed if no target is configured. Never derive the target from
+    the request Host. Never grant a user identity to an `app` token. Preserve unrelated machine-to-machine endpoints.
+  - Bind the request, bearer context and session user to the signed local `user_id`. When a session
+    is missing, use `user_from_id` for that ID. Reject a mismatch. A username lookup on the
+    stringified ID could resolve another account. Publish `AUTH_MECHANISM_BEARER` and
+    `AUTH_BEARER_CONTEXT_KEY` before authorization.
+  - Assert 403 `insufficient_scope` for a missing scope and 401 for invalid, expired or revoked
+    tokens, inactive users and app-only access to the user route. Exercise public-client refusal,
+    undeclared scope baseline, successful refresh and rejection of the consumed refresh token.
+    QuerySource M12 owns the deployed scope and resource registration.
 
 ### Module 7: Documentation and release
-- **Path**: `wiki/users/api-keys.md`, `wiki/users/entra-resource-bearer.md` (new), `CHANGES.rst` or the
-  repository's release notes file, `navigator_auth/version.py` (1.2.0)
+- **Path**: `wiki/users/api-keys.md`, `wiki/users/entra-resource-bearer.md` (new), `CHANGELOG.md` and
+  `navigator_auth/version.py` (1.2.0)
 - **Depends on**: Modules 1–6
+- Document HTTPS-only transport, middleware order, backend configuration, versioned resource
+  registration, client restrictions and re-linking. Apply migrations before enabling new readers.
+  Explain staged rotation, device policy updates, lost responses and custom admin policy changes.
 
 ---
 
 ## 4. Test Specification
 
 ### Unit Tests
-| Test | Module | Description |
+
+| Test | Module | Required assertions |
 |---|---|---|
-| `test_markers_set_attributes` | M1 | bare and called forms; mixins; no wrapper |
-| `test_jwks_ttl_and_kid_refresh` | M2 | reuse within TTL, refetch after, one refetch on unknown `kid`, rate limit, stale-on-error |
-| `test_basic_key_on_opted_route` | M3 | same userdata as header; no session; usage record `transport=basic` |
-| `test_basic_key_needs_its_own_marker` | M3 | `allow_apikeys` alone does not accept Basic, and the reverse |
-| `test_basic_non_key_untouched` | M3 | ordinary Basic credentials still reach BasicAuth |
-| `test_entra_claim_checks` | M4 | one case per refusal reason; v1 and v2 issuers |
-| `test_entra_subject_mapping` | M4 | unknown, ambiguous, disabled, tenant mismatch → 401; UPN match alone never authenticates |
-| `test_entra_requires_marker` | M4 | unmarked route ignores the token; non-Microsoft issuer passes through |
-| `test_rotate_key` | M5 | successor works, old key works until grace ends, `rotated_from` set, secret returned once |
-| `test_rotate_refusals` | M5 | revoked, expired, already rotated → 409; other user's key → 404; API-key credential → refused |
-| `test_rotate_grace_zero_revokes` | M5 | old key invalid immediately |
-| `test_rotation_migration_sql` | M5 | guards absent table and second run |
+| `test_markers_set_attributes` | M1 | bare and called forms, mixins, class and method scope, no wrapper, independent opt-ins |
+| `test_resource_settings` | M1 | disabled defaults, invalid tenant including `common`, multiple tenants, invalid scopes, durations and empty client lists |
+| `test_jwks_ttl_and_kid_refresh` | M2 | fake clock, discovery and static URI, cold and warm misses, rollover, removed key, stale limit, malformed documents, clear alias |
+| `test_jwks_concurrent_refresh` | M2 | concurrent different IDs share one attempt per URI even on failure, independent providers make progress, no event-loop I/O |
+| `test_basic_key_on_opted_route` | M3 | empty/arbitrary username, exact header-key state, one decode and audit, no session |
+| `test_basic_key_needs_its_own_marker` | M3 | all marker combinations, header/query precedence, duplicate and empty headers, revoked/expired/stored-key mismatch |
+| `test_basic_non_key_untouched` | M3 | regular login preserved on unmarked routes, malformed and non-key passwords denied on marked resources |
+| `test_entra_claim_checks` | M4 | signed v1/v2 success, omitted claims, wrong types, algorithm, issuer, key issuer, audience, tenant, client, time, app-only and substring scope denied |
+| `test_entra_subject_mapping` | M4 | reject unbound, wrong tenant, duplicate, disabled, grant-only, missing and UPN-only matches without fetching secrets |
+| `test_entra_binding_lifecycle` | M4 | verified login and re-link, mismatched Graph ID, forged profile, protected writes, refresh, unlink and row reuse |
+| `test_entra_requires_marker` | M4 | no lookup for disabled, unmarked, foreign issuer or disallowed tenant, Navigator bearer still works |
+| `test_rotate_key` | M5 | defaults, bounds, grace capped at original expiry, new device and secret, successor can rotate, predecessor cannot |
+| `test_rotate_refusals` | M5 | invalid body/URL, owner probe, policy denial, cross-owner admin success, disallowed credentials and expired/revoked/spent predecessor |
+| `test_rotate_grace_zero_revokes` | M5 | predecessor immediately invalid, successor live |
+| `test_rotation_migration_sql` | M5 | absent table, existing column without index, idempotent application, wrong schema rejected |
 
 ### Integration Tests
-| Test | Description |
+
+| Test | Required assertions |
 |---|---|
-| `test_resource_route_oauth_token` | Module 6 |
-| `test_entra_real_middleware` | real `AuthHandler`; locally signed token and stubbed JWKS; request state as §2 contract |
+| `test_resource_route_oauth_token` | M6 with real issuance and middleware, no session, mismatched session, conflicting cookie, numeric username collision, disabled owner, expiry, revocation, scope, audience and refresh cases |
+| `test_entra_real_middleware` | NA-1/2/5 on the same protected handler with both backend orders, signed tokens and stubbed JWKS, ABAC evaluates the verified owner before the handler, no cookie access for resource keys or Entra, no Graph call |
+| `test_resource_refusals_and_audit` | failures never dispatch even with an allowed host or cookie, missing backend and store outage fail closed, one sanitized audit per selected key or Entra credential, no secret or Basic username in error responses or logs |
+| `test_rotate_concurrently` | separate PostgreSQL connections produce one 201 and one 409, rollback on second write failure, expiry while waiting for lock, retry after successor revocation remains 409 |
+| `test_resource_migrations` | disposable PostgreSQL applies 010 and 011, checks constraints, preserves legacy rows and repeats upgrade without changes |
 
 ### Validation Contract
 
@@ -342,33 +481,64 @@ tests:
 - tests/test_azure_token_verifier.py
 - tests/test_external_verify_helpers.py
 - tests/test_oauth2_jwks.py
+- tests/test_google_token_verifier.py
+- tests/test_adfs_login_state.py
+- tests/test_token_exchange_integration.py
+- tests/test_basic_auth.py
+- tests/test_oauth2_scope_enforcement.py
+- tests/test_oauth2_refresh.py
+- tests/test_scope_abac.py
+- tests/unit/identity/test_link_flow.py
+- tests/unit/identity/test_identity_store.py
+- tests/unit/identity/test_external_token_capture.py
+- tests/unit/handlers/test_user_identity_handler_access.py
+- tests/unit/handlers/test_apikey_handler_access.py
+- tests/unit/handlers/test_auth_model_policy_pack.py
+- tests/unit/migrations/test_checks.py
+- tests/unit/migrations/test_catalog.py
+- tests/unit/migrations/test_runner.py
+- tests/test_guardian_filter_resources.py
+- tests/test_eval_context_auth_method.py
+- tests/test_auth_middleware_mechanism.py
+- tests/test_auth_middleware_exempt_userdata.py
+- tests/test_oauth2_resource_introspection.py
+- tests/unit/identity/test_identity_refresh.py
+- tests/unit/identity/test_delegated_grants.py
+- tests/unit/identity/test_credential_authorization.py
 markers: none
+
+The first six files are new. Include the integration cases in these files. Run live migration and
+rotation tests against disposable PostgreSQL using `NAVAUTH_MIGRATIONS_TEST_DSN` and the existing
+`tests/unit/migrations/_live.py` helpers. Do not count skips as evidence for release acceptance.
 
 ---
 
 ## 5. Acceptance Criteria
 
-- [ ] AC1: a key as Basic password works only on handlers marked `allow_basic_apikeys`, with the request
-  state of a header key and no session written.
-- [ ] AC2: existing header-key, `?apikey=` and BasicAuth login behaviour is unchanged; their tests pass.
-- [ ] AC3: an Entra token is accepted only on marked handlers and only when every check of §2 passes;
-  the caller is resolved by `oid` (and stored tenant) to exactly one enabled user.
-- [ ] AC4: with `ENTRA_RESOURCE_AUDIENCES` empty the backend accepts nothing.
-- [ ] AC5: a signing-key rollover is picked up without a restart; an unknown `kid` causes at most one
-  refetch per minute per document.
-- [ ] AC6: rotation issues a working successor, the old key stops at the end of the grace period, and
-  a second rotation of the same key is refused.
-- [ ] AC7: `navauth self upgrade` applies migration 010 and is a no-op on the second run.
-- [ ] AC8: an OAuth2 server token reaches a scope-declaring resource route as the consenting user.
-- [ ] AC9: no token, key or Basic user name appears in logs or audit records.
-- [ ] AC10: both wiki pages exist and describe settings, markers, refusal codes and the rotation call.
-- [ ] `ruff check` passes on touched files; the Validation Contract passes.
+- [ ] AC1: Basic keys work only with their own marker. Header-equivalent owner, device, audit and
+  policy state survive the full middleware chain without a session.
+- [ ] AC2: Existing header/query keys, Basic login, bearer handling on unmarked routes and management
+  restrictions pass their regression suites. Selected credential failures cannot fall back.
+- [ ] AC3: Only marked resources accept verified delegated Entra access per M4. Exactly one
+  trusted `(tid, oid)` link and an active local user reach ABAC. A conflicting cookie has no effect.
+- [ ] AC4: With empty audiences no resource Entra token authenticates. Disallowed tenants and
+  unsupported versions trigger zero outbound requests.
+- [ ] AC5: Rollover is picked up without restart. Unknown key refreshes obey the configured per-URI
+  cooldown (60 seconds by default), including under concurrency and on error. Stale use is bounded.
+- [ ] AC6: Rotation is owner or policy-authorized admin only, returns a secret once, never extends
+  grace past predecessor expiry and permits one successor even under races, revocation and retries.
+- [ ] AC7: `navauth self upgrade` applies migrations 010 and 011 and is a no-op on a second run.
+  Untouched legacy links cannot authenticate resource tokens.
+- [ ] AC8: NA-5 passes the user binding, scope, public client, revocation and refresh cases in M6.
+- [ ] AC9: Logs and audit records contain no token, API key, query string or Basic username.
+- [ ] AC10: Both wiki pages cover settings, markers, refusal codes, re-linking, rollout and rotation.
+- [ ] `ruff check` passes on touched Python files and the Validation Contract passes.
 
 ---
 
 ## 6. Codebase Contract
 
-> Verified against commit `fa67baf` (branch `dev`, version 1.1.0).
+> Verified against commit `3f6c9d0` (branch `dev`, version 1.1.0).
 
 ### Existing Signatures
 ```python
@@ -441,66 +611,110 @@ async def auth_middleware(self, request, handler)   # line 2198 (adds bearer_cha
 async def _auth_middleware(self, request, handler)  # line 2219
 ```
 
+### Code constraints verified during review
+
+- `APIKeyAuth.auth_middleware` resets `request.user` and gates key handling on header/query presence
+  (`backends/api.py:314–325`). Its bearer check tries local decoding (`:145`). Parsing Basic in
+  `get_payload` alone cannot reach `_apikey_request`.
+- `AuthHandler.setup` registers backend middleware before its own JWT middleware and ABAC
+  (`auth.py:1779–1804`). `verify_exceptions` includes earlier authentication and host grants.
+  The exception branch attempts a bearer again unless the mechanism is `apikey` (`:2228–2254`)
+  and returns before `enforce_baseline` (`:2408`).
+- `ExternalAuth.configure` installs interactive routes. `_verify_jwt` allows several algorithms
+  and checks expiry when present. Its tenant-only discovery path defaults to v1. Resource verification
+  requires stricter checks. `AzureAuth._accepted_id_token_issuers` uses the login tenant.
+- `AzureAuth._service_name` is `azure` (`backends/azure.py:92`). `get_identity_userid` can fall back
+  to UPN. `ExternalAuth.capture_login_credential` passes an empty profile (`backends/external.py:786`).
+  `IdentityStore._identity_profile` omits tenant (`identity/store.py:539–557`). The existing index
+  includes `user_id` and the generic lookup returns the first matching owner (`:984–1004`).
+- `Guardian.get_user` currently reads a session before the API-key fallback. `_AUTH_METHODS`
+  controls both policy parsing and `snapshot_request_credentials` (`abac/context.py:245–249`).
+- `get_jwks` uses the default bounded LRU with no TTL. Discovery has no independent cache.
+  `ADFSAuth.auth_callback` calls `get_public_key` directly in an async method.
+- `APIKeyHandler._fetch` acquires per statement (`handlers/apikeys.py:98–102`).
+  The handler and its default policy enumerate allowed admin actions separately.
+- `IdentityProvider.get_user` searches by username (`backends/idp/__init__.py:179–197`).
+  `user_from_id` is the numeric lookup (`:139`). `Oauth2Provider._resource_audience` emits
+  a string or a two-element list (`backends/oauth2/backend.py:1390`).
+
 ### Does NOT Exist (Anti-Hallucination)
-- ~~a rotate endpoint, `rotated_from` column or `apikey:rotate` action~~ — keys are create / revoke only
-- ~~per-key scopes~~ — `scopes.py` states that an API key carries no scopes
-- ~~`AUTH_MECHANISM_ENTRA`, `allow_basic_apikeys`, `allow_entra_bearer`, `EntraResourceAuth`~~ — added here
-- ~~Basic parsing in `APIKeyAuth.get_payload`~~ — header, query and Bearer only (lines 92-112)
-- ~~a TTL on the JWKS cache~~ — `functools.lru_cache` without bounds or expiry
-- ~~a tenant column on `auth.user_identities`~~ — `tenant_id` appears only among grant metadata keys
-  (`identity/store.py:148`); where a login-linked Azure identity keeps its tenant is **(unverified — check before use)**
-- The `auth_provider` value of an Azure identity: **(unverified — check before use)**, see
-  `tests/unit/identity/test_link_flow.py::TestAzureIdentityLink`
-- How `_auth_middleware` treats a request a backend middleware already authenticated, beyond the
-  excluded-route branch at lines 2228-2231: **(unverified — check before use)**
-- The superuser action list of `OwnerOrSuperuserGuard`: **(unverified — check before use)**
+
+- The new transport markers, Entra mechanism and resource verifier are proposed here.
+- No verified tenant column, unambiguous resource lookup, per-key scope, rotation endpoint,
+  lineage column or rotation action exists in the reviewed baseline.
+- No deployment scope or application registration is implied by the test client.
 
 ### Edit Sites (Blueprint Anchors)
 
-Verified against: `fa67baf`
+Verified against: `3f6c9d0`
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
 | `navigator_auth/backends/entra_resource.py` | CREATE | — | — | — |
 | `navigator_auth/migrations/sql/identity/010_api_keys_rotation.sql` | CREATE | — | — | — |
+| `navigator_auth/migrations/sql/identity/011_azure_identity_tenant.sql` | CREATE | — | — | — |
 | `wiki/users/entra-resource-bearer.md` | CREATE | — | — | — |
-| the six new test files of §4 | CREATE | — | — | — |
+| `tests/test_resource_credentials_markers.py` | CREATE | — | — | — |
+| `tests/test_jwks_cache.py` | CREATE | — | — | — |
+| `tests/test_apikey_basic_transport.py` | CREATE | — | — | — |
+| `tests/test_entra_resource_bearer.py` | CREATE | — | — | — |
+| `tests/test_apikey_rotation.py` | CREATE | — | — | — |
+| `tests/test_resource_route_oauth_token.py` | CREATE | — | — | — |
 | `navigator_auth/decorators.py` | MODIFY | `def allow_apikeys(handler: F = None) -> F:` | `decorators.py:667` | 1 |
 | `navigator_auth/conf.py` | MODIFY | `AUTH_MECHANISM_DJANGO = "django"` | `conf.py:122` | 1 |
+| `navigator_auth/auth.py` | MODIFY | `def setup(self, app: web.Application) -> web.Application:` | `auth.py:1652` | 1 |
 | `navigator_auth/backends/jwksutils.py` | MODIFY | `@functools.lru_cache` | `jwksutils.py:94` | 1 |
-| `navigator_auth/backends/api.py` | MODIFY | `elif "Authorization" in request.headers:` | `api.py:98` | 1 |
+| `navigator_auth/backends/adfs.py` | MODIFY | `public_key = get_public_key(access_token, self.tenant_id, self.discovery_oid_uri)` | `adfs.py:239` | 1 |
+| `navigator_auth/backends/api.py` | MODIFY | `async def auth_middleware(` | `api.py:309` | 1 |
+| `navigator_auth/backends/__init__.py` | MODIFY | `from .api import APIKeyAuth` | `__init__.py:11` | 1 |
+| `navigator_auth/backends/azure.py` | MODIFY | `def _token_from_msal_result(` | `azure.py:321` | 1 |
+| `navigator_auth/identity/types.py` | MODIFY | `class TokenResponse:` | `types.py:44` | 1 |
+| `navigator_auth/identity/store.py` | MODIFY | `async def save_linked_identity(` | `store.py:453` | 1 |
+| `navigator_auth/models.py` | MODIFY | `class UserIdentity(SafeModel):` | `models.py:78` | 1 |
+| `navigator_auth/handlers/userattrs.py` | MODIFY | `class UserIdentityHandler(OwnerOrSuperuserGuard, ModelHandler):` | `userattrs.py:367` | 1 |
+| `navigator_auth/abac/guardian.py` | MODIFY | `async def get_user(self, request: web.Request) -> tuple:` | `guardian.py:39` | 1 |
+| `navigator_auth/abac/policies/resources.py` | MODIFY | `_AUTH_METHODS = frozenset({"apikey", "bearer", "cookie", "django", "partner", "token"})` | `resources.py:133` | 1 |
 | `navigator_auth/handlers/apikeys.py` | MODIFY | `async def patch(self) -> web.Response:` | `apikeys.py:235` | 1 |
-| `wiki/users/api-keys.md` | MODIFY | `### Responses and routes` | wiki/users/api-keys.md:56 | 1 |
+| `navigator_auth/abac/default_policies/auth_model_admin_access.yaml` | MODIFY | `- name: api_keys_admin_access` | `auth_model_admin_access.yaml:41` | 1 |
+| `navigator_auth/migrations/checks.py` | MODIFY | `async def check_postconditions(conn: Any, file: MigrationFile) -> None:` | `checks.py:314` | 1 |
+| `tests/unit/migrations/test_checks.py` | MODIFY | `file = _file("identity", "009_api_keys_expiration.sql")` | `test_checks.py:334` | 1 |
+| `tests/unit/migrations/test_catalog.py` | MODIFY | `("identity", "009_api_keys_expiration.sql"): "dff48396063ec774a92344e92e6344da7a14c3376030d3336e3ec6cbed409a05",` | `test_catalog.py:40` | 1 |
+| `tests/unit/handlers/test_auth_model_policy_pack.py` | MODIFY | `"api_keys_admin_access": {` | `test_auth_model_policy_pack.py:38` | 1 |
+| `tests/unit/handlers/test_apikey_handler_access.py` | MODIFY | `actions=["apikey:read", "apikey:create", "apikey:revoke"],` | `test_apikey_handler_access.py:76` | 1 |
+| `tests/test_scope_abac.py` | MODIFY | `@pytest.mark.parametrize("method", ["apikey", "bearer", "cookie", "django", "partner", "token"])` | `test_scope_abac.py:250` | 1 |
+| `tests/test_apikey_authorization.py` | MODIFY | `get_session.assert_awaited_once_with(served, new=False)` | `test_apikey_authorization.py:882` | 1 |
+| `wiki/users/api-keys.md` | MODIFY | `### Responses and routes` | `api-keys.md:56` | 1 |
+| `navigator_auth/version.py` | MODIFY | `__version__ = "1.1.0"  # pragma: no cover` | `version.py:7` | 1 |
+| `CHANGELOG.md` | MODIFY | `# 1.1.0` | `CHANGELOG.md:1` | 1 |
 
 ---
 
 ## 7. Implementation Notes & Constraints
 
-- **Fail closed.** A marker without its setting (no audiences) accepts nothing. A verification error is
-  a `401`, never a fall-through to another credential on the same request.
-- **Never trust unverified claims** beyond choosing the tenant for key lookup; the tenant is checked
-  against the allow-list before any network call, so an attacker cannot make the server fetch
-  arbitrary tenants' metadata.
-- **v1 and v2 tokens.** `aud` is the Application ID URI in v1 and the client id in v2; `appid` in v1 is
-  `azp` in v2. Both issuer forms come from `_accepted_id_token_issuers`.
-- **Rotation races.** Two concurrent rotations of one key must produce one successor: lock the row.
-- **Grace never extends** a key and never revives one.
-- **Device-id policies.** A successor has a new `device_id`; anything keyed on it must be updated by
-  the operator. Document it.
-- **Basic and BasicAuth.** The Basic branch must not swallow login credentials on unmarked routes.
-- No new dependency. `requests` stays inside `jwksutils` (executor threads); do not add it elsewhere.
+- Use existing dependencies. Keep synchronous JWKS transport inside its existing helper and run
+  all calls off the event loop. Never run network I/O while holding a global cache lock.
+- Log stable failure categories only. No raw Authorization, cookies, tokens, query strings, Basic
+  usernames or credential-bearing exceptions. Preserve the existing challenge and allow QuerySource
+  to supply its resource challenge on raised and returned 401 responses.
+- Treat migration checks and real concurrent transactions as part of rotation. The platform owns
+  `auth.api_keys`. Provision the expiry and rotation columns before serving key management when
+  that table is created after the migrations ran.
+- A successor has a new `device_id`. Document updating device-specific policies before switching
+  clients during grace. Zero grace requires a coordinated cutover.
 
 ---
 
 ## Worktree Strategy
 
-- **Isolation**: one feature worktree; each task gets its own sub-worktree.
-- **Module dependency graph**: M2 → M1 (settings); M3 → M1 (marker); M4 → M1, M2; M7 → M1–M6.
-  M1, M5 and M6 have no edge between them and run concurrently.
-- **Shared files**: `navigator_auth/conf.py` (M1 only: it adds every setting, so later modules do not
-  touch it); `wiki/users/api-keys.md` (M7 only).
-- **Exclusive resources**: migration number 010 (M5).
-- **Cross-feature dependencies**: none inbound. QuerySource FEAT-188 pins this release.
+- **Isolation**: one feature worktree with a sub-worktree per task.
+- **Order**: M1 first. M2, M3 and M5 can then proceed independently. M4 follows those three,
+  M6 tests the integrated pipeline after M4 and M7 closes the release.
+- **Shared files**: M1 owns configuration and decorators. M3 introduces request dispatch and
+  Guardian handling, M4 extends both, then M6 verifies and corrects the Navigator bearer branch.
+  M5 updates migration checks and catalog tests for 010 before M4 adds 011.
+- **Exclusive resources**: identity migration 010 (M5) and 011 (M4).
+- **Cross-feature dependencies**: QuerySource FEAT-188 pins this release and verifies its
+  configured resource, public client and scopes separately.
 
 ---
 
@@ -521,23 +735,29 @@ Omitted when the decision audit is not configured in this repository.
 - [x] Per-key scopes? — *Resolved with the owner*: not in this release.
 - [x] Tenant model? — *Resolved with the owner*: single tenant for now; the allow-list defaults to the
   home tenant.
-- [ ] Where does a login-linked Azure identity store its tenant, if anywhere? If nowhere, the pair
-  check reduces to the tenant allow-list plus `oid`, which is sufficient while one tenant is allowed.
-  Decided by the Module 4 task after reading the identity store. — *Owner: Module 4*
+- [x] Where does a login-linked Azure identity store its tenant? The current link does not retain
+  verified tenant evidence. M4 adds a protected binding and requires verification for legacy links.
 - [ ] Which scope name do QuerySource OData routes declare for OAuth2 server tokens, and is it
   registered for the Power BI connector client? — *Owner: Jesus Lara, with QuerySource FEAT-188 M12*
-- [ ] Is a 7-day default grace right for Power BI refresh schedules? — *Owner: Jesus Lara*
+- [ ] Is a 7-day default grace right for Power BI refresh schedules? The proposed value is 168
+  hours, configurable globally and per rotation. — *Owner: Jesus Lara*
 
 ---
 
 ## 9. Design Research Cross-Check
 
-Status: skipped (no accepted exploration document; `reviewer` is `none` in `sdd/config.json`)
+The independent review of draft 0.1 was checked against `3f6c9d0` and QuerySource FEAT-188.
+These dispositions describe design corrections. Implementation acceptance remains open.
 
-| # | Suggestion (kind) | Disposition | Reason | Landed in |
-|---|---|---|---|---|
-
----
+| Finding | Disposition | Required evidence |
+|---|---|---|
+| First-match lookup and missing tenant evidence | CONFIRM · M4 | Binding lifecycle and ambiguous-owner tests |
+| Basic dispatch and premature local JWT decode | CONFIRM · M3–M4 | Real middleware with all transports enabled |
+| Session precedence and unknown ABAC mechanism | CONFIRM · M3–M4 | Policy result under a conflicting cookie |
+| Missing required claims and version-specific discovery | CONFIRM · M4 | Signed negative cases for both versions |
+| Repeat rotation, missing policy and migration coverage | CONFIRM · M5 | Concurrent rotation, policy and schema tests |
+| Blocking ADFS call and cache compatibility | CONFIRM · M2 | Off-loop lookup, cooldown and existing verifier suites |
+| Username lookup for numeric OAuth owner and early scope bypass | CONFIRM · M6 | Issued tokens, unrelated cookie, host grant and revoked credentials |
 
 ## 10. Documentation
 
@@ -553,3 +773,4 @@ Status: skipped (no accepted exploration document; `reviewer` is `none` in `sdd/
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-28 | Jesus Lara | Initial draft, companion of QuerySource FEAT-188 |
+| 0.2 | 2026-12-28 | Codex | Reviewed middleware, verified Azure links, cache refresh, atomic rotation and the NA-1 through NA-5 test contract. |

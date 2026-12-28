@@ -243,7 +243,11 @@ async def test_exchange_end_to_end_azure(e2e_app):
             "retrieval can't be verified here."
         )
 
-    cred_resp = await client.get("/api/v1/user/identities/azure/credential")
+    # Cookies are disabled on this app. Only the exchanged Navigator token authenticates this request.
+    credential_url = "/api/v1/user/identities/azure/credential"
+    anonymous = await client.get(credential_url)
+    assert anonymous.status == 401
+    cred_resp = await client.get(credential_url, headers={"Authorization": f"Bearer {data['token']}"})
     assert cred_resp.status == 200, await cred_resp.text()
     cred = await cred_resp.json()
     assert cred.get("id_token") == id_token

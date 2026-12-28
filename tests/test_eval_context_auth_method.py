@@ -2,12 +2,14 @@
 
 from types import SimpleNamespace
 
+from aiohttp.test_utils import make_mocked_request
+
 from navigator_auth.abac.context import EvalContext
 
 
-def test_eval_context_auth_method_mfa(make_request):
+def test_eval_context_auth_method_mfa() -> None:
     """Keys present; defaults None/False; values from dict and object userinfo."""
-    req = make_request()
+    req = make_mocked_request("GET", "/resource")
     ctx = EvalContext(req, None, {"auth_method": "passkey", "mfa": True}, {})
     assert ctx.store["auth_method"] == "passkey" and ctx.store["mfa"] is True
     assert "auth_method" in ctx and "mfa" in ctx
