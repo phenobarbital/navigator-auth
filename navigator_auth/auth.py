@@ -45,6 +45,12 @@ from .security_state import setup_security_state_tables
 from .backends.idp import IdentityProvider
 from .backends.abstract import user_is_active
 from .backends.api import RESOURCE_AUTH_DONE, APIKeyAuth, route_marked
+from .backends.entra_resource import (
+    ENTRA_AUDIT_CLAIMS,
+    EntraResourceAuth,
+    is_microsoft_issuer,
+)
+from .backends.jwksutils import InvalidToken, JWKSUnavailable
 from .security_state.active import is_user_enabled, setup_active_cache
 from .backends.basic import BASIC_HEADER_LOGIN, BasicAuth
 from .backends.external import ExternalAuth
@@ -210,6 +216,7 @@ class AuthHandler:
         }
         # get the authentication backends (all of the list)
         self.backends = self.get_backends(**args)
+        self._entra_resource = EntraResourceAuth(**args)
         self._middlewares = self.get_authorization_middlewares(AUTHORIZATION_MIDDLEWARES)
         self._authz_backends: list = self.get_authorization_backends(
             AUTHORIZATION_BACKENDS if authz_backends is None else authz_backends
@@ -2238,24 +2245,115 @@ class AuthHandler:
         """Select the credential of a marked resource route once; a selected credential succeeds or ends the request."""
         if request.method == hdrs.METH_OPTIONS:
             return await handler(request)
-        if not route_marked(request, "__allow_basic_apikeys__") or self._is_open_route(request):
+        basic_marked = route_marked(request, "__allow_basic_apikeys__")
+        entra_marked = route_marked(request, "__allow_entra_bearer__")
+        if (not basic_marked and not entra_marked) or self._is_open_route(request):
             return await handler(request)
-        backend = self.backends.get("APIKeyAuth")
-        if backend is None:
-            # Fail closed: without the key backend no presented key can be verified.
-            scheme = request.headers.get(hdrs.AUTHORIZATION, "").split(None, 1)[:1]
-            if APIKeyAuth._explicit_key(request)[0] or [word.lower() for word in scheme] == ["basic"]:
-                raise APIKeyAuth._refusal(401, "apikey_invalid", "API Key: Invalid Token")
-            return await handler(request)
-        transport, key = backend.resource_key(request, basic=True)
-        if transport is None:
+        if basic_marked:
+            backend = self.backends.get("APIKeyAuth")
+            if backend is None:
+                # Fail closed: without the key backend no presented key can be verified.
+                scheme = request.headers.get(hdrs.AUTHORIZATION, "").split(None, 1)[:1]
+                if APIKeyAuth._explicit_key(request)[0] or [word.lower() for word in scheme] == ["basic"]:
+                    raise APIKeyAuth._refusal(401, "apikey_invalid", "API Key: Invalid Token")
+            else:
+                transport, key = backend.resource_key(request, basic=True)
+                if transport is not None:
+
+                    async def resume(served: web.Request) -> web.StreamResponse:
+                        served[RESOURCE_AUTH_DONE] = True
+                        return await handler(served)
+
+                    return await backend._apikey_request(request, resume, key, transport=transport)
+
+        authorization = request.headers.get(hdrs.AUTHORIZATION, "")
+        words = authorization.split(None, 1)
+        if (
+            not entra_marked
+            or len(words) != 2
+            or words[0].lower() != "bearer"
+            or not is_microsoft_issuer(words[1])
+        ):
             return await handler(request)
 
-        async def resume(served: web.Request) -> web.StreamResponse:
-            served[RESOURCE_AUTH_DONE] = True
-            return await handler(served)
+        outcome, status = "invalid", 500
+        try:
+            try:
+                await self._entra_resource.check_credentials(request)
+            except JWKSUnavailable as error:
+                status, outcome = 503, "unavailable"
+                self.logger.error(
+                    "Entra resource verification unavailable: type=%s code=jwks_unavailable",
+                    type(error).__name__,
+                )
+                raise APIKeyAuth._refusal(
+                    503,
+                    "unavailable",
+                    "Authentication temporarily unavailable",
+                ) from error
+            except IdentityStoreUnavailable as error:
+                status, outcome = 503, "unavailable"
+                self.logger.error(
+                    "Entra resource identity unavailable: type=%s code=identity_store_unavailable",
+                    type(error).__name__,
+                )
+                raise APIKeyAuth._refusal(
+                    503,
+                    "unavailable",
+                    "Authentication temporarily unavailable",
+                ) from error
+            except (InvalidAuth, InvalidToken) as error:
+                status = 401
+                reason = getattr(error, "code", None) or "malformed"
+                self.logger.info("Entra resource token refused: reason=%s", reason)
+                raise APIKeyAuth._refusal(
+                    401,
+                    "entra_invalid",
+                    "Invalid Entra credential",
+                ) from error
+            request[RESOURCE_AUTH_DONE] = True
+            outcome = "allowed"
+            response = await handler(request)
+            status = response.status
+            return response
+        except web.HTTPException as error:
+            status = error.status
+            raise
+        finally:
+            await self._audit_entra_resource(request, outcome, status)
 
-        return await backend._apikey_request(request, resume, key, transport=transport)
+    async def _audit_entra_resource(self, request: web.Request, outcome: str, status: int) -> None:
+        """Write one secret-free audit record for a selected Entra credential."""
+        try:
+            from .abac.policies import PolicyEffect
+            from .abac.policies.abstract import PolicyResponse
+
+            claims = request.get(ENTRA_AUDIT_CLAIMS) or {}
+            fields = {
+                "outcome": outcome,
+                "status": status,
+                "method": request.method,
+                "path": request.path,
+                "tid": claims.get("tid"),
+                "oid": claims.get("oid"),
+                "appid": claims.get("appid"),
+            }
+            message = "entra_resource " + " ".join(
+                f"{key}={header_safe(value, 256).replace(' ', '_')}" for key, value in fields.items()
+            )
+            allowed = outcome == "allowed"
+            answer = PolicyResponse(
+                effect=PolicyEffect.ALLOW if allowed else PolicyEffect.DENY,
+                response=message,
+                rule="entra_resource",
+                actions=["entra:use"],
+            )
+            pdp = request.app.get("abac") or getattr(request.app.get("security"), "pdp", None)
+            auditlog = getattr(pdp, "_auditlog", None) or self._auditlog
+            user = getattr(request, "user", None) or claims.get("oid") or "unknown"
+            await auditlog.log(answer, "ALLOW" if allowed else "DENY", user)
+        except Exception as error:  # pylint: disable=W0703  # audit must never break a request
+            self.logger.warning("Entra resource audit failed: %s", type(error).__name__)
 
     @web.middleware
     async def auth_middleware(

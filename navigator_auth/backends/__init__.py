@@ -9,6 +9,7 @@ from .django import DjangoAuth
 from .troc import TrocToken
 from .token import TokenAuth
 from .api import APIKeyAuth
+from .entra_resource import EntraResourceAuth
 from .google import GoogleAuth
 from .okta import OktaAuth
 from .adfs import ADFSAuth
@@ -32,6 +33,7 @@ __all__ = (
     "TrocToken",
     "TokenAuth",
     "APIKeyAuth",
+    "EntraResourceAuth",
     "GoogleAuth",
     "OktaAuth",
     "ADFSAuth",

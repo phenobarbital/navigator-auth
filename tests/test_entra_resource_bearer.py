@@ -1,19 +1,35 @@
-"""Migration and access controls for verified Entra tenant bindings (FEAT-144)."""
+"""Migration, lookup and resource-token controls for Microsoft Entra (FEAT-144)."""
 
+import base64
 import json
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import asyncpg
+import jwt
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from asyncdb.exceptions import NoDataFound, ProviderError
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
+from navigator_auth.auth import AuthHandler
+from navigator_auth.abac.guardian import Guardian
+from navigator_auth.backends import entra_resource as entra_module
 from navigator_auth.backends.azure import AzureAuth
-from navigator_auth.exceptions import InvalidAuth
+from navigator_auth.backends.entra_resource import (
+    MICROSOFT_ISSUER_HOSTS,
+    EntraResourceAuth,
+    is_microsoft_issuer,
+)
+from navigator_auth.backends.jwksutils import JWKSUnavailable
+from navigator_auth.conf import AUTH_MECHANISM_ENTRA, AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
+from navigator_auth.decorators import allow_entra_bearer
+from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth
 from navigator_auth.handlers.userattrs import UserIdentityHandler
 from navigator_auth.identity import store as store_module
 from navigator_auth.identity.crypto import IdentityCipher
@@ -393,3 +409,334 @@ async def test_entra_subject_mapping():
     with pytest.raises(ProviderError) as error:
         await store.resolve_azure_resource_user(*EVIDENCE)
     assert not isinstance(error.value, AzureResourceLinkNotFound)
+
+
+RESOURCE_AUDIENCE_V1 = "api://navigator-resource"
+RESOURCE_AUDIENCE_V2 = "44444444-4444-4444-4444-444444444444"
+RESOURCE_CLIENT = "55555555-5555-5555-5555-555555555555"
+RESOURCE_KID = "entra-resource-test-key"
+
+
+def _b64url_uint(value: int) -> str:
+    raw = value.to_bytes((value.bit_length() + 7) // 8, "big")
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+@pytest.fixture
+def resource_keypair():
+    """A local RSA key and its public JWK."""
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    numbers = private_key.public_key().public_numbers()
+    jwk = {
+        "kty": "RSA",
+        "kid": RESOURCE_KID,
+        "use": "sig",
+        "alg": "RS256",
+        "n": _b64url_uint(numbers.n),
+        "e": _b64url_uint(numbers.e),
+        "issuer": "https://login.microsoftonline.com/{tenantid}/v2.0",
+    }
+    return private_key, jwk
+
+
+def _resource_token(private_key, claims: dict, *, kid: str = RESOURCE_KID) -> str:
+    pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.TraditionalOpenSSL,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    return jwt.encode(claims, pem, algorithm="RS256", headers={"kid": kid})
+
+
+def _resource_claims(version: str = "2.0", **overrides) -> dict:
+    now = int(time.time())
+    if version == "1.0":
+        claims = {
+            "ver": version,
+            "iss": f"https://sts.windows.net/{TID}/",
+            "aud": RESOURCE_AUDIENCE_V1,
+            "appid": RESOURCE_CLIENT,
+        }
+    else:
+        claims = {
+            "ver": version,
+            "iss": f"https://login.microsoftonline.com/{TID}/v2.0",
+            "aud": RESOURCE_AUDIENCE_V2,
+            "azp": RESOURCE_CLIENT,
+        }
+    claims.update(
+        {
+            "tid": TID,
+            "oid": OID,
+            "scp": "openid user_impersonation profile",
+            "preferred_username": "resource@example.test",
+            "iat": now,
+            "nbf": now - 5,
+            "exp": now + 300,
+        }
+    )
+    claims.update(overrides)
+    return claims
+
+
+def _resource_backend() -> EntraResourceAuth:
+    identity = MagicMock()
+    return EntraResourceAuth(
+        user_model=object,
+        user_attributes=[],
+        identity=identity,
+    )
+
+
+def _configure_resource(monkeypatch) -> None:
+    monkeypatch.setattr(entra_module, "ENTRA_RESOURCE_TENANTS", [TID])
+    monkeypatch.setattr(entra_module, "ENTRA_RESOURCE_AUDIENCES_V1", [RESOURCE_AUDIENCE_V1])
+    monkeypatch.setattr(entra_module, "ENTRA_RESOURCE_AUDIENCES_V2", [RESOURCE_AUDIENCE_V2])
+    monkeypatch.setattr(entra_module, "ENTRA_RESOURCE_CLIENT_IDS", [RESOURCE_CLIENT])
+    monkeypatch.setattr(entra_module, "ENTRA_RESOURCE_SCOPE", "user_impersonation")
+
+
+def _mock_resource_documents(monkeypatch, jwk: dict) -> list[str]:
+    calls: list[str] = []
+
+    def discovery(*, discovery_url):
+        calls.append(discovery_url)
+        issuer = (
+            f"https://login.microsoftonline.com/{TID}/v2.0"
+            if "/v2.0/" in discovery_url
+            else f"https://sts.windows.net/{TID}/"
+        )
+        return {"issuer": issuer, "jwks_uri": "https://keys.example.test/entra"}
+
+    def keys(*args, **kwargs):
+        calls.append(kwargs["jwks_url"])
+        key = dict(jwk)
+        if "/v2.0/" not in kwargs["discovery_url"]:
+            key["issuer"] = "https://sts.windows.net/{tenantid}/"
+        return {"keys": [key]}
+
+    monkeypatch.setattr(entra_module, "_fetch_discovery_meta", discovery)
+    monkeypatch.setattr(entra_module, "get_jwks", keys)
+    return calls
+
+
+def _marked_request(token: str, handler, *, app: web.Application | None = None):
+    request = make_mocked_request(
+        "GET",
+        "/resource",
+        headers={"Authorization": f"Bearer {token}"},
+        app=app or web.Application(),
+    )
+    request.match_info._route = MagicMock(handler=handler)
+    return request
+
+
+def test_issuer_hosts_are_exact():
+    assert MICROSOFT_ISSUER_HOSTS == {"sts.windows.net", "login.microsoftonline.com"}
+    assert is_microsoft_issuer("not-a-jwt") is False
+    foreign = jwt.encode(
+        {"iss": "https://login.microsoftonline.com.example.test/x"},
+        "test-secret-that-is-at-least-thirty-two-bytes",
+    )
+    assert is_microsoft_issuer(foreign) is False
+
+
+@pytest.mark.asyncio
+async def test_entra_claim_checks(monkeypatch, resource_keypair):
+    """Both versions pass; trust-boundary claim and key failures are refused."""
+    _configure_resource(monkeypatch)
+    private_key, jwk = resource_keypair
+    calls = _mock_resource_documents(monkeypatch, jwk)
+    backend = _resource_backend()
+
+    for version in ("1.0", "2.0"):
+        verified = await backend.verify_resource_token(
+            _resource_token(private_key, _resource_claims(version))
+        )
+        assert verified["ver"] == version
+        assert verified["oid"] == OID
+
+    refusal_claims = [
+        (_resource_claims(oid=None), "malformed"),
+        (_resource_claims(azp="not-a-guid"), "client"),
+        (_resource_claims(scp="user_impersonation.read"), "scope"),
+        (_resource_claims(exp=int(time.time()) - 120), "time"),
+        (_resource_claims(nbf=int(time.time()) + 120), "time"),
+        (_resource_claims(preferred_username=[]), "malformed"),
+    ]
+    for claims, reason in refusal_claims:
+        with pytest.raises(InvalidAuth) as error:
+            await backend.verify_resource_token(_resource_token(private_key, claims))
+        assert error.value.code == reason
+
+    app_only = _resource_claims()
+    app_only.pop("scp")
+    with pytest.raises(InvalidAuth) as error:
+        await backend.verify_resource_token(_resource_token(private_key, app_only))
+    assert error.value.code == "scope"
+
+    missing_expiry = _resource_claims()
+    missing_expiry.pop("exp")
+    with pytest.raises(InvalidAuth) as error:
+        await backend.verify_resource_token(_resource_token(private_key, missing_expiry))
+    assert error.value.code == "time"
+
+    mismatched_key = {**jwk, "issuer": f"https://login.microsoftonline.com/{OTHER_TID}/v2.0"}
+    _mock_resource_documents(monkeypatch, mismatched_key)
+    with pytest.raises(InvalidAuth) as error:
+        await backend.verify_resource_token(_resource_token(private_key, _resource_claims()))
+    assert error.value.code == "issuer"
+    assert calls
+
+
+@pytest.mark.asyncio
+async def test_entra_requires_marker(monkeypatch, resource_keypair):
+    """Disabled/pre-network refusals make no request and dispatch requires its marker."""
+    _configure_resource(monkeypatch)
+    private_key, jwk = resource_keypair
+    token = _resource_token(private_key, _resource_claims())
+    calls = _mock_resource_documents(monkeypatch, jwk)
+    backend = _resource_backend()
+
+    monkeypatch.setattr(entra_module, "ENTRA_RESOURCE_AUDIENCES_V1", [])
+    monkeypatch.setattr(entra_module, "ENTRA_RESOURCE_AUDIENCES_V2", [])
+    with pytest.raises(InvalidAuth) as disabled:
+        await backend.verify_resource_token(token)
+    assert disabled.value.code == "disabled"
+    assert calls == []
+
+    _configure_resource(monkeypatch)
+    wrong_tenant = _resource_token(private_key, _resource_claims(tid=OTHER_TID))
+    with pytest.raises(InvalidAuth) as refused:
+        await backend.verify_resource_token(wrong_tenant)
+    assert refused.value.code == "tenant"
+    assert calls == []
+
+    pre_network_refusals = [
+        (_resource_claims("3.0"), "malformed"),
+        (_resource_claims(aud="wrong-resource"), "audience"),
+        (_resource_claims(iss=f"https://login.microsoftonline.com/{OTHER_TID}/v2.0"), "issuer"),
+        (_resource_claims(aud=[RESOURCE_AUDIENCE_V2]), "audience"),
+    ]
+    for claims, reason in pre_network_refusals:
+        with pytest.raises(InvalidAuth) as refused:
+            await backend.verify_resource_token(_resource_token(private_key, claims))
+        assert refused.value.code == reason
+    non_rsa = jwt.encode(
+        _resource_claims(),
+        "test-secret-that-is-at-least-thirty-two-bytes",
+        algorithm="HS256",
+        headers={"kid": RESOURCE_KID},
+    )
+    with pytest.raises(InvalidAuth) as refused:
+        await backend.verify_resource_token(non_rsa)
+    assert refused.value.code == "signature"
+    assert calls == []
+
+    auth = AuthHandler(enable_authdb=False, backends=(), authz_backends=())
+    auth._entra_resource.check_credentials = AsyncMock()
+    unmarked = AsyncMock(return_value=web.Response())
+    request = _marked_request(token, unmarked)
+    await auth.resource_middleware(request, unmarked)
+    unmarked.assert_awaited_once_with(request)
+    auth._entra_resource.check_credentials.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "backends",
+    [
+        ("navigator_auth.backends.BasicAuth", "navigator_auth.backends.APIKeyAuth"),
+        ("navigator_auth.backends.APIKeyAuth", "navigator_auth.backends.BasicAuth"),
+    ],
+)
+async def test_entra_real_middleware(monkeypatch, resource_keypair, backends):
+    """The middleware publishes one verified Entra identity and completion marker."""
+    _configure_resource(monkeypatch)
+    private_key, _ = resource_keypair
+    token = _resource_token(private_key, _resource_claims())
+    auth = AuthHandler(enable_authdb=False, backends=backends, authz_backends=())
+    claims = _resource_claims()
+    userdata = {
+        AUTH_SESSION_OBJECT: {
+            "id": 7,
+            "user_id": 7,
+            "username": "resource-user",
+            "auth_method": AUTH_MECHANISM_ENTRA,
+        },
+        "user_id": 7,
+        "auth_method": AUTH_MECHANISM_ENTRA,
+    }
+    auth._entra_resource.verify_resource_token = AsyncMock(return_value=claims)
+    auth._entra_resource.resolve_user = AsyncMock(return_value=userdata)
+    auth._auditlog = MagicMock(log=AsyncMock())
+
+    @allow_entra_bearer
+    async def handler(request):
+        assert request[AUTH_MECHANISM_KEY] == AUTH_MECHANISM_ENTRA
+        assert request["userdata"][AUTH_SESSION_OBJECT]["user_id"] == 7
+        assert request["entra_claims"] == {
+            "tid": TID,
+            "oid": OID,
+            "scp": claims["scp"],
+            "appid": RESOURCE_CLIENT,
+            "preferred_username": "resource@example.test",
+        }
+        return web.Response(status=204)
+
+    request = _marked_request(token, handler)
+    response = await auth.resource_middleware(request, handler)
+    assert response.status == 204
+    assert request["_navauth_resource_auth_done"] is True
+    assert auth._auditlog.log.await_count == 1
+    session_reader = AsyncMock(side_effect=AssertionError("Entra resource user read a cookie session"))
+    with patch("navigator_auth.abac.guardian.get_session", session_reader):
+        session, user = await Guardian(MagicMock()).get_user(request)
+    assert session is request["userdata"]
+    assert user is request.user
+    session_reader.assert_not_awaited()
+
+
+class _AuditSink:
+    def __init__(self) -> None:
+        self.records: list[str] = []
+
+    async def log(self, answer, status, user) -> None:
+        self.records.append(answer.response)
+
+
+@pytest.mark.asyncio
+async def test_resource_refusals_and_audit(monkeypatch, resource_keypair):
+    """Selected failures cannot fall back and emit one sanitized audit event."""
+    _configure_resource(monkeypatch)
+    private_key, _ = resource_keypair
+    token = _resource_token(private_key, _resource_claims())
+    auth = AuthHandler(enable_authdb=False, backends=(), authz_backends=())
+    sink = _AuditSink()
+    auth._auditlog = sink
+
+    @allow_entra_bearer
+    async def handler(request):
+        raise AssertionError("selected credential reached handler")
+
+    failure = InvalidAuth("scope")
+    failure.code = "scope"
+    auth._entra_resource.check_credentials = AsyncMock(side_effect=failure)
+    request = _marked_request(token, handler)
+    with pytest.raises(web.HTTPUnauthorized) as refused:
+        await auth.resource_middleware(request, handler)
+    assert json.loads(refused.value.text)["code"] == "entra_invalid"
+    assert len(sink.records) == 1
+    assert token not in sink.records[0]
+    assert "Authorization" not in sink.records[0]
+
+    sink.records.clear()
+    auth._entra_resource.check_credentials = AsyncMock(
+        side_effect=IdentityStoreUnavailable("private database detail")
+    )
+    request = _marked_request(token, handler)
+    with pytest.raises(web.HTTPServiceUnavailable) as unavailable:
+        await auth.resource_middleware(request, handler)
+    assert json.loads(unavailable.value.text)["code"] == "unavailable"
+    assert len(sink.records) == 1
+    assert "private database detail" not in unavailable.value.text
