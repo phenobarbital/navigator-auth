@@ -12,8 +12,8 @@ docs:
 
 **Feature ID**: FEAT-145
 **Date**: 2026-12-28
-**Author**: Codex
-**Status**: draft
+**Author**: Jesus Lara
+**Status**: approved
 **Target version**: Unscheduled
 
 ## 1. Motivation & Business Requirements
