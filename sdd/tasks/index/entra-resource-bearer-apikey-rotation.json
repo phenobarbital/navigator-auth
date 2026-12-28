@@ -150,7 +150,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -161,8 +161,9 @@
       "parallelism_notes": "Reads APIKEY_ROTATION_GRACE_HOURS from TASK-401 (navigator_auth/conf.py); needs the rotated_from column and unique index from TASK-404 (migration 010) and appends to tests/test_apikey_rotation.py created by TASK-404.",
       "assigned_to": null,
       "started_at": "2026-12-28T15:45:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-405-apikey-rotation-endpoint.md"
+      "completed_at": "2026-12-28T16:35:19+00:00",
+      "file": "sdd/tasks/completed/TASK-405-apikey-rotation-endpoint.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-406",
