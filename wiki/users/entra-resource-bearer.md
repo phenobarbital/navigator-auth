@@ -85,21 +85,10 @@ OAuth2 scope checks in addition to the route marker.
 
 A token whose audience is only `user` needs no further setup. A token bound to a
 resource (audience `["user", "<resource>"]`) is accepted only when `<resource>`
-is registered in `OAUTH_INTROSPECTION_RESOURCES` (see
-[resource introspection](../oauth2/resource-introspection.md)); with no
-registration it is refused with `401`. This check matches the resource only,
-not the record's `tenant_id`.
-
-```python
-from navigator_auth.decorators import allow_entra_bearer
-from navigator_auth.scopes import requires_scopes
-
-
-@allow_entra_bearer()
-@requires_scopes("reports:read")
-async def scoped_reports(request: web.Request) -> web.Response:
-    return web.json_response({"user_id": request["userdata"]["user_id"]})
-```
+is listed in `RESOURCE_ROUTE_AUDIENCES`, a comma-separated list of **this
+application's own** resource URIs. It is empty by default, so every bound token
+is refused with `401`. `OAUTH_INTROSPECTION_RESOURCES` lists other servers and
+grants nothing here.
 
 | Condition | Status | Code | Message |
 |---|---:|---|---|

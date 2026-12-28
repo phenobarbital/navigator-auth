@@ -541,6 +541,9 @@ ENTRA_RESOURCE_AUDIENCES_V1, ENTRA_RESOURCE_AUDIENCES_V2 = _validate_resource_se
 JWKS_CACHE_TTL = _resource_int_setting("JWKS_CACHE_TTL", 3600, minimum=1)
 JWKS_KID_REFRESH_MIN_SECONDS = _resource_int_setting("JWKS_KID_REFRESH_MIN_SECONDS", 60, minimum=1)
 APIKEY_ROTATION_GRACE_HOURS = _resource_int_setting("APIKEY_ROTATION_GRACE_HOURS", 168, minimum=0, maximum=720)
+# Resource URIs of THIS application. A resource-bound OAuth2 user token (aud ["user", <uri>]) is
+# accepted on marked routes only for one of them. Empty (the default) refuses every bound token.
+RESOURCE_ROUTE_AUDIENCES = _csv("RESOURCE_ROUTE_AUDIENCES")
 
 
 default_scopes = "User.Read,User.Read.All,User.ReadBasic.All,openid"

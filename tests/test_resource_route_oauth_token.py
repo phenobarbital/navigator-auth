@@ -227,6 +227,7 @@ async def env(monkeypatch):
     monkeypatch.setattr(f"{backend_module}.OAUTH_SCOPES", ["default", "offline_access", READ, "reports:write"])
     registry = [{"client_uid": "reports_rs", "tenant_id": 1, "resource": RESOURCE}]
     monkeypatch.setattr(f"{backend_module}.OAUTH_INTROSPECTION_RESOURCES", json.dumps(registry))
+    monkeypatch.setattr("navigator_auth.auth.RESOURCE_ROUTE_AUDIENCES", [RESOURCE])
     monkeypatch.setattr("navigator_auth.security_state.active.AUTH_ACTIVE_CHECK_TTL", 0)
     monkeypatch.setattr("navigator_auth.conf.AUTH_DEVICE_API_KEY", KEY_SECRET)
     monkeypatch.setattr(_Redis, "data", {})
@@ -475,7 +476,8 @@ async def test_resource_route_oauth_token(env, monkeypatch):
     status, body = await _get(env, other, Host="other.example.com")
     assert status == 401, body
     assert "resource_metadata" in body["WWW-Authenticate"]
-    with patch.object(env.provider, "_introspection_resources", {}):
+    # Registering a resource for introspection grants nothing: only this app's own list does.
+    with patch("navigator_auth.auth.RESOURCE_ROUTE_AUDIENCES", []):
         assert (await _get(env, bound))[0] == 401
         _assert_alice(await _get(env, token))
 

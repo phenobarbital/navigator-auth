@@ -66,6 +66,7 @@ from .libs.hmac_keys import warn_short_hmac_keys
 from .libs.sanitize import header_safe
 from .identities import AuthUser
 from .conf import (
+    RESOURCE_ROUTE_AUDIENCES,
     AUTH_MECHANISM_KEY,
     AUTH_MECHANISM_APIKEY,
     AUTH_PASSWORD_ATTRIBUTE,
@@ -2349,8 +2350,8 @@ class AuthHandler:
         """Tell whether a validated JWT may act as a user on a resource route.
 
         A first-party JWT (no ``aud``, no ``client_id``) passes. Any other token needs a numeric
-        ``user_id`` and the ``user`` audience marker, alone or bound to a resource registered in
-        ``OAUTH_INTROSPECTION_RESOURCES``. Without a registered resource, a bound token is refused.
+        ``user_id`` and the ``user`` audience marker, alone or bound to one of this application's
+        ``RESOURCE_ROUTE_AUDIENCES``. With none configured, a bound token is refused.
         """
         if "aud" not in payload and "client_id" not in payload:
             return True
@@ -2361,8 +2362,7 @@ class AuthHandler:
             return True
         if not isinstance(audience, list) or len(audience) != 2 or audience[0] != "user":
             return False
-        registry = getattr(self.backends.get("Oauth2Provider"), "_introspection_resources", {})
-        return any(audience[1] == resource for _, resource in registry.values())
+        return audience[1] in RESOURCE_ROUTE_AUDIENCES
 
     def _is_token_user(self, user: Any, user_id: int) -> bool:
         """Tell whether a user record (mapping or model) is the one with ``user_id``."""
