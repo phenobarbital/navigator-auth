@@ -214,7 +214,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "XL",
       "depends_on": [
@@ -226,8 +226,9 @@
       "parallelism_notes": "Uses get_jwk / JWKSUnavailable from TASK-402 (navigator_auth/backends/jwksutils.py); extends resource_middleware and the Guardian branch added by TASK-403 (navigator_auth/auth.py, navigator_auth/abac/guardian.py); calls IdentityStore.resolve_azure_resource_user from TASK-407 (navigator_auth/identity/store.py) and appends to tests/test_entra_resource_bearer.py.",
       "assigned_to": null,
       "started_at": "2026-12-28T15:45:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-408-entra-resource-backend.md"
+      "completed_at": "2026-12-28T16:50:58+00:00",
+      "file": "sdd/tasks/completed/TASK-408-entra-resource-backend.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-409",
