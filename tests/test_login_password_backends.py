@@ -4,7 +4,6 @@ Redirect backends (OAuth2, OIDC, SAML) never receive it, and a refused
 password never ends in an anonymous session.
 """
 
-import base64
 import io
 import json
 import logging
@@ -23,6 +22,7 @@ from navigator_auth.backends.external import ExternalAuth
 from navigator_auth.backends.idp import IdentityProvider
 from navigator_auth import conf as auth_conf
 from navigator_auth.exceptions import MFARequired, TooManyAttempts, UserNotFound
+from tests.test_basic_auth import _basic
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.filterwarnings("ignore::DeprecationWarning")]
 
@@ -151,11 +151,6 @@ async def test_login_without_password_still_redirects(client, method, headers):
     assert resp.status == 302
     assert resp.headers["Location"] == "https://idp.example.com/authorize"
     client.external.assert_awaited_once()
-
-
-def _basic(user: str, password: str) -> str:
-    """Return the Authorization value of a Basic pair."""
-    return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
 
 
 def _assert_no_fallback(client) -> None:

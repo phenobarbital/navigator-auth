@@ -57,6 +57,8 @@ JTI_INDEX_PREFIX = "auth:user:jti:"
 # FEAT-145 — login credentials in the Authorization header.
 _BASIC_SCHEMES = ("basic", "basicencrypted")
 _BASIC_FIELD = re.compile(r"(?:basic|basicencrypted) +([^\s,]+)", re.IGNORECASE)
+#: A quoted string of an auth parameter; the group is empty when it is never closed.
+_QUOTED = re.compile(r'"(?:\\.|[^"\\])*("?)')
 #: Username of a Basic pair whose password is an encrypted envelope.
 _BASIC_MARKER = "encrypted"
 #: Base64 length of the marker, its colon and the longest envelope (5476).
@@ -260,9 +262,11 @@ class BasicAuth(BaseAuthBackend):
         """Return ``basic``, ``basicencrypted`` or None, recognizing malformed attempts too.
 
         Every field and every comma-separated member is inspected; nothing is decoded or consumed.
+        A comma inside a closed quoted string separates nothing.
         """
         for value in request.headers.getall(hdrs.AUTHORIZATION, []):
-            for member in value.split(","):
+            unquoted = _QUOTED.sub(lambda quoted: '""' if quoted[1] else quoted[0], value)
+            for member in unquoted.split(","):
                 words = member.split(None, 1)
                 if words and words[0].lower() in _BASIC_SCHEMES:
                     return words[0].lower()

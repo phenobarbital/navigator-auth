@@ -1599,6 +1599,10 @@ async def header_client():
         (["Bearer x", "Basic y"], "basic"),
         (["Basic y", "Bearer x"], "basic"),
         (["Bearer x, Basic y"], "basic"),
+        (['Digest username="a, basic b"'], None),
+        (['Digest username="a\\", basic b"'], None),
+        (['Digest username="a", Basic y'], "basic"),
+        (['Digest username="a, Basic y'], "basic"),
         (["BasicOther x"], None),
         (["BasicEncryptedX x"], None),
         (["Bearer Basic"], None),
@@ -1652,6 +1656,7 @@ async def test_basic_pair_accepted(header_client, value, expected):
 
 
 def _raw_basic(raw: bytes) -> str:
+    """Return the Authorization value of arbitrary pair bytes."""
     return "Basic " + base64.b64encode(raw).decode()
 
 
