@@ -42,8 +42,9 @@ scope supplied by this package; the consuming application owns those values.
 
 Roll out in this order:
 
-1. Run `navauth self upgrade` so migrations `010` and `011` are applied before
-   any reader accepts the new credentials.
+1. Run `navauth self upgrade` **before deploying** this release, so migrations
+   `010` and `011` are applied. The new code reads those columns even when no
+   route opts in: without `011`, Azure token-exchange logins fail with `400`.
 2. Have users re-link legacy Azure identities that have no verified tenant
    evidence. Such links cannot authenticate resource tokens.
 3. Configure the resource settings and enable the route marker.
@@ -81,6 +82,13 @@ async def reports(request: web.Request) -> web.Response:
 Navigator OAuth2 server tokens can also authenticate a marked resource route.
 Declare the route's permitted scopes with `requires_scopes`; this preserves the
 OAuth2 scope checks in addition to the route marker.
+
+A token whose audience is only `user` needs no further setup. A token bound to a
+resource (audience `["user", "<resource>"]`) is accepted only when `<resource>`
+is registered in `OAUTH_INTROSPECTION_RESOURCES` (see
+[resource introspection](../oauth2/resource-introspection.md)); with no
+registration it is refused with `401`. This check matches the resource only,
+not the record's `tenant_id`.
 
 ```python
 from navigator_auth.decorators import allow_entra_bearer

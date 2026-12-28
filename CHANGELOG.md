@@ -2,9 +2,10 @@
 
 ## Breaking changes
 
-- Apply `navauth self upgrade` before enabling resource credential readers.
-  Migrations `010` and `011` add API-key rotation lineage and verified Azure
-  tenant evidence; a rollout that enables readers first fails closed.
+- Run `navauth self upgrade` **before deploying** this release, even if no
+  route opts in. Migrations `010` and `011` add API-key rotation lineage and
+  verified Azure tenant evidence, and the new code reads those columns: without
+  `011`, Azure token-exchange logins fail with `400`.
 - Legacy Azure identity links without verified tenant evidence must be linked
   again through a trusted Azure sign-in before they can authenticate an Entra
   resource token.
