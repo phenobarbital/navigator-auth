@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-28T13:56:06Z",
-  "completed_at": null,
+  "completed_at": "2026-12-28T14:56:33+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -61,7 +61,7 @@
       "feature_id": "FEAT-145",
       "feature": "basicauth-authorization-headers",
       "spec": "sdd/specs/basicauth-authorization-headers.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -71,8 +71,9 @@
       "parallelism_notes": "calls BasicAuth._basic_login_scheme and _basic_login_token from TASK-411 (navigator_auth/backends/basic.py)",
       "assigned_to": null,
       "started_at": "2026-12-28T14:05:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-412-basic-header-login-routing.md"
+      "completed_at": "2026-12-28T14:56:33+00:00",
+      "file": "sdd/tasks/completed/TASK-412-basic-header-login-routing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-413",

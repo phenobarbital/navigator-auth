@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-145 — Basic and BasicEncrypted headers for BasicAuth login
 **Spec**: `sdd/specs/basicauth-authorization-headers.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-411
@@ -256,10 +256,15 @@ On the `client` fixture, each asserting the status, `_assert_no_fallback(client)
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-412
+- Feature: basicauth-authorization-headers
+- Implementation SHA: ded548afbe0d6400a2ed22d8924075953c25aa57
+- Closed at (UTC): 2026-12-28T14:56:33+00:00
+- Fix commits: ded548afbe0d6400a2ed22d8924075953c25aa57
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 2 · Duration: 711.3s · Tokens: n/a |
