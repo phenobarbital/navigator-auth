@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-144 — Entra resource bearer, Basic-transported API keys and API-key rotation
 **Spec**: `sdd/specs/entra-resource-bearer-apikey-rotation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-408
@@ -224,10 +224,15 @@ The test file is the deliverable: see the CREATE block above and the case list i
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-409
+- Feature: entra-resource-bearer-apikey-rotation
+- Implementation SHA: b4031ecaee86855b120fa16d65bd781daefe5e96
+- Closed at (UTC): 2026-12-28T17:00:31+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 471s · Tokens: n/a |

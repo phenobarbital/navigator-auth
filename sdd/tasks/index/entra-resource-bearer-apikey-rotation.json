@@ -237,7 +237,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -247,8 +247,9 @@
       "parallelism_notes": "Corrects the Navigator bearer branch of resource_middleware and _auth_middleware after TASK-408 extended them (navigator_auth/auth.py) and tests it on a route that also carries the TASK-408 Entra marker.",
       "assigned_to": null,
       "started_at": "2026-12-28T15:45:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-409-resource-route-oauth-token.md"
+      "completed_at": "2026-12-28T17:00:32+00:00",
+      "file": "sdd/tasks/completed/TASK-409-resource-route-oauth-token.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-410",
