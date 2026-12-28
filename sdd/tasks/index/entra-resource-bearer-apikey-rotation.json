@@ -128,7 +128,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -136,8 +136,9 @@
       "parallelism_notes": "Exclusive: adds identity migration 010 and its live tests run DDL against the disposable PostgreSQL of NAVAUTH_MIGRATIONS_TEST_DSN, shared with other migration tests. First task to modify navigator_auth/migrations/checks.py, tests/unit/migrations/test_checks.py and tests/unit/migrations/test_catalog.py.",
       "assigned_to": null,
       "started_at": "2026-12-28T15:45:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-404-apikey-rotation-migration.md"
+      "completed_at": "2026-12-28T15:49:14+00:00",
+      "file": "sdd/tasks/completed/TASK-404-apikey-rotation-migration.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-405",
