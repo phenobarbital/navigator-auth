@@ -447,7 +447,7 @@ async def test_issuer_requires_first_party_before_session_lookup(delegated, erro
 
 @pytest.mark.asyncio
 async def test_issuer_ticket_logs_in_once_without_leaking(caplog, backend):
-    """An issued local ticket has the response boundary and login replay semantics."""
+    """An issued local ticket keeps the response boundary; its login is in test_troctoken_impersonation."""
     handler = _issuer_handler()
     response = await handler.gen_token(_issuer_request(backend))
     payload = json.loads(response.body)
@@ -457,15 +457,6 @@ async def test_issuer_ticket_logs_in_once_without_leaking(caplog, backend):
     assert "uri" not in payload
     assert response.headers["Cache-Control"] == "no-store"
     assert payload["token"] not in caplog.text
-
-    login_request = make_mocked_request(
-        "POST",
-        "/api/v1/login",
-        headers={"Authorization": f"TrocToken {payload['token']}"},
-    )
-    assert (await backend.authenticate(login_request))["token"] == "jwt"
-    with pytest.raises(InvalidAuth):
-        await backend.authenticate(login_request)
 
 
 @pytest.mark.asyncio

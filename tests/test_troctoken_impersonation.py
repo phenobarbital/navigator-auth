@@ -1,24 +1,33 @@
 """TrocToken impersonation (FEAT-146)."""
 
 import asyncio
+import base64
+import hashlib
 import json
 import logging
 import os
+import secrets
 import time
+import warnings
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import jwt
 import pytest
+import pytest_asyncio
+import redis.asyncio as aioredis
 from aiohttp import web
 from aiohttp.streams import StreamReader
-from aiohttp.test_utils import make_mocked_request
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from navigator_session import AUTH_SESSION_OBJECT, SESSION_KEY, SessionData
+from navigator_session import AUTH_SESSION_OBJECT, SESSION_ID, SESSION_KEY, SESSION_STORAGE, SessionData
 
-from navigator_auth import conf
-from navigator_auth.backends import abstract
+from navigator_auth import AuthHandler, auth as auth_module, conf
+from navigator_auth.backends import abstract, troc
 from navigator_auth.backends.troc import TrocToken
+from navigator_auth.events.types import EVENT_TYPES, UserImpersonated
 from navigator_auth.exceptions import InvalidAuth
+from navigator_auth.handlers.recovery.revoke import SessionRevoker
 from navigator_auth.handlers.users.session import UserSession
 from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_decode, _b64url_encode
 from navigator_auth.libs.troctoken import TrocTokenCodec
@@ -244,3 +253,339 @@ async def test_gen_token_logs_actor_target_duration_only(backend, caplog):
         response = await _handler().gen_token(_issuer_request(backend, b'{"duration": 1800}'))
     assert f"actor={ACTOR_ID} target={TARGET_ID} duration=1800" in caplog.text
     assert json.loads(response.body)["token"] not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Redemption: refusals (stubbed identity store)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "actor, target",
+    [
+        ({"is_superuser": False}, {}),
+        ({"is_superuser": True, "is_active": False}, {}),
+        ({"is_superuser": True}, {"is_superuser": True}),
+    ],
+    ids=["demoted-actor", "disabled-actor", "promoted-target"],
+)
+async def test_redeem_rechecks_actor(backend, monkeypatch, actor, target):
+    """The refusal comes before the ticket is spent."""
+    records = {ACTOR_ID: _record(user_id=ACTOR_ID, **actor), TARGET_ID: _record(**target)}
+    backend.validate_user = AsyncMock(side_effect=lambda login=None, userid=None: records[userid])
+    backend._reject_disabled = AsyncMock()
+    backend.remember = AsyncMock()
+    claim = AsyncMock(return_value=True)
+    monkeypatch.setattr(troc, "claim_jti", claim)
+    backend._pool = None
+    ticket, _ = backend.codec.issue_impersonation(TARGET_ID, ACTOR_ID, 1800)
+    request = make_mocked_request("POST", "/api/v1/login", headers={"Authorization": f"TrocToken {ticket}"})
+
+    with pytest.raises(InvalidAuth):
+        await backend.authenticate(request)
+
+    claim.assert_not_awaited()
+    backend.remember.assert_not_awaited()
+
+
+def test_impersonation_event_is_registered():
+    assert EVENT_TYPES["UserImpersonated"] is UserImpersonated
+
+
+# ---------------------------------------------------------------------------
+# Redemption: live application (PostgreSQL and Redis)
+# ---------------------------------------------------------------------------
+
+_ACTOR_NAME, _TARGET_NAME = "feat146_actor", "feat146_target"
+_PASSWORD = "Feat146P@ss1234"
+_LOGIN_URL = "/api/v1/login"
+
+
+def _password_hash(password: str) -> str:
+    salt = secrets.token_hex(6)
+    key = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 80000, 32)
+    return f"pbkdf2_sha256$80000${salt}${base64.b64encode(key).decode()}"
+
+
+@pytest_asyncio.fixture
+async def live(monkeypatch):
+    """A started application with BasicAuth and TrocToken, one superuser and one normal user."""
+    monkeypatch.setattr(conf, "TROCTOKEN_KEYRING", _keyring_document())
+    monkeypatch.setattr(conf, "TROCTOKEN_ISSUE_BUDGET", 50)
+    app = web.Application()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        # secure_cookies also turns the session cookie on.
+        auth = AuthHandler(
+            secure_cookies=True,
+            backends=("navigator_auth.backends.BasicAuth", "navigator_auth.backends.TrocToken"),
+        )
+        auth.setup(app)
+    client = TestClient(TestServer(app))
+    cleanup = "DELETE FROM auth.users WHERE username IN ('feat146_actor', 'feat146_target')"
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            await client.start_server()
+        db_pool = app.get("authdb")
+        if db_pool is None:
+            pytest.skip("PostgreSQL pool ('authdb') was not created")
+        await db_pool.execute(cleanup)
+        for name, superuser in ((_ACTOR_NAME, "true"), (_TARGET_NAME, "false")):
+            await db_pool.execute(
+                "INSERT INTO auth.users (username, password, email, first_name, last_name, "
+                "is_active, is_superuser, is_new, is_staff) "
+                f"VALUES ('{name}', '{_password_hash(_PASSWORD)}', '{name}@example.test', "
+                f"'Feat', '146', true, {superuser}, false, true)"
+            )
+        for backend in auth.backends.values():
+            backend._callbacks = None
+
+        actor = await _password_login(client, _ACTOR_NAME)
+        target_id = None
+        async with await db_pool.acquire() as conn:
+            target_id = await conn.fetchval("SELECT user_id FROM auth.users WHERE username = $1", _TARGET_NAME)
+        env = SimpleNamespace(
+            client=client,
+            auth=auth,
+            storage=auth.session.storage,
+            actor=actor,
+            actor_id=jwt.decode(actor["token"], options={"verify_signature": False})["user_id"],
+            target_id=target_id,
+        )
+        try:
+            yield env
+        finally:
+            await _purge(env)
+            await db_pool.execute(cleanup)
+    finally:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            await client.close()
+
+
+async def _purge(env) -> None:
+    """Remove the Redis keys of the two test users."""
+    ids = {env.actor_id, env.target_id}
+    request = SimpleNamespace(app=env.client.server.app)
+    await SessionRevoker(env.storage._redis).purge_user_sessions(request, ids, [])
+    async with _redis(env) as redis:
+        await redis.delete(f"user:{_ACTOR_NAME}", f"user:{_TARGET_NAME}")
+        for uid in ids:
+            await redis.delete(f"auth:impersonation:{uid}", f"auth:user:jti:{uid}")
+
+
+def _redis(env) -> aioredis.Redis:
+    return aioredis.Redis(connection_pool=env.storage._redis)
+
+
+def _bearer(data: dict) -> dict:
+    return {"Authorization": f"Bearer {data['token']}"}
+
+
+async def _password_login(client: TestClient, username: str) -> dict:
+    response = await client.post(
+        _LOGIN_URL, json={"username": username, "password": _PASSWORD}, headers={"X-Auth-Method": "BasicAuth"}
+    )
+    assert response.status == 200, await response.text()
+    client.session.cookie_jar.clear()
+    return await response.json()
+
+
+async def _ticket(env, duration: int = 1800) -> str:
+    response = await env.client.post(
+        f"/api/v2/user/gen_token/{env.target_id}", json={"duration": duration}, headers=_bearer(env.actor)
+    )
+    assert response.status == 200, await response.text()
+    return (await response.json())["token"]
+
+
+async def _redeem(env, ticket: str):
+    env.client.session.cookie_jar.clear()
+    response = await env.client.post(_LOGIN_URL, headers={"Authorization": f"TrocToken {ticket}"})
+    env.client.session.cookie_jar.clear()
+    return response
+
+
+async def _impersonate(env, duration: int = 1800) -> dict:
+    response = await _redeem(env, await _ticket(env, duration))
+    assert response.status == 200, await response.text()
+    return await response.json()
+
+
+async def _bearer_status(env, data: dict) -> int:
+    env.client.session.cookie_jar.clear()
+    response = await env.client.get("/api/v1/user/session", headers=_bearer(data))
+    env.client.session.cookie_jar.clear()
+    return response.status
+
+
+def _cookie_max_age(env, response) -> int:
+    return int(response.cookies[env.storage.__name__]["max-age"])
+
+
+async def _keys(env, pattern: str) -> set:
+    async with _redis(env) as redis:
+        return {key async for key in redis.scan_iter(pattern)}
+
+
+@pytest.mark.asyncio
+async def test_no_refresh_token_no_vault(live, monkeypatch):
+    """The session names the actor, is capped, and has no refresh token, binding or vault."""
+    vault = AsyncMock(return_value=None)
+    monkeypatch.setattr(auth_module, "load_vault_for_session", vault)
+    publish = MagicMock()
+    monkeypatch.setattr(troc, "publish", publish)
+    log = MagicMock()
+    monkeypatch.setattr(live.auth.backends["TrocToken"].logger, "info", log)
+    ticket = await _ticket(live)
+    bindings = await _keys(live, "auth:refresh_binding:*")
+
+    response = await _redeem(live, ticket)
+    assert response.status == 200, await response.text()
+    data = await response.json()
+    sid = data[SESSION_ID]
+
+    claims = jwt.decode(data["token"], options={"verify_signature": False})
+    assert claims["act"] == {"sub": str(live.actor_id)}
+    assert claims["user_id"] == live.target_id
+    assert claims[SESSION_KEY] == f"impersonation:{sid}"
+    assert claims["exp"] <= time.time() + 1800
+    assert data["impersonator"] == {"user_id": live.actor_id, "username": f"{_ACTOR_NAME}@example.test"}
+    assert data[AUTH_SESSION_OBJECT]["user_id"] == live.target_id
+    assert not data[AUTH_SESSION_OBJECT]["superuser"]
+    assert "refresh_token" not in data
+    assert _cookie_max_age(live, response) <= 1800
+    async with _redis(live) as redis:
+        assert 0 < await redis.ttl(f"session:{sid}") <= 1800
+        assert await redis.sismember(f"auth:impersonation:{live.actor_id}", sid)
+        assert await redis.sismember(f"auth:impersonation:{live.target_id}", sid)
+    assert await _keys(live, "auth:refresh_binding:*") <= bindings
+    vault.assert_not_awaited()
+    event = publish.call_args.args[1]
+    assert isinstance(event, UserImpersonated)
+    assert (event.actor_user_id, event.user_id, event.duration) == (live.actor_id, live.target_id, 1800)
+    expected = f"actor={live.actor_id} target={live.target_id} duration=1800"
+    assert any(expected in str(call.args[0]) for call in log.call_args_list)
+    assert await _bearer_status(live, data) == 200
+
+    assert (await _redeem(live, ticket)).status == 401
+
+
+@pytest.mark.asyncio
+async def test_user_session_untouched(live):
+    await _password_login(live.client, _TARGET_NAME)
+    index = f"user:{_TARGET_NAME}"
+    async with _redis(live) as redis:
+        sid = await redis.get(index)
+        row, ttl = await redis.get(f"session:{sid}"), await redis.ttl(f"session:{sid}")
+
+    data = await _impersonate(live, 60)
+
+    assert data[SESSION_ID] != sid
+    async with _redis(live) as redis:
+        assert await redis.get(index) == sid
+        assert await redis.get(f"session:{sid}") == row
+        assert ttl - 30 <= await redis.ttl(f"session:{sid}") <= ttl
+
+
+@pytest.mark.asyncio
+async def test_session_expires_at_deadline(live):
+    """A later save of the session does not move the deadline."""
+    data = await _impersonate(live, 60)
+    sid = data[SESSION_ID]
+    request = make_mocked_request("GET", "/")
+    request[SESSION_STORAGE] = live.storage
+    session = await live.storage.load_session(request, {SESSION_ID: sid})
+    session["extra"] = "changed"
+    assert await live.storage.save_session(request, None, session) is not False
+
+    async with _redis(live) as redis:
+        assert 0 < await redis.ttl(f"session:{sid}") <= 60
+    assert jwt.decode(data["token"], options={"verify_signature": False})["exp"] <= time.time() + 60
+
+
+@pytest.mark.asyncio
+async def test_redirect_form_keeps_session(live):
+    ticket = await _ticket(live, 600)
+    live.client.session.cookie_jar.clear()
+    response = await live.client.get(f"{_LOGIN_URL}?auth={ticket}&redirect_uri=/", allow_redirects=False)
+    live.client.session.cookie_jar.clear()
+
+    assert response.status == 302
+    assert 0 < _cookie_max_age(live, response) <= 600
+    cookie = response.cookies[live.storage.__name__].value
+    sid = live.storage._decoder(cookie)["session_id"]
+    async with _redis(live) as redis:
+        row = live.storage._decoder(await redis.get(f"session:{sid}"))
+        assert 0 < await redis.ttl(f"session:{sid}") <= 600
+    assert row["user"] and row["impersonator"]["user_id"] == live.actor_id
+    assert "renewal_expires_at" in row
+    reply = await live.client.get("/api/v1/user/session", cookies={live.storage.__name__: cookie})
+    live.client.session.cookie_jar.clear()
+    assert reply.status == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["delete", "logout"])
+async def test_bearer_after_session_delete(live, ending):
+    """The token dies with its session: nothing is rebuilt, for the sid or for the target."""
+    data = await _impersonate(live)
+    sid = data[SESSION_ID]
+    if ending == "logout":
+        response = await live.client.get("/api/v1/logout?end_session=true", headers=_bearer(data))
+        assert response.status == 202
+    else:
+        async with _redis(live) as redis:
+            await redis.delete(f"session:{sid}")
+
+    assert await _bearer_status(live, data) == 401
+    async with _redis(live) as redis:
+        assert not await redis.exists(f"session:{sid}", f"user:{_TARGET_NAME}")
+
+
+@pytest.mark.asyncio
+async def test_revoking_actor_ends_impersonation(live):
+    data = await _impersonate(live)
+    actor = {"user_id": live.actor_id, "username": _ACTOR_NAME}
+
+    await SessionRevoker(live.storage._redis).revoke_user(SimpleNamespace(app=live.client.server.app), actor)
+
+    async with _redis(live) as redis:
+        assert not await redis.exists(f"session:{data[SESSION_ID]}", f"user:impersonation:{data[SESSION_ID]}")
+    assert await _bearer_status(live, data) == 401
+
+
+@pytest.mark.asyncio
+async def test_no_credential_escalation(live):
+    data = await _impersonate(live)
+
+    created = await live.client.post("/api/v1/token/create", headers=_bearer(data))
+    assert created.status == 403
+    issued = await live.client.post(f"/api/v2/user/gen_token/{live.target_id}", headers=_bearer(data))
+    assert issued.status == 403
+    exchanged = await live.client.post("/api/v1/auth/token", json={"refresh_token": data["token"]})
+    assert exchanged.status == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["remember", "cap", "index"])
+async def test_failed_cap_leaves_no_session(live, monkeypatch, failure):
+    """A failure after the ticket is spent answers 503 and leaves no session."""
+    ticket = await _ticket(live)
+    before = await _keys(live, "session:*"), await _keys(live, "user:impersonation:*")
+    if failure == "remember":
+        monkeypatch.setattr(SessionData, "save_encoded_data", AsyncMock(side_effect=ValueError("boom")))
+    elif failure == "cap":
+        monkeypatch.setattr(live.storage, "renew_session", AsyncMock(return_value=False))
+    else:
+        outage = web.HTTPServiceUnavailable(reason="Token storage unavailable")
+        monkeypatch.setattr(live.auth._idp, "index_token", AsyncMock(side_effect=outage))
+
+    response = await _redeem(live, ticket)
+
+    assert response.status == 503
+    assert await _keys(live, "session:*") <= before[0]
+    assert await _keys(live, "user:impersonation:*") <= before[1]
+    assert (await _redeem(live, ticket)).status == 401
