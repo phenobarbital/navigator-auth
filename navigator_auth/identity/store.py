@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from typing import Any, AsyncGenerator, Optional
 from collections.abc import Mapping
 from datetime import datetime, timezone
+from uuid import UUID
 
 from asyncdb.exceptions import NoDataFound
 from navconfig.logging import logging
@@ -94,6 +95,13 @@ class IdentityCredentialError(Exception):
         self.provider = provider
         self.field = field
         self.reason = reason
+
+
+class AzureResourceLinkNotFound(NoDataFound):
+    """No usable tenant-bound Azure link for a resource-token subject (FEAT-144).
+
+    Storage errors are never reported with this type.
+    """
 
 
 def _newest_first(rows: list[Any]) -> None:
@@ -484,6 +492,11 @@ class IdentityStore:
             "key_version": self._cipher.key_id,
             "auth_data": self._identity_profile(userinfo),
         }
+        # FEAT-144: only verified evidence naming this very account binds a tenant.
+        # Without it the key stays absent, so an update keeps the stored binding.
+        evidence = token.verified_tenant
+        if evidence and provider == "azure" and puid and str(evidence[1]) == str(puid).lower():
+            values["azure_tenant_id"] = evidence[0]
         token_values = {column: values[column] for column in ("refresh_token", "id_token")}
         async with self._connection() as conn:
             UserIdentity.Meta.connection = conn
@@ -521,6 +534,9 @@ class IdentityStore:
                 if delegated:
                     # the disconnected grant's secrets are cleared, never inherited
                     changes.update(refresh_token=token_values["refresh_token"], id_token=token_values["id_token"])
+                if "azure_tenant_id" not in values and (delegated or bound_puid != puid):
+                    # an unproven save never carries a binding across a grant or account change
+                    changes["azure_tenant_id"] = None
                 if not await _update_identity_row(conn, getattr(existing, "identity_id", None), bound_puid, changes):
                     raise NoDataFound(
                         f"{provider}: identity {existing.identity_id} changed while it was "
@@ -851,17 +867,19 @@ class IdentityStore:
                             f"{provider}: delegated account {puid} is already a linked identity; "
                             "the credential was not stored."
                         )
+                    # FEAT-144: a delegated grant never keeps a tenant binding
+                    changes = {**values, "azure_tenant_id": None}
                     if not await _update_identity_row(
                         conn,
                         getattr(identity, "identity_id", None),
                         getattr(identity, "provider_user_id", None),
-                        values,
+                        changes,
                     ):
                         raise NoDataFound(
                             f"{provider}: delegated account {puid} changed while "
                             "it was being saved; the credential was not stored."
                         )
-                    for key, value in values.items():
+                    for key, value in changes.items():
                         setattr(identity, key, value)
                     return identity
 
@@ -980,6 +998,39 @@ class IdentityStore:
                 else identity.auth_data or {}
             ),
         }
+
+    async def resolve_azure_resource_user(self, tenant_id: UUID, object_id: UUID) -> int:
+        """Return the sole linked user ID or refuse the request.
+
+        No token column is read. Two matching rows are refused even when only
+        one of them would be usable.
+
+        Args:
+            tenant_id: Verified ``tid`` of the resource token.
+            object_id: Verified ``oid`` of the resource token.
+
+        Returns:
+            The ``user_id`` owning the link.
+
+        Raises:
+            AzureResourceLinkNotFound: No enabled, non-delegated, tenant-bound
+                Azure link, or more than one. A ``NoDataFound`` subclass;
+                storage errors propagate with their own types.
+        """
+        sql = (
+            f"SELECT user_id, enabled, auth_data FROM {_IDENTITY_TABLE} "
+            "WHERE auth_provider = $1 AND azure_tenant_id = $2 AND provider_user_id = $3 LIMIT 2"
+        )
+        async with self._connection() as conn:
+            rows = await conn.fetch_all(sql, "azure", tenant_id, str(object_id))
+        if (
+            not rows
+            or len(rows) != 1
+            or rows[0]["enabled"] is not True
+            or carries_delegated_marker(rows[0]["auth_data"])
+        ):
+            raise AzureResourceLinkNotFound("azure: no usable linked identity for this subject.")
+        return rows[0]["user_id"]
 
     async def find_user_by_provider_account(
         self, provider: str, provider_user_id: str

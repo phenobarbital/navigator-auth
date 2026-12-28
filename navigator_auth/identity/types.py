@@ -5,6 +5,7 @@ import json
 from typing import Any, Optional
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
+from uuid import UUID
 
 
 def jwt_issued_at(token: Optional[str]) -> Optional[datetime]:
@@ -63,6 +64,9 @@ class TokenResponse:
     scopes: list = field(default_factory=list)
     provider_user_id: Optional[str] = None
     raw: dict = field(default_factory=dict)
+    #: FEAT-144: (tenant_id, object_id) proven by a trusted Azure sign-in or link. Internal evidence:
+    #: never serialised, never taken from caller input.
+    verified_tenant: Optional[tuple[UUID, UUID]] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         if self.expires_at is None and self.expires_in is not None:
