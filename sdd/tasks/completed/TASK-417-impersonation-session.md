@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-146 — TrocToken impersonation
 **Spec**: `sdd/specs/troctoken-impersonation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-414, TASK-415, TASK-416
@@ -311,10 +311,15 @@ _IMPERSONATION_TTL = 28800  # the longest impersonation
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-417
+- Feature: troctoken-impersonation
+- Implementation SHA: 7d831737d7c9ae7a83ead4139ac834d32da3c1e7
+- Closed at (UTC): 2026-12-28T21:02:30+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 442s · Tokens: n/a |
