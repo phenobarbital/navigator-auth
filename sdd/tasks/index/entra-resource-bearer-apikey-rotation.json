@@ -80,7 +80,7 @@
       "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": "2026-12-28T16:11:18+00:00",
       "file": "sdd/tasks/completed/TASK-401-resource-markers-settings.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-402",
@@ -141,7 +141,7 @@
       "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": "2026-12-28T15:49:14+00:00",
       "file": "sdd/tasks/completed/TASK-404-apikey-rotation-migration.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-405",
@@ -163,7 +163,7 @@
       "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": "2026-12-28T16:35:19+00:00",
       "file": "sdd/tasks/completed/TASK-405-apikey-rotation-endpoint.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-406",
@@ -184,7 +184,7 @@
       "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": "2026-12-28T16:02:52+00:00",
       "file": "sdd/tasks/completed/TASK-406-azure-identity-tenant-migration.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-407",
