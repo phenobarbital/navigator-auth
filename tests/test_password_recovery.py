@@ -931,7 +931,7 @@ class TestPurgeUserSessions:
             None, [self.USER_ID, self.OTHER_ID], failures
         )
 
-        assert failures == ["session_scan"]
+        assert failures == ["session_delete", "session_scan"]
         assert counts == {
             self.USER_ID: {"session": 0, "refresh_binding": 0},
             self.OTHER_ID: {"session": 0, "refresh_binding": 0},

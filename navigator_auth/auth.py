@@ -1464,6 +1464,9 @@ class AuthHandler:
         a failed non-Basic tag is only logged, as that exchange does not
         depend on it.
 
+        An impersonated login (``userdata["impersonator"]``) loads no vault
+        and, carrying no refresh token, gets no binding.
+
         Args:
             request: The login request.
             userdata: The dict returned by a backend's ``authenticate()`` /
@@ -1492,7 +1495,8 @@ class AuthHandler:
         try:
             session = await get_session(request, new=False)
             user_id = userdata.get("user_id") if isinstance(userdata, dict) else getattr(userdata, "user_id", None)
-            if session and user_id:
+            impersonated = isinstance(userdata, dict) and userdata.get("impersonator")
+            if session and user_id and not impersonated:
                 db_pool = request.app.get("authdb")
                 redis = request.app.get("redis")
 
@@ -2456,6 +2460,9 @@ class AuthHandler:
         """
         Basic Auth Middleware.
         Description: Basic Authentication for Basic, Token and Django.
+
+        A missing session is recreated from the token claims, except for an
+        impersonation token (``act`` claim), which answers 401.
         """
         if request.get(RESOURCE_AUTH_DONE) is True:
             return await handler(request)
@@ -2533,6 +2540,9 @@ class AuthHandler:
                     session = None
 
                 if not session:
+                    if payload.get("act"):
+                        # Rebuilding it would drop the deadline and undo a logout.
+                        raise self.Unauthorized(reason="Impersonation session has ended", code="session_ended")
                     self.logger.warning("Session Missing or Expired, recreating from Token")
                     try:
                         session = await get_session(request, payload, new=True)

@@ -9,7 +9,7 @@ summary: Wire contract, key provisioning, rotation and cutover for TrocToken 1.0
 
 TrocToken v2 is the only partner credential accepted by navigator-auth 1.0.0. It has two uses:
 
-- **Login tickets.** A superuser calls `POST /api/v2/user/gen_token/{userid}` to get a single-use ticket for one active local user. The ticket is sent once to `/api/v1/login` and opens a normal session.
+- **Login tickets.** A superuser calls `POST /api/v2/user/gen_token/{userid}` to get a single-use ticket for one active local user. The ticket is sent once to `/api/v1/login` and opens an impersonation session as that user, not a normal login. The session is time-limited, carries the superuser as its actor and cannot be refreshed. See Impersonation below.
 - **Access tokens.** A partner issuer holding an `access` key creates a token for one authorized user. Protected routes accept it until it expires or its key is withdrawn. Access tokens are reusable and are never accepted at login.
 
 Each credential is an AES-256-GCM JWE bound to one issuer, one subject and one purpose. Holders of a symmetric key can issue credentials, so provision keys only to trusted issuers and validators.
@@ -24,7 +24,7 @@ Partners and operators must migrate before the first v2 deployment. Each row lis
 
 | Removed in 1.0.0 | What happens now | Replacement |
 |---|---|---|
-| `GET` and `HEAD /api/v2/user/gen_token/{userid}` | Not routed. | `POST` on the same path. It returns JSON with `token` and `expires_at`, and no URI. |
+| `GET` and `HEAD /api/v2/user/gen_token/{userid}` | Not routed. | `POST` on the same path. It returns JSON with `token`, `expires_at` and `duration`, and no URI. The ticket opens an impersonation session. |
 | `redirect_uri` with the token in the header | `403`. | `redirect_uri` belongs to the link form: `/api/v1/login?auth=<ticket>&redirect_uri=<target>`. |
 | `X-Token` header | A TrocToken request that also sends `X-Token` gets `403`. | `?auth=<token>` or the `Authorization: TrocToken <token>` header. |
 | RNCryptor hex credentials and the CFB cipher branch | Rejected with `401`. | Compact JWE with `enc=A256GCM`. |
@@ -101,7 +101,7 @@ Example (synthetic values from `tests/test_troctoken_iat.py`, not real keys):
 The format is the [JWE Compact Serialization](https://www.rfc-editor.org/rfc/rfc7516.html#section-7.1) with [direct encryption](https://www.rfc-editor.org/rfc/rfc7518.html#section-4.5) and [A256GCM](https://www.rfc-editor.org/rfc/rfc7518.html#section-5.3). The profile is closed, with no negotiation, compression or remote key lookup.
 
 1. **Framing.** The ASCII input is at most 4096 characters and has exactly five dot-separated segments, `protected..iv.ciphertext.tag`. The encrypted-key segment is empty. Every other segment is canonical unpadded base64url. The IV is 12 bytes and the tag is 16 bytes. The ciphertext is not empty. Invalid UTF-8, duplicate JSON members and non-finite numbers are refused.
-2. **Protected header.** Exactly `alg` = `dir`, `enc` = `A256GCM`, `typ` = `troctoken-v2` and `kid`. The AAD is the ASCII bytes of the original protected segment. The `kid` selects one configured key. Authentication happens before any claim is trusted or any store is reached.
+2. **Protected header.** Exactly `alg` = `dir`, `enc` = `A256GCM`, `typ` and `kid`. `typ` is `troctoken-v2` for a login or access credential, or `troctoken-v2-imp` for an impersonation ticket (see Impersonation). A replica that does not know `troctoken-v2-imp` refuses those tickets, so every replica must run this release before the first ticket is issued. The AAD is the ASCII bytes of the original protected segment. The `kid` selects one configured key. Authentication happens before any claim is trusted or any store is reached.
 3. **Claims.** The plaintext is a JSON object with `iss`, `aud`, `purpose`, `sub`, `iat`, `exp` and `jti`:
    - `iss`, `aud` and `purpose` must match the trusted key record and the configured audience.
    - `sub` is a canonical positive decimal user ID string in the signed 64-bit range.
@@ -124,22 +124,24 @@ Decoded protected header: `{"alg":"dir","enc":"A256GCM","typ":"troctoken-v2","ki
 
 ## Usage Examples
 
-### 1. Issue a login ticket (superuser)
+### 1. Issue an impersonation ticket (superuser)
 
-The caller must hold an authenticated superuser session. Replace the placeholder with that session's cookie. The subject is the path segment `42`, a synthetic user ID.
+The caller must hold an authenticated superuser session. Replace the placeholder with that session's cookie. The subject is the path segment `42`, a synthetic user ID. The JSON body is optional; `duration` is the session length in seconds.
 
 ```bash
 curl -s -X POST "https://navigator.example.com/api/v2/user/gen_token/42" \
-  -H "Cookie: <superuser-session-cookie>"
+  -H "Cookie: <superuser-session-cookie>" \
+  -H "Content-Type: application/json" \
+  -d '{"duration": 3600}'
 ```
 
 Response (`200`, `Cache-Control: no-store`):
 
 ```json
-{"token": "<compact-jwe-login-ticket>", "expires_at": 1800000300}
+{"token": "<compact-jwe-login-ticket>", "expires_at": 1800000300, "duration": 3600}
 ```
 
-The caller never chooses the issuer, purpose or key. Hand the ticket to the partner's login flow promptly. It is valid for `TROCTOKEN_MAX_AGE` seconds at most and works once.
+The caller never chooses the issuer, purpose or key. Hand the ticket to the superuser's login flow promptly. `expires_at` is when the ticket itself stops working: it is valid for `TROCTOKEN_MAX_AGE` seconds at most and works once. It is not the end of the session, which is set by `duration` when the ticket is redeemed (see Impersonation).
 
 ### 2. Exchange the ticket for a session
 
@@ -149,7 +151,7 @@ curl -s "https://navigator.example.com/api/v1/login?auth=<compact-jwe-login-tick
 
 `GET` and `POST` both work with `?auth=`. With `&redirect_uri=<target>` the answer is a redirect to the target, with the session `token` and its `type` in the query, instead of JSON. The target must pass the trusted-redirect gate (`AUTH_TRUSTED_DOMAINS`); an untrusted one falls back to `AUTH_REDIRECT_URI`, and an empty one uses `TROCTOKEN_REDIRECT_URI`.
 
-The same ticket can instead be sent in a header, by `POST` only:
+An impersonation ticket opens an impersonation session, described in the Impersonation section. The same ticket can instead be sent in a header, by `POST` only:
 
 ```bash
 curl -s -X POST "https://navigator.example.com/api/v1/login" \
@@ -171,9 +173,61 @@ The path is a placeholder for a route your deployment protects; navigator-auth d
 
 | Status | When |
 |---|---|
-| `401` | A presented TrocToken credential is malformed, has the wrong framing or header, has an unknown or retired `kid`, has the wrong purpose, fails authentication, has an unauthorized or inactive subject, is expired, or was already used. The response does not say which check failed. |
-| `403` | The transport is forbidden: `X-Token`, `redirect_uri` with the token in the header, the token in both `?auth=` and the header, a repeated or empty `auth` parameter, a conflicting or duplicate selector, a `GET` login with the token in the header, or `?auth=` at login with no TrocToken backend enabled. Also: a non-superuser or inactive target on `gen_token`, and a protected standalone route with no credentials (`Missing credentials`). |
+| `400` | `gen_token` only: the JSON body is not an object, or `duration` is not an integer from `60` to `28800`. Booleans are refused. |
+| `401` | A presented TrocToken credential is malformed, has the wrong framing or header, has an unknown or retired `kid`, has the wrong purpose, fails authentication, has an unauthorized or inactive subject, is expired, or was already used. An impersonation ticket also gets `401` when its actor is no longer an active superuser or its target is a superuser. The response does not say which check failed. |
+| `403` | The transport is forbidden: `X-Token`, `redirect_uri` with the token in the header, the token in both `?auth=` and the header, a repeated or empty `auth` parameter, a conflicting or duplicate selector, a `GET` login with the token in the header, or `?auth=` at login with no TrocToken backend enabled. Also on `gen_token`: a caller whose session is not a superuser session, and a target that is missing, inactive or a superuser. Also: a protected standalone route with no credentials (`Missing credentials`). |
 | `503` | The identity store, the replay store or the key service is unavailable, or issuance is unavailable (no active key, budget exhausted, or no codec). The response carries no credentials. |
+
+## Impersonation
+
+A superuser can act as one active user for a fixed time. There is no separate endpoint for this: `gen_token` issues an impersonation ticket, and redeeming it at `/api/v1/login` opens the session. Nothing in the settings changes the default or the maximum duration.
+
+### Issuing
+
+- The caller needs a session whose user info has `superuser` true. A request that comes from an OAuth2 client token or from an impersonated session gets `403`.
+- The optional JSON body has one field, `duration`, an integer number of seconds from `60` to `28800`. The default is `3600`.
+- The target must exist, be active and not be a superuser. Otherwise the answer is `403`.
+- The response carries `token`, `expires_at` (when the ticket expires) and `duration` (the session length requested).
+
+### Redeeming
+
+`GET` or `POST /api/v1/login` with the ticket opens the session, over the same transports as any login ticket (`?auth=`, the `Authorization: TrocToken` header on `POST`, and `redirect_uri`). The session deadline is `duration` seconds from the moment the ticket is redeemed. It is never longer than the session store's maximum age, so the shorter of the two applies. The target's own session, if any, is not read, changed or shortened.
+
+Before the session is opened, the actor is checked again: it must still be an active superuser at redemption, and the target must still be active and not a superuser. A failed check answers `401` and the ticket is not spent.
+
+### What the session and token carry
+
+- The session key (`session["id"]` under the default `SESSION_KEY`) is `impersonation:{sid}`, where `sid` is a new random id. It is not the username. The session id is `sid`.
+- `session["impersonator"]` is `{"user_id": <actor id>, "username": <actor username>}`, and `session["auth_method"]` is `"impersonation"`.
+- The JWT carries the target's `user_id` and username. Its `act` claim is `{"sub": "<actor id>"}`, and its lifetime is the session deadline.
+- No refresh token is issued. The impersonated login does not load the target's vault and gets no refresh binding.
+
+### What is refused
+
+- Every endpoint that uses `first_party_only` answers `403` to an impersonated request, with the reason "Not available while impersonating".
+- The OAuth2 `authorize`, consent and device verification endpoints answer `403` to an impersonated request.
+- The OAuth2 grant list and revoke endpoints, SAML assertion issuing and `PUT /api/v2/user/in_session` answer `403` to an impersonated request. `GET /auth/basic/check_credentials` answers `401` to an impersonation token and to a revoked one. `in_session` also refuses OAuth2 client tokens. `in_session` also accepts, for every session, only the keys listed in `AUTH_SESSION_WRITABLE_KEYS` (comma separated, empty by default); keys that carry identity or authorization and keys starting with `_` are refused even when listed.
+- Superusers cannot be targets. `gen_token` answers `403` and redemption answers `401`.
+- Endpoints that do not use `first_party_only` do not refuse impersonation. Applications must check `session["impersonator"]` (or the `act` claim) themselves before any sensitive action of their own, and must read the target's identity from `user_id` and username, not from `session["id"]`.
+
+**Superuser detection is limited.** A user counts as a superuser when the user data has `superuser` or `is_superuser` set to `true`, or a `groups` list that contains `superuser`. A target is also refused when the user table has `is_superuser` or `auth.user_groups` makes it a member of the active `superuser` group, whatever the mapping; if that lookup fails, the request gets `503`. The actor checks read only the user data of the session or login. The default `AUTH_USER_MAPPING` in `navigator_auth/conf.py` maps `superuser` from `is_superuser` and has no `groups` key, so with the default mapping an actor needs the flag. The `gen_token` caller check reads only the `superuser` key, so a caller who is a superuser only through `is_superuser` or `groups` is refused at issuance.
+
+### Ending the session
+
+- At its deadline the session expires and the bearer token stops working. A bearer token whose session is gone answers `401` with the code `session_ended`.
+- `POST /api/v1/logout` with the impersonation session cookie deletes the session.
+- With a bearer token, logout revokes that token and keeps the session. Send `end_session=true` (query string or body) to delete the session as well.
+- `POST /api/v1/users/sessions/revoke` for either the target or the actor deletes the impersonation session.
+
+### Audit
+
+- Issuance is logged with the actor, the target and the duration.
+- A successful redemption is logged as "impersonation opened" with the same three values. A refused redemption is logged as a warning naming the actor and the target.
+- A `UserImpersonated` event is published on success. It carries `actor_user_id`, `duration` and the target's allow-listed user fields. A failure to publish is only logged, so the event is not a guarantee.
+
+### Behaviour change
+
+Before this release, every `gen_token` ticket opened an ordinary login. The session had the store's normal lifetime (`SESSION_TIMEOUT`), and the login response carried a refresh token. Now every ticket opens an impersonation session: it ends at its deadline, it has no refresh token, and it names the superuser as its actor. Any consumer that used these tickets as normal logins must change. The response also gained the `duration` field.
 
 ## Operations
 

@@ -703,6 +703,13 @@ class BasicAuth(BaseAuthBackend):
         try:
             token = await self._idp.get_payload(request)
             _, payload = self._idp.decode_token(code=token)
+            # This route rewrites the session from the token: an impersonation
+            # would lose its actor and deadline, a revoked token would revive one.
+            if "act" in payload:
+                raise InvalidAuth("Not available while impersonating", status=401)
+            auth = request.app.get("auth")
+            if auth is not None and await auth._token_is_revoked(payload):
+                raise InvalidAuth("Token has been revoked", status=401)
             username = payload.get(self.username_attribute)
             user = await self._idp.get_user(username)
             if not user:
@@ -710,6 +717,8 @@ class BasicAuth(BaseAuthBackend):
         except UserNotFound as err:
             self.logger.error(f"User Not Found: {err}")
             raise self.Unauthorized(reason="User Not Found") from err
+        except web.HTTPException:
+            raise
         except Exception as err:
             self.logger.error(f"Auth Middleware: Access Denied: {err}")
             raise self.Unauthorized(reason=err.message) from err

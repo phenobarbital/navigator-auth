@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-146 — TrocToken impersonation
 **Spec**: `sdd/specs/troctoken-impersonation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -193,10 +193,15 @@ _IMPERSONATION_PREFIX = "auth:impersonation:"
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-416
+- Feature: troctoken-impersonation
+- Implementation SHA: e2497ce88d9e43e0b77b1cfc06a6a53d1d934392
+- Closed at (UTC): 2026-12-28T20:40:47+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 2 · Duration: 653s · Tokens: n/a |

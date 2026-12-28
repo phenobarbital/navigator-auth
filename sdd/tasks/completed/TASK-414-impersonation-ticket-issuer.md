@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-146 — TrocToken impersonation
 **Spec**: `sdd/specs/troctoken-impersonation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -287,10 +287,15 @@ from navigator_auth.exceptions import InvalidAuth
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-414
+- Feature: troctoken-impersonation
+- Implementation SHA: a04e8a294a52b4d9618c1a5026aee4d3233949b6
+- Closed at (UTC): 2026-12-28T20:43:54+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 · Duration: 172s · Tokens: n/a |

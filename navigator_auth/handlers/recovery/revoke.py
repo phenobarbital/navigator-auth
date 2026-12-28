@@ -15,6 +15,8 @@ best-effort so one failing deletion never aborts the rest:
     ``AuthHandler._token_is_revoked`` finds them);
   - a scan of the session Redis that deletes every session and refresh
     binding of the given users, whichever identity their session index uses.
+  - impersonation sessions indexed for a target or actor under
+    ``auth:impersonation:{user_id}``.
 """
 
 import json
@@ -29,6 +31,7 @@ from navigator_session import SESSION_KEY
 from redis.client import NEVER_DECODE
 
 from navigator_auth.conf import AUTH_SESSION_OBJECT
+from navigator_auth.libs.troctoken import _IMPERSONATION_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -147,13 +150,42 @@ class SessionRevoker:
                 type(exc).__name__,
             )
 
+    async def revoke_impersonations(self, request, user_id: int, failures: Optional[list[str]] = None) -> int:
+        """Delete the impersonation sessions a user opened or is the target of.
+
+        Never raises. The set is deleted last, so a failed run can be repeated.
+
+        Args:
+            request: Current request; its session storage selects the database.
+            user_id: Local user id, as target or as actor.
+            failures: Receives ``"session_delete"`` when a step fails.
+
+        Returns:
+            The number of sessions deleted.
+        """
+        revoked = 0
+        key = f"{_IMPERSONATION_PREFIX}{user_id}"
+        try:
+            async with aioredis.Redis(connection_pool=self._pool_for(request)) as redis:
+                for sid in await redis.smembers(key):
+                    if await redis.delete(f"session:{sid}"):
+                        revoked += 1
+                    await redis.delete(f"user:impersonation:{sid}")
+                await redis.delete(key)
+        except Exception as exc:  # pylint: disable=W0703
+            self._record_delete_failure(failures if failures is not None else [], exc)
+        return revoked
+
     async def _revoke_session(self, user, failures: Optional[list[str]] = None, request=None) -> int:
+        revoked = 0
+        user_id = _user_id_of(user)
+        if user_id is not None:
+            revoked += await self.revoke_impersonations(request, user_id, failures)
         username = _username_of(user)
         if not username:
             if failures is not None:
                 failures.append("username_missing")
-            return 0
-        revoked = 0
+            return revoked
         try:
             async with aioredis.Redis(connection_pool=self._pool_for(request)) as redis:
                 session_id = await redis.get(f"user:{username}")
@@ -270,6 +302,8 @@ class SessionRevoker:
         if not counts:
             return counts
         targets = set(counts)
+        for uid in targets:
+            counts[uid]["session"] += await self.revoke_impersonations(request, uid, failures)
         # Bindings are written with json.dumps by AuthHandler, not by the session storage.
         decoders = {
             "session": getattr(self._session_storage(request), "_decoder", None) or json.loads,

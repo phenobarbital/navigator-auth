@@ -969,6 +969,12 @@ AUTH_PROTECTED_GROUPS = [
     e.strip() for e in config.get("AUTH_PROTECTED_GROUPS", fallback="superuser,security_admin").split(",") if e.strip()
 ]
 
+# Keys a client may write into its own session (PUT /api/v2/user/in_session).
+# Empty by default: nothing is writable. Keys the server trusts are refused even when listed.
+AUTH_SESSION_WRITABLE_KEYS = frozenset(
+    e.strip() for e in config.get("AUTH_SESSION_WRITABLE_KEYS", fallback="").split(",") if e.strip()
+)
+
 # ABAC Hot-Reload Interval (seconds). Default: 0 (disabled).
 ABAC_RELOAD_INTERVAL = config.getint("ABAC_RELOAD_INTERVAL", fallback=0)
 

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-146 — TrocToken impersonation
 **Spec**: `sdd/specs/troctoken-impersonation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-417
@@ -132,10 +132,15 @@ No code tests. The validation command checks the page.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-418
+- Feature: troctoken-impersonation
+- Implementation SHA: d127ec8023ace6122b0e6f2cb0f19e45e941fef6
+- Closed at (UTC): 2026-12-28T21:06:50+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 193s · Tokens: n/a |
