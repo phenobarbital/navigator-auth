@@ -902,8 +902,10 @@ async def test_password_reset_deletes_session(live):
 @pytest.mark.asyncio
 async def test_revocation_kills_impersonation(live):
     """Target and actor indexes are revoked through both SessionRevoker entry points."""
-    target = (await _login(live, "feat127_normaluser", "NormalP@ss1234"))["user_id"]
-    actor = (await _login(live, "feat127_superuser", "SuperP@ss1234"))["user_id"]
+    target_login = await _login(live, "feat127_normaluser", "NormalP@ss1234")
+    actor_login = await _login(live, "feat127_superuser", "SuperP@ss1234")
+    target = target_login["user_id"]
+    actor = actor_login["user_id"]
     conn = await _session_redis(live)
     revoker = SessionRevoker(conn.connection_pool)
     request = SimpleNamespace(app=live.server.app)
@@ -938,6 +940,8 @@ async def test_revocation_kills_impersonation(live):
         assert await conn.get(f"session:{purged[actor]}") is None
         assert await conn.get(f"session:{untouched}") == "other-user"
         assert await conn.get(f"user:impersonation:{untouched}") == "other-user"
+        assert await conn.get(f"session:{target_login['session_id']}") is not None
+        assert await conn.get(f"session:{actor_login['session_id']}") is not None
         assert await conn.smembers(keys[0]) == set()
         assert await conn.smembers(keys[1]) == set()
 
@@ -948,10 +952,12 @@ async def test_revocation_kills_impersonation(live):
         failures = []
         counts = await revoker.purge_user_sessions(request, [target, actor], failures)
         assert failures == []
-        assert counts[target]["session"] == 1
-        assert counts[actor]["session"] == 1
+        assert counts[target]["session"] == 2
+        assert counts[actor]["session"] == 2
         assert await conn.get(f"session:{purged[target]}") is None
         assert await conn.get(f"session:{purged[actor]}") is None
+        assert await conn.get(f"session:{target_login['session_id']}") is None
+        assert await conn.get(f"session:{actor_login['session_id']}") is None
     finally:
         await conn.delete(
             *keys,

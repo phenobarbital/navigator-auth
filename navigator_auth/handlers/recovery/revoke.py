@@ -305,13 +305,15 @@ class SessionRevoker:
         if not counts:
             return counts
         targets = set(counts)
+        impersonation_failures = []
         for uid in targets:
-            counts[uid]["session"] += await self.revoke_impersonations(request, uid, failures)
+            counts[uid]["session"] += await self.revoke_impersonations(request, uid, impersonation_failures)
         # Bindings are written with json.dumps by AuthHandler, not by the session storage.
         decoders = {
             "session": getattr(self._session_storage(request), "_decoder", None) or json.loads,
             "refresh_binding": json.loads,
         }
+        scan_failed = False
         try:
             async with aioredis.Redis(connection_pool=self._pool_for(request)) as redis:
                 async for kind, key, raw in self._scan_rows(redis):
@@ -329,8 +331,13 @@ class SessionRevoker:
                     except Exception as exc:  # pylint: disable=W0703
                         self._record_delete_failure(failures, exc)
         except Exception as exc:  # pylint: disable=W0703
+            scan_failed = True
             failures.append("session_scan")
             logger.warning("SessionRevoker: session scan failed: %s", type(exc).__name__)
+        if not scan_failed:
+            for failure in impersonation_failures:
+                if failure not in failures:
+                    failures.append(failure)
         return counts
 
     @staticmethod
