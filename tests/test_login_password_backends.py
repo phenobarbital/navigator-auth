@@ -163,10 +163,10 @@ def _assert_no_fallback(client) -> None:
     client.anonymous.assert_not_awaited()
 
 
-async def _assert_refused(client, *, method: str, url: str, **kwargs) -> None:
-    """Assert a terminal refusal never mints a login token or falls back."""
+async def _assert_refused(client, *, method: str, url: str, status: int = 400, **kwargs) -> None:
+    """Assert a terminal refusal has ``status``, mints no login token and never falls back."""
     response = await client.request(method, url, allow_redirects=False, **kwargs)
-    assert response.status in (400, 401, 403)
+    assert response.status == status
     assert response.headers["Cache-Control"] == "no-store"
     assert "token" not in await response.text()
     _assert_no_fallback(client)
@@ -249,14 +249,14 @@ async def test_basic_header_selection_wrong_and_unknown_user_are_terminal(client
 async def test_basic_header_selection_missing_or_overriding_backend_is_unauthorized(client):
     """A Basic-family header never selects a missing or subclassed backend."""
     del client.handler.backends["BasicAuth"]
-    await _assert_refused(client, method="POST", url=LOGIN, headers={"Authorization": _basic(USER, "good")})
+    await _assert_refused(client, method="POST", url=LOGIN, status=401, headers={"Authorization": _basic(USER, "good")})
 
     class OverridingBasicAuth(BasicAuth):
         authenticate = AsyncMock()
 
     override = object.__new__(OverridingBasicAuth)
     client.handler.backends["BasicAuth"] = override
-    await _assert_refused(client, method="POST", url=LOGIN, headers={"Authorization": _basic(USER, "good")})
+    await _assert_refused(client, method="POST", url=LOGIN, status=401, headers={"Authorization": _basic(USER, "good")})
     override.authenticate.assert_not_awaited()
 
 
