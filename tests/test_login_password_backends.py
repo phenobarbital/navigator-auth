@@ -5,6 +5,7 @@ password never ends in an anonymous session.
 """
 
 import base64
+import io
 import json
 import logging
 from types import SimpleNamespace
@@ -244,7 +245,7 @@ async def test_basic_header_selection_oversized_body_is_413(client):
         url=LOGIN,
         status=413,
         headers={"Authorization": _basic(USER, "good")},
-        data=b"x" * (1024**2 + 1),
+        data=io.BytesIO(b"x" * (1024**2 + 1)),
     )
     client.handler.backends["BasicAuth"].open_session.assert_not_awaited()
 
