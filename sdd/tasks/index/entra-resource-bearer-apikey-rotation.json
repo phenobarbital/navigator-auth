@@ -110,7 +110,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -120,8 +120,9 @@
       "parallelism_notes": "Reads the __allow_basic_apikeys__ marker created by TASK-401 (navigator_auth/decorators.py). First task to modify navigator_auth/auth.py, navigator_auth/backends/api.py and navigator_auth/abac/guardian.py.",
       "assigned_to": null,
       "started_at": "2026-12-28T15:45:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-403-resource-dispatch-basic-apikey.md"
+      "completed_at": "2026-12-28T16:29:11+00:00",
+      "file": "sdd/tasks/completed/TASK-403-resource-dispatch-basic-apikey.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-404",
