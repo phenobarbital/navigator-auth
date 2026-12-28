@@ -507,6 +507,8 @@ tests:
 - tests/unit/identity/test_credential_authorization.py
 markers: none
 
+### Validation Notes
+
 The first six files are new. Include the integration cases in these files. Run live migration and
 rotation tests against disposable PostgreSQL using `NAVAUTH_MIGRATIONS_TEST_DSN` and the existing
 `tests/unit/migrations/_live.py` helpers. Do not count skips as evidence for release acceptance.
