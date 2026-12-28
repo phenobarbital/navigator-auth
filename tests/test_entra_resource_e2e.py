@@ -20,7 +20,7 @@ from navigator_auth.abac.policies.evaluator import PolicyEvaluator
 from navigator_auth.abac.policies.resource_policy import ResourcePolicy
 from navigator_auth.abac.policies.resources import ResourceType
 from navigator_auth.backends import jwksutils
-from navigator_auth.decorators import allow_entra_bearer
+from navigator_auth.decorators import allow_entra_bearer, policy_allows, user_session
 from tests.test_entra_resource_bearer import (  # noqa: F401  (resource_keypair is a fixture)
     OID,
     _configure_resource,
@@ -47,6 +47,31 @@ async def reports(request: web.Request) -> web.Response:
     return web.json_response({"user_id": request["userdata"]["user_id"], "allowed": filtered.allowed})
 
 
+@allow_entra_bearer
+async def guarded(request: web.Request) -> web.Response:
+    allowed, *_ = await policy_allows(
+        request.query["policy"].split(","),
+        request,
+        action="tool:execute",
+        resource="named_report",
+        resource_type=ResourceType.TOOL,
+        require_all=True,
+    )
+    return web.json_response({"allowed": allowed})
+
+
+@allow_entra_bearer
+@user_session()
+async def who(request: web.Request, session=None, user=None) -> web.Response:
+    return web.json_response({"user_id": session["user_id"], "username": user.username})
+
+
+def _policy(name, effect, subjects, resource="named_report"):
+    return ResourcePolicy(
+        name=name, effect=effect, resources=[f"tool:{resource}"], actions=["tool:execute"], subjects=subjects
+    )
+
+
 @pytest_asyncio.fixture
 async def served(monkeypatch, resource_keypair):  # noqa: F811
     """A running application with one tenant-bound link and one ABAC policy."""
@@ -70,19 +95,17 @@ async def served(monkeypatch, resource_keypair):  # noqa: F811
     user = {"user_id": 7, "username": "carol", "email": "c@example.test", "is_active": True, "groups": ["finance"]}
     auth._entra_resource.validate_user = AsyncMock(return_value=user)
 
-    evaluator = PolicyEvaluator()
-    evaluator.load_policies(
-        [
-            ResourcePolicy(
-                name="finance-reads-reports",
-                effect=PolicyEffect.ALLOW,
-                resources=["tool:read_report"],
-                actions=["tool:execute"],
-                subjects={"groups": ["finance"]},
-            )
-        ]
-    )
-    app["security"] = Guardian(PDP(storage=AsyncMock(), policies=[], evaluator=evaluator))
+    policies = [
+        _policy("finance-reads-reports", PolicyEffect.ALLOW, {"groups": ["finance"]}, resource="read_report"),
+        _policy("finance-only", PolicyEffect.ALLOW, {"groups": ["finance"]}),
+        _policy("anyone", PolicyEffect.ALLOW, {"groups": ["*"]}),
+        _policy("not-finance", PolicyEffect.DENY, {"groups": ["finance"]}),
+    ]
+    pdp = PDP(storage=AsyncMock(), policies=policies, evaluator=PolicyEvaluator())
+    app["abac"] = pdp
+    app["security"] = Guardian(pdp)
+    app.router.add_get("/guarded", guarded)
+    app.router.add_get("/who", who)
     app.router.add_get("/reports", reports)
 
     client = TestClient(TestServer(app))
@@ -116,3 +139,25 @@ async def test_unlinked_and_disabled_subjects_never_reach_abac(served):
     database.fetch_all.return_value = [_link_row()]
     user["is_active"] = False
     assert (await client.get("/reports", headers=headers)).status == 401
+
+
+@pytest.mark.asyncio
+async def test_named_policies_see_the_resource_identity(served):
+    """check_access/policy_allows evaluate the caller's groups, so a group DENY applies."""
+    client, headers, _, _ = served
+
+    async def decision(policy):
+        response = await client.get("/guarded", params={"policy": policy}, headers=headers)
+        assert response.status == 200, await response.text()
+        return (await response.json())["allowed"]
+
+    assert await decision("finance-only") is True
+    assert await decision("anyone") is True
+    assert await decision("anyone,not-finance") is False
+
+
+@pytest.mark.asyncio
+async def test_user_session_receives_the_resource_identity(served):
+    client, headers, _, _ = served
+    response = await client.get("/who", headers=headers)
+    assert response.status == 200, await response.text()

@@ -33,11 +33,16 @@ def _is_path_excluded(request: web.Request) -> bool:
 F = TypeVar("F", bound=Callable[..., Any])
 
 
-async def _policy_session(request: web.Request) -> Any:
-    """Return what authorization decorators read: the session, or the verified resource identity."""
+def _resource_identity(request: web.Request) -> Optional[dict]:
+    """Return the identity of a resource credential (imported late: the backends import this module)."""
     from .backends.api import resource_identity
 
-    identity = resource_identity(request)
+    return resource_identity(request)
+
+
+async def _policy_session(request: web.Request) -> Any:
+    """Return what authorization decorators read: the session, or the verified resource identity."""
+    identity = _resource_identity(request)
     return identity if identity is not None else await get_session(request)
 
 
@@ -133,7 +138,8 @@ def user_session() -> Callable[[F], F]:
             # avoid check on OPTION method:
             if request.method == hdrs.METH_OPTIONS:
                 return await handler(*args, **kwargs)
-            session = await get_session(request, new=False)
+            identity = _resource_identity(request)
+            session = identity if identity is not None else await get_session(request, new=False)
             try:
                 user = session.decode("user")
             except (AttributeError, TypeError, RuntimeError):
@@ -144,7 +150,9 @@ def user_session() -> Callable[[F], F]:
             if not user and hasattr(request, "user") and request.user is not None:
                 user = request.user
             request["session"] = session
-            _attach_vault_to_request(request, session)
+            # A resource credential has no session, so no vault is opened for it.
+            if identity is None:
+                _attach_vault_to_request(request, session)
             # Attach session and user to the request, as _method_wrapper does;
             # a middleware-attached user must never be replaced with None.
             request.session = session
@@ -164,7 +172,8 @@ def user_session() -> Callable[[F], F]:
             # avoid check on OPTION method:
             if request.method == hdrs.METH_OPTIONS:
                 return await method(self, *args, **kwargs)
-            session = await get_session(request, new=False)
+            identity = _resource_identity(request)
+            session = identity if identity is not None else await get_session(request, new=False)
             try:
                 user = session.decode("user")
             except (AttributeError, TypeError, RuntimeError):
@@ -177,7 +186,9 @@ def user_session() -> Callable[[F], F]:
             self.user = user
             request.session = session
             request.user = user
-            _attach_vault_to_request(request, session)
+            # A resource credential has no session, so no vault is opened for it.
+            if identity is None:
+                _attach_vault_to_request(request, session)
             return await method(self, *args, **kwargs)
 
         return wrapped_method
@@ -1354,10 +1365,12 @@ async def _abac_eval_context(request: web.Request) -> Any:
     """Build an ``EvalContext`` for the current request, as the PDP does."""
     from navigator_auth.abac.context import EvalContext
 
-    try:
-        session = await get_session(request, new=False)
-    except RuntimeError:
-        session = None
+    session = _resource_identity(request)
+    if session is None:
+        try:
+            session = await get_session(request, new=False)
+        except RuntimeError:
+            session = None
     user = None
     userinfo = None
     if session is not None:

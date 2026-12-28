@@ -2543,6 +2543,8 @@ class AuthHandler:
                                 user = await self._idp.user_from_id(token_user_id)
                             else:
                                 user = await self._bearer_user(payload)
+                        except IdentityStoreUnavailable as ex:
+                            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from ex
                         except Exception as ex:
                             self.logger.warning(f"Could not fetch user for recreated session: {type(ex).__name__}")
 
@@ -2584,6 +2586,10 @@ class AuthHandler:
                                 if user:
                                     await session.save_encoded_data(request, "user", user)
                                     user.is_authenticated = True
+                            except IdentityStoreUnavailable as ex:
+                                raise web.HTTPServiceUnavailable(
+                                    reason="Authentication temporarily unavailable"
+                                ) from ex
                             except Exception as ex:
                                 self.logger.warning(f"Could not resolve user from payload: {type(ex).__name__}")
                         if not user:

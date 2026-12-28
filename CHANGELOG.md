@@ -25,6 +25,18 @@
 - Navigator OAuth2 server tokens can authenticate resource routes and remain
   subject to their declared scopes.
 
+## Configuration
+
+- `RESOURCE_ROUTE_AUDIENCES` (empty by default) lists this application's own
+  resource URIs. A resource-bound OAuth2 user token is accepted on an opted-in
+  route only for one of them.
+
+## Changed behaviour
+
+- A bearer request whose session user cannot be resolved now gets `401` (`503`
+  when the user store is unavailable) instead of reaching the handler.
+- A numeric `user_id` claim is no longer looked up as a username.
+
 ## Migrations
 
 - `identity/010_api_keys_rotation.sql` records an API key's single predecessor

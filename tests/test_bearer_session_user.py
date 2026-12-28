@@ -7,6 +7,7 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 from navigator_auth import AuthHandler
+from navigator_auth.exceptions import IdentityStoreUnavailable
 
 
 def _auth() -> AuthHandler:
@@ -48,5 +49,25 @@ async def test_session_user_error_never_reaches_the_handler():
     request = make_mocked_request("GET", "/private", app=web.Application())
     with patch("navigator_auth.auth.get_session", AsyncMock(return_value=MagicMock())):
         with pytest.raises(web.HTTPUnauthorized):
+            await auth._auth_middleware(request, handler)
+    handler.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_user_store_outage_is_a_503():
+    auth = _auth()
+    auth._idp.get_payload = AsyncMock(return_value="token")
+    auth._idp.decode_token = MagicMock(return_value=("jwt", {"user_id": 1}))
+    auth.verify_exceptions = AsyncMock(return_value=False)
+    for name in ("_device_token_revoked", "_token_is_revoked"):
+        setattr(auth, name, AsyncMock(return_value=False))
+    for name in ("_oauth_generation_ok", "_user_enabled"):
+        setattr(auth, name, AsyncMock(return_value=True))
+    auth.get_session_user = AsyncMock(return_value=None)
+    auth._idp.user_from_id = AsyncMock(side_effect=IdentityStoreUnavailable())
+    handler = AsyncMock(return_value=web.Response())
+    request = make_mocked_request("GET", "/private", app=web.Application())
+    with patch("navigator_auth.auth.get_session", AsyncMock(return_value=MagicMock())):
+        with pytest.raises(web.HTTPServiceUnavailable):
             await auth._auth_middleware(request, handler)
     handler.assert_not_awaited()
