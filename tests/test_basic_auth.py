@@ -23,7 +23,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient, make_mocked_request
 from multidict import CIMultiDict
 from navigator_session import SESSION_KEY
-from navigator_auth.backends.basic import BasicAuth
+from navigator_auth.backends.basic import BASIC_HEADER_LOGIN, BasicAuth
 from navigator_auth.exceptions import InvalidAuth, TooManyAttempts
 from tests.test_credential_envelope import make_envelope
 
@@ -1572,6 +1572,8 @@ async def header_client():
     backend._open_envelope = _open
 
     async def _handler(request: web.Request) -> web.Response:
+        if request.path == "/":  # the login dispatcher marks the request; "/resource" is any other route
+            request[BASIC_HEADER_LOGIN] = True
         try:
             return web.json_response(await backend.get_payload(request))
         except InvalidAuth as err:
@@ -1579,6 +1581,7 @@ async def header_client():
 
     app = web.Application()
     app.router.add_route("*", "/", _handler)
+    app.router.add_route("*", "/resource", _handler)
     async with TestClient(TestServer(app)) as client:
         client.backend, client.opened = backend, opened
         yield client
@@ -1617,6 +1620,13 @@ async def _expect(client: TestClient, status: int, result, **kwargs):
     body = await resp.json()
     assert resp.status == status, f"{kwargs!r}: {resp.status}: {body!r}"
     assert body == ({"error": result} if status != 200 else result), f"{kwargs!r}: {body!r}"
+
+
+@pytest.mark.parametrize("value", ["Basic dGVzdDoxMjM0", "BasicEncrypted v1.x"])
+async def test_basic_header_ignored_outside_login(header_client, value):
+    """A protected route never takes a password from the header (AC7)."""
+    await _expect(header_client, 200, [None, None], url="/resource", headers={"Authorization": value})
+    assert header_client.opened == []
 
 
 async def test_basic_pair_supplied_vector(header_client):

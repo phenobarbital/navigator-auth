@@ -62,6 +62,8 @@ _BASIC_MARKER = "encrypted"
 #: Base64 length of the marker, its colon and the longest envelope (5476).
 _BASIC_TOKEN_MAX = 4 * ((ENVELOPE_MAX_LENGTH + len(_BASIC_MARKER) + 1 + 2) // 3)
 _PROOF_FIELDS = frozenset(("pow", "unlock_code"))
+#: Request key set by the login dispatcher: only then are header credentials read.
+BASIC_HEADER_LOGIN = "navigator_auth.basic_header_login"
 
 
 class BasicUser(AuthUser):
@@ -351,16 +353,17 @@ class BasicAuth(BaseAuthBackend):
         """Return ``[user, password]`` from the request, or ``[None, None]``.
 
         GET never accepts a plaintext password. With AUTH_BASIC_SECURITY on, GET
-        and POST accept only the encrypted envelope (field ``credentials``). A
-        ``Basic`` or ``BasicEncrypted`` Authorization header is the only source of
-        a POST that carries one (see :meth:`_header_payload`).
+        and POST accept only the encrypted envelope (field ``credentials``). At
+        login, a ``Basic`` or ``BasicEncrypted`` Authorization header is the only
+        source of a POST that carries one (see :meth:`_header_payload`). On other
+        routes the header is not read.
 
         Raises:
             InvalidAuth: Status 400 for a refused plaintext password or an
                 envelope that cannot be opened.
             web.HTTPServiceUnavailable: The handshake store is unavailable.
         """
-        if (scheme := self._basic_login_scheme(request)) is not None:
+        if request.get(BASIC_HEADER_LOGIN) and (scheme := self._basic_login_scheme(request)) is not None:
             # Terminal: a refused header never falls back to the body or the query.
             return await self._header_payload(request, scheme)
         ctype = request.content_type

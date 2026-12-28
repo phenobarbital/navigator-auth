@@ -45,7 +45,7 @@ from .security_state import setup_security_state_tables
 from .backends.idp import IdentityProvider
 from .backends.abstract import user_is_active
 from .security_state.active import is_user_enabled, setup_active_cache
-from .backends.basic import BasicAuth
+from .backends.basic import BASIC_HEADER_LOGIN, BasicAuth
 from .backends.external import ExternalAuth
 from .libs.credential_envelope import ENVELOPE_FIELD
 from .backends.troc import extract_troc_v2
@@ -1274,6 +1274,7 @@ class AuthHandler:
             backend = self.backends.get("BasicAuth")
             if backend is None or type(backend).authenticate is not BasicAuth.authenticate:
                 raise self.Unauthorized(reason="Invalid Credentials")
+            request[BASIC_HEADER_LOGIN] = True
             return await self._backend_auth(request, backend)
         if extract_troc_v2(request) is not None:
             return await self._login_token(request)
