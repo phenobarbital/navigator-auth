@@ -432,8 +432,11 @@ class APIKeyAuth(BaseAuthBackend):
                 allowed = route_marked(request, "__allow_basic_apikeys__")
             else:
                 # A method-level mark counts on resource routes only: other routes keep their behaviour.
+                resource_route = route_marked(request, "__allow_basic_apikeys__") or route_marked(
+                    request, "__allow_entra_bearer__"
+                )
                 allowed = getattr(request.match_info.handler, "__allow_apikeys__", False) or (
-                    route_marked(request, "__allow_basic_apikeys__") and route_marked(request, "__allow_apikeys__")
+                    resource_route and route_marked(request, "__allow_apikeys__")
                 )
             if not allowed:
                 outcome = "not_allowed"
