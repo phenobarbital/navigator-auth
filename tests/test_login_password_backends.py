@@ -212,7 +212,11 @@ async def test_basic_header_selection_get_is_terminal(client, scheme):
         ({"Authorization": _basic(USER, "good"), "X-Auth-Method": "AzureAuth"}, None, "AzureAuth"),
         ({"Authorization": _basic(USER, "good"), "X-Auth-Method": "TrocToken"}, None, "TrocToken"),
         ({"Authorization": _basic(USER, "good"), "X-Auth-Method": "Unknown"}, None, "Unknown"),
-        ([("Authorization", _basic(USER, "good")), ("X-Auth-Method", "BasicAuth"), ("X-Auth-Method", "BasicAuth")], None, None),
+        (
+            [("Authorization", _basic(USER, "good")), ("X-Auth-Method", "BasicAuth"), ("X-Auth-Method", "BasicAuth")],
+            None,
+            None,
+        ),
         ({"Authorization": _basic(USER, "good"), "X-Token": ""}, None, None),
         ({"Authorization": _basic(USER, "good"), "X-API-KEY": ""}, None, None),
         ({"Authorization": _basic(USER, "good")}, {"auth": ""}, None),

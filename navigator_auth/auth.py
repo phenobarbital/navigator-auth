@@ -1254,6 +1254,7 @@ class AuthHandler:
 
     async def _authenticate_login(self, request: web.Request) -> Any:
         """Authenticate with a header, token, selector, or backend-loop path."""
+
         if BasicAuth._basic_login_scheme(request) is not None:
             # FEAT-145: terminal. One password backend, one try, no fallback to another credential.
             try:
