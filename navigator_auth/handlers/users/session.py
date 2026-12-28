@@ -5,11 +5,12 @@ from asyncdb.exceptions import NoDataFound
 from datamodel.exceptions import ValidationError
 from navigator_session import get_session, SESSION_KEY, AUTH_SESSION_OBJECT
 from navigator.views import BaseHandler
-from ...decorators import allowed_groups, first_party_only
+from ...decorators import _check_superuser, allowed_groups, first_party_only
 from ...backends.abstract import user_is_active
 from ...events.types import user_fields
 from ...exceptions import AuthException, UserNotFound
 from ...libs.login_attempts import is_credential_text
+from ...libs.troctoken import _DEFAULT_DURATION, _MAX_DURATION, _MIN_DURATION
 from ...models import User
 from ...conf import (
     AUTH_DB_SCHEMA,
@@ -82,13 +83,19 @@ class UserSession(BaseHandler):
 
     @first_party_only()
     async def gen_token(self, request: web.Request):
-        """Issue a local login ticket for an active subject to a superuser."""
+        """Issue an impersonation login ticket to a superuser.
+
+        The target must be an active user who is not a superuser. The optional
+        ``duration`` of the JSON body is the session lifetime in seconds.
+        """
         headers = {"Cache-Control": "no-store"}
         try:
             session = await self.session(request)
             userinfo = session.get(AUTH_SESSION_OBJECT) or {}
             if userinfo.get("superuser") is not True:
                 raise web.HTTPForbidden(reason="Access Denied")
+            actor_id = self._ticket_subject(str(userinfo.get("user_id")))
+            duration = await self._impersonation_duration(request)
             auth = request.app.get("auth")
             backend = auth.get_token_backend() if auth is not None else None
             if backend is None or getattr(backend, "codec", None) is None:
@@ -98,17 +105,39 @@ class UserSession(BaseHandler):
                 user = await backend.validate_user(userid=userid)
                 if int(user[backend.userid_attribute]) != userid or not user_is_active(user):
                     raise web.HTTPForbidden(reason="Access Denied")
+                if _check_superuser(backend.get_userdata(user)[AUTH_SESSION_OBJECT]):
+                    raise web.HTTPForbidden(reason="Access Denied")
             except UserNotFound:
                 raise web.HTTPForbidden(reason="Access Denied") from None
-            token, expires_at = backend.codec.issue_troc_login(userid)
+            token, expires_at = backend.codec.issue_impersonation(userid, actor_id, duration)
         except web.HTTPException as err:
             err.headers["Cache-Control"] = "no-store"
             raise
         except Exception as err:  # pylint: disable=W0703
             self.logger.error(f"TrocToken issuance failed: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="TrocToken issuance unavailable", headers=headers) from None
-        self.logger.info("TrocToken login ticket issued")
-        return self.json_response(response={"token": token, "expires_at": expires_at}, headers=headers)
+        self.logger.info(f"TrocToken impersonation ticket issued: actor={actor_id} target={userid} duration={duration}")
+        return self.json_response(
+            response={"token": token, "expires_at": expires_at, "duration": duration}, headers=headers
+        )
+
+    @staticmethod
+    async def _impersonation_duration(request: web.Request) -> int:
+        """Return the requested session duration in seconds, or refuse with 400."""
+        if not request.can_read_body:
+            return _DEFAULT_DURATION
+        try:
+            if not (await request.text()).strip():
+                return _DEFAULT_DURATION
+            data = await request.json()
+        except (ValueError, LookupError, RecursionError):
+            raise web.HTTPBadRequest(reason="Invalid duration") from None
+        if not isinstance(data, dict):
+            raise web.HTTPBadRequest(reason="Invalid duration")
+        duration = data.get("duration", _DEFAULT_DURATION)
+        if type(duration) is not int or not _MIN_DURATION <= duration <= _MAX_DURATION:
+            raise web.HTTPBadRequest(reason="Invalid duration")
+        return duration
 
     @staticmethod
     def _ticket_subject(value) -> int:

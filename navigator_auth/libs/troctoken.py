@@ -20,6 +20,9 @@ _MAX_LIFETIME = 300
 _SKEW = 30
 _IV_BYTES, _TAG_BYTES, _JTI_BYTES = 12, 16, 16
 _HEADER = {"alg": "dir", "enc": "A256GCM", "typ": "troctoken-v2"}
+#: Login ticket that opens an impersonation session. A replica that does not know it refuses the ticket.
+_IMPERSONATION_TYPE = "troctoken-v2-imp"
+_DEFAULT_DURATION, _MIN_DURATION, _MAX_DURATION = 3600, 60, 28800
 _SUBJECT = re.compile(r"[1-9][0-9]{0,18}", re.ASCII)
 _MAX_USER_ID = 2**63 - 1
 _DISPLAY_CLAIMS = frozenset({"firstName", "lastName", "timestamp"})
@@ -33,7 +36,9 @@ def _split(token: str) -> tuple[bytes, dict, bytes, bytes]:
     if encrypted_key:
         raise ValueError("encrypted key must be empty")
     header = _strict_json(_b64url_decode(protected))
-    if header.keys() != _HEADER.keys() | {"kid"} or any(header[k] != v for k, v in _HEADER.items()):
+    if header.keys() != _HEADER.keys() | {"kid"} or any(header[k] != _HEADER[k] for k in ("alg", "enc")):
+        raise ValueError("header")
+    if header["typ"] not in (_HEADER["typ"], _IMPERSONATION_TYPE):
         raise ValueError("header")
     if not isinstance(header["kid"], str):
         raise ValueError("kid")
@@ -55,6 +60,18 @@ class TrocTokenCodec:
 
     def issue_troc_login(self, user_id: int) -> tuple[str, int]:
         """Issue for one validated local user. Return compact ticket and exp or fail closed."""
+        return self._issue(user_id, _HEADER["typ"], {})
+
+    def issue_impersonation(self, user_id: int, actor_id: int, duration: int) -> tuple[str, int]:
+        """Issue a login ticket with typ troctoken-v2-imp, act and dur. Same budget and lifetime as a login ticket."""
+        if type(actor_id) is not int or not 1 <= actor_id <= _MAX_USER_ID:
+            raise InvalidAuth("Invalid actor")
+        if type(duration) is not int or not _MIN_DURATION <= duration <= _MAX_DURATION:
+            raise InvalidAuth("Invalid duration")
+        return self._issue(user_id, _IMPERSONATION_TYPE, {"act": str(actor_id), "dur": duration})
+
+    def _issue(self, user_id: int, typ: str, extra: dict) -> tuple[str, int]:
+        """Seal one login ticket of the given header type."""
         if type(user_id) is not int or not 1 <= user_id <= _MAX_USER_ID:
             raise InvalidAuth("Invalid subject")
         kid, key = self._ring.issuing()
@@ -67,8 +84,10 @@ class TrocTokenCodec:
             "iat": now,
             "exp": now + self._max_age,
             "jti": _b64url_encode(os.urandom(_JTI_BYTES)),
+            **extra,
         }
-        protected = _b64url_encode(json.dumps({**_HEADER, "kid": kid}, separators=(",", ":")).encode())
+        header = {**_HEADER, "typ": typ, "kid": kid}
+        protected = _b64url_encode(json.dumps(header, separators=(",", ":")).encode())
         iv = os.urandom(_IV_BYTES)
         sealed = AESGCM(key).encrypt(iv, json.dumps(claims, separators=(",", ":")).encode(), protected.encode())
         parts = (
@@ -88,6 +107,7 @@ class TrocTokenCodec:
             issuer, key, subjects = self._ring.resolve(header["kid"], purpose, int(now))
             claims = _strict_json(AESGCM(key).decrypt(iv, sealed, aad))
             self._check_claims(claims, issuer, purpose, subjects, header["kid"], now)
+            extra = self._impersonation_claims(claims, issuer, purpose) if header["typ"] == _IMPERSONATION_TYPE else {}
         except (AuthException, InvalidTag, ValueError, TypeError, KeyError, RecursionError, OverflowError):
             raise InvalidAuth("Invalid Token") from None
         required = ("iss", "aud", "purpose", "sub", "iat", "exp", "jti")
@@ -95,7 +115,18 @@ class TrocTokenCodec:
         for name in _DISPLAY_CLAIMS & conf.TROCTOKEN_ALLOWED_CLAIMS:
             if isinstance(claims.get(name), str):
                 safe[name] = claims[name]
-        return safe
+        return {**safe, **extra}
+
+    def _impersonation_claims(self, claims: dict, issuer: str, purpose: str) -> dict:
+        """Return act and dur of a local impersonation ticket; ``ValueError`` on anything else."""
+        act, dur = claims["act"], claims["dur"]
+        if purpose != LOGIN or issuer != self._ring._local_issuer:
+            raise ValueError("impersonation context")
+        if not isinstance(act, str) or not _SUBJECT.fullmatch(act) or int(act) > _MAX_USER_ID:
+            raise ValueError("actor")
+        if type(dur) is not int or not _MIN_DURATION <= dur <= _MAX_DURATION:
+            raise ValueError("duration")
+        return {"act": act, "dur": dur}
 
     def _check_claims(self, claims: dict, issuer: str, purpose: str, subjects, kid: str, now: float) -> None:
         """Raise unless the authenticated claims match the trusted record."""
