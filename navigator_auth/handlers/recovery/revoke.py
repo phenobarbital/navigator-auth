@@ -15,6 +15,8 @@ best-effort so one failing deletion never aborts the rest:
     ``AuthHandler._token_is_revoked`` finds them);
   - a scan of the session Redis that deletes every session and refresh
     binding of the given users, whichever identity their session index uses.
+  - impersonation sessions indexed for a target or actor under
+    ``auth:impersonation:{user_id}``.
 """
 
 import json
@@ -40,6 +42,10 @@ JTI_INDEX_PREFIX = "auth:user:jti:"
 REFRESH_EPOCH_PREFIX = "auth:refresh_epoch:"
 # Must cover the whole refresh-binding lifetime so every binding present at revocation remains refused.
 REFRESH_EPOCH_TTL = 7776000  # the lifetime of a refresh binding
+
+# Session ids opened by impersonation, per target and per actor. Mirrored in
+# backends/troc.py, which writes them.
+_IMPERSONATION_PREFIX = "auth:impersonation:"
 
 # Key prefixes purged by ``purge_user_sessions``. Bytes: the scan reads raw replies.
 _ROW_KINDS = {b"session:": "session", b"auth:refresh_binding:": "refresh_binding"}
@@ -147,13 +153,42 @@ class SessionRevoker:
                 type(exc).__name__,
             )
 
+    async def revoke_impersonations(self, request, user_id: int, failures: Optional[list[str]] = None) -> int:
+        """Delete the impersonation sessions a user opened or is the target of.
+
+        Never raises. The set is deleted last, so a failed run can be repeated.
+
+        Args:
+            request: Current request; its session storage selects the database.
+            user_id: Local user id, as target or as actor.
+            failures: Receives ``"session_delete"`` when a step fails.
+
+        Returns:
+            The number of sessions deleted.
+        """
+        revoked = 0
+        key = f"{_IMPERSONATION_PREFIX}{user_id}"
+        try:
+            async with aioredis.Redis(connection_pool=self._pool_for(request)) as redis:
+                for sid in await redis.smembers(key):
+                    if await redis.delete(f"session:{sid}"):
+                        revoked += 1
+                    await redis.delete(f"user:impersonation:{sid}")
+                await redis.delete(key)
+        except Exception as exc:  # pylint: disable=W0703
+            self._record_delete_failure(failures if failures is not None else [], exc)
+        return revoked
+
     async def _revoke_session(self, user, failures: Optional[list[str]] = None, request=None) -> int:
+        revoked = 0
+        user_id = _user_id_of(user)
+        if user_id is not None:
+            revoked += await self.revoke_impersonations(request, user_id, failures)
         username = _username_of(user)
         if not username:
             if failures is not None:
                 failures.append("username_missing")
-            return 0
-        revoked = 0
+            return revoked
         try:
             async with aioredis.Redis(connection_pool=self._pool_for(request)) as redis:
                 session_id = await redis.get(f"user:{username}")
@@ -270,11 +305,15 @@ class SessionRevoker:
         if not counts:
             return counts
         targets = set(counts)
+        impersonation_failures = []
+        for uid in targets:
+            counts[uid]["session"] += await self.revoke_impersonations(request, uid, impersonation_failures)
         # Bindings are written with json.dumps by AuthHandler, not by the session storage.
         decoders = {
             "session": getattr(self._session_storage(request), "_decoder", None) or json.loads,
             "refresh_binding": json.loads,
         }
+        scan_failed = False
         try:
             async with aioredis.Redis(connection_pool=self._pool_for(request)) as redis:
                 async for kind, key, raw in self._scan_rows(redis):
@@ -292,8 +331,13 @@ class SessionRevoker:
                     except Exception as exc:  # pylint: disable=W0703
                         self._record_delete_failure(failures, exc)
         except Exception as exc:  # pylint: disable=W0703
+            scan_failed = True
             failures.append("session_scan")
             logger.warning("SessionRevoker: session scan failed: %s", type(exc).__name__)
+        if not scan_failed:
+            for failure in impersonation_failures:
+                if failure not in failures:
+                    failures.append(failure)
         return counts
 
     @staticmethod
