@@ -691,6 +691,57 @@ class AllowAPIKeysMixin:
     __allow_apikeys__: bool = True
 
 
+def allow_basic_apikeys(handler: F = None) -> F:
+    """Mark a handler as reachable with an API key sent as the Basic password.
+
+    Sets ``__allow_basic_apikeys__ = True`` and returns the handler itself, without a wrapper.
+    Independent of :func:`allow_apikeys`: a route accepts only the transports it is marked for.
+
+    Args:
+        handler: The function or view class. When omitted, the decorator itself is returned.
+
+    Returns:
+        The same handler, marked, or the decorator when used as a factory.
+    """
+
+    def _mark(target: F) -> F:
+        target.__allow_basic_apikeys__ = True
+        return target
+
+    return _mark if handler is None else _mark(handler)
+
+
+def allow_entra_bearer(handler: F = None) -> F:
+    """Mark a handler as reachable with an Entra access token for the configured resource.
+
+    Sets ``__allow_entra_bearer__ = True`` and returns the handler itself, without a wrapper.
+
+    Args:
+        handler: The function or view class. When omitted, the decorator itself is returned.
+
+    Returns:
+        The same handler, marked, or the decorator when used as a factory.
+    """
+
+    def _mark(target: F) -> F:
+        target.__allow_entra_bearer__ = True
+        return target
+
+    return _mark if handler is None else _mark(handler)
+
+
+class AllowBasicAPIKeysMixin:
+    """Class-based views inheriting this accept an API key as the Basic password."""
+
+    __allow_basic_apikeys__: bool = True
+
+
+class AllowEntraBearerMixin:
+    """Class-based views inheriting this accept an Entra resource access token."""
+
+    __allow_entra_bearer__: bool = True
+
+
 async def _authorize_apikey(request: web.Request, content_type: str) -> None:
     """Require an API key on ``request``; store its userdata when this call authorizes it.
 

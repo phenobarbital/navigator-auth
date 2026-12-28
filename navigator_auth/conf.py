@@ -5,6 +5,7 @@ Navigator Auth Configuration.
 # Import Config Class
 import base64
 from typing import Optional
+from uuid import UUID
 import warnings
 import orjson
 import contextlib
@@ -120,6 +121,7 @@ AUTH_MECHANISM_APIKEY = "apikey"
 AUTH_MECHANISM_PARTNER = "partner"
 AUTH_MECHANISM_TOKEN = "token"
 AUTH_MECHANISM_DJANGO = "django"
+AUTH_MECHANISM_ENTRA = "entra"
 # FEAT-106 review fixes (M9, D9): request key holding the immutable, request-local
 # assurance (mfa/amr/auth_method) and identity of the VALIDATED bearer token. ABAC
 # uses it instead of the identity-shared session for bearer requests.
@@ -453,6 +455,95 @@ AZURE_ADFS_CLIENT_SECRET = config.get("AZURE_ADFS_CLIENT_SECRET")
 AZURE_ADFS_TENANT_ID = config.get("AZURE_ADFS_TENANT_ID", fallback="common")
 AZURE_ADFS_SECRET = config.get("AZURE_ADFS_SECRET")
 AZURE_ADFS_DOMAIN = config.get("AZURE_ADFS_DOMAIN", fallback="contoso.onmicrosoft.com")
+
+
+### Resource credentials (FEAT-144)
+def _csv(name: str) -> list[str]:
+    """Trimmed, non-empty comma-separated values of one setting."""
+    return [e.strip() for e in config.get(name, fallback="").split(",") if e.strip()]
+
+
+def _is_guid(value: str) -> bool:
+    """Return whether a string is a UUID accepted as a GUID setting."""
+    try:
+        UUID(value)
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return True
+
+
+def _validate_resource_settings(
+    audiences: list[str], tenants: list[str], scope: str, client_ids: list[str]
+) -> tuple[list[str], list[str]]:
+    """Return the (v1 URI, v2 GUID) audience partition, or raise ConfigError.
+
+    Raises:
+        ConfigError: Naming the invalid setting, never its value.
+    """
+    if not audiences:
+        return [], []
+
+    if len(tenants) != 1 or not _is_guid(tenants[0]):
+        raise ConfigError("Invalid ENTRA_RESOURCE_TENANTS")
+
+    if any(not _is_guid(client_id) for client_id in client_ids):
+        raise ConfigError("Invalid ENTRA_RESOURCE_CLIENT_IDS")
+
+    if not scope or len(scope.split()) != 1:
+        raise ConfigError("Invalid ENTRA_RESOURCE_SCOPE")
+
+    v1_audiences = []
+    v2_audiences = []
+    for audience in audiences:
+        if _is_guid(audience):
+            v2_audiences.append(audience)
+            continue
+
+        scheme, separator, resource = audience.partition("://")
+        valid_scheme = bool(scheme) and scheme[0].isalpha() and all(
+            character.isalnum() or character in "+-." for character in scheme
+        )
+        if not separator or not resource or not valid_scheme or any(character.isspace() for character in resource):
+            raise ConfigError("Invalid ENTRA_RESOURCE_AUDIENCES")
+        v1_audiences.append(audience)
+
+    return v1_audiences, v2_audiences
+
+
+def _resource_int_setting(
+    name: str, fallback: int, *, minimum: int, maximum: int | None = None
+) -> int:
+    """Read and bound one integer resource setting."""
+    try:
+        value = config.getint(name, fallback=fallback)
+    except (TypeError, ValueError):
+        raise ConfigError(f"Invalid {name}") from None
+
+    if value < minimum or (maximum is not None and value > maximum):
+        raise ConfigError(f"Invalid {name}")
+    return value
+
+
+ENTRA_RESOURCE_AUDIENCES = _csv("ENTRA_RESOURCE_AUDIENCES")
+ENTRA_RESOURCE_TENANTS = _csv("ENTRA_RESOURCE_TENANTS")
+if not ENTRA_RESOURCE_TENANTS and _is_guid(AZURE_ADFS_TENANT_ID):
+    ENTRA_RESOURCE_TENANTS = [AZURE_ADFS_TENANT_ID]
+ENTRA_RESOURCE_SCOPE = config.get("ENTRA_RESOURCE_SCOPE", fallback="user_impersonation")
+ENTRA_RESOURCE_CLIENT_IDS = _csv("ENTRA_RESOURCE_CLIENT_IDS")
+ENTRA_RESOURCE_AUDIENCES_V1, ENTRA_RESOURCE_AUDIENCES_V2 = _validate_resource_settings(
+    ENTRA_RESOURCE_AUDIENCES,
+    ENTRA_RESOURCE_TENANTS,
+    ENTRA_RESOURCE_SCOPE,
+    ENTRA_RESOURCE_CLIENT_IDS,
+)
+JWKS_CACHE_TTL = _resource_int_setting("JWKS_CACHE_TTL", 3600, minimum=1)
+JWKS_KID_REFRESH_MIN_SECONDS = _resource_int_setting(
+    "JWKS_KID_REFRESH_MIN_SECONDS", 60, minimum=1
+)
+APIKEY_ROTATION_GRACE_HOURS = _resource_int_setting(
+    "APIKEY_ROTATION_GRACE_HOURS", 168, minimum=0, maximum=720
+)
+
 
 default_scopes = "User.Read,User.Read.All,User.ReadBasic.All,openid"
 AZURE_ADFS_SCOPES = [e.strip() for e in list(config.get("AZURE_ADFS_SCOPES", fallback="").split(","))]
