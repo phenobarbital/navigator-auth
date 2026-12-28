@@ -355,6 +355,7 @@ async def test_usage_record_fields(api_key_row, expired_api_key_row):
         assert list(fields) == [
             "outcome",
             "status",
+            "transport",
             "user_id",
             "device_id",
             "key_name",
@@ -370,6 +371,7 @@ async def test_usage_record_fields(api_key_row, expired_api_key_row):
         assert fields == {
             "outcome": expected_outcome,
             "status": str(expected_status),
+            "transport": "query",
             "user_id": "7",
             "device_id": DEVICE,
             "key_name": key_name,

@@ -10,6 +10,7 @@ from navigator_auth.conf import (
     AUTH_MECHANISM_KEY,
     AUTH_SESSION_OBJECT,
 )
+from ..backends.api import RESOURCE_AUTH_DONE
 from .errors import PreconditionFailed, AccessDenied
 from .policies import PolicyEffect, Environment
 from .context import EvalContext, effective_userinfo, snapshot_request_credentials
@@ -37,6 +38,9 @@ class Guardian:
             raise AccessDenied(reason="User not authenticated.")
 
     async def get_user(self, request: web.Request) -> tuple:
+        if request.get(RESOURCE_AUTH_DONE) is True and request.get(AUTH_MECHANISM_KEY) == AUTH_MECHANISM_APIKEY:
+            # FEAT-144: a resource credential never reads a session, even when a cookie is present.
+            return (request["userdata"], request.user)
         try:
             session = await get_session(request, new=False)
         except RuntimeError as ex:
