@@ -2249,22 +2249,25 @@ class AuthHandler:
         entra_marked = route_marked(request, "__allow_entra_bearer__")
         if (not basic_marked and not entra_marked) or self._is_open_route(request):
             return await handler(request)
-        if basic_marked:
-            backend = self.backends.get("APIKeyAuth")
-            if backend is None:
-                # Fail closed: without the key backend no presented key can be verified.
-                scheme = request.headers.get(hdrs.AUTHORIZATION, "").split(None, 1)[:1]
-                if APIKeyAuth._explicit_key(request)[0] or [word.lower() for word in scheme] == ["basic"]:
-                    raise APIKeyAuth._refusal(401, "apikey_invalid", "API Key: Invalid Token")
-            else:
-                transport, key = backend.resource_key(request, basic=True)
-                if transport is not None:
+        # FEAT-144: the header and explicit-key rules apply to every marked route; Basic only to Basic-key routes.
+        backend = self.backends.get("APIKeyAuth")
+        if backend is None:
+            # Fail closed: without the key backend no presented key can be verified.
+            scheme = request.headers.get(hdrs.AUTHORIZATION, "").split(None, 1)[:1]
+            basic_key = basic_marked and [word.lower() for word in scheme] == ["basic"]
+            if APIKeyAuth._explicit_key(request)[0] or basic_key:
+                raise APIKeyAuth._refusal(401, "apikey_invalid", "API Key: Invalid Token")
+            if len(request.headers.getall(hdrs.AUTHORIZATION, [])) > 1:
+                raise APIKeyAuth._refusal(401, "apikey_invalid", "API Key: Invalid Token")
+        else:
+            transport, key = backend.resource_key(request, basic=basic_marked)
+            if transport is not None:
 
-                    async def resume(served: web.Request) -> web.StreamResponse:
-                        served[RESOURCE_AUTH_DONE] = True
-                        return await handler(served)
+                async def resume(served: web.Request) -> web.StreamResponse:
+                    served[RESOURCE_AUTH_DONE] = True
+                    return await handler(served)
 
-                    return await backend._apikey_request(request, resume, key, transport=transport)
+                return await backend._apikey_request(request, resume, key, transport=transport)
 
         authorization = request.headers.get(hdrs.AUTHORIZATION, "")
         words = authorization.split(None, 1)

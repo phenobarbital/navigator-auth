@@ -13,6 +13,7 @@ import jwt
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from multidict import CIMultiDict
 from asyncdb.exceptions import NoDataFound, ProviderError
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -736,3 +737,36 @@ async def test_resource_refusals_and_audit(monkeypatch, resource_keypair):
     assert json.loads(unavailable.value.text)["code"] == "unavailable"
     assert len(sink.records) == 1
     assert "private database detail" not in unavailable.value.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra, refusal",
+    [
+        ([("X-API-KEY", "some-key")], web.HTTPForbidden),
+        ([("Authorization", "Bearer second")], web.HTTPUnauthorized),
+        ([("X-API-KEY", "")], web.HTTPUnauthorized),
+    ],
+)
+async def test_entra_only_route_keeps_the_key_rules(monkeypatch, resource_keypair, extra, refusal):
+    """An Entra-only route refuses duplicate headers and never lets a bearer replace an explicit key."""
+    _configure_resource(monkeypatch)
+    token = _resource_token(resource_keypair[0], _resource_claims())
+    auth = AuthHandler(enable_authdb=False, backends=("navigator_auth.backends.APIKeyAuth",), authz_backends=())
+    auth._entra_resource.check_credentials = AsyncMock()
+    auth._auditlog = MagicMock(log=AsyncMock())
+
+    @allow_entra_bearer
+    async def handler(request):
+        raise AssertionError("refused request reached the handler")
+
+    request = make_mocked_request(
+        "GET",
+        "/resource",
+        headers=CIMultiDict([("Authorization", f"Bearer {token}"), *extra]),
+        app=web.Application(),
+    )
+    request.match_info._route = MagicMock(handler=handler)
+    with pytest.raises(refusal):
+        await auth.resource_middleware(request, handler)
+    auth._entra_resource.check_credentials.assert_not_awaited()
