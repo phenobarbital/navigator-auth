@@ -80,7 +80,7 @@ from navigator_auth.models import User  # noqa: E402
 from navigator_auth.passkey import StoredCredential  # noqa: E402
 
 #: RFC 7518 §3.2: an HS256 key must be at least 32 bytes.
-_MIN_SECRET_BYTES = 32
+_MIN_HS256_BYTES = 32
 
 HERE = Path(__file__).parent
 STATIC_DIR = HERE / "static"
@@ -133,11 +133,11 @@ def _warn_on_short_secret() -> None:
     key_length = (
         len(key.encode("utf-8")) if isinstance(key, str) else len(key) if key else 0
     )
-    if key_length < _MIN_SECRET_BYTES:
+    if key_length < _MIN_HS256_BYTES:
         logging.warning(
             "AUTH_SECRET_KEY is %d bytes; use at least %d bytes.",
             key_length,
-            _MIN_SECRET_BYTES,
+            _MIN_HS256_BYTES,
         )
 
 

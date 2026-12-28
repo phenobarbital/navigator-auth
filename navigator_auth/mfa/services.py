@@ -15,7 +15,8 @@ from navigator_auth.mfa.backup_codes import BackupCodeProvider, BackupCodeStore
 from navigator_auth.mfa.email_otp import EmailOTPProvider
 from navigator_auth.mfa.limiter import StrictRateLimiter
 from navigator_auth.mfa.migrations import mfa_tables_present
-from navigator_auth.mfa.policy import MfaPolicyResolver
+from navigator_auth.mfa.exceptions import MfaStorageError
+from navigator_auth.mfa.policy import MfaPolicyResolver, minimum_mode
 from navigator_auth.mfa.security import MfaSecurity
 from navigator_auth.mfa.state import MfaStateMachine, _user_id
 from navigator_auth.mfa.store import MfaChallengeStore
@@ -242,6 +243,11 @@ async def build_mfa_services(app: Any, backend: Any) -> MfaServices:
     db_pool = app.get("authdb")
     if db_pool is None:
         logger.critical("MFA: no 'authdb' pool; BasicAuth logins will be refused")
+        return MfaServices(backend=backend, available=False, permanent=True)
+    try:
+        minimum_mode()
+    except MfaStorageError as err:
+        logger.critical("MFA: %s; BasicAuth logins will be refused", err)
         return MfaServices(backend=backend, available=False, permanent=True)
     redis_pool = None
     try:

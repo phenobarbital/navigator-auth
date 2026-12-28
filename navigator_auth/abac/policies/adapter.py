@@ -7,9 +7,13 @@ from navigator_auth.abac.policies.resource_policy import ResourcePolicy
 from navigator_auth.abac.policies.abstract import AbstractPolicy, PolicyEffect
 from navigator_auth.abac.policies.obj import ObjectPolicy
 from navigator_auth.abac.policies.file import FilePolicy
-from navigator_auth.abac.policies.resources import SubjectSpec
+from navigator_auth.abac.policies.resources import CredentialSubjectError, SubjectSpec
 
 logger = logging.getLogger(__name__)
+
+_CREDENTIAL_KEYS = ("auth_methods", "api_keys")
+_CREDENTIAL_NON_RESOURCE_ERROR = "Credential subjects require a resource policy"
+_CREDENTIAL_SKIPPED_ERROR = "Credential constrained policy could not be adapted"
 
 
 @dataclass
@@ -103,6 +107,47 @@ class PolicyAdapter:
             return f"Invalid resource format (missing colon): {resource}"
 
     @staticmethod
+    def _has_credential_selectors(policy_dict: Mapping) -> bool:
+        """Tell whether a stored policy names a credential selector.
+
+        Presence decides, not truthiness: an empty or null selector is still a
+        constraint. Classic rows are flat, so top-level keys count as well.
+
+        Args:
+            policy_dict: The stored policy mapping. Never mutated.
+
+        Returns:
+            True when ``auth_methods`` or ``api_keys`` is present.
+        """
+        subjects = policy_dict.get("subjects")
+        return any(
+            key in policy_dict or (isinstance(subjects, Mapping) and key in subjects) for key in _CREDENTIAL_KEYS
+        )
+
+    @staticmethod
+    def _check_credential_policy(policy_dict: Mapping) -> None:
+        """Reject a credential constrained row that conversion would not keep.
+
+        Args:
+            policy_dict: A stored policy mapping naming a credential selector.
+
+        Raises:
+            CredentialSubjectError: The row is not a resource policy, carries a
+                selector outside ``subjects`` or has malformed subjects. The
+                message never includes input values.
+        """
+        if policy_dict.get("policy_type", "policy") != "resource" or any(
+            key in policy_dict for key in _CREDENTIAL_KEYS
+        ):
+            raise CredentialSubjectError(_CREDENTIAL_NON_RESOURCE_ERROR)
+        try:
+            SubjectSpec.from_dict(policy_dict["subjects"])
+        except CredentialSubjectError:
+            raise
+        except Exception:  # pylint: disable=W0703
+            raise CredentialSubjectError(_CREDENTIAL_SKIPPED_ERROR) from None
+
+    @staticmethod
     def adapt(policy_dict: dict) -> AdapterResult:
         """Convert a storage policy dictionary into evaluator policies.
 
@@ -193,7 +238,13 @@ class PolicyAdapter:
         skipped, with no policies: dropping the pattern would widen the grant, and an
         empty resource list is unrestricted for the engine. A DENY policy keeps its
         valid resources and carries a warning, so no restriction is lost.
+
+        A dict naming a credential selector is returned skipped whatever its
+        effect: this projection would drop the constraint and widen the rule.
         """
+        if PolicyAdapter._has_credential_selectors(policy_dict):
+            return AdapterResult(skipped=True, reason=_CREDENTIAL_NON_RESOURCE_ERROR)
+
         warnings = []
         name = policy_dict.get("name", "unnamed")
 
@@ -253,10 +304,15 @@ class PolicyAdapter:
         raw_subject = policy_dict.get("subject") or []
         if isinstance(raw_subject, str):
             raw_subject = [raw_subject]
-        subjects_data = {"groups": set(policy_dict.get("groups") or []), "users": set(raw_subject)}
+
+        def names(value) -> set:
+            items = [value] if isinstance(value, str) else value or []
+            return {item for item in items if isinstance(item, str)}
+
+        subjects_data = {"groups": names(policy_dict.get("groups")), "users": names(raw_subject)}
         # Only YAML policies carry these: the DB table has no columns for them.
         for key in ("roles", "exclude_groups", "exclude_users"):
-            subjects_data[key] = set(policy_dict.get(key) or [])
+            subjects_data[key] = names(policy_dict.get(key))
         subjects = SubjectSpec.from_dict(subjects_data)
 
         # 5. Conditions: none reach the engine; adapt() handles policies that carry them.
@@ -689,11 +745,32 @@ class PolicyAdapter:
             A pair containing the successfully adapted policies (including any
             derived policies) and warnings for policies that were skipped or
             adapted with warnings.
+
+        Raises:
+            CredentialSubjectError: A credential constrained row is invalid or
+                could not be adapted. No partial batch is returned.
         """
+        policy_dicts = list(policy_dicts)
+        constrained = [isinstance(d, Mapping) and PolicyAdapter._has_credential_selectors(d) for d in policy_dicts]
+        # Misshapen subjects fail the batch: skipping the row would drop a DENY.
+        for d in policy_dicts:
+            if isinstance(d, Mapping) and d.get("policy_type") == "resource":
+                SubjectSpec.check_shape(d.get("subjects"))
+                # DB rows carry empty flat columns; a filled one would be ignored.
+                if any(d[key] for key in SubjectSpec.misplaced_keys(d)):
+                    raise CredentialSubjectError("Policy subjects belong under subjects")
+        # Preflight every constrained row, so nothing is converted for a bad batch.
+        for d, is_constrained in zip(policy_dicts, constrained):
+            if is_constrained:
+                PolicyAdapter._check_credential_policy(d)
+
         all_policies = []
         all_warnings = []
-        for d in policy_dicts:
+        for d, is_constrained in zip(policy_dicts, constrained):
             result = PolicyAdapter.adapt(d)
+            # A skipped constrained rule (a DENY above all) must not leave broader grants active.
+            if is_constrained and (result.skipped or result.policy is None):
+                raise CredentialSubjectError(_CREDENTIAL_SKIPPED_ERROR)
             if result.skipped:
                 all_warnings.append(f"Skipped policy '{d.get('name')}': {result.reason}")
             if result.policy:

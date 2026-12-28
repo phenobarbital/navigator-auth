@@ -30,8 +30,16 @@ from ..exceptions import (
 )
 from ..responses import JSONResponse
 from ..libs.expiry import expiry_fields
+from navigator_auth.libs.passwords import run_password_work
 from ..libs.credential_envelope import CredentialHandshake, ENVELOPE_FIELD
-from ..libs.login_attempts import LoginAttemptGuard, SECURITY_LOGGER
+from ..libs.login_attempts import (
+    Admission,
+    LoginAttemptGuard,
+    LoginProof,
+    SECURITY_LOGGER,
+    is_credential_text,
+)
+from ..libs.login_device import LOGIN_DEVICE_KEY
 from ..authorizations._client_ip import limiter_client_ip, parse_proxies
 from ..identities import AuthUser
 from ..mfa.limiter import StrictRateLimiter
@@ -195,7 +203,8 @@ class BasicAuth(BaseAuthBackend):
         except (ValidationError, TypeError, ValueError) as ex:
             raise InvalidAuth(f"Invalid credentials on User {login}") from ex
         try:
-            if self._idp.check_password(pwd, password, login=login):
+            if await run_password_work(self._idp.check_password, pwd, password, login=login):
+                await self._idp.upgrade_password_hash(user, pwd, password)
                 # return the user Object
                 return user
             else:
@@ -208,6 +217,30 @@ class BasicAuth(BaseAuthBackend):
             raise
         except Exception as err:
             raise InvalidAuth(f"Unknown Password Error: {err}") from err
+
+    async def _login_proof(self, request: web.Request) -> LoginProof:
+        """Read the proof fields from JSON and form POST bodies."""
+        if request.method != "POST":
+            return LoginProof()
+
+        if request.content_type == "application/json":
+            try:
+                data = await request.json()
+            except Exception:  # pylint: disable=W0703
+                return LoginProof()
+        elif request.content_type in (
+            "multipart/mixed",
+            "multipart/form-data",
+            "application/x-www-form-urlencoded",
+        ):
+            try:
+                data = await request.post()
+            except Exception:  # pylint: disable=W0703
+                return LoginProof()
+        else:
+            return LoginProof()
+
+        return LoginProof.from_body(data)
 
     async def get_payload(self, request):
         """Return ``[user, password]`` from the request, or ``[None, None]``.
@@ -422,7 +455,11 @@ class BasicAuth(BaseAuthBackend):
             }
             await self.auth_successful_callback(request, user, **args)
         ### check if any callbacks exists:
-        return {"token": token, **userdata}
+        result = {"token": token, **userdata}
+        guard = getattr(self, "_login_guard", None)
+        if guard is not None and guard.device_mode and self._is_password_login(extra):
+            result[LOGIN_DEVICE_KEY] = username
+        return result
 
     async def authenticate(self, request):
         """Authenticate, refresh or return the user credentials."""
@@ -434,40 +471,79 @@ class BasicAuth(BaseAuthBackend):
             raise AuthException(str(err), status=400) from err
         if not pwd and not user:
             raise InvalidAuth("Basic Auth: Missing Credentials", status=401)
+        elif any(value is not None and not is_credential_text(value) for value in (user, pwd)):
+            raise InvalidAuth("Basic Auth: Invalid Credentials", status=400)
         else:
             # making validations
             login = user
             guard = getattr(self, "_login_guard", None)
+            admission = None
             if guard is not None:
-                await guard.check(request, login)  # TooManyAttempts when locked
+                admission = await guard.admit(request, login, await self._login_proof(request))
             try:
-                user = await self.validate_user(login=user, password=pwd)
-            except IdentityStoreUnavailable as err:
-                # An outage, not a wrong password: never counted as a failed login.
-                raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
-            except (FailedAuth, UserNotFound):
+                user = await self._check_password(request, guard, admission, login, pwd)
+            finally:
                 if guard is not None:
-                    await guard.failure(request, login)
-                raise
-            except InvalidAuth:  # pylint: disable=W0706
-                raise
-            except ValidationError as err:
-                raise InvalidAuth(str(err), status=401) from err
-            except Exception as err:
-                raise AuthException(str(err), status=500) from err
-            if guard is not None:
-                await guard.success(request, login)
+                    # An outcome that was not counted must not keep the attempt in flight.
+                    await guard.release(login, admission)
+            session = None
             if auth_conf.AUTH_BASIC_2FA_ENABLED:
-                session = await self._second_factor(request, user)
-                if session is not None:
-                    return session
-            try:
-                return await self.open_session(request, user)
-            except (FailedAuth, InvalidAuth, web.HTTPServiceUnavailable):
-                raise
-            except Exception as err:  # pylint: disable=W0703
-                self.logger.exception(f"BasicAuth: Authentication Error: {err}")
-                return False
+                try:
+                    session = await self._second_factor(request, user)
+                except MFARequired as owed:
+                    if guard is not None:
+                        await guard.second_factor_owed(login, admission, owed.payload()["challenge"])
+                    raise
+            if session is None:
+                try:
+                    session = await self.open_session(request, user)
+                except (FailedAuth, InvalidAuth, web.HTTPServiceUnavailable):
+                    raise
+                except Exception as err:  # pylint: disable=W0703
+                    self.logger.exception(f"BasicAuth: Authentication Error: {err}")
+                    return False
+            if guard is not None:
+                await guard.login_completed(login, admission)
+            return session
+
+    async def _check_password(
+        self,
+        request: web.Request,
+        guard: Optional[LoginAttemptGuard],
+        admission: Optional[Admission],
+        login: str,
+        pwd: str,
+    ) -> dict:
+        """Validate the password of an admitted attempt and report the outcome to the guard."""
+        try:
+            user = await self.validate_user(login=login, password=pwd)
+        except IdentityStoreUnavailable as err:
+            # An outage, not a wrong password: never counted as a failed login.
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
+        except (FailedAuth, UserNotFound) as err:
+            if guard is not None:
+                if guard.device_mode:
+                    await guard.failure(
+                        request,
+                        login,
+                        admission,
+                        unknown_user=isinstance(err, UserNotFound),
+                    )
+                else:
+                    await guard.failure(request, login)
+            raise
+        except InvalidAuth:  # pylint: disable=W0706
+            raise
+        except ValidationError as err:
+            raise InvalidAuth(str(err), status=401) from err
+        except Exception as err:
+            raise AuthException(str(err), status=500) from err
+        if guard is not None:
+            if guard.device_mode:
+                await guard.success(request, login, admission, user=user)
+            else:
+                await guard.success(request, login)
+        return user
 
     async def _second_factor(self, request: web.Request, user) -> Optional[dict]:
         """Run the shared second-factor gate for this password login (spec §3 M5)."""

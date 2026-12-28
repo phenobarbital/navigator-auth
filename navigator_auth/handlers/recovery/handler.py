@@ -42,6 +42,7 @@ from navigator_auth.conf import (
 )
 from navigator_auth.models import User
 from navigator_auth.handlers.users.passwd import set_basic_password
+from navigator_auth.libs.passwords import run_password_work
 from navigator_auth.handlers.recovery.limiter import RateLimiter
 from navigator_auth.handlers.recovery.policy import PasswordPolicy
 from navigator_auth.handlers.recovery.revoke import RevocationError, SessionRevoker
@@ -316,13 +317,13 @@ class PasswordRecoveryHandler(BaseView):
                 return self.error(reason="Invalid or expired confirmation token", status=400)
             captured_hash = _field(user, "password")
         user_id = _field(user, "user_id")
-        violations = self._policy.validate(password, current_hash=captured_hash)
+        violations = await run_password_work(self._policy.validate, password, current_hash=captured_hash)
         if violations:
             return self.json_response(
                 response={"violations": [{"rule": v.rule, "message": v.message} for v in violations]},
                 status=422,
             )
-        new_hash = set_basic_password(password)
+        new_hash = await run_password_work(set_basic_password, password)
         digest = _hash_token(token)
         revoker = self.session_revoker()
 

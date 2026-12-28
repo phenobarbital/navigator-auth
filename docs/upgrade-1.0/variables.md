@@ -30,16 +30,16 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 | `ALLOWED_UA` | texto | `*` |
 | `API_HOST` | texto | `localhost:5000` |
 | `APP_VERSION` | texto | `_PKG_VERSION` |
-| `AUDIT_BACKEND` | texto | `influx` |
-| `AUDIT_DSN` | texto | — |
-| `AUDIT_GRAFANA_API_TOKEN` | texto | — |
-| `AUDIT_GRAFANA_INSTANCE_ID` | texto | — |
-| `AUDIT_GRAFANA_OTLP_ENDPOINT` | texto | — |
-| `AUDIT_OTEL_ENABLED` | booleano | `False` |
-| `AUDIT_OTEL_INCLUDE_CLIENT_IP` | booleano | `False` |
-| `AUDIT_OTEL_TARGET` | texto | `otlp` |
-| `AUDIT_PARAMSTYLE` | texto | `format` |
-| `AUDIT_TABLE` | texto | `audit_log` |
+| `NAVAUTH_AUDIT_BACKEND` | texto | `influx` |
+| `NAVAUTH_AUDIT_DSN` | texto | — |
+| `NAVAUTH_AUDIT_GRAFANA_API_TOKEN` | texto | — |
+| `NAVAUTH_AUDIT_GRAFANA_INSTANCE_ID` | texto | — |
+| `NAVAUTH_AUDIT_GRAFANA_OTLP_ENDPOINT` | texto | — |
+| `NAVAUTH_AUDIT_OTEL_ENABLED` | booleano | `False` |
+| `NAVAUTH_AUDIT_OTEL_INCLUDE_CLIENT_IP` | booleano | `False` |
+| `NAVAUTH_AUDIT_OTEL_TARGET` | texto | `otlp` |
+| `NAVAUTH_AUDIT_PARAMSTYLE` | texto | `format` |
+| `NAVAUTH_AUDIT_TABLE` | texto | `audit_log` |
 | `AUTHENTICATION_BACKENDS` | texto | vacío |
 | `AUTHORIZATION_BACKENDS` | texto | vacío |
 | `AUTHZ_DEBUG` | booleano | `False` |
@@ -66,12 +66,13 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 | `AUTH_LOGIN_FAILED_URI` | texto | `/login` |
 | `AUTH_LOGIN_LOCKOUT` | booleano | `True` |
 | `AUTH_LOGIN_LOCKOUT_TTL` | entero | `300` |
-| `AUTH_LOGIN_MAX_ATTEMPTS` | entero | `20` |
+| `AUTH_LOGIN_MAX_ATTEMPTS` | entero | `10` (`20` en 1.0.0) |
 | `AUTH_LOGOUT_REDIRECT_URI` | texto | `/oauth2/logout/complete` |
 | `AUTH_MAIL_FROM` | texto | — |
 | `AUTH_MFA_BACKUP_CODE_COUNT` | entero | `10` |
 | `AUTH_MFA_BACKUP_CODE_LENGTH` | entero | `8` |
 | `AUTH_MFA_LOCK_TIMEOUT` | texto | `5.0` |
+| `AUTH_MFA_MINIMUM_MODE` | texto | `off` |
 | `AUTH_MFA_NOTIFY_CALLBACK` | texto | — |
 | `AUTH_MFA_RETRY_INTERVAL` | entero | `15` |
 | `AUTH_MISSING_ACCOUNT` | texto | `create` |
@@ -91,7 +92,7 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 | `AUTH_PROBE_THRESHOLD` | entero | `20` |
 | `AUTH_PROBE_WINDOW` | entero | `60` |
 | `AUTH_PROTECTED_GROUPS` | texto | `superuser,security_admin` |
-| `AUTH_PWD_ALGORITHM` | texto | `pbkdf2_sha256` |
+| `AUTH_PWD_ALGORITHM` | texto | `argon2id` |
 | `AUTH_PWD_DIGEST` | texto | `sha256` |
 | `AUTH_PWD_LENGTH` | texto | `32` |
 | `AUTH_PWD_SALT_LENGTH` | texto | `6` |
@@ -157,7 +158,7 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 | `DJANGO_SESSION_DB` | texto | `REDIS_SESSION_DB` |
 | `DJANGO_SESSION_PREFIX` | texto | `f'{CACHE_PREFIX}_session'` |
 | `DOMAIN` | texto | `dev.local` |
-| `ENABLE_AUDIT_LOG` | booleano | `True` |
+| `NAVAUTH_ENABLE_AUDIT_LOG` | booleano | `True` |
 | `ENABLE_CSRF_PROTECTION` | booleano | `True` |
 | `ENABLE_SERVER_HEADERS` | booleano | `True` |
 | `ENABLE_VERSION_HEADERS` | booleano | `True` |
@@ -297,6 +298,15 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 | `XREFERER_POLICY` | booleano | `True` |
 | `XSS_PROTECTION` | texto | `1; mode=block` |
 
+### Contraseñas
+
+`AUTH_PWD_ALGORITHM` acepta `argon2id` (el valor por defecto) y `pbkdf2_sha256`. El primer
+valor escribe Argon2id; el segundo conserva PBKDF2 para instalaciones que lo requieren. En un
+despliegue gradual, instale primero la versión 1.1.0 en todos los nodos con
+`AUTH_PWD_ALGORITHM=pbkdf2_sha256`, mantenga esa etapa breve y después cambie todos los nodos a
+`argon2id`. Volver a una versión anterior a 1.1.0 tras actualizar hashes bloquea a esos usuarios
+hasta que restablezcan la contraseña.
+
 ## Leídas fuera de `conf.py`
 
 | Variable | Por defecto | Uso |
@@ -309,10 +319,10 @@ Extraídas del código. «—» significa que no tiene valor por defecto. Un nom
 | `SESSION_TIMEOUT` | `360000` | Duración de la sesión, en segundos (navigator-session) |
 | `SESSION_COOKIE_SECURE` | `true` | Cookie solo por HTTPS (navigator-session) |
 | `SESSION_PREFIX`, `APP_TITLE` | `navigator`, `NAVIGATOR` | Prefijo y nombre de la cookie de sesión (navigator-session) |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | Collector; se le añade `/v1/logs` |
-| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | — | URL completa de logs; tiene prioridad |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | Único protocolo admitido |
-| `OTEL_SERVICE_NAME` | `navigator-auth` | Nombre del servicio en los registros |
-| `AUDIT_LOGIN_FAILURES`, `AUDIT_LOGIN_SUCCESSES` | siguen a OTEL | Auditar logins fallidos y correctos: `true` o `false` |
+| `NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | Collector; se le añade `/v1/logs` |
+| `NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | — | URL completa de logs; tiene prioridad |
+| `NAVAUTH_OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | Único protocolo admitido |
+| `NAVAUTH_OTEL_SERVICE_NAME` | `navigator-auth` | Nombre del servicio en los registros |
+| `NAVAUTH_AUDIT_LOGIN_FAILURES`, `NAVAUTH_AUDIT_LOGIN_SUCCESSES` | siguen a OTEL | Auditar logins fallidos y correctos: `true` o `false` |
 | `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `EMAIL_SMTP_USERNAME`, `EMAIL_SMTP_PASSWORD` | `localhost`, `25`, —, — | Servidor de correo para invitaciones y avisos |
-| `OTEL_EXPORTER_OTLP_HEADERS` | — | Cabeceras del exportador |
+| `NAVAUTH_OTEL_EXPORTER_OTLP_HEADERS` | — | Cabeceras del exportador |

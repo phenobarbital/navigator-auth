@@ -1,0 +1,274 @@
+{
+  "feature": "abac-auth-methods",
+  "feature_id": "FEAT-118",
+  "spec": "sdd/specs/abac-auth-methods.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-27T03:21:11Z",
+  "completed_at": "2026-12-27T20:47:08+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_apikey_authorization.py",
+          "tests/test_scope_abac.py",
+          "tests/test_pdp_add_policy.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:cebd774fbcc5eb8c7daa7187994bc38025d8cfc951fdb233f50f504e3c6d8139"
+  },
+  "tasks": [
+    {
+      "id": "TASK-372",
+      "slug": "abac-request-evidence",
+      "title": "Capture verified request credentials for single and batch checks",
+      "feature_id": "FEAT-118",
+      "feature": "abac-auth-methods",
+      "spec": "sdd/specs/abac-auth-methods.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "APIKeyAuth.authorize and the two context builders use the existing middleware handoff. No selector or extension change is needed.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:13:32+00:00",
+      "completed_at": "2026-12-27T12:51:02+00:00",
+      "file": "sdd/tasks/completed/TASK-372-abac-request-evidence.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-373",
+      "slug": "abac-credential-subjects",
+      "title": "Validate and match credential selectors in Python",
+      "feature_id": "FEAT-118",
+      "feature": "abac-auth-methods",
+      "spec": "sdd/specs/abac-auth-methods.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "SubjectSpec and ResourcePolicy accept optional evidence supplied by attribute. Synthetic contexts exercise this without a request producer. First writer of tests/test_scope_abac.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:13:32+00:00",
+      "completed_at": "2026-12-27T12:51:10+00:00",
+      "file": "sdd/tasks/completed/TASK-373-abac-credential-subjects.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-374",
+      "slug": "abac-native-credentials",
+      "title": "Enforce credential constraints in both Rust entry points",
+      "feature_id": "FEAT-118",
+      "feature": "abac-auth-methods",
+      "spec": "sdd/specs/abac-auth-methods.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "Exclusive while rebuilding the shared rs_pep extension and generated native outputs. Rust tests consume literal wire fixtures independent of Python edits.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:13:32+00:00",
+      "completed_at": "2026-12-27T12:40:12+00:00",
+      "file": "sdd/tasks/completed/TASK-374-abac-native-credentials.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-375",
+      "slug": "abac-adapter-guards",
+      "title": "Reject lossy credential conversions in policy batches",
+      "feature_id": "FEAT-118",
+      "feature": "abac-auth-methods",
+      "spec": "sdd/specs/abac-auth-methods.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-373"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-373 supplies SubjectSpec.from_dict validation and CredentialSubjectError to adapter.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:13:32+00:00",
+      "completed_at": "2026-12-27T12:59:27+00:00",
+      "file": "sdd/tasks/completed/TASK-375-abac-adapter-guards.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-376",
+      "slug": "abac-yaml-credentials",
+      "title": "Preserve credential subjects through both YAML loaders",
+      "feature_id": "FEAT-118",
+      "feature": "abac-auth-methods",
+      "spec": "sdd/specs/abac-auth-methods.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-373"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-373 provides CredentialSubjectError and SubjectSpec.from_dict for both YAML readers. First writer of evaluator.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:13:32+00:00",
+      "completed_at": "2026-12-27T12:59:54+00:00",
+      "file": "sdd/tasks/completed/TASK-376-abac-yaml-credentials.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-377",
+      "slug": "abac-atomic-activation",
+      "title": "Keep startup, tenant builds and reloads atomic",
+      "feature_id": "FEAT-118",
+      "feature": "abac-auth-methods",
+      "spec": "sdd/specs/abac-auth-methods.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-375",
+        "TASK-376"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-375 raises CredentialSubjectError from adapt_batch. TASK-376 raises it from YAMLStorage.load_policies and strict reload. Both paths feed PDP publication.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:13:32+00:00",
+      "completed_at": "2026-12-27T13:09:27+00:00",
+      "file": "sdd/tasks/completed/TASK-377-abac-atomic-activation.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-378",
+      "slug": "abac-evaluator-credentials",
+      "title": "Serialize credential policies and isolate cached decisions",
+      "feature_id": "FEAT-118",
+      "feature": "abac-auth-methods",
+      "spec": "sdd/specs/abac-auth-methods.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-372",
+        "TASK-374",
+        "TASK-376"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-372 provides context.auth_mechanism and api_key_identity. TASK-374 exports CREDENTIAL_SUBJECTS_V1. TASK-376 modifies evaluator.py first and brings in the TASK-373 selector error.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:13:32+00:00",
+      "completed_at": "2026-12-27T13:09:28+00:00",
+      "file": "sdd/tasks/completed/TASK-378-abac-evaluator-credentials.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-379",
+      "slug": "abac-verified-key-tests",
+      "title": "Test middleware evidence and revocation through PDP and Guardian",
+      "feature_id": "FEAT-118",
+      "feature": "abac-auth-methods",
+      "spec": "sdd/specs/abac-auth-methods.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-372",
+        "TASK-378"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-372 provides AUTH_API_KEY_IDENTITY_KEY and snapshot_request_credentials. TASK-378 supplies credential-aware decisions for the warm grant and batch assertions.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:13:32+00:00",
+      "completed_at": "2026-12-27T13:25:53+00:00",
+      "file": "sdd/tasks/completed/TASK-379-abac-verified-key-tests.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-380",
+      "slug": "abac-activation-tests",
+      "title": "Verify rejection and snapshot retention across policy sources",
+      "feature_id": "FEAT-118",
+      "feature": "abac-auth-methods",
+      "spec": "sdd/specs/abac-auth-methods.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-375",
+        "TASK-376",
+        "TASK-377",
+        "TASK-378"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-375 supplies batch rejection, TASK-376 the two YAML readers, TASK-377 the PDP propagation boundaries and TASK-378 the native capability gate and cache publication.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:13:32+00:00",
+      "completed_at": "2026-12-27T13:25:54+00:00",
+      "file": "sdd/tasks/completed/TASK-380-abac-activation-tests.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-381",
+      "slug": "abac-credential-matrix",
+      "title": "Compare Python, native and cached credential decisions",
+      "feature_id": "FEAT-118",
+      "feature": "abac-auth-methods",
+      "spec": "sdd/specs/abac-auth-methods.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-373",
+        "TASK-378"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-373 adds selector tests in tests/test_scope_abac.py and the Python predicate. TASK-378 supplies wire serialization, optional cache arguments and credential-aware decisions on the rebuilt engine.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:13:32+00:00",
+      "completed_at": "2026-12-27T13:25:55+00:00",
+      "file": "sdd/tasks/completed/TASK-381-abac-credential-matrix.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-382",
+      "slug": "docs-credential-subjects",
+      "title": "Documentation — wiki/abac/credential-subjects.md",
+      "feature_id": "FEAT-118",
+      "feature": "abac-auth-methods",
+      "spec": "sdd/specs/abac-auth-methods.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-372",
+        "TASK-373",
+        "TASK-374",
+        "TASK-378",
+        "TASK-379",
+        "TASK-380",
+        "TASK-381"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-372 defines request evidence, TASK-373 defines SubjectSpec and CredentialSubjectError, TASK-374 exports CREDENTIAL_SUBJECTS_V1 and TASK-378 defines cache behavior. Use the opted-in request fixture from TASK-379, rejected reload from TASK-380 and owner/device matrix from TASK-381 as worked examples.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:13:32+00:00",
+      "completed_at": "2026-12-27T13:32:01+00:00",
+      "file": "sdd/tasks/completed/TASK-382-docs-credential-subjects.md",
+      "verification": "verified"
+    }
+  ]
+}

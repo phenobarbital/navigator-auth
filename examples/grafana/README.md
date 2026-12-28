@@ -14,27 +14,27 @@ Expect `service_name` as an indexed label. The queries filter on `deployment_env
 to underscores. Avoid indexing usernames, IDs, IPs or trace IDs.
 
 The following settings are proposed for the FEAT-139 implementation. Keep the current primary by
-setting `AUDIT_OTEL_ENABLED=true` instead of changing `AUDIT_BACKEND`. For OTLP alone use the following settings.
+setting `NAVAUTH_AUDIT_OTEL_ENABLED=true` instead of changing `NAVAUTH_AUDIT_BACKEND`. For OTLP alone use the following settings.
 
 ```dotenv
-ENABLE_AUDIT_LOG=true
-AUDIT_BACKEND=otel
-AUDIT_LOGIN_SUCCESSES=true
-AUDIT_LOGIN_FAILURES=true
-OTEL_SERVICE_NAME=navigator-auth
+NAVAUTH_ENABLE_AUDIT_LOG=true
+NAVAUTH_AUDIT_BACKEND=otel
+NAVAUTH_AUDIT_LOGIN_SUCCESSES=true
+NAVAUTH_AUDIT_LOGIN_FAILURES=true
+NAVAUTH_OTEL_SERVICE_NAME=navigator-auth
 ENVIRONMENT=production
-AUDIT_OTEL_TARGET=otlp
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
-OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+NAVAUTH_AUDIT_OTEL_TARGET=otlp
+NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+NAVAUTH_OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 ```
 
 For the **Collector or Alloy** path, configure a logs pipeline to send to Loki's `/otlp` base
 or the Grafana Cloud gateway. Keep upstream credentials in the collector. Use TLS outside loopback.
 
-For **direct Grafana Cloud**, switch to `AUDIT_OTEL_TARGET=grafana_cloud`. Copy the
+For **direct Grafana Cloud**, switch to `NAVAUTH_AUDIT_OTEL_TARGET=grafana_cloud`. Copy the
 [stack OTLP endpoint](https://grafana.com/docs/grafana-cloud/send-data/otlp/send-data-otlp/)
-ending in `/otlp` into `AUDIT_GRAFANA_OTLP_ENDPOINT` and the OpenTelemetry instance ID into
-`AUDIT_GRAFANA_INSTANCE_ID`. Inject `AUDIT_GRAFANA_API_TOKEN` from a secret manager with
+ending in `/otlp` into `NAVAUTH_AUDIT_GRAFANA_OTLP_ENDPOINT` and the OpenTelemetry instance ID into
+`NAVAUTH_AUDIT_GRAFANA_INSTANCE_ID`. Inject `NAVAUTH_AUDIT_GRAFANA_API_TOKEN` from a secret manager with
 [logs:write](https://grafana.com/docs/grafana-cloud/security-and-account-management/authentication-and-permissions/access-policies/).
 The exporter adds `/v1/logs`. Keep ingestion credentials out of both Grafana JSON files.
 

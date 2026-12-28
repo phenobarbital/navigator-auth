@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-140 - Login brute-force protection — device cookie, proof-of-work challenge and e-mail unlock
 **Spec**: `sdd/specs/login-bruteforce-device-cookie-challenge.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-367, TASK-368
@@ -182,4 +182,15 @@ Drive the existing test router and fake MFA gate. Include the device flow parame
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-369
+- Feature: login-bruteforce-device-cookie-challenge
+- Implementation SHA: 78ed5f3f238115711b08ca656c7345aff8aa8a76
+- Closed at (UTC): 2026-12-27T11:24:40+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 2 · Duration: 604s · Tokens: n/a |

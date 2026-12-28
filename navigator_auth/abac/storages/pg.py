@@ -1,9 +1,10 @@
 from typing import Optional
 from uuid import UUID
 from datetime import datetime
-from asyncdb.models import Model, Field
+from asyncdb.models import Field
 
 from navigator_auth.exceptions import ConfigError
+from navigator_auth.libs.safe_model import SafeModel
 from .db import DBStorage
 
 class pgStorage(DBStorage):
@@ -68,7 +69,7 @@ class pgStorage(DBStorage):
 def now():
     return datetime.now()
 
-class ModelPolicy(Model):
+class ModelPolicy(SafeModel):
     policy_id: UUID = Field(
         required=False, primary_key=True, db_default="auto", repr=False
     )

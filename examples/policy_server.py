@@ -25,17 +25,18 @@ Then test with:
     curl http://localhost:5000/api/v1/tools/
 
 Environment variables for audit logging:
-    AUDIT_BACKEND=log       Use Python logger (default for this example)
-    AUDIT_BACKEND=influx    Use InfluxDB (requires INFLUX_* env vars)
-    AUDIT_BACKEND=mongo     Use MongoDB (requires AUDIT_DSN)
-    AUDIT_BACKEND=pg        Use PostgreSQL (requires AUDIT_DSN)
+    NAVAUTH_AUDIT_BACKEND=log       Use Python logger (default for this example)
+    NAVAUTH_AUDIT_BACKEND=influx    Use InfluxDB (requires INFLUX_* env vars)
+    NAVAUTH_AUDIT_BACKEND=mongo     Use MongoDB (requires NAVAUTH_AUDIT_DSN)
+    NAVAUTH_AUDIT_BACKEND=pg        Use PostgreSQL (requires NAVAUTH_AUDIT_DSN)
 """
 
+import logging
 import os
 from pathlib import Path
 
 # Default to file-based audit logging for the example server
-os.environ.setdefault("AUDIT_BACKEND", "log")
+os.environ.setdefault("NAVAUTH_AUDIT_BACKEND", "log")
 
 import aiohttp
 from aiohttp import web
@@ -535,7 +536,8 @@ async def login_submit(request):
 
                 token = data["token"]
     except Exception as exc:
-        body = LOGIN_HTML.format(error=f'<p class="error">Auth service error: {exc}</p>')
+        logging.exception("Auth service error during login: %s", exc)
+        body = LOGIN_HTML.format(error='<p class="error">Auth service error.</p>')
         return web.Response(text=body, content_type="text/html")
 
     # Set token cookie and redirect to index

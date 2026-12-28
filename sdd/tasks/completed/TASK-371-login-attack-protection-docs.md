@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-140 - Login brute-force protection — device cookie, proof-of-work challenge and e-mail unlock
 **Spec**: `sdd/specs/login-bruteforce-device-cookie-challenge.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-361, TASK-362, TASK-363, TASK-364, TASK-365, TASK-366, TASK-367, TASK-368, TASK-370
@@ -224,4 +224,15 @@ Read the actual UTF-8 wiki file from the repository root. Check exact names rath
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-371
+- Feature: login-bruteforce-device-cookie-challenge
+- Implementation SHA: 25fb9310b4a40dd78cb1a5e15ea2d96869fb9ab2
+- Closed at (UTC): 2026-12-27T11:24:41+00:00
+- Fix commits: b1f7d2aabbe469d406d987bbb51e83f277798400
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 367s · Tokens: n/a |

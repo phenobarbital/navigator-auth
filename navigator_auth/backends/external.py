@@ -4,8 +4,10 @@ Abstract Model to any Oauth2 or external Auth Support.
 """
 
 import asyncio
+from contextvars import ContextVar
 import hashlib
 import hmac
+import re
 import secrets
 from typing import Any, Optional
 from datetime import datetime
@@ -98,6 +100,13 @@ OAUTH2_DEVICE_RESUME_COOKIE: str = "nav_oauth2_device_{handle}"
 LOGIN_BINDING_COOKIE: str = "nav_login_{handle}"
 #: Flow-record field holding the digest of that cookie's value.
 LOGIN_BINDING_FIELD: str = "_nav_browser_digest"
+#: Allowed characters for opaque device-resume cookie handles.
+_DEVICE_RESUME_HANDLE_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+#: Task-local storage for in-flight login cookie bindings (avoids reading back from request).
+_pending_login: ContextVar[Optional[tuple[int, str, str, int]]] = ContextVar("_nav_pending_login", default=None)
+#: Task-local storage for validated device-resume cookie handles.
+_pending_device_resume: ContextVar[Optional[tuple[int, str]]] = ContextVar("_nav_pending_device_resume", default=None)
+
 #: Set on the request by ``_start_login``: (state, cookie value, ttl).
 LOGIN_STARTED = "_nav_login_started"
 #: Set on the request by ``_claim_login``: the state whose cookie is spent.
@@ -496,11 +505,15 @@ class ExternalAuth(BaseAuthBackend):
         """
         binding, digest = self._new_login_binding()
         await self._flow_store.set(key, {**payload, LOGIN_BINDING_FIELD: digest}, ttl=ttl)
-        request[LOGIN_STARTED] = (state, binding, ttl)
+        _pending_login.set((id(request), state, binding, ttl))
 
     def _bind_login_browser(self, request: web.Request, response: web.StreamResponse) -> web.StreamResponse:
         """Set the cookie of the flow started on this request; return the response."""
-        state, binding, ttl = request[LOGIN_STARTED]
+        pending = _pending_login.get()
+        if pending is None or pending[0] != id(request):
+            raise KeyError(LOGIN_STARTED)
+        _pending_login.set(None)
+        _, state, binding, ttl = pending
         self._set_login_cookie(response, state, binding, ttl)
         return response
 
@@ -592,6 +605,14 @@ class ExternalAuth(BaseAuthBackend):
         self._clear_login_cookie(response, state)
         return response
 
+    @staticmethod
+    def _set_device_resume(request: web.Request, record: dict, handle: str) -> None:
+        """Attach a validated device-resume continuation to the current request."""
+        if not isinstance(handle, str) or not _DEVICE_RESUME_HANDLE_RE.fullmatch(handle):
+            raise web.HTTPBadRequest(reason="Invalid device login continuation.")
+        request["_nav_device_resume"] = record
+        _pending_device_resume.set((id(request), handle))
+
     async def _bind_device_resume(self, request: web.Request, flow: dict) -> None:
         """Claim and validate a device continuation before creating a session.
 
@@ -602,6 +623,8 @@ class ExternalAuth(BaseAuthBackend):
         handle = flow.get("_nav_device_resume")
         if not handle:
             return
+        if not isinstance(handle, str) or not _DEVICE_RESUME_HANDLE_RE.fullmatch(handle):
+            raise web.HTTPBadRequest(reason="Invalid device login continuation.")
         cookie_name = OAUTH2_DEVICE_RESUME_COOKIE.format(handle=handle)
         binding = request.cookies.get(cookie_name)
         if not binding:
@@ -618,8 +641,7 @@ class ExternalAuth(BaseAuthBackend):
             record.get("browser_digest", ""), digest
         ):
             raise web.HTTPBadRequest(reason="Invalid device login continuation.")
-        request["_nav_device_resume"] = record
-        request["_nav_device_resume_handle"] = handle
+        ExternalAuth._set_device_resume(request, record, handle)
 
     async def _finish_device_resume(self, request: web.Request, flow: dict):
         """Return a successful provider login to the original device review."""
@@ -632,7 +654,12 @@ class ExternalAuth(BaseAuthBackend):
         # 303 as a plain response: aiohttp deprecates returning an HTTPException.
         location = location.with_query(user_code=record["user_code"])
         response = web.Response(status=303, headers={hdrs.LOCATION: str(location)})
-        response.del_cookie(OAUTH2_DEVICE_RESUME_COOKIE.format(handle=request["_nav_device_resume_handle"]), path="/")
+        pending = _pending_device_resume.get()
+        _pending_device_resume.set(None)
+        if pending is not None and pending[0] == id(request):
+            _, handle = pending
+            if _DEVICE_RESUME_HANDLE_RE.fullmatch(handle):
+                response.del_cookie(OAUTH2_DEVICE_RESUME_COOKIE.format(handle=handle), path="/")
         # The device review page authenticates by session cookie.
         await write_session_cookie(request, response)
         return response
@@ -913,39 +940,42 @@ class ExternalAuth(BaseAuthBackend):
 
     async def exchange_code_for_tokens(self, request: web.Request, flow: dict) -> "TokenResponse":
         """Generic authorization_code exchange for the identity flow."""
+        from ..oauth2 import OAuth2ClientError, _normalize_token, _token_form  # lazy: avoids an import cycle
+
         code = request.rel_url.query.get("code")
         if not code:
             raise AuthException(f"{self._service_name}: no authorization code in callback")
         client_id, client_secret = self.get_identity_client()
         payload = await self.token_request(
             self._token_uri,
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": flow["redirect_uri"],
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
+            data=_token_form(
+                "authorization_code",
+                client_id=client_id,
+                client_secret=client_secret,
+                code=code,
+                redirect_uri=flow["redirect_uri"],
+            ),
         )
-        return TokenResponse.from_oauth_response(payload, scopes=self.identity_scopes())
+        try:
+            return _normalize_token(payload, scopes=self.identity_scopes(), require_bearer=False)
+        except OAuth2ClientError as err:
+            raise AuthException(f"{self._service_name}: unusable token response ({err.code})") from None
 
     async def refresh_identity_tokens(self, refresh_token: str) -> "TokenResponse":
         """Generic refresh_token grant; providers may rotate the token."""
+        from ..oauth2 import OAuth2ClientError, _normalize_token, _token_form  # lazy: avoids an import cycle
+
         client_id, client_secret = self.get_identity_client()
         payload = await self.token_request(
             self._token_uri,
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
+            data=_token_form(
+                "refresh_token", client_id=client_id, client_secret=client_secret, refresh_token=refresh_token
+            ),
         )
-        token = TokenResponse.from_oauth_response(payload)
-        if not token.refresh_token:
-            # provider did not rotate: keep using the current one
-            token.refresh_token = refresh_token
-        return token
+        try:
+            return _normalize_token(payload, previous_refresh_token=refresh_token, require_bearer=False)
+        except OAuth2ClientError as err:
+            raise AuthException(f"{self._service_name}: unusable token response ({err.code})") from None
 
     async def refresh_provider_tokens(self, token: "TokenResponse") -> Optional["TokenResponse"]:
         """Refresh a LOGIN grant, preserving what that grant was issued for.
@@ -1120,7 +1150,8 @@ class ExternalAuth(BaseAuthBackend):
             linked or refreshed — ``get_by_provider``'s newest-wins selection
             is deliberately NOT used here.
         """
-        from ..identity.store import IdentityStore
+        from ..identity.refresh import _run_to_completion
+        from ..identity.store import IdentityStore, is_delegated_grant
         from ..conf import IDENTITY_REFRESH_LEEWAY
 
         if leeway is None:
@@ -1132,7 +1163,7 @@ class ExternalAuth(BaseAuthBackend):
             session, session_user, provider_user_id = binding
             store = IdentityStore(request.app["authdb"])
             identity = await store.get_for_provider_account(session_user, self._service_name, provider_user_id)
-            if identity is None:
+            if identity is None or is_delegated_grant(identity):
                 return None
             token = store.decrypt_credential(identity)
             if not token.is_expiring(leeway):
@@ -1143,31 +1174,34 @@ class ExternalAuth(BaseAuthBackend):
                 # refresh token is single-use — spending the stale copy fails
                 # at the provider (issue:9f45626c2eb4).
                 identity = await store.get_for_provider_account(session_user, self._service_name, provider_user_id)
-                if identity is None:
+                if identity is None or is_delegated_grant(identity):
                     # Unlinked while we waited: nothing left to refresh.
                     return None
                 token = store.decrypt_credential(identity)
                 if not token.is_expiring(leeway):
                     return token
-                try:
-                    refreshed = await self.refresh_provider_tokens(token)
-                except Exception as err:  # pylint: disable=W0703
-                    self.logger.warning(f"{self._service_name}: provider token refresh " f"failed: {err}")
-                    refreshed = None
-                if refreshed is None:
-                    # "Expiring" (within leeway) is not "expired": a
-                    # credential that is still valid right now remains usable
-                    # when no refresh is possible. Only a truly expired one
-                    # yields None.
-                    if not token.is_expiring(0):
-                        return token
-                    return None
-                # The vault is the system of record: persist BEFORE publishing
-                # to the session, so a failed write never leaves the session
-                # advertising a credential the vault does not hold.
-                await store.update_tokens(identity, refreshed)
-                self._publish_refreshed(session, refreshed)
-                return refreshed
+                async def rotate() -> Optional["TokenResponse"]:
+                    try:
+                        refreshed = await self.refresh_provider_tokens(token)
+                    except Exception as err:  # pylint: disable=W0703
+                        self.logger.warning(f"{self._service_name}: provider token refresh " f"failed: {err}")
+                        refreshed = None
+                    if refreshed is None:
+                        # "Expiring" (within leeway) is not "expired": a
+                        # credential that is still valid right now remains usable
+                        # when no refresh is possible. Only a truly expired one
+                        # yields None.
+                        if not token.is_expiring(0):
+                            return token
+                        return None
+                    # The vault is the system of record: persist BEFORE publishing
+                    # to the session, so a failed write never leaves the session
+                    # advertising a credential the vault does not hold.
+                    await store.update_tokens(identity, refreshed)
+                    self._publish_refreshed(session, refreshed)
+                    return refreshed
+
+                return await _run_to_completion(rotate())
         except Exception as err:  # pylint: disable=W0703
             self.logger.warning(f"{self._service_name}: cannot obtain a live provider token: {err}")
             return None

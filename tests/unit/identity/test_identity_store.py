@@ -282,7 +282,9 @@ class TestUpdateTokens:
         assert "WHERE identity_id = $" in sql
         assert "provider_user_id IS NOT DISTINCT FROM $" in sql
         assert sql.rstrip().endswith("RETURNING identity_id")
-        assert params[-2:] == [self.IDENTITY_ID, "99"]
+        # keyed by row, account and the version that was read; never a disabled row
+        assert "AND enabled IS NOT FALSE AND refreshed_at IS NOT DISTINCT FROM $" in sql
+        assert params[-3:-1] == [self.IDENTITY_ID, "99"]
         assert '["read:user"]' in params  # scopes bound as JSON text, cast to jsonb in SQL
 
     @pytest.mark.asyncio

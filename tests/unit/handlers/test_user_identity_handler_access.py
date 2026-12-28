@@ -776,3 +776,21 @@ class TestCodexReviewRegressions:
             ),
         ):
             assert (await h._post_data())["user_id"] == OTHER_ID
+
+
+class TestDelegatedMarkerIsNotClientWritable:
+    """FEAT-142: the marker decides which credential paths may serve a row."""
+
+    @pytest.mark.asyncio
+    async def test_auth_data_of_a_delegated_row_is_read_only(self):
+        h = _wh()
+        row = _Row()
+        row.auth_data = {"delegated_grant": True}
+        for payload in ({"auth_data": {}}, {"auth_data": None}):
+            with _patch_sessions(_session()), pytest.raises(web.HTTPBadRequest):
+                await h._set_update(row, payload)
+
+    @pytest.mark.parametrize("value", [{"delegated_grant": True}, '{"delegated_grant": false}'])
+    def test_no_payload_may_name_the_marker(self, value):
+        with pytest.raises(web.HTTPBadRequest):
+            _wh()._reject_readonly({"auth_data": value})

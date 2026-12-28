@@ -6,13 +6,14 @@ from typing import Any, Optional
 from uuid import UUID, uuid4
 
 from aiohttp import web
-from asyncdb.models import Column, Model
+from asyncdb.models import Column
 
 from ..conf import AUTH_DEFAULT_ISSUER
 from ..decorators import first_party_only
 from ..libs.cipher import Cipher
 from ..libs.hmac_keys import _independent_secret
 from ..libs.json import json_encoder
+from ..libs.safe_model import SafeModel
 from .guards import OwnerOrSuperuserGuard
 from .model import ModelHandler
 from .redaction import redact_rows, redact_schema
@@ -28,7 +29,7 @@ _COLUMNS = "device_id, user_id, name, issuer, created_at, updated_at, created_by
 _MAX_INTEGER = 2**31 - 1
 
 
-class APIKey(Model):
+class APIKey(SafeModel):
     """Row of ``auth.api_keys``; fills ``api_key`` and a non-JWT placeholder in ``token``."""
 
     device_id: UUID = Column(required=True, primary_key=True, db_default="auto")

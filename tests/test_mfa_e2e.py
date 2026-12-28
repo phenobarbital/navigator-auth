@@ -83,7 +83,7 @@ pytestmark = [
 ]
 
 ROOT = Path(__file__).resolve().parents[1]
-MFA_ADMIN_PACK = ROOT / "navigator_auth" / "abac" / "default_policies" / "mfa_admin_access.yaml"
+ADMIN_ACCESS_POLICY_FILE = ROOT / "navigator_auth" / "abac" / "default_policies" / "mfa_admin_access.yaml"
 AUDIT = f"{AUTH_DB_SCHEMA}.user_mfa_audit"
 POLICY = f"{AUTH_DB_SCHEMA}.tenant_mfa_policy"
 ORGS = f"{AUTH_DB_SCHEMA}.organizations"
@@ -871,7 +871,7 @@ async def test_superuser_last_factor_recovery(live):
     secret, _ = await live.enrol_totp(superuser, await live.plain_login(superuser))
     admin_secret, _ = await live.enrol_totp(admin, await live.plain_login(admin))
     await live.set_policy(org, MfaMode.ENFORCED)
-    live.abac.policies, warnings_ = PolicyAdapter.adapt_batch(YAMLStorage._parse_file(MFA_ADMIN_PACK))
+    live.abac.policies, warnings_ = PolicyAdapter.adapt_batch(YAMLStorage._parse_file(ADMIN_ACCESS_POLICY_FILE))
     assert not warnings_
 
     # Self-service: the last strong factor cannot be removed.

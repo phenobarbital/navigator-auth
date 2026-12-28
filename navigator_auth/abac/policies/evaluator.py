@@ -29,15 +29,47 @@ from navigator_auth.conf import ABAC_DEFAULT_EFFECT
 from navigator_auth.abac.context import EvalContext, subject_is_authenticated
 from navigator_auth.abac.policies.environment import Environment
 from navigator_auth.abac.policies import PolicyEffect
-from navigator_auth.abac.policies.resources import ResourceType
+from navigator_auth.abac.policies.resources import (
+    _AUTH_METHODS,
+    _normalize_api_key_identity,
+    CredentialSubjectError,
+    ResourceType,
+    SubjectSpec,
+)
 from navigator_auth.abac.policies.resource_policy import ResourcePolicy
 from navigator_auth.abac.policies.adapter import PolicyAdapter
 
 logger = logging.getLogger(__name__)
 
 # (user_id, groups, resource_type, resource_name, action, env, org_id,
-#  client_id, scopes, client_uid, authenticated) — see PolicyEvaluator._make_cache_key.
-CacheKey = Tuple[str, frozenset, str, str, str, str, int, int, frozenset, str, bool]
+#  client_id, scopes, client_uid, authenticated, auth_mechanism,
+#  api_key_identity, roles, user_id) — see PolicyEvaluator._make_cache_key.
+CacheKey = Tuple[
+    str,
+    frozenset,
+    str,
+    str,
+    str,
+    str,
+    int,
+    int,
+    frozenset,
+    str,
+    bool,
+    Optional[str],
+    Optional[tuple[int, str]],
+    frozenset[str],
+    str,
+]
+
+
+def _name_list(value: Any) -> list:
+    """Return the string group or role names, as the Python engine matches them.
+
+    ``None`` is empty. A non-string item is dropped on its own: passed through,
+    it would make the Rust engine discard the whole list.
+    """
+    return [name for name in value or () if isinstance(name, str)]
 
 
 def _coerce_default_effect(value: Any) -> str:
@@ -220,22 +252,33 @@ class PolicyLoader:
     @staticmethod
     def load_from_dict(data: dict) -> List[ResourcePolicy]:
         """Load policies from parsed YAML dict."""
+        from navigator_auth.abac.storages.yaml_storage import YAMLStorage
+
         policies = []
         default_effect = data.get('defaults', {}).get('effect', 'deny')
 
         for policy_data in data.get('policies', []):
+            constrained = False
             try:
+                if not isinstance(policy_data, dict):
+                    raise TypeError("policy entry must be a mapping")
+
+                constrained = YAMLStorage._check_subjects(policy_data)
+                # This reader takes subjects from one place only.
+                if SubjectSpec.misplaced_keys(policy_data):
+                    raise CredentialSubjectError("Policy subjects belong under subjects")
+                subjects_data = policy_data.get("subjects", {})
+
                 # Parse effect
                 effect_str = policy_data.get('effect', default_effect)
                 effect = PolicyEffect.ALLOW if effect_str == 'allow' else PolicyEffect.DENY
-
-                # Parse subjects
-                subjects_data = policy_data.get('subjects', {})
 
                 stored, enforced = PolicyLoader._stored_form(policy_data)
                 environment, restriction_error = PolicyAdapter._stored_restriction_error(stored)
                 if restriction_error:
                     if effect == PolicyEffect.ALLOW:
+                        if constrained:
+                            raise CredentialSubjectError("Credential subject policy cannot be skipped")
                         logger.error(
                             "Pre-loaded ALLOW policy '%s' was not loaded: %s",
                             policy_data['name'], restriction_error
@@ -261,14 +304,25 @@ class PolicyLoader:
                     subjects=subjects_data,
                     conditions=enforced,
                     environment=environment,
-                    priority=policy_data.get('priority', 0),
-                    enforcing=policy_data.get('enforcing', False)
+                    priority=policy_data.get("priority", 0),
+                    enforcing=policy_data.get("enforcing", False),
+                    org_id=policy_data.get("org_id", 1),
+                    client_id=policy_data.get("client_id", 1),
                 )
                 policies.append(policy)
                 logger.debug("Loaded policy: %s", policy.name)
 
+            except CredentialSubjectError:
+                raise
             except Exception as e:
-                logger.error("Failed to load policy %s: %s", policy_data.get('name', 'unknown'), e)
+                if constrained:
+                    logger.error(
+                        "Failed to load constrained policy '%s' (%s)",
+                        policy_data.get("name", "unknown"),
+                        type(e).__name__,
+                    )
+                    raise CredentialSubjectError("Invalid credential subject policy") from None
+                logger.error("Failed to load policy %s: %s", policy_data.get("name", "unknown"), e)
                 # We log but continue loading other policies
                 pass
 
@@ -351,8 +405,7 @@ class PolicyEvaluator:
             staged.add(policy)
         staged.finalize()
         staged_json = self._serialize_policies_from_index(staged)
-        self._index = staged
-        self._policies_json = staged_json
+        self.swap_index(staged, staged_json)
         logger.info("Loaded %d policies", len(policies))
 
     def _rebuild_json_cache(self) -> None:
@@ -360,10 +413,15 @@ class PolicyEvaluator:
         self._policies_json = self._serialize_policies_from_index(self._index)
 
     def _serialize_policies_from_index(self, index: PolicyIndex) -> str:
-        """Serialize all policies in an index to JSON for Rust engine."""
+        """Serialize all policies in an index to JSON for Rust engine.
+
+        Raises:
+            CredentialSubjectError: A policy carries credential selectors and
+                the native extension cannot enforce them.
+        """
         policies_data = []
         for policy in index.all():
-            policies_data.append({
+            entry = {
                 "name": policy.name,
                 "effect": "allow" if policy.effect == PolicyEffect.ALLOW else "deny",
                 "resources": [f"{p.resource_type.value if hasattr(p.resource_type, 'value') else p.resource_type}:{p.pattern}"
@@ -385,7 +443,23 @@ class PolicyEvaluator:
                 # Tenant scope — 1 = global/inheritable sentinel (FEAT-092)
                 "org_id": getattr(policy, "org_id", 1),
                 "client_id": getattr(policy, "client_id", 1),
-            })
+            }
+            auth_methods = policy._subjects.auth_methods
+            api_keys = policy._subjects.api_keys
+            if auth_methods is not None or api_keys is not None:
+                # Imported here: an older extension must still load legacy policies.
+                import navigator_auth.rs_pep as rs_pep_module
+
+                if getattr(rs_pep_module, "CREDENTIAL_SUBJECTS_V1", False) is not True:
+                    raise CredentialSubjectError("Native credential subjects are unavailable")
+                if auth_methods is not None:
+                    entry["subjects"]["auth_methods"] = sorted(auth_methods)
+                if api_keys is not None:
+                    entry["subjects"]["api_keys"] = [
+                        {"user_id": owner} if device is None else {"user_id": owner, "device_id": device}
+                        for owner, device in sorted(api_keys, key=lambda k: (k[0], k[1] or ""))
+                    ]
+            policies_data.append(entry)
         return json.dumps(policies_data)
 
     def swap_index(self, new_index: PolicyIndex, new_json: str = None) -> None:
@@ -406,19 +480,46 @@ class PolicyEvaluator:
         logger.info("Policy index swapped successfully (%d policies)", len(new_index.all()))
 
     def _build_user_context(self, ctx: EvalContext) -> dict:
-        username = "anonymous"
-        if ctx.userinfo:
-            username = ctx.userinfo.get("username", ctx.userinfo.get("user_id", "anonymous"))
-        elif ctx.user and hasattr(ctx.user, 'username'):
-            username = ctx.user.username
+        """Normalize identity, memberships and verified evidence for both native calls.
 
-        return {
+        ``auth_mechanism`` is present only for an authenticated subject with a
+        known mechanism; ``api_key_user_id`` and ``api_key_device_id`` are
+        present together, only for a valid API-key pair.
+        """
+        userinfo = getattr(ctx, "userinfo", None)
+        user = getattr(ctx, "user", None)
+        username = "anonymous"
+        if userinfo:
+            # Same fallback as ResourcePolicy.matches_subject, then the user_id.
+            fallback = getattr(user, "username", None)
+            if not isinstance(fallback, str):
+                fallback = userinfo.get("user_id", "anonymous")
+            username = userinfo.get("username", fallback)
+        elif user and hasattr(user, "username"):
+            username = user.username
+
+        authenticated = subject_is_authenticated(ctx)
+        user_ctx = {
             "username": username,
-            "groups": list(ctx.userinfo.get("groups", [])) if ctx.userinfo else [],
-            "roles": list(ctx.userinfo.get("roles", [])) if ctx.userinfo else [],
+            "groups": _name_list(userinfo.get("groups")) if userinfo else [],
+            "roles": _name_list(userinfo.get("roles")) if userinfo else [],
             # The "*" group of an allow policy only matches an authenticated subject.
-            "authenticated": subject_is_authenticated(ctx),
+            "authenticated": authenticated,
         }
+
+        mechanism = getattr(ctx, "auth_mechanism", None) if authenticated else None
+        if not isinstance(mechanism, str) or mechanism not in _AUTH_METHODS:
+            return user_ctx
+        user_ctx["auth_mechanism"] = mechanism
+        if mechanism == "apikey":
+            try:
+                owner, device = _normalize_api_key_identity(getattr(ctx, "api_key_identity", None))
+            except CredentialSubjectError:
+                return user_ctx
+            if device is not None:
+                user_ctx["api_key_user_id"] = owner
+                user_ctx["api_key_device_id"] = device
+        return user_ctx
 
     def _build_env_dict(self, env: Environment) -> dict:
         return {
@@ -452,6 +553,11 @@ class PolicyEvaluator:
         scope_key: "frozenset[str]" = frozenset(),
         client_uid: str = None,
         authenticated: bool = True,
+        *,
+        auth_mechanism: Optional[str] = None,
+        api_key_identity: Optional[tuple[int, str]] = None,
+        roles: "frozenset[str]" = frozenset(),
+        owner_id: str = "",
     ) -> CacheKey:
         """Generate cache key for evaluation.
 
@@ -465,6 +571,9 @@ class PolicyEvaluator:
 
         ``authenticated`` is part of the key: the "*" group decides differently for
         an authenticated and an unauthenticated subject with the same username.
+
+        ``auth_mechanism``, ``api_key_identity`` (owner and device, never the
+        key itself) and ``roles`` are part of the key: each can change the decision.
         """
         rtype_val = resource_type.value if hasattr(resource_type, 'value') else resource_type
         env_str = json.dumps(env_dict, sort_keys=True) if env_dict else ""
@@ -483,6 +592,10 @@ class PolicyEvaluator:
             frozenset(scope_key or ()),
             client_uid or "",
             bool(authenticated),
+            auth_mechanism,
+            api_key_identity,
+            frozenset(roles or ()),
+            owner_id,
         )
 
     def _check_cache(self, cache_key: CacheKey) -> Optional[EvaluationResult]:
@@ -513,12 +626,13 @@ class PolicyEvaluator:
     def invalidate_cache(self, user_id: str = None) -> None:
         """Invalidate cache entries, optionally for specific user.
 
-        Note: user-specific invalidation drops every entry whose key's
-        user_id component matches; full invalidation clears the whole cache.
+        Note: user-specific invalidation drops every entry whose subject or
+        API-key owner matches; full invalidation clears the whole cache.
         """
-        if user_id:
+        if user_id is not None and user_id != "":
             uid = str(user_id)
-            for key in [k for k in self._cache if k[0] == uid]:
+            stale = [k for k in self._cache if uid in (k[0], k[14]) or (k[12] is not None and str(k[12][0]) == uid)]
+            for key in stale:
                 del self._cache[key]
             logger.debug("Cache invalidated for user %s", user_id)
         else:
@@ -554,13 +668,8 @@ class PolicyEvaluator:
             env = Environment()
         env_dict = self._build_env_dict(env)
 
-        # Get user info for cache key
-        try:
-            user_id = ctx.userinfo.get('username', ctx.userinfo.get('user_id', 'anonymous')) if ctx.userinfo else 'anonymous'
-            user_groups = set(ctx.userinfo.get('groups', [])) if ctx.userinfo else set()
-        except (AttributeError, TypeError):
-            user_id = 'anonymous'
-            user_groups = set()
+        # One snapshot drives both the cache key and the evaluation.
+        user_ctx = self._build_user_context(ctx)
 
         # Check cache (Hierarchy checks are NOT cached easily if owner_reports_to varies)
         # Tenant is included in the cache key for isolation — two tenants must never
@@ -579,18 +688,31 @@ class PolicyEvaluator:
 
         cache_key = None
         if not owner_reports_to:
+            api_key_identity = None
+            if "api_key_user_id" in user_ctx:
+                api_key_identity = (user_ctx["api_key_user_id"], user_ctx["api_key_device_id"])
             cache_key = self._make_cache_key(
-                user_id, user_groups, resource_type, resource_name, action,
-                env_dict=env_dict, org_id=org_id, client_id=client_id,
-                scope_key=scope_key, client_uid=oauth_client_uid,
-                authenticated=subject_is_authenticated(ctx),
+                user_ctx["username"],
+                set(user_ctx["groups"]),
+                resource_type,
+                resource_name,
+                action,
+                env_dict=env_dict,
+                org_id=org_id,
+                client_id=client_id,
+                scope_key=scope_key,
+                client_uid=oauth_client_uid,
+                authenticated=user_ctx["authenticated"],
+                auth_mechanism=user_ctx.get("auth_mechanism"),
+                api_key_identity=api_key_identity,
+                roles=frozenset(user_ctx["roles"]),
+                owner_id=str((getattr(ctx, "userinfo", None) or {}).get("user_id", "")),
             )
             cached_result = self._check_cache(cache_key)
             if cached_result:
                 return cached_result
 
-        # Build context for Rust
-        user_ctx = self._build_user_context(ctx)
+        # Complete the context for Rust
         user_ctx["action"] = action
         # Thread tenant into the Rust engine via user_ctx (FEAT-092)
         user_ctx["org_id"] = org_id

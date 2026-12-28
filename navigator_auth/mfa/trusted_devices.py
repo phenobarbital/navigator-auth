@@ -112,7 +112,7 @@ class TrustedDeviceStore:
                 "WHERE family_id = $1 AND revoked_at IS NULL RETURNING 1) SELECT count(*) FROM r",
                 row["family_id"],
             )
-            logger.warning("trusted device replay: family revoked user_id=%s", user_id)
+            logger.warning("trusted device replay: family revoked user_id=%s", int(row["user_id"]))
             return None, True
         if row["expires_at"] <= datetime.now(timezone.utc):
             return None, False

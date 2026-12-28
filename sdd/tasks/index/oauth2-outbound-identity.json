@@ -1,0 +1,268 @@
+{
+  "feature": "oauth2-outbound-identity",
+  "feature_id": "FEAT-142",
+  "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-27T03:58:32Z",
+  "completed_at": "2026-12-27T10:59:51+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_outbound_oauth2.py",
+          "tests/unit/identity/test_delegated_grants.py",
+          "tests/test_oauth2_resource_introspection.py",
+          "tests/test_oauth2_introspection.py",
+          "tests/test_oauth2_pkce.py",
+          "tests/unit/identity/test_identity_refresh.py",
+          "tests/unit/identity/test_link_flow.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:8d35c97ebf460d5e06a8660966dd357c3b06942729b7861679e8281d24bc2f18"
+  },
+  "tasks": [
+    {
+      "id": "TASK-383",
+      "slug": "oauth2-descriptor-transport",
+      "title": "Provider descriptor, typed client error and shared token transport helpers",
+      "feature_id": "FEAT-142",
+      "feature": "oauth2-outbound-identity",
+      "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: creates navigator_auth/oauth2.py and tests/test_outbound_oauth2.py and only reads the existing TokenResponse. First writer of both files.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:12:19+00:00",
+      "completed_at": "2026-12-27T10:20:30+00:00",
+      "file": "sdd/tasks/completed/TASK-383-oauth2-descriptor-transport.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-384",
+      "slug": "external-shared-token-forms",
+      "title": "ExternalAuth reuses the shared token form and normalization",
+      "feature_id": "FEAT-142",
+      "feature": "oauth2-outbound-identity",
+      "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-383"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs _token_form and _normalize_token from TASK-383 (navigator_auth/oauth2.py). Only writer of navigator_auth/backends/external.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:12:19+00:00",
+      "completed_at": "2026-12-27T10:31:11+00:00",
+      "file": "sdd/tasks/completed/TASK-384-external-shared-token-forms.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-385",
+      "slug": "identity-delegated-grant-store",
+      "title": "IdentityStore public delegated-grant save and disconnect",
+      "feature_id": "FEAT-142",
+      "feature": "oauth2-outbound-identity",
+      "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: extends IdentityStore with existing vault primitives only. First writer of tests/unit/identity/test_delegated_grants.py and only writer of navigator_auth/identity/store.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:12:19+00:00",
+      "completed_at": "2026-12-27T10:20:36+00:00",
+      "file": "sdd/tasks/completed/TASK-385-identity-delegated-grant-store.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-386",
+      "slug": "identity-shared-refresh-core",
+      "title": "Split the guarded refresh core out of refresh_linked_identity",
+      "feature_id": "FEAT-142",
+      "feature": "oauth2-outbound-identity",
+      "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-385"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Serialized after TASK-385 because both write tests/unit/identity/test_delegated_grants.py (TASK-385 creates it). Only writer of navigator_auth/identity/refresh.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:12:19+00:00",
+      "completed_at": "2026-12-27T10:31:12+00:00",
+      "file": "sdd/tasks/completed/TASK-386-identity-shared-refresh-core.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-387",
+      "slug": "oauth2-manager-code-flow",
+      "title": "StandardOAuth2Manager authorization-code flow with bound state and PKCE",
+      "feature_id": "FEAT-142",
+      "feature": "oauth2-outbound-identity",
+      "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-383",
+        "TASK-385"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Extends navigator_auth/oauth2.py and tests/test_outbound_oauth2.py created by TASK-383 and uses its _token_form, _normalize_token, _post_form and _json_path; handle_callback persists through IdentityStore.save_delegated_grant from TASK-385 (navigator_auth/identity/store.py).",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:12:19+00:00",
+      "completed_at": "2026-12-27T10:31:12+00:00",
+      "file": "sdd/tasks/completed/TASK-387-oauth2-manager-code-flow.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-388",
+      "slug": "oauth2-manager-device-flow",
+      "title": "StandardOAuth2Manager device authorization with single-step polling",
+      "feature_id": "FEAT-142",
+      "feature": "oauth2-outbound-identity",
+      "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-387"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Adds methods to class StandardOAuth2Manager created by TASK-387 in navigator_auth/oauth2.py and reuses its _verified_account and _public; both tasks also write tests/test_outbound_oauth2.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:12:19+00:00",
+      "completed_at": "2026-12-27T10:43:31+00:00",
+      "file": "sdd/tasks/completed/TASK-388-oauth2-manager-device-flow.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-389",
+      "slug": "oauth2-manager-grant-lifecycle",
+      "title": "Manager refresh, live-token read and disconnect on the shared account guard",
+      "feature_id": "FEAT-142",
+      "feature": "oauth2-outbound-identity",
+      "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-386",
+        "TASK-388"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Calls _refresh_locked from TASK-386 (navigator_auth/identity/refresh.py) and IdentityStore.disconnect_grant from TASK-385 (reached through TASK-386); serialized after TASK-388 because both modify navigator_auth/oauth2.py, and after TASK-386 because both modify tests/unit/identity/test_delegated_grants.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:12:19+00:00",
+      "completed_at": "2026-12-27T10:46:40+00:00",
+      "file": "sdd/tasks/completed/TASK-389-oauth2-manager-grant-lifecycle.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-390",
+      "slug": "delegated-round-trip-integration",
+      "title": "Delegated grant round-trip integration test across code, device, refresh and disconnect",
+      "feature_id": "FEAT-142",
+      "feature": "oauth2-outbound-identity",
+      "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-389"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Exercises get_valid_token and revoke from TASK-389 together with the code and device flows; serialized after it (and through it after TASK-388) because it appends to tests/test_outbound_oauth2.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:12:19+00:00",
+      "completed_at": "2026-12-27T10:54:17+00:00",
+      "file": "sdd/tasks/completed/TASK-390-delegated-round-trip-integration.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-391",
+      "slug": "introspection-resource-registry",
+      "title": "Operator registry of resource servers allowed to introspect foreign tokens",
+      "feature_id": "FEAT-142",
+      "feature": "oauth2-outbound-identity",
+      "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: adds one setting to navigator_auth/conf.py and its validation to the provider constructor. First writer of navigator_auth/backends/oauth2/backend.py and tests/test_oauth2_resource_introspection.py for this feature.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:12:19+00:00",
+      "completed_at": "2026-12-27T10:20:37+00:00",
+      "file": "sdd/tasks/completed/TASK-391-introspection-resource-registry.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-392",
+      "slug": "introspection-foreign-projection",
+      "title": "Limited introspection projection for a registered resource server",
+      "feature_id": "FEAT-142",
+      "feature": "oauth2-outbound-identity",
+      "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-391"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Reads Oauth2Provider._introspection_resources and _introspection_registry created by TASK-391; both tasks modify navigator_auth/backends/oauth2/backend.py and tests/test_oauth2_resource_introspection.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:12:19+00:00",
+      "completed_at": "2026-12-27T10:31:13+00:00",
+      "file": "sdd/tasks/completed/TASK-392-introspection-foreign-projection.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-393",
+      "slug": "docs-outbound-identity-introspection",
+      "title": "Documentation — wiki/oauth2/outbound-identity.md, wiki/oauth2/resource-introspection.md",
+      "feature_id": "FEAT-142",
+      "feature": "oauth2-outbound-identity",
+      "spec": "sdd/specs/oauth2-outbound-identity.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-389",
+        "TASK-390",
+        "TASK-392"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents StandardOAuth2Manager, OAuth2ProviderDescriptor and OAuth2ClientError as completed by TASK-389 (navigator_auth/oauth2.py, navigator_auth/identity/store.py), takes its flow examples from the round-trip test of TASK-390 (tests/test_outbound_oauth2.py) and documents OAUTH_INTROSPECTION_RESOURCES and the projection from TASK-392 (navigator_auth/backends/oauth2/backend.py).",
+      "assigned_to": null,
+      "started_at": "2026-12-27T10:12:19+00:00",
+      "completed_at": "2026-12-27T10:59:51+00:00",
+      "file": "sdd/tasks/completed/TASK-393-docs-outbound-identity-introspection.md",
+      "verification": "verified"
+    }
+  ]
+}

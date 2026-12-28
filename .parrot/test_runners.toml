@@ -1,0 +1,5 @@
+[runners.cargo]
+crate = "rs_pep"
+
+[runners.pytest]
+timeout_s = 600

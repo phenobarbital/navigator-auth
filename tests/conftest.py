@@ -547,3 +547,15 @@ def sp_backend(saml_keys, redis_stub, force_https_scheme):
         prefix="SAML", settings=settings, role="sp", logger=backend.logger
     )
     return backend
+
+
+def _disable_audit_export() -> None:
+    """Keep the suite from exporting to the collector configured in the developer's env/.env."""
+    from navigator_auth import auth, conf
+    from navigator_auth.abac import audit
+
+    for module in (conf, audit, auth):
+        module.AUDIT_OTEL_ENABLED = False
+
+
+_disable_audit_export()

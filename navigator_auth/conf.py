@@ -12,6 +12,7 @@ from cryptography import fernet
 from navconfig import config, BASE_DIR
 from navconfig.logging import logging
 from navigator_session import SESSION_TIMEOUT
+from navigator_auth.exceptions import ConfigError
 
 ## Disable aiohttp Logging
 logging.getLogger(name="aiohttp.access").setLevel(logging.WARNING)
@@ -123,6 +124,7 @@ AUTH_MECHANISM_DJANGO = "django"
 # assurance (mfa/amr/auth_method) and identity of the VALIDATED bearer token. ABAC
 # uses it instead of the identity-shared session for bearer requests.
 AUTH_BEARER_CONTEXT_KEY = "auth_bearer_context"
+AUTH_API_KEY_IDENTITY_KEY = "api_key_identity"
 
 # Version / Deployment Headers:
 import platform  # noqa: E402
@@ -284,10 +286,21 @@ AUTH_PROBE_IGNORE_IPS = [e.strip() for e in config.get("AUTH_PROBE_IGNORE_IPS", 
 # (HTTP 429 with Retry-After), unless AUTH_LOGIN_LOCKOUT is off. Counters live
 # in Redis (REDIS_AUTH_URL), shared by all workers; a Redis error lets the
 # login through. The client IP honours ALLOWED_IP_TRUSTED_PROXIES. 0 disables it.
-AUTH_LOGIN_MAX_ATTEMPTS = config.getint("AUTH_LOGIN_MAX_ATTEMPTS", fallback=20)
+AUTH_LOGIN_MAX_ATTEMPTS = config.getint("AUTH_LOGIN_MAX_ATTEMPTS", fallback=10)  # was 20
 AUTH_LOGIN_ATTEMPTS_WINDOW = config.getint("AUTH_LOGIN_ATTEMPTS_WINDOW", fallback=900)
 AUTH_LOGIN_LOCKOUT = config.getboolean("AUTH_LOGIN_LOCKOUT", fallback=True)
 AUTH_LOGIN_LOCKOUT_TTL = config.getint("AUTH_LOGIN_LOCKOUT_TTL", fallback=300)
+# Device cookie, proof-of-work challenge and per-user lock (off: user + IP lock as before).
+AUTH_LOGIN_DEVICE_COOKIE = config.getboolean("AUTH_LOGIN_DEVICE_COOKIE", fallback=False)
+# Failures by clients without the user's device cookie after which a login needs a proof of work.
+AUTH_LOGIN_CHALLENGE_ATTEMPTS = config.getint("AUTH_LOGIN_CHALLENGE_ATTEMPTS", fallback=5)
+# Leading zero bits of the first challenge; one more per further failure.
+AUTH_LOGIN_POW_BITS = config.getint("AUTH_LOGIN_POW_BITS", fallback=16)
+AUTH_LOGIN_DEVICE_TTL = config.getint("AUTH_LOGIN_DEVICE_TTL", fallback=2592000)
+# Different non-existent usernames tried with one device cookie that revoke it.
+AUTH_LOGIN_UNKNOWN_USERS = config.getint("AUTH_LOGIN_UNKNOWN_USERS", fallback=5)
+# Lifetime of an unlock code, and minimum time between two unlock e-mails for one user.
+AUTH_LOGIN_UNLOCK_TTL = config.getint("AUTH_LOGIN_UNLOCK_TTL", fallback=900)
 
 ### Protected system paths (protected_paths_middleware):
 # Hidden files (/.env, /.git/...), the env/, etc/ and logs/ top-level
@@ -374,7 +387,9 @@ AUTH_SESSION_OBJECT = config.get("AUTH_SESSION_OBJECT", fallback="session")
 
 ## Basic Password Auth
 AUTH_PWD_DIGEST = config.get("AUTH_PWD_DIGEST", fallback="sha256")
-AUTH_PWD_ALGORITHM = config.get("AUTH_PWD_ALGORITHM", fallback="pbkdf2_sha256")
+AUTH_PWD_ALGORITHM = config.get("AUTH_PWD_ALGORITHM", fallback="argon2id")
+if AUTH_PWD_ALGORITHM not in ("argon2id", "pbkdf2_sha256"):
+    raise ConfigError("Invalid AUTH_PWD_ALGORITHM")
 AUTH_PWD_LENGTH = config.get("AUTH_PWD_LENGTH", fallback=32)
 AUTH_JWT_ALGORITHM = config.get("JWT_ALGORITHM", fallback="HS256")
 AUTH_PWD_SALT_LENGTH = config.get("AUTH_PWD_SALT_LENGTH", fallback=6)
@@ -740,6 +755,9 @@ if FORGOT_PASSWORD_CALLBACK and not AUTH_RECOVERY_CALLBACK:
 ## Two-factor authentication for BasicAuth (FEAT-106).
 # Global kill switch. The per-tenant policy is data, not configuration.
 AUTH_BASIC_2FA_ENABLED = config.getboolean("AUTH_BASIC_2FA_ENABLED", fallback=False)
+# Least strict mode any password login may get: off | optional | enforced. It also covers users without an
+# organization and organizations without a policy; a tenant policy can only be stricter.
+AUTH_MFA_MINIMUM_MODE = config.get("AUTH_MFA_MINIMUM_MODE", fallback="off")
 
 ## Encrypted credentials for BasicAuth. When true: POST /auth/basic/handshake exists, and
 ## /api/v1/login requires the "credentials" envelope (a plaintext password is refused).
@@ -776,7 +794,7 @@ AUTH_MAIL_FROM = config.get("AUTH_MAIL_FROM")
 
 ## Audit Backend
 # this is the backend for saving Authentication information
-ENABLE_AUDIT_LOG = config.getboolean("ENABLE_AUDIT_LOG", fallback=True)
+ENABLE_AUDIT_LOG = config.getboolean("NAVAUTH_ENABLE_AUDIT_LOG", fallback=True)
 
 
 def _optional_flag(name: str) -> bool | None:
@@ -788,24 +806,24 @@ def _optional_flag(name: str) -> bool | None:
 
 
 # Export every audit event over OTLP alongside the configured backend.
-AUDIT_OTEL_ENABLED: bool = config.getboolean("AUDIT_OTEL_ENABLED", fallback=False)
-AUDIT_OTEL_INCLUDE_CLIENT_IP: bool = config.getboolean("AUDIT_OTEL_INCLUDE_CLIENT_IP", fallback=False)
+AUDIT_OTEL_ENABLED: bool = config.getboolean("NAVAUTH_AUDIT_OTEL_ENABLED", fallback=False)
+AUDIT_OTEL_INCLUDE_CLIENT_IP: bool = config.getboolean("NAVAUTH_AUDIT_OTEL_INCLUDE_CLIENT_IP", fallback=False)
 # Login outcome switches. Unset follows the effective OTLP activation.
-AUDIT_LOGIN_FAILURES: bool | None = _optional_flag("AUDIT_LOGIN_FAILURES")
-AUDIT_LOGIN_SUCCESSES: bool | None = _optional_flag("AUDIT_LOGIN_SUCCESSES")
+AUDIT_LOGIN_FAILURES: bool | None = _optional_flag("NAVAUTH_AUDIT_LOGIN_FAILURES")
+AUDIT_LOGIN_SUCCESSES: bool | None = _optional_flag("NAVAUTH_AUDIT_LOGIN_SUCCESSES")
 # OTLP audit destination. Raw and inert: validated only when an enabled sink is built.
-AUDIT_OTEL_TARGET: str = config.get("AUDIT_OTEL_TARGET", fallback="otlp")
-AUDIT_GRAFANA_OTLP_ENDPOINT: str | None = config.get("AUDIT_GRAFANA_OTLP_ENDPOINT")
-AUDIT_GRAFANA_INSTANCE_ID: str | None = config.get("AUDIT_GRAFANA_INSTANCE_ID")
-AUDIT_GRAFANA_API_TOKEN: str | None = config.get("AUDIT_GRAFANA_API_TOKEN")
+AUDIT_OTEL_TARGET: str = config.get("NAVAUTH_AUDIT_OTEL_TARGET", fallback="otlp")
+AUDIT_GRAFANA_OTLP_ENDPOINT: str | None = config.get("NAVAUTH_AUDIT_GRAFANA_OTLP_ENDPOINT")
+AUDIT_GRAFANA_INSTANCE_ID: str | None = config.get("NAVAUTH_AUDIT_GRAFANA_INSTANCE_ID")
+AUDIT_GRAFANA_API_TOKEN: str | None = config.get("NAVAUTH_AUDIT_GRAFANA_API_TOKEN")
 # Supported values:
 #   "log"    — Python logger only (no external dependency).
 #   "influx" — InfluxDB (time-series point write).
 #   "mongo"  — MongoDB (document insert).
 #   "otel"   — OTLP export only (no primary write; needs the "otel" extra).
 #   any asyncdb SQL driver name — "pg", "postgres", "mysql", "mysqlclient",
-#       "mariadb", "mssql", "sqlite", "duckdb", "oracle", ... (requires AUDIT_DSN).
-AUDIT_BACKEND = config.get("AUDIT_BACKEND", fallback="influx")
+#       "mariadb", "mssql", "sqlite", "duckdb", "oracle", ... (requires NAVAUTH_AUDIT_DSN).
+AUDIT_BACKEND = config.get("NAVAUTH_AUDIT_BACKEND", fallback="influx")
 
 # Driver-specific credentials.
 # For "influx":
@@ -817,16 +835,16 @@ INFLUX_CREDENTIALS = {
     "token": config.get("INFLUX_TOKEN"),
 }
 # For any asyncdb SQL/document driver (mongo, pg, mysql, mssql, oracle, ...):
-AUDIT_DSN = config.get("AUDIT_DSN", fallback=None)
+AUDIT_DSN = config.get("NAVAUTH_AUDIT_DSN", fallback=None)
 # Destination table (SQL) or collection (document/Mongo) name.
-AUDIT_TABLE = config.get("AUDIT_TABLE", fallback="audit_log")
+AUDIT_TABLE = config.get("NAVAUTH_AUDIT_TABLE", fallback="audit_log")
 # SQL bind placeholder dialect for drivers not auto-detected in
 # navigator_auth.abac.audit.SQL_PARAMSTYLES. One of:
 #   "numeric" ($1, $2 — asyncpg/Postgres)
 #   "format"  (%s     — MySQL/MariaDB)
 #   "qmark"   (?      — SQLite/MSSQL/DuckDB)
 #   "named"   (:1, :2 — Oracle)
-AUDIT_PARAMSTYLE = config.get("AUDIT_PARAMSTYLE", fallback="format")
+AUDIT_PARAMSTYLE = config.get("NAVAUTH_AUDIT_PARAMSTYLE", fallback="format")
 
 # Backwards-compatible alias
 AUDIT_CREDENTIALS = INFLUX_CREDENTIALS
@@ -972,6 +990,13 @@ if _oauth_scope_actions_raw.strip():
 # When True, include FEAT-093 effective ABAC scopes in introspection responses.
 # Resolved D5: default False (strict RFC 7662 claims only).
 OAUTH_INTROSPECT_INCLUDE_ABAC_SCOPES = config.getboolean("OAUTH_INTROSPECT_INCLUDE_ABAC_SCOPES", fallback=False)
+
+# FEAT-142: operator-only registry of confidential resource servers that may introspect a
+# foreign user access token issued for their exact audience. JSON list of
+# {"client_uid": "<uid>", "tenant_id": <positive int>, "resource": "https://..."}.
+# Empty (the default) disables foreign introspection. Validated when Oauth2Provider is built;
+# changing it requires restarting the workers.
+OAUTH_INTROSPECTION_RESOURCES = config.get("OAUTH_INTROSPECTION_RESOURCES", fallback="[]")
 
 # ---------------------------------------------------------------------------
 # OAuth2 Device Authorization Grant (RFC 8628) — FEAT-094 TASK-034

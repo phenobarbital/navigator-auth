@@ -169,7 +169,10 @@ def test_untrusted_falls_back_to_default(caplog):
     with caplog.at_level("WARNING"):
         out = safe_redirect_url(_request(), "https://evil.com/")
     assert out == "https://api.trocdigital.io/"
-    assert "evil.com" in caplog.text
+    assert any(
+        record.getMessage() == "Rejected redirect to untrusted target 'https://evil.com/'; falling back to '/'"
+        for record in caplog.records
+    )
 
 
 def test_untrusted_falls_back_to_explicit_fallback():

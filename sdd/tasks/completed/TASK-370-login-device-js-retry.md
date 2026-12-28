@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-140 - Login brute-force protection — device cookie, proof-of-work challenge and e-mail unlock
 **Spec**: `sdd/specs/login-bruteforce-device-cookie-challenge.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-363
@@ -187,4 +187,15 @@ Use Node with the existing run_node harness and a browser smoke check. No real l
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-370
+- Feature: login-bruteforce-device-cookie-challenge
+- Implementation SHA: 3305dfd9e311ff1110571e2d3a46c9e4d41125cc
+- Closed at (UTC): 2026-12-27T10:26:39+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 199s · Tokens: n/a |

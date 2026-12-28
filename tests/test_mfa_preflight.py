@@ -3,6 +3,7 @@
 import pytest
 
 import scripts.preflight_mfa as preflight
+from navigator_auth.mfa.state import FactorFacts, MfaStateMachine
 from scripts.preflight_mfa import (
     EXIT_BLOCKED,
     EXIT_ERROR,
@@ -29,8 +30,10 @@ class _Conn:
 class _Pool:
     def __init__(self, conn):
         self.conn = conn
+        self.acquired = 0
 
     async def acquire(self):
+        self.acquired += 1
         return self
 
     async def __aenter__(self):
@@ -43,11 +46,15 @@ class _Pool:
 class _State:
     """Stands in for MfaStateMachine: strong users by id."""
 
-    def __init__(self, strong_ids=()):
-        self.strong_ids = set(strong_ids)
+    def __init__(self, strong_ids=(), totp_ids=()):
+        self.strong_ids = set(strong_ids) | set(totp_ids)
+        self.totp_ids = set(totp_ids)
+        self.conns = []
 
-    async def has_strong_factor(self, user, *, conn=None):
-        return int(user["user_id"]) in self.strong_ids
+    async def factor_facts(self, user, *, conn=None):
+        uid = int(user["user_id"])
+        self.conns.append(conn)
+        return FactorFacts(totp_confirmed=uid in self.totp_ids, has_strong_factor=uid in self.strong_ids)
 
 
 def _row(uid, email="u@example.com", su=False):
@@ -154,3 +161,84 @@ def test_main_exit_codes(monkeypatch, capsys):
 def test_report_mentions_unverified_addresses(capsys):
     preflight.render_report(_report())
     assert "(R4)" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_preflight_all_checks_password_users_without_organization():
+    """--all reads the users table, needs no membership table, and applies B1 and B2."""
+
+    class _AllConn(_Conn):
+        async def fetch_all(self, sql, *args):
+            assert "organization_users" not in sql and not args
+            assert "password" in sql and "u.is_active" in sql
+            return self.rows
+
+    rows = [_row(1), _row(2, email=None), _row(3, su=True)]
+    report = await run_preflight(_Pool(_AllConn(rows, membership_table=None)), None, state=_State())
+    assert [o.user_id for o in report.missing_email] == [2]
+    assert [o.user_id for o in report.superusers_without_strong_factor] == [3]
+    assert report.org_id is None and report.members == 3 and not report.ok
+
+
+@pytest.mark.asyncio
+async def test_preflight_lists_passkey_only_users_without_blocking(capsys):
+    """A passkey closes e-mail codes, so the operator must know who loses the password login."""
+    rows = [_row(1), _row(2), _row(3)]
+    report = await run_preflight(_Pool(_Conn(rows)), None, state=_State(strong_ids={2}, totp_ids={3}))
+    assert [o.user_id for o in report.passkey_only] == [2]
+    assert report.ok
+    preflight.render_report(report)
+    assert "user_id=2 username=user2" in capsys.readouterr().out
+
+
+def test_main_all_and_org_id_are_exclusive(monkeypatch, capsys):
+    """--all reaches run_preflight as None; one target is mandatory and two are refused."""
+    seen = []
+
+    async def _clean(_pool, org_id):
+        seen.append(org_id)
+        return PreflightReport(org_id=org_id, members=1, missing_email=(), superusers_without_strong_factor=())
+
+    monkeypatch.setattr(preflight, "AsyncPool", _StubAsyncPool)
+    monkeypatch.setattr(preflight, "run_preflight", _clean)
+    assert preflight.main(["--all"]) == EXIT_OK
+    assert seen == [None]
+    assert "everyone can be enforced" in capsys.readouterr().out
+    for argv in ([], ["--all", "--org-id", "5"]):
+        with pytest.raises(SystemExit):
+            preflight.main(argv)
+
+
+class _FactorConn(_Conn):
+    """Answers the real MfaStateMachine reads and records every statement."""
+
+    def __init__(self, rows, totp_ids=(), passkey_ids=()):
+        super().__init__(rows)
+        self.totp_ids, self.passkey_ids = set(totp_ids), set(passkey_ids)
+        self.statements = []
+
+    async def fetchval(self, sql, *args):
+        self.statements.append(sql)
+        if "to_regclass" in sql:
+            return args[0]
+        if "user_mfa" in sql:
+            return args[0] in self.totp_ids
+        return int(args[0] in self.passkey_ids)
+
+
+@pytest.mark.asyncio
+async def test_preflight_reads_factors_once_on_its_own_connection():
+    """The real state machine shares the pre-flight connection and reads TOTP once per user."""
+    conn = _FactorConn([_row(1), _row(2), _row(3, su=True)], totp_ids={1}, passkey_ids={2})
+    pool = _Pool(conn)
+    state = _State(strong_ids={2}, totp_ids={1})
+    await run_preflight(pool, None, state=state)
+    assert state.conns == [conn, conn, conn]
+
+    report = await run_preflight(pool, None, state=MfaStateMachine(pool))
+    assert pool.acquired == 2  # one per run, none per user
+    assert [o.user_id for o in report.passkey_only] == [2]
+    assert [o.user_id for o in report.superusers_without_strong_factor] == [3]
+    # TOTP user: 1 statement. The two others: TOTP, to_regclass, count.
+    assert len(conn.statements) == 7
+    assert sum("user_mfa" in sql for sql in conn.statements) == 3

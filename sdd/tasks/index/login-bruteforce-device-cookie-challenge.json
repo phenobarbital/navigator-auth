@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-27T01:10:23Z",
-  "completed_at": null,
+  "completed_at": "2026-12-27T11:24:41+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -45,16 +45,17 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Only conf.py changes. The config getters and legacy guard tests already exist.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-361-login-device-settings.md"
+      "started_at": "2026-12-27T10:13:37+00:00",
+      "completed_at": "2026-12-27T10:20:42+00:00",
+      "file": "sdd/tasks/completed/TASK-361-login-device-settings.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-362",
@@ -63,7 +64,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -72,9 +73,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-361 supplies AUTH_LOGIN_DEVICE_TTL in conf.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-362-login-device-cookie.md"
+      "started_at": "2026-12-27T10:13:37+00:00",
+      "completed_at": "2026-12-27T10:26:39+00:00",
+      "file": "sdd/tasks/completed/TASK-362-login-device-cookie.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-363",
@@ -83,16 +85,17 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Uses existing SECRET_KEY and b64url_encode. The caller supplies bits, so no new setting is needed here.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-363-login-pow-challenge.md"
+      "started_at": "2026-12-27T10:13:37+00:00",
+      "completed_at": "2026-12-27T10:20:43+00:00",
+      "file": "sdd/tasks/completed/TASK-363-login-pow-challenge.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-364",
@@ -101,16 +104,17 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Uses the existing mail transport and template parser. No guard import or new configuration is needed.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-364-login-unlock-mail.md"
+      "started_at": "2026-12-27T10:13:37+00:00",
+      "completed_at": "2026-12-27T10:20:43+00:00",
+      "file": "sdd/tasks/completed/TASK-364-login-unlock-mail.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-365",
@@ -119,7 +123,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -130,9 +134,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-361 supplies AUTH_LOGIN_DEVICE_COOKIE, challenge threshold and difficulty. TASK-362 supplies decode_device_cookie, DEVICE_COOKIE and owner_tag. TASK-363 supplies issue_challenge, POW_TTL and verify_solution.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-365-login-device-admission.md"
+      "started_at": "2026-12-27T10:13:37+00:00",
+      "completed_at": "2026-12-27T10:36:45+00:00",
+      "file": "sdd/tasks/completed/TASK-365-login-device-admission.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-366",
@@ -141,7 +146,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -151,9 +156,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-364 supplies send_login_unlock and the three templates. TASK-365 supplies Admission, LoginProof, device_mode, unlock verification and the preceding edits to login_attempts.py and test_login_attempts.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-366-login-device-outcomes.md"
+      "started_at": "2026-12-27T10:13:37+00:00",
+      "completed_at": "2026-12-27T10:50:35+00:00",
+      "file": "sdd/tasks/completed/TASK-366-login-device-outcomes.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-367",
@@ -162,7 +168,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -173,9 +179,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-362 supplies LOGIN_DEVICE_KEY and set_device_cookie. TASK-365 supplies LoginProof, admit and LoginChallengeRequired. TASK-366 supplies the extended failure and success methods.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-367-login-device-basic-api.md"
+      "started_at": "2026-12-27T10:13:37+00:00",
+      "completed_at": "2026-12-27T11:13:29+00:00",
+      "file": "sdd/tasks/completed/TASK-367-login-device-basic-api.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-368",
@@ -184,7 +191,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -195,9 +202,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-362 supplies set_device_cookie. TASK-365 supplies admit, LoginProof and terminal challenge signals. TASK-366 supplies device-aware failure and success including blind 429 outcomes.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-368-login-device-oauth-form.md"
+      "started_at": "2026-12-27T10:13:37+00:00",
+      "completed_at": "2026-12-27T11:07:12+00:00",
+      "file": "sdd/tasks/completed/TASK-368-login-device-oauth-form.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-369",
@@ -206,7 +214,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -216,9 +224,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-367 supplies BasicAuth admission and the API challenge response. TASK-368 supplies the guarded OAuth2 form, renderer and completion paths.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-369-login-device-oauth-tests.md"
+      "started_at": "2026-12-27T10:13:37+00:00",
+      "completed_at": "2026-12-27T11:24:41+00:00",
+      "file": "sdd/tasks/completed/TASK-369-login-device-oauth-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-370",
@@ -227,7 +236,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -236,9 +245,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-363 supplies issue_challenge and verify_solution for Python/Node interoperability.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-370-login-device-js-retry.md"
+      "started_at": "2026-12-27T10:13:37+00:00",
+      "completed_at": "2026-12-27T10:26:40+00:00",
+      "file": "sdd/tasks/completed/TASK-370-login-device-js-retry.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-371",
@@ -247,7 +257,7 @@
       "feature_id": "FEAT-140",
       "feature": "login-bruteforce-device-cookie-challenge",
       "spec": "sdd/specs/login-bruteforce-device-cookie-challenge.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -264,9 +274,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-361 supplies the seven configuration defaults. TASK-362 supplies the cookie format and flags. TASK-363 supplies the signed challenge and solution contract. TASK-364 supplies unlock message wording and lifetime. TASK-365 supplies admission and exception payloads. TASK-366 supplies counter, revocation and unlock behavior. TASK-367 supplies the API and verified MFA cookie flow. TASK-368 supplies the form challenge and completion behavior. TASK-370 supplies solveChallenge and basicLogin retry semantics.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-371-login-attack-protection-docs.md"
+      "started_at": "2026-12-27T10:13:37+00:00",
+      "completed_at": "2026-12-27T11:24:41+00:00",
+      "file": "sdd/tasks/completed/TASK-371-login-attack-protection-docs.md",
+      "verification": "verified"
     }
   ]
 }

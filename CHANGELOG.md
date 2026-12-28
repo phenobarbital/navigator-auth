@@ -1,3 +1,55 @@
+# 1.1.0
+
+## Breaking changes
+
+- Password hashes now default to Argon2id. First deploy 1.1.0 readers to every node with
+  `AUTH_PWD_ALGORITHM=pbkdf2_sha256`, keep that compatibility stage short, then switch every
+  node to `argon2id`. Rolling back below 1.1.0 after users upgrade locks those users out until
+  they reset their password.
+- Every audit and OpenTelemetry variable now has the `NAVAUTH_` prefix, so it cannot clash with other projects:
+  `ENABLE_AUDIT_LOG`, `AUDIT_*` and `OTEL_*` become `NAVAUTH_ENABLE_AUDIT_LOG`, `NAVAUTH_AUDIT_*` and
+  `NAVAUTH_OTEL_*`. The old names are ignored, with no fallback. The names in `navigator_auth.conf` do not change.
+- The audit exporter ignores the host's `OTEL_*` settings, including the headers, certificates and compression that
+  the OpenTelemetry SDK reads by itself.
+- The default for `AUTH_LOGIN_MAX_ATTEMPTS` falls from 20 to 10 in both modes. Explicitly set it to 20 to retain the
+  former threshold.
+
+## Security
+
+- **Security fix — SQL injection before authentication.** The username of a login and the `client_id` of the OAuth2
+  endpoints were written into the SQL text by the `asyncdb` model filters, so a crafted value could change the
+  query. Every model of this package now binds its filters as parameters, and refuses to update or delete by a key
+  that is not safe to quote. The words `null` and `!null` are plain text in a lookup by value; the query string of
+  list endpoints still accepts them as `IS NULL` and `IS NOT NULL`. A filter value that does not fit a numeric,
+  boolean, date or UUID column is refused before it reaches the database. **Custom models** set through
+  `AUTH_USER_VIEW` are covered at login; derive any other custom model from
+  `navigator_auth.libs.safe_model.SafeModel`.
+
+- With `AUTH_LOGIN_DEVICE_COOKIE` off, parallel logins can no longer pass the per user and IP lock: attempts still
+  being checked count towards `AUTH_LOGIN_MAX_ATTEMPTS`. More than that many simultaneous logins of one user from one
+  address get `429` with `Retry-After: 1`.
+
+- Enable `AUTH_LOGIN_DEVICE_COOKIE` for per-device limits, proof-of-work challenges and e-mail unlock on BasicAuth and
+  OAuth2 password logins. Attempts still being checked count towards the challenge and the lock, so a parallel burst
+  cannot pass them, and an unlock code stays valid until the login, second factor included, is complete.
+
+## Features
+
+- `AUTH_MFA_MINIMUM_MODE` (`off` by default, `optional` or `enforced`) sets the least strict second-factor mode for
+  every password login, including users without an organization and organizations without a policy. A tenant policy
+  can only be stricter. An application that checks passwords refuses to start when the value is unknown or
+  `AUTH_BASIC_2FA_ENABLED` is off.
+- `python -m scripts.preflight_mfa --all` checks every active user with a password before the minimum is enforced.
+
+## Fixes
+
+- The server logs a warning at startup when `AUTH_LOGIN_DEVICE_COOKIE` is on, failed logins are counted and
+  `AUTH_MAIL_FROM` is not set: in that case a locked user never receives the unlock code.
+- The login attack protection page documents the mail settings the unlock code needs.
+- Live end-to-end test of the BasicAuth login protection (`tests/e2e/test_login_protection_live.py`, run with
+  `LOGIN_E2E=1`).
+- The cache of active users no longer adds a key to a running aiohttp application (`DeprecationWarning`).
+
 # 1.0.0
 
 ## Breaking changes

@@ -69,6 +69,8 @@ from ...conf import (
     OAUTH_REFRESH_ROTATION,
     OAUTH_SCOPES,
     # FEAT-094
+    # FEAT-142
+    OAUTH_INTROSPECTION_RESOURCES,
     OAUTH_DEVICE_CODE_TTL,
     OAUTH_DEVICE_REFRESH_CLIENT_ID,
     OAUTH_DEVICE_POLL_INTERVAL,
@@ -119,9 +121,11 @@ from ...exceptions import (
     InvalidAuth,
     IdentityStoreUnavailable,
     TooManyAttempts,
+    LoginChallengeRequired,
     ConfigError,
 )
-from ...libs.login_attempts import LoginAttemptGuard
+from ...libs.login_attempts import Admission, LoginAttemptGuard, LoginProof, is_credential_text
+from ...libs.login_device import set_device_cookie
 from ...responses import JSONResponse, RedirectResponse
 from ...scopes import enforce_baseline, scope_exempt
 from ..abstract import BaseAuthBackend, user_is_active
@@ -140,6 +144,7 @@ from ...security_state.store import (
     stamp_generation,
 )
 from .models import (
+    OAuthClient,
     OauthUser,
     OauthRefreshToken,
     OauthGrant,
@@ -206,6 +211,76 @@ _STATE_PATTERN = re.compile(r"[\x20-\x7E]*")
 #: never lives in the identity-shared OAuth2 session. Validated by TASK-186.
 OAUTH2_EVENT_COOKIE: str = "nav_oauth2_event"
 OAUTH2_EVENT_KEY_PREFIX: str = "oauth2:event:"
+
+
+def _introspection_registry(raw: Any) -> dict[str, tuple[int, str]]:
+    """Validate the operator registry for foreign-token introspection.
+
+    Args:
+        raw: A JSON string, bytes, or an already parsed list of registry records.
+
+    Returns:
+        A mapping from public client UID to its tenant and exact resource URI.
+
+    Raises:
+        ConfigError: If the value is malformed or violates the registry policy.
+    """
+    if raw is None or raw == "" or raw == b"":
+        return {}
+
+    if isinstance(raw, (str, bytes)):
+        try:
+            raw = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            raise ConfigError("OAUTH_INTROSPECTION_RESOURCES: invalid JSON " f"({type(error).__name__})") from None
+
+    if not isinstance(raw, list):
+        raise ConfigError("OAUTH_INTROSPECTION_RESOURCES: value must be a list")
+
+    registry: dict[str, tuple[int, str]] = {}
+    resources: set[tuple[int, str]] = set()
+    expected_keys = {"client_uid", "tenant_id", "resource"}
+
+    for index, entry in enumerate(raw):
+        prefix = f"OAUTH_INTROSPECTION_RESOURCES[{index}]"
+        if not isinstance(entry, Mapping) or set(entry) != expected_keys:
+            raise ConfigError(f"{prefix}: entry must contain exactly client_uid, tenant_id and resource")
+
+        client_uid = entry["client_uid"]
+        if not isinstance(client_uid, str) or not client_uid:
+            raise ConfigError(f"{prefix}.client_uid: must be a nonempty string")
+        if client_uid in registry:
+            raise ConfigError(f"{prefix}.client_uid: duplicate client_uid")
+
+        tenant_id = entry["tenant_id"]
+        if isinstance(tenant_id, bool) or not isinstance(tenant_id, int) or tenant_id <= 0:
+            raise ConfigError(f"{prefix}.tenant_id: must be a positive integer")
+
+        resource = entry["resource"]
+        if not isinstance(resource, str) or not resource:
+            raise ConfigError(f"{prefix}.resource: must be an HTTPS URI")
+        try:
+            parsed = urlparse(resource)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{prefix}.resource: must be an HTTPS URI") from None
+        if (
+            parsed.scheme != "https"
+            or not parsed.netloc
+            or "@" in resource
+            or "*" in resource
+            or "?" in resource
+            or "#" in resource
+        ):
+            raise ConfigError(f"{prefix}.resource: must be an exact HTTPS URI without userinfo, query or fragment")
+
+        resource_key = (tenant_id, resource)
+        if resource_key in resources:
+            raise ConfigError(f"{prefix}.resource: duplicate tenant/resource binding")
+
+        registry[client_uid] = (tenant_id, resource)
+        resources.add(resource_key)
+
+    return registry
 
 
 def validate_resource_uri(resource: str) -> bool:
@@ -373,6 +448,10 @@ class Oauth2Provider(BaseAuthBackend):
         # FEAT-095 TASK-039: in-process cache of the built discovery documents,
         # keyed by issuer (a deployment can legitimately serve several hosts).
         self._metadata_cache: dict = {}
+        # FEAT-142: validated once at setup; empty disables foreign introspection.
+        self._introspection_resources: dict[str, tuple[int, str]] = _introspection_registry(
+            OAUTH_INTROSPECTION_RESOURCES
+        )
 
     def configure(self, app):
         router = app.router
@@ -1968,9 +2047,13 @@ class Oauth2Provider(BaseAuthBackend):
         """Resolve an omitted callback only for a single registered URI."""
         registered = client.redirect_uris
         if not redirect_uri and len(registered) == 1:
-            redirect_uri = registered[0]
-        if redirect_uri and redirect_uri in registered and "#" not in redirect_uri:
-            return redirect_uri
+            candidate = registered[0]
+            return candidate if candidate and "#" not in candidate else None
+        if not redirect_uri:
+            return None
+        for candidate in registered:
+            if candidate == redirect_uri and "#" not in candidate:
+                return candidate
         return None
 
     def _validate_authorization_proof(self, client, data: Mapping) -> Optional[web.Response]:
@@ -2197,7 +2280,7 @@ class Oauth2Provider(BaseAuthBackend):
                 data = {}
             username = data.get("username")
             password = data.get("password")
-            if not username or not password:
+            if not username or not password or not (is_credential_text(username) and is_credential_text(password)):
                 self.logger.error("Oauth2: Invalid username or password")
                 raise self.auth_error(reason="Oauth2: Invalid username or password", status=400)
             return (username, password, data)
@@ -2275,12 +2358,33 @@ class Oauth2Provider(BaseAuthBackend):
             if not session:
                 raise web.HTTPBadRequest(reason="Auth: unable to create the User session.")
             self._publish_login(fresh)
+            self._set_login_device(response, fresh)
             return response
 
         return _issue
 
-    async def _oauth2_second_factor(self, request: web.Request, user: Any, data: dict, response: web.Response):
-        """2FA-on tail of the password POST: decide through the shared gate (spec M6, D4)."""
+    def _set_login_device(self, response: web.StreamResponse, user: Any) -> None:
+        """Give the browser of a completed password login its device cookie (device mode only)."""
+        guard = getattr(self, "_login_guard", None)
+        if guard is not None and guard.device_mode:
+            attribute = self.username_attribute
+            set_device_cookie(response, user[attribute] if isinstance(user, dict) else getattr(user, attribute))
+
+    async def _oauth2_second_factor(
+        self,
+        request: web.Request,
+        user: Any,
+        data: dict,
+        response: web.Response,
+        *,
+        username: str = "",
+        admission: Optional[Admission] = None,
+    ):
+        """2FA-on tail of the password POST: decide through the shared gate (spec M6, D4).
+
+        ``username`` and ``admission`` tell the login guard which attempt is completed or owes a factor.
+        """
+        guard = getattr(self, "_login_guard", None)
         async with mfa_services_lease(request.app) as services:
             if services is None or not services.available:
                 raise web.HTTPServiceUnavailable(reason="Auth: second factor temporarily unavailable.")
@@ -2301,15 +2405,33 @@ class Oauth2Provider(BaseAuthBackend):
                 response.set_cookie(
                     TRUSTED_COOKIE, result.device["token"], **trusted_cookie_kwargs(result.device["max_age"])
                 )
+            if guard is not None:
+                await guard.login_completed(username, admission)
             return response
+        if guard is not None:
+            await guard.second_factor_owed(username, admission, result.challenge.token)
         return await self._render_mfa_page(request, data, result.challenge)
 
+    async def _render_login_challenge(self, request: web.Request, data: dict, challenge: dict) -> web.Response:
+        """Return a no-store proof-of-work challenge without creating a session."""
+        params = {key: data.get(key) or "" for key in self._MFA_FORM_KEYS}
+        params.update(
+            action_url=str(request.app.router["nav_oauth2_login"].url_for()),
+            upstream_providers=self._upstream_providers(),
+            pow_challenge=challenge["challenge"],
+            pow_bits=challenge["bits"],
+        )
+        page = await self._parser.view(filename="oauth/login.html", params=params, status=401)
+        page.headers["Cache-Control"] = "no-store"
+        return page
+
     async def _render_login_error(
-        self, request: web.Request, data: dict, error: str, *, status: int = 401
+        self, request: web.Request, data: dict, error: str, *, status: int = 401, show_unlock: bool = False
     ) -> web.Response:
         """Render ``oauth/login.html`` with an error (no session, no-store)."""
         params = {key: data.get(key) or "" for key in self._MFA_FORM_KEYS}
         params["error"] = error
+        params["show_unlock"] = show_unlock
         params["action_url"] = str(request.app.router["nav_oauth2_login"].url_for())
         params["upstream_providers"] = self._upstream_providers()
         page = await self._parser.view(filename="oauth/login.html", params=params, status=status)
@@ -2419,6 +2541,9 @@ class Oauth2Provider(BaseAuthBackend):
             response.set_cookie(
                 TRUSTED_COOKIE, result.device["token"], **trusted_cookie_kwargs(result.device["max_age"])
             )
+        guard = getattr(self, "_login_guard", None)
+        if guard is not None:
+            await guard.second_factor_completed(str(data["challenge"]))
         return response
 
     async def auth_login(self, request: web.Request):
@@ -2441,6 +2566,9 @@ class Oauth2Provider(BaseAuthBackend):
                 return await self._start_device_upstream_login(request, provider, str(device_user_code))
             if provider:
                 return await self._start_upstream_login(request, provider, data)
+            # Server-only template arguments: never taken from the query string.
+            for key in ("pow_challenge", "pow_bits", "show_unlock"):
+                data.pop(key, None)
             data["upstream_providers"] = self._upstream_providers()
             # Always server-side: a query-supplied ``action_url`` would let a crafted link
             # point the credential form at another origin (reflected XSS / phishing).
@@ -2453,36 +2581,49 @@ class Oauth2Provider(BaseAuthBackend):
             if device_user_code and not _DEVICE_USER_CODE_RE.fullmatch(str(device_user_code)):
                 raise web.HTTPBadRequest(reason="Invalid device code.")
             guard = getattr(self, "_login_guard", None)
-            if guard is not None:
-                try:
-                    await guard.check(request, username)
-                except TooManyAttempts as exc:
-                    page = await self._render_login_error(request, data, exc.message, status=429)
-                    page.headers["Retry-After"] = str(exc.retry_after)
-                    return page
+            admission = None
+            # A blind refusal (429) can come out of either password outcome, so one
+            # outer handler covers admission, failure and success.
             try:
-                user = await self._idp.authenticate_credentials(login=username, password=password)
-            except IdentityStoreUnavailable as exc:
-                # An outage, not a wrong password: never counted as a failed login.
-                raise web.HTTPServiceUnavailable(reason="Auth: authentication temporarily unavailable.") from exc
-            except (FailedAuth, UserNotFound) as exc:
                 if guard is not None:
-                    await guard.failure(request, username)
-                raise web.HTTPBadRequest(reason=f"Auth: User not Found {exc}")
-            except (ValidationError, InvalidAuth) as exc:
-                raise web.HTTPBadRequest(reason=f"Auth: User Invalid {exc}")
-            except Exception as exc:
-                raise web.HTTPBadRequest(reason=f"Auth: Exception {exc}")
+                    admission = await guard.admit(request, username, LoginProof.from_body(data))
+                try:
+                    user = await self._idp.authenticate_credentials(login=username, password=password)
+                except IdentityStoreUnavailable as exc:
+                    # An outage, not a wrong password: never counted as a failed login.
+                    raise web.HTTPServiceUnavailable(reason="Auth: authentication temporarily unavailable.") from exc
+                except (FailedAuth, UserNotFound) as exc:
+                    if guard is not None:
+                        await guard.failure(request, username, admission, unknown_user=isinstance(exc, UserNotFound))
+                    raise web.HTTPBadRequest(reason=f"Auth: User not Found {exc}")
+                except (ValidationError, InvalidAuth) as exc:
+                    raise web.HTTPBadRequest(reason=f"Auth: User Invalid {exc}")
+                except Exception as exc:
+                    raise web.HTTPBadRequest(reason=f"Auth: Exception {exc}")
 
-            if guard is not None:
-                await guard.success(request, username)
+                if guard is not None:
+                    await guard.success(request, username, admission, user=user)
+            except LoginChallengeRequired as exc:
+                return await self._render_login_challenge(request, data, exc.payload())
+            except TooManyAttempts as exc:
+                page = await self._render_login_error(
+                    request, data, exc.message, status=429, show_unlock=bool(exc.unlock)
+                )
+                page.headers["Retry-After"] = str(exc.retry_after)
+                return page
+            finally:
+                if guard is not None:
+                    # An outcome that was not counted must not keep the attempt in flight.
+                    await guard.release(username, admission)
             if not user_is_active(user):
                 self.logger.warning("Oauth2: rejected login for a disabled user")
                 raise web.HTTPForbidden(reason="Auth: User account is disabled.")
 
             response = self._authorize_redirect(request, data)
             if auth_conf.AUTH_BASIC_2FA_ENABLED:
-                return await self._oauth2_second_factor(request, user, data, response)
+                return await self._oauth2_second_factor(
+                    request, user, data, response, username=username, admission=admission
+                )
 
             # Establish the browser session for the resource owner: the
             # session cookie is written on this redirect, and /oauth2/authorize
@@ -2498,6 +2639,9 @@ class Oauth2Provider(BaseAuthBackend):
                 raise web.HTTPBadRequest(reason=f"Auth: unable to create the User session: {e}") from e
 
             self._publish_login(user)
+            self._set_login_device(response, user)
+            if guard is not None:
+                await guard.login_completed(username, admission)
             return response
         else:
             raise self.auth_error(reason=f"Invalid HTTP Login Method: {request.method}", status=400)
@@ -3635,15 +3779,69 @@ class Oauth2Provider(BaseAuthBackend):
     # introspect (FEAT-094 TASK-033, RFC 7662)
     # ------------------------------------------------------------------
 
+    async def _authorized_resource(
+        self,
+        request: web.Request,
+        caller: OAuthClient,
+        claims: Mapping[str, Any],
+    ) -> str | None:
+        """Return the exact registered resource only after tenant, token and audience checks."""
+        entry = getattr(self, "_introspection_resources", {}).get(str(caller.client_id))
+        if entry is None:
+            return None
+        tenant_id, resource = entry
+        caller_tenant = caller.tenant_id
+        if (
+            caller.registration_source != "static"
+            or self._is_public_client(caller)
+            or type(caller_tenant) is not int
+            or caller_tenant <= 0
+            or caller_tenant != tenant_id
+        ):
+            return None
+        if (
+            not is_oauth_user_token(claims)
+            or str(claims.get("token_type", "")).lower() == "refresh_token"
+            or not claims.get("iss")
+            or claims.get("aud") != ["user", resource]
+        ):
+            return None
+
+        token_client_id = str(claims["client_id"])
+        try:
+            token_client = await self.client_storage.get_client(token_client_id, request=request)
+        except Exception as exc:  # pylint: disable=W0703
+            self.logger.warning(
+                "OAuth2 foreign introspection inactive: caller=%s token_client=%s "
+                "reason=token_client_lookup error_type=%s error_code=%s",
+                caller.client_id,
+                token_client_id,
+                type(exc).__name__,
+                getattr(exc, "code", "unknown"),
+            )
+            return None
+        if token_client is None:
+            return None
+        token_tenant = token_client.tenant_id
+        if (
+            type(token_tenant) is not int
+            or token_tenant <= 0
+            or token_tenant != tenant_id
+            or (not OAUTH_ALLOW_PUBLIC_CLIENTS and self._is_public_client(token_client))
+        ):
+            return None
+        return resource
+
     async def introspect(self, request: web.Request):
         """POST /oauth2/introspect — RFC 7662 token introspection.
 
         Caller authentication: confidential client (client_id + client_secret).
-        Same-client-only: the caller's client_uid must equal the token's client_id.
+        Foreign access: disabled unless the caller is a registered resource for the exact audience.
         Revocation truth is real-time (no cache).
 
         Response:
           200 {"active": true, ...RFC 7662 claims...} for active own-client tokens.
+          200 with a limited active projection for an authorized foreign resource.
           200 {"active": false}                        for everything else.
           400 {"error": "invalid_request"}             on missing/duplicate token.
           401 {"error": "invalid_client"} + WWW-Authenticate on bad client creds.
@@ -3734,7 +3932,7 @@ class Oauth2Provider(BaseAuthBackend):
         if not active:
             return JSONResponse({"active": False}, status=200)
 
-        # --- Same-client-only enforcement (RFC 7662 §2.2) ---
+        # --- Caller authorization boundary (RFC 7662 §2.2) ---
         # For opaque refresh tokens, derive client_id from the stored record.
         if token_payload:
             token_client_id = token_payload.get("client_id", "")
@@ -3743,7 +3941,84 @@ class Oauth2Provider(BaseAuthBackend):
         else:
             token_client_id = ""
         if not hmac.compare_digest(str(caller.client_id), str(token_client_id)):
-            return JSONResponse({"active": False}, status=200)
+            inactive = JSONResponse({"active": False}, status=200)
+            if not (is_access and token_payload):
+                self.logger.info(
+                    "OAuth2 foreign introspection outcome=inactive caller=%s token_client=%s",
+                    caller.client_id,
+                    token_client_id,
+                )
+                return inactive
+            resource = await self._authorized_resource(request, caller, token_payload)
+            if resource is None:
+                self.logger.info(
+                    "OAuth2 foreign introspection outcome=inactive caller=%s token_client=%s",
+                    caller.client_id,
+                    token_client_id,
+                )
+                return inactive
+
+            try:
+                record = await self.access_token_storage.get(str(token_payload["jti"]))
+                if (
+                    record is None
+                    or record.revoked
+                    or record.expires_at <= _now()
+                    or str(record.user_id) != str(token_payload["user_id"])
+                    or record.client_id != token_client_id
+                    or record.scope != token_payload.get("scope", "")
+                ):
+                    self.logger.info(
+                        "OAuth2 foreign introspection outcome=inactive caller=%s token_client=%s",
+                        caller.client_id,
+                        token_client_id,
+                    )
+                    return inactive
+            except Exception as exc:  # pylint: disable=W0703
+                self.logger.warning(
+                    "OAuth2 foreign introspection inactive: caller=%s token_client=%s "
+                    "reason=access_record_lookup error_type=%s error_code=%s",
+                    caller.client_id,
+                    token_client_id,
+                    type(exc).__name__,
+                    getattr(exc, "code", "unknown"),
+                )
+                return inactive
+
+            try:
+                await self._resolve_resource_owner(token_payload["user_id"])
+            except (UserNotFound, FailedAuth, IdentityStoreUnavailable) as exc:
+                self.logger.info(
+                    "OAuth2 foreign introspection outcome=inactive caller=%s token_client=%s "
+                    "error_type=%s error_code=%s",
+                    caller.client_id,
+                    token_client_id,
+                    type(exc).__name__,
+                    getattr(exc, "code", "unknown"),
+                )
+                return inactive
+
+            tenant_id = getattr(self, "_introspection_resources", {})[str(caller.client_id)][0]
+            self.logger.info(
+                "OAuth2 foreign introspection outcome=active caller=%s token_client=%s",
+                caller.client_id,
+                token_client_id,
+            )
+            return JSONResponse(
+                {
+                    "active": True,
+                    "iss": token_payload["iss"],
+                    "aud": token_payload["aud"],
+                    "sub": str(token_payload["user_id"]),
+                    "client_id": token_client_id,
+                    "tenant_id": tenant_id,
+                    "scope": token_payload.get("scope", ""),
+                    "exp": int(token_payload["exp"]),
+                    "token_type": "Bearer",
+                },
+                status=200,
+                headers={"Cache-Control": "no-store"},
+            )
 
         # --- Owner re-check (FEAT-108, issue:3ae0de8a2704) ---
         # Only after the same-client check, so a foreign caller never triggers a

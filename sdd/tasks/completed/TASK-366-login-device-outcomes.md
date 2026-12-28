@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-140 - Login brute-force protection — device cookie, proof-of-work challenge and e-mail unlock
 **Spec**: `sdd/specs/login-bruteforce-device-cookie-challenge.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-364, TASK-365
@@ -294,4 +294,15 @@ Use controlled Admissions for write-only tests and exercise admit again after st
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-366
+- Feature: login-bruteforce-device-cookie-challenge
+- Implementation SHA: 0524b785c0ef29d3b46b4c5672af5b5554eade02
+- Closed at (UTC): 2026-12-27T10:50:35+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 2 · Duration: 711s · Tokens: n/a |

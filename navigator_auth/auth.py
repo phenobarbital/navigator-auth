@@ -44,11 +44,12 @@ from .migrations.startup import warn_pending_migrations
 from .security_state import setup_security_state_tables
 from .backends.idp import IdentityProvider
 from .backends.abstract import user_is_active
-from .security_state.active import is_user_enabled
+from .security_state.active import is_user_enabled, setup_active_cache
 from .backends.basic import BasicAuth
 from .backends.external import ExternalAuth
 from .libs.credential_envelope import ENVELOPE_FIELD
 from .backends.troc import extract_troc_v2
+from .backends.oauth2 import Oauth2Provider
 from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
 from .scopes import enforce_baseline
 from .security_state.store import SecurityStateError, generation_matches, generation_of
@@ -73,6 +74,8 @@ from .conf import (
     AUTH_USER_VIEW,
     AUTH_EVENT_SUBSCRIBERS,
     AUTH_INVITATION_TTL,
+    AUTH_LOGIN_DEVICE_COOKIE,
+    AUTH_LOGIN_MAX_ATTEMPTS,
     AUTH_MAIL_FROM,
     AUTH_WELCOME_MAIL_ENABLED,
     AUTH_WELCOME_URL_TEMPLATE,
@@ -104,6 +107,7 @@ from .exceptions import (
     MFARequired,
     MFARefused,
     IdentityStoreUnavailable,
+    LoginChallengeRequired,
     TooManyAttempts,
 )
 from .handlers import setup_handlers
@@ -111,7 +115,9 @@ from .handlers.recovery.revoke import REFRESH_EPOCH_PREFIX
 
 ## Responses
 from .libs.json import JSONContent
+from .libs.login_device import LOGIN_DEVICE_KEY, set_device_cookie
 from .responses import JSONResponse
+from .mfa.policy import check_minimum_mode
 from .mfa.types import MFA_DEVICE_TOKEN_KEY, TRUSTED_COOKIE, trusted_cookie_kwargs
 from .storages.postgres import PostgresStorage
 from .storages.redis import RedisStorage
@@ -732,8 +738,8 @@ class AuthHandler:
             # FEAT-106 R2: MUST precede `except AuthException` below, which would
             # turn the challenge into a 403 with no envelope (AC32).
             raise
-        except TooManyAttempts:
-            # Like MfaSignal: api_login alone answers it (429 with Retry-After).
+        except (TooManyAttempts, LoginChallengeRequired):
+            # Like MfaSignal, api_login alone maps terminal login policy outcomes.
             raise
         except UserNotFound as err:
             raise self.Unauthorized(reason="Invalid Credentials", exception=err)
@@ -1277,8 +1283,8 @@ class AuthHandler:
                 # `continue` and let the NEXT backend mint a session
                 # with no second factor.
                 raise
-            except TooManyAttempts:
-                # A locked client must not get a second try on the next backend.
+            except (TooManyAttempts, LoginChallengeRequired):
+                # A locked or challenged client must not get a second backend try.
                 raise
             except web.HTTPServiceUnavailable:
                 raise
@@ -1354,9 +1360,21 @@ class AuthHandler:
             return response
         except MfaSignal as err:
             return JSONResponse(err.payload(), status=err.status, headers={"Cache-Control": "no-store"})
-        except TooManyAttempts as err:
+        except LoginChallengeRequired as err:
             response = self.auth_error(
-                reason={"reason": err.message, "retry_after": err.retry_after},
+                reason=err.payload(),
+                status=401,
+                code=err.code,
+                headers={"Cache-Control": "no-store"},
+            )
+            await self._audit_login_failure(request, response.status, "rejected")
+            raise response from err
+        except TooManyAttempts as err:
+            reason = {"reason": err.message, "retry_after": err.retry_after}
+            if err.unlock:
+                reason["unlock"] = err.unlock
+            response = self.auth_error(
+                reason=reason,
                 status=429,
                 code=err.code,
                 headers={"Retry-After": str(err.retry_after), "Cache-Control": "no-store"},
@@ -1418,6 +1436,7 @@ class AuthHandler:
         Returns:
             The JSON login response with the session loaded.
         """
+        login_owner = userdata.pop(LOGIN_DEVICE_KEY, None) if isinstance(userdata, dict) else None
         device = userdata.pop(MFA_DEVICE_TOKEN_KEY, None) if isinstance(userdata, dict) else None
         # at now: create the user-session
         try:
@@ -1431,6 +1450,8 @@ class AuthHandler:
             raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
         if device:
             response.set_cookie(TRUSTED_COOKIE, device["token"], **trusted_cookie_kwargs(device["max_age"]))
+        if login_owner:
+            set_device_cookie(response, login_owner)
         # Load vault for the authenticated session (non-blocking)
         try:
             session = await get_session(request, new=False)
@@ -1665,6 +1686,7 @@ class AuthHandler:
         # register the Auth extension into the app
         self.app[self.name] = self
         self.app["auth_events"] = self.events
+        setup_active_cache(self.app)
         # FEAT-126 TASK-267: the refresh exchange authenticates by the opaque
         # credential in its JSON body, never by bearer token or cookie. Without
         # this exclusion the authentication middleware would try to recreate a
@@ -1697,6 +1719,17 @@ class AuthHandler:
             )
             if AUTH_WELCOME_MAIL_ENABLED:
                 self.events.subscribe(UserCreated, self.invitations.on_user_created)
+        if AUTH_LOGIN_DEVICE_COOKIE and AUTH_LOGIN_MAX_ATTEMPTS > 0 and not AUTH_MAIL_FROM:
+            logging.warning(
+                "Auth: AUTH_LOGIN_DEVICE_COOKIE is on but AUTH_MAIL_FROM is not set; "
+                "locked users cannot receive unlock codes."
+            )
+        # Only applications that check passwords can break the promise of a global MFA minimum.
+        if any(
+            type(backend).authenticate is BasicAuth.authenticate or isinstance(backend, Oauth2Provider)
+            for backend in self.backends.values()
+        ):
+            check_minimum_mode()
         ## Configure Routes
         router = self.app.router
         # API Login

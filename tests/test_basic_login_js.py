@@ -1,5 +1,6 @@
 """JavaScript login clients (ES module and Postman script) against the Python implementation."""
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ import pytest
 import pytest_asyncio
 
 from navigator_auth.libs.credential_envelope import CredentialHandshake
+from navigator_auth.libs.login_pow import issue_challenge, leading_zero_bits, verify_solution
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = ROOT / "navigator_auth" / "assets" / "js" / "basic_login.js"
@@ -75,6 +77,9 @@ console.log(JSON.stringify(result));
 """
 
 
+RETRY_LOGIN = STUB_LOGIN.replace("method: input.method }", "method: input.method, unlockCode: input.unlockCode }")
+
+
 @pytest.mark.asyncio
 async def test_js_envelope_opens_in_python(store):
     data = {
@@ -110,7 +115,69 @@ def test_js_module_exports_and_is_silent():
         "basicLogin",
         "encryptCredentials",
         "requestHandshake",
+        "solveChallenge",
     ]
+
+
+SOLVE = """
+const { solveChallenge } = await import(input.module);
+const result = {};
+const options = {};
+if (input.noCrypto) options.crypto = {};
+if (input.abortAfter !== undefined) options.signal = AbortSignal.timeout(input.abortAfter);
+if (input.aborted) options.signal = AbortSignal.abort();
+try {
+  result.solution = await solveChallenge(input.challenge, options);
+} catch (error) {
+  result.error = { name: error.name, message: error.message };
+}
+console.log(JSON.stringify(result));
+"""
+
+
+def solve(challenge: dict, **extra) -> dict:
+    """Run solveChallenge under node."""
+    return run_node(SOLVE, {"module": MODULE.as_uri(), "challenge": challenge, **extra})
+
+
+def test_solve_challenge_interop() -> None:
+    """Verify a Node solution with the Python verifier."""
+    challenge = issue_challenge("ana", 5)
+    solution = solve(challenge)["solution"]
+    assert verify_solution("ana", solution) == challenge["challenge"].split(".")[1]
+
+
+@pytest.mark.parametrize("bits", [1, 7, 8, 9, 12])
+def test_solve_challenge_finds_first_counter(bits) -> None:
+    """Full and partial digest bytes are checked like the server does."""
+    expected = 0
+    while leading_zero_bits(hashlib.sha256(f"prefix.{expected}".encode("ascii")).digest()) < bits:
+        expected += 1
+    assert solve({"challenge": "prefix", "bits": bits})["solution"] == f"prefix.{expected}"
+
+
+def test_solve_challenge_rejects_missing_webcrypto() -> None:
+    """A runtime without crypto.subtle is reported."""
+    result = solve({"challenge": "prefix", "bits": 1}, noCrypto=True)
+    assert "WebCrypto is not available" in result["error"]["message"]
+
+
+@pytest.mark.parametrize("bits", [0, 33, 1.5, "8", None])
+def test_solve_challenge_rejects_invalid_bits(bits) -> None:
+    """Difficulty outside 1..32 is refused instead of searched."""
+    result = solve({"challenge": "prefix", "bits": bits})
+    assert result["error"]["message"] == "Invalid proof-of-work challenge"
+
+
+@pytest.mark.parametrize(
+    ("extra", "name"),
+    [({"aborted": True}, "AbortError"), ({"abortAfter": 50}, "TimeoutError")],
+)
+def test_solve_challenge_cancellation(extra, name) -> None:
+    """An aborted signal stops the search, before or during it."""
+    result = solve({"challenge": "prefix", "bits": 32}, **extra)
+    assert result["error"]["name"] == name
+    assert "solution" not in result
 
 
 def test_js_login_has_no_plaintext_fallback():
@@ -163,6 +230,96 @@ async def test_js_login_sends_envelope(store, method):
         envelope = login_call["url"].removeprefix(prefix)
 
     assert await store.open(envelope, ("username", "password")) == ("ana", "s3cret")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["POST", "GET"])
+@pytest.mark.parametrize("second_challenge", [False, True])
+async def test_login_challenge_retry(store, method, second_challenge) -> None:
+    """One new handshake, a body-only proof and the optional unlock code."""
+    first = {"status": 401, "code": "challenge_required", **issue_challenge("ana", 5)}
+    second = {"status": 401, "code": "challenge_required", **issue_challenge("ana", 5)}
+    last = {"status": 401, "body": second} if second_challenge else {"status": 200, "body": {"token": "t"}}
+    data = {
+        "module": MODULE.as_uri(),
+        "baseUrl": "http://api.test/",
+        "method": method,
+        "unlockCode": "unlock-code-1",
+        "answers": [
+            {"status": 200, "body": await store.create()},
+            {"status": 401, "body": first},
+            {"status": 200, "body": await store.create()},
+            last,
+        ],
+    }
+    result = run_node(RETRY_LOGIN, data)
+
+    if second_challenge:
+        assert result["error"] == {"status": 401, "body": second}
+    else:
+        assert result["value"] == {"token": "t"}
+    assert [call["url"] for call in result["calls"]] == [
+        "http://api.test/auth/basic/handshake",
+        "http://api.test/api/v1/login",
+    ] * 2
+    bodies = []
+    for call in result["calls"][1::2]:
+        assert call["method"] == "POST"
+        assert call["headers"] == {"content-type": "application/json", "x-auth-method": "BasicAuth"}
+        bodies.append(json.loads(call["body"]))
+    assert set(bodies[0]) == {"credentials", "unlock_code"}
+    assert set(bodies[1]) == {"credentials", "pow", "unlock_code"}
+    assert {body["unlock_code"] for body in bodies} == {"unlock-code-1"}
+    assert verify_solution("ana", bodies[1]["pow"]) == first["challenge"].split(".")[1]
+    assert bodies[0]["credentials"] != bodies[1]["credentials"]
+    for body in bodies:
+        assert await store.open(body["credentials"], ("username", "password")) == ("ana", "s3cret")
+
+
+@pytest.mark.asyncio
+async def test_login_challenge_retry_switches_get_to_post(store) -> None:
+    """A GET login stays a GET until a proof has to be sent, then it goes in a POST body."""
+    challenge = {"status": 401, "code": "challenge_required", **issue_challenge("ana", 5)}
+    data = {
+        "module": MODULE.as_uri(),
+        "baseUrl": "http://api.test/",
+        "method": "GET",
+        "answers": [
+            {"status": 200, "body": await store.create()},
+            {"status": 401, "body": challenge},
+            {"status": 200, "body": await store.create()},
+            {"status": 200, "body": {"token": "t"}},
+        ],
+    }
+    result = run_node(STUB_LOGIN, data)
+
+    first, retry = result["calls"][1::2]
+    assert first["method"] == "GET" and "body" not in first
+    assert retry["method"] == "POST"
+    assert retry["url"] == "http://api.test/api/v1/login"
+    assert set(json.loads(retry["body"])) == {"credentials", "pow"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"status": 401, "body": {"code": "mfa_required"}},
+        {"status": 429, "body": {"code": "too_many_attempts", "unlock": "email"}},
+        {"status": 403, "body": {"code": "challenge_required"}},
+    ],
+)
+async def test_login_other_errors_are_not_retried(store, answer) -> None:
+    """MFA, lockout and any other answer propagate unchanged after one login."""
+    data = {
+        "module": MODULE.as_uri(),
+        "baseUrl": "http://api.test/",
+        "method": "POST",
+        "answers": [{"status": 200, "body": await store.create()}, answer],
+    }
+    result = run_node(STUB_LOGIN, data)
+    assert result["error"] == answer
+    assert len(result["calls"]) == 2
 
 
 POSTMAN_SCRIPT = ROOT / "examples" / "postman" / "basic_login_prerequest.js"

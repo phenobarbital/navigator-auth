@@ -28,41 +28,43 @@ Install the optional exporter before enabling it:
 uv add 'navigator-auth[otel]'
 ```
 
-Use one of these routing modes. `ENABLE_AUDIT_LOG=false` retains the existing
+Use one of these routing modes. `NAVAUTH_ENABLE_AUDIT_LOG=false` retains the existing
 logger fallback for access decisions but suppresses OTLP and both login
 outcomes.
 
-| Primary backend | `AUDIT_OTEL_ENABLED` | Effective routing |
+| Primary backend | `NAVAUTH_AUDIT_OTEL_ENABLED` | Effective routing |
 |---|---:|---|
 | `log`, Influx, document, or SQL | `false` | Primary write only. |
 | `log`, Influx, document, or SQL | `true` | Primary write plus one OTLP enqueue. |
 | `otel` | either value | OTLP only; no driver, DSN, DNS lookup, or primary write. |
 
-`AUDIT_LOGIN_FAILURES` and `AUDIT_LOGIN_SUCCESSES` are independent optional
+`NAVAUTH_AUDIT_LOGIN_FAILURES` and `NAVAUTH_AUDIT_LOGIN_SUCCESSES` are independent optional
 booleans. When unset, each follows effective OTLP activation; set either to
 `false` to suppress only that outcome, or `true` to write it to the configured
 primary even without OTLP. Access decisions remain governed by the primary
 audit setting.
 
-For the standard Collector or Alloy profile, set `AUDIT_OTEL_TARGET=otlp`.
-`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` takes precedence and is used as supplied.
+For the standard Collector or Alloy profile, set `NAVAUTH_AUDIT_OTEL_TARGET=otlp`.
+`NAVAUTH_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` takes precedence and is used as supplied.
 Otherwise the exporter appends `/v1/logs` once to
-`OTEL_EXPORTER_OTLP_ENDPOINT` (default `http://localhost:4318`). The supported
+`NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT` (default `http://localhost:4318`). The supported
 protocol is `http/protobuf`; signal-specific protocol, headers, CA certificate,
 and timeout settings take precedence over their common OTLP counterparts.
 Keep certificate verification enabled and use the OTLP certificate settings for
 a custom CA. The audit HTTP session honors `HTTP_PROXY`, `HTTPS_PROXY`,
 `NO_PROXY` and `REQUESTS_CA_BUNDLE` (the OTLP certificate settings win), and
-never reads netrc, for both targets.
+never reads netrc, for both targets. Unprefixed `OTEL_*` variables belong to
+the host application and are ignored, including those the SDK reads by itself
+(headers, certificates and compression).
 
-For direct Grafana Cloud, set `AUDIT_OTEL_TARGET=grafana_cloud` and provide a
+For direct Grafana Cloud, set `NAVAUTH_AUDIT_OTEL_TARGET=grafana_cloud` and provide a
 stack HTTPS base URL ending in `/otlp`, a decimal OpenTelemetry instance ID, and
 a secret-managed token with `logs:write`:
 
 ```dotenv
-AUDIT_GRAFANA_OTLP_ENDPOINT=https://logs-<stack>.grafana.net/otlp
-AUDIT_GRAFANA_INSTANCE_ID=<decimal-instance-id>
-AUDIT_GRAFANA_API_TOKEN=<secret-managed-logs-write-token>
+NAVAUTH_AUDIT_GRAFANA_OTLP_ENDPOINT=https://logs-<stack>.grafana.net/otlp
+NAVAUTH_AUDIT_GRAFANA_INSTANCE_ID=<decimal-instance-id>
+NAVAUTH_AUDIT_GRAFANA_API_TOKEN=<secret-managed-logs-write-token>
 ```
 
 The exporter adds `/v1/logs`, producing the required `/otlp/v1/logs` suffix.
@@ -74,7 +76,7 @@ OTLP records contain only fixed fields. They omit request bodies, raw URLs and
 query strings, headers, cookies, credentials, free-form errors, attempted
 usernames or emails, and claims. Validated actor IDs are included only for
 access decisions. `client.address` is absent unless
-`AUDIT_OTEL_INCLUDE_CLIENT_IP=true`, and then comes only from a validated
+`NAVAUTH_AUDIT_OTEL_INCLUDE_CLIENT_IP=true`, and then comes only from a validated
 transport peer address. Active trace IDs and flags are snapshotted before
 enqueue; baggage and the caller's live context are not retained. Keep tenant,
 actor, policy, resource, and IP as structured metadata rather than Loki labels,
@@ -85,18 +87,18 @@ and enforce tenant access in the logging backend.
 ### OTLP-only through Collector or Alloy
 
 ```dotenv
-ENABLE_AUDIT_LOG=true
-AUDIT_BACKEND=otel
-AUDIT_LOGIN_FAILURES=true
-AUDIT_LOGIN_SUCCESSES=true
-AUDIT_OTEL_TARGET=otlp
-OTEL_SERVICE_NAME=navigator-auth
+NAVAUTH_ENABLE_AUDIT_LOG=true
+NAVAUTH_AUDIT_BACKEND=otel
+NAVAUTH_AUDIT_LOGIN_FAILURES=true
+NAVAUTH_AUDIT_LOGIN_SUCCESSES=true
+NAVAUTH_AUDIT_OTEL_TARGET=otlp
+NAVAUTH_OTEL_SERVICE_NAME=navigator-auth
 ENVIRONMENT=production
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
-OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+NAVAUTH_OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 ```
 
-Keep the primary backend and set `AUDIT_OTEL_ENABLED=true` instead when the
+Keep the primary backend and set `NAVAUTH_AUDIT_OTEL_ENABLED=true` instead when the
 application must write both the primary record and its OTLP copy. This example
 uses the `otelcol-contrib` distribution; pin it in the deployment manifest,
 for example `otel/opentelemetry-collector-contrib:0.114.0`, rather than using a
@@ -238,7 +240,7 @@ counts as a failed batch.
 The OTLP queue is bounded and asynchronous. PDP cleanup calls `aclose()` after
 requests drain; standalone owners must await `aclose()` themselves. OTLP does
 not make `AuditLog.query()` searchable: structured reads remain SQL-only and
-require an explicit tenant. To roll back, disable `AUDIT_OTEL_ENABLED` or
+require an explicit tenant. To roll back, disable `NAVAUTH_AUDIT_OTEL_ENABLED` or
 restore the previous primary backend and restart. Keep the primary/SQL backend
 enabled until the replacement routing and retention controls have been
 independently verified.

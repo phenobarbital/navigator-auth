@@ -31,6 +31,7 @@ from ..identity.store import (
     cache_credential,
     cached_credential,
     invalidate_cached,
+    is_delegated_grant,
 )
 from ..identity.types import TokenResponse
 from ..responses import JSONResponse, json_error as _json_error
@@ -196,6 +197,8 @@ class UserIdentitiesHandler(OwnerOrSuperuserGuard, BaseIdentityView):
         store = self._store()
         # "identity:renew" is outside superuser_actions: owner only.
         identity, _ = await self._authorized_identity(store, user_id, "identity:renew")
+        if is_delegated_grant(identity):
+            _json_error(409, f"{identity.auth_provider}: a delegated grant is renewed by the application that owns it.")
         current = self._decrypt(store, identity)
         if not current.refresh_token:
             _json_error(
