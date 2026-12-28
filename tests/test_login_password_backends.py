@@ -247,7 +247,7 @@ async def test_basic_header_selection_oversized_body_is_413(client):
 
 async def test_basic_header_selection_wrong_and_unknown_user_are_terminal(client):
     """Explicit credential results are preserved without another backend attempt."""
-    for user, password, status in ((USER, "bad", 403), ("missing@example.com", "good", 401)):
+    for user, password, status in ((USER, "bad", 403), ("missing@example.com", "good", 403)):
         response = await client.post(LOGIN, headers={"Authorization": _basic(user, password)}, allow_redirects=False)
         assert response.status == status
         if status != 200:

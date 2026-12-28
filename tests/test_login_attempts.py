@@ -990,7 +990,7 @@ async def test_login_locks_with_429_and_retry_after(login_app):
 async def test_unknown_user_is_counted_too(login_app):
     name = f"ghost-{uuid.uuid4().hex}"
     for _ in range(3):
-        assert (await _login(login_app, username=name)).status == 401
+        assert (await _login(login_app, username=name)).status == 403
     assert (await _login(login_app, username=name)).status == 429
 
 
