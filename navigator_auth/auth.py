@@ -1253,7 +1253,28 @@ class AuthHandler:
         return hasattr(data, "keys") and any(name in data for name in fields)
 
     async def _authenticate_login(self, request: web.Request) -> Any:
-        """Authenticate with exactly one selected path, or try every backend except TrocToken."""
+        """Authenticate with a header, token, selector, or backend-loop path."""
+
+        if BasicAuth._basic_login_scheme(request) is not None:
+            # FEAT-145: terminal. One password backend, one try, no fallback to another credential.
+            try:
+                BasicAuth._basic_login_token(request)
+            except InvalidAuth as err:
+                raise self.ForbiddenAccess(reason=err.message, status=err.status) from None
+            selectors = request.headers.getall("X-Auth-Method", [])
+            conflict = (
+                selectors not in ([], ["BasicAuth"])
+                or "X-Token" in request.headers
+                or "X-API-KEY" in request.headers
+                or "auth" in request.query
+                or "apikey" in request.query
+            )
+            if conflict:
+                raise self.ForbiddenAccess(reason="Conflicting login credentials", status=400)
+            backend = self.backends.get("BasicAuth")
+            if backend is None or type(backend).authenticate is not BasicAuth.authenticate:
+                raise self.Unauthorized(reason="Invalid Credentials")
+            return await self._backend_auth(request, backend)
         if extract_troc_v2(request) is not None:
             return await self._login_token(request)
         password = await self._presents_password(request)

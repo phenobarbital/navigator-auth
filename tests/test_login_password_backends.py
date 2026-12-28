@@ -4,6 +4,7 @@ Redirect backends (OAuth2, OIDC, SAML) never receive it, and a refused
 password never ends in an anonymous session.
 """
 
+import base64
 import json
 import logging
 from types import SimpleNamespace
@@ -19,7 +20,8 @@ from navigator_auth.backends.azure import AzureAuth
 from navigator_auth.backends.basic import BasicAuth
 from navigator_auth.backends.external import ExternalAuth
 from navigator_auth.backends.idp import IdentityProvider
-from navigator_auth.exceptions import UserNotFound
+from navigator_auth import conf as auth_conf
+from navigator_auth.exceptions import MFARequired, TooManyAttempts, UserNotFound
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.filterwarnings("ignore::DeprecationWarning")]
 
@@ -103,6 +105,7 @@ async def client():
     await test_client.start_server()
     test_client.external = external.calls
     test_client.anonymous = anonymous.authenticate
+    test_client.handler = handler
     yield test_client
     await test_client.close()
 
@@ -147,6 +150,155 @@ async def test_login_without_password_still_redirects(client, method, headers):
     assert resp.status == 302
     assert resp.headers["Location"] == "https://idp.example.com/authorize"
     client.external.assert_awaited_once()
+
+
+def _basic(user: str, password: str) -> str:
+    """Return the Authorization value of a Basic pair."""
+    return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+
+
+def _assert_no_fallback(client) -> None:
+    """Neither the redirect nor the anonymous backend was tried."""
+    client.external.assert_not_awaited()
+    client.anonymous.assert_not_awaited()
+
+
+async def _assert_refused(client, *, method: str, url: str, **kwargs) -> None:
+    """Assert a terminal refusal never mints a login token or falls back."""
+    response = await client.request(method, url, allow_redirects=False, **kwargs)
+    assert response.status in (400, 401, 403)
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "token" not in await response.text()
+    _assert_no_fallback(client)
+
+
+@pytest.mark.parametrize("selector", [{}, {"X-Auth-Method": "BasicAuth"}])
+async def test_basic_header_reaches_basic_only(client, selector):
+    """A header login needs no selector and is tried once (AC5)."""
+    headers = {"Authorization": _basic(USER, "good"), **selector}
+    response = await client.post(LOGIN, headers=headers, allow_redirects=False)
+    assert response.status == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert (await response.json())["token"] == "t"
+    client.handler.backends["BasicAuth"].open_session.assert_awaited_once()
+    _assert_no_fallback(client)
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Authorization": "Basic"},
+        {"Authorization": "Basic !!!"},
+        {"Authorization": "BasicEncrypted v1.a.b.c.d"},
+        [("Authorization", "Bearer other"), ("Authorization", _basic(USER, "good"))],
+        {"Authorization": "Bearer other, Basic token"},
+    ],
+)
+async def test_basic_header_selection_malformed_is_terminal(client, headers):
+    """Malformed and combined Basic-family attempts fail before backend work."""
+    await _assert_refused(client, method="POST", url=LOGIN, headers=headers)
+    client.handler.backends["BasicAuth"].open_session.assert_not_awaited()
+
+
+@pytest.mark.parametrize("scheme", ["Basic", "BasicEncrypted"])
+async def test_basic_header_selection_get_is_terminal(client, scheme):
+    """Header credentials are never accepted through GET."""
+    await _assert_refused(client, method="GET", url=LOGIN, headers={"Authorization": f"{scheme} token"})
+
+
+@pytest.mark.parametrize(
+    "headers,params,hidden",
+    [
+        ({"Authorization": _basic(USER, "good"), "X-Auth-Method": "AzureAuth"}, None, "AzureAuth"),
+        ({"Authorization": _basic(USER, "good"), "X-Auth-Method": "TrocToken"}, None, "TrocToken"),
+        ({"Authorization": _basic(USER, "good"), "X-Auth-Method": "Unknown"}, None, "Unknown"),
+        (
+            [("Authorization", _basic(USER, "good")), ("X-Auth-Method", "BasicAuth"), ("X-Auth-Method", "BasicAuth")],
+            None,
+            None,
+        ),
+        ({"Authorization": _basic(USER, "good"), "X-Token": ""}, None, None),
+        ({"Authorization": _basic(USER, "good"), "X-API-KEY": ""}, None, None),
+        ({"Authorization": _basic(USER, "good")}, {"auth": ""}, None),
+        ({"Authorization": _basic(USER, "good")}, {"apikey": ""}, None),
+    ],
+)
+async def test_basic_header_selection_conflicts_are_terminal(client, headers, params, hidden):
+    """Selectors and other credential transports conflict before BasicAuth runs."""
+    response = await client.post(LOGIN, headers=headers, params=params, allow_redirects=False)
+    assert response.status == 400
+    assert response.headers["Cache-Control"] == "no-store"
+    body = await response.text()
+    assert "token" not in body
+    if hidden is not None:
+        assert hidden not in body
+    client.handler.backends["BasicAuth"].open_session.assert_not_awaited()
+    _assert_no_fallback(client)
+
+
+async def test_basic_header_selection_wrong_and_unknown_user_are_terminal(client):
+    """Explicit credential results are preserved without another backend attempt."""
+    for user, password, status in ((USER, "bad", 403), ("missing@example.com", "good", 401)):
+        response = await client.post(LOGIN, headers={"Authorization": _basic(user, password)}, allow_redirects=False)
+        assert response.status == status
+        if status != 200:
+            assert "token" not in await response.text()
+        _assert_no_fallback(client)
+
+
+async def test_basic_header_selection_missing_or_overriding_backend_is_unauthorized(client):
+    """A Basic-family header never selects a missing or subclassed backend."""
+    del client.handler.backends["BasicAuth"]
+    await _assert_refused(client, method="POST", url=LOGIN, headers={"Authorization": _basic(USER, "good")})
+
+    class OverridingBasicAuth(BasicAuth):
+        authenticate = AsyncMock()
+
+    override = object.__new__(OverridingBasicAuth)
+    client.handler.backends["BasicAuth"] = override
+    await _assert_refused(client, method="POST", url=LOGIN, headers={"Authorization": _basic(USER, "good")})
+    override.authenticate.assert_not_awaited()
+
+
+async def test_basic_header_selection_preserves_mfa_and_throttle(client, monkeypatch):
+    """MFA and lock outcomes keep their existing terminal responses."""
+    basic = client.handler.backends["BasicAuth"]
+    monkeypatch.setattr(auth_conf, "AUTH_BASIC_2FA_ENABLED", True)
+    basic._second_factor = AsyncMock(side_effect=MFARequired("challenge", ["email"], "email", 300))
+    response = await client.post(LOGIN, headers={"Authorization": _basic(USER, "good")}, allow_redirects=False)
+    assert response.status == 401
+    assert (await response.json())["mfa_required"] is True
+    _assert_no_fallback(client)
+
+    monkeypatch.setattr(auth_conf, "AUTH_BASIC_2FA_ENABLED", False)
+    basic._login_guard = SimpleNamespace(admit=AsyncMock(side_effect=TooManyAttempts(retry_after=30)))
+    response = await client.post(LOGIN, headers={"Authorization": _basic(USER, "good")}, allow_redirects=False)
+    assert response.status == 429
+    assert response.headers["Retry-After"] == "30"
+    _assert_no_fallback(client)
+
+
+async def test_basic_header_selection_audits_without_credentials(client):
+    """Terminal header refusals emit one safe audit record."""
+    audit = AsyncMock()
+    client.handler._auditlog = SimpleNamespace(log_login_failure=audit)
+    secret = "SENTINEL-HEADER-SECRET"
+    response = await client.post(LOGIN, headers={"Authorization": f"Basic {secret}"}, allow_redirects=False)
+    assert response.status == 400
+    audit.assert_awaited_once()
+    assert secret not in repr(audit.await_args)
+    _assert_no_fallback(client)
+
+
+async def test_basic_header_selection_unexpected_backend_error_is_service_error(client):
+    """Unexpected BasicAuth errors remain service errors after terminal routing."""
+    audit = AsyncMock()
+    client.handler._auditlog = SimpleNamespace(log_login_failure=audit)
+    client.handler.backends["BasicAuth"].authenticate = AsyncMock(side_effect=RuntimeError("unavailable"))
+    response = await client.post(LOGIN, headers={"Authorization": _basic(USER, "good")}, allow_redirects=False)
+    assert response.status == 400
+    assert audit.await_args.kwargs["kind"] == "service_error"
+    _assert_no_fallback(client)
 
 
 async def test_azure_has_no_password_grant():
