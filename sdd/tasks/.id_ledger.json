@@ -1,6 +1,6 @@
 {
   "next_task_id": 411,
-  "next_feature_id": 145,
-  "updated_at": "2026-12-28T02:03:03+00:00",
-  "updated_by": "entra-resource-bearer-apikey-rotation"
+  "next_feature_id": 146,
+  "updated_at": "2026-12-28T13:39:27+00:00",
+  "updated_by": "basicauth-authorization-headers"
 }
