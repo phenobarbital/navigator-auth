@@ -5,7 +5,7 @@ from asyncdb.exceptions import NoDataFound
 from datamodel.exceptions import ValidationError
 from navigator_session import get_session, SESSION_KEY, AUTH_SESSION_OBJECT
 from navigator.views import BaseHandler
-from ...decorators import _check_superuser, allowed_groups, first_party_only
+from ...decorators import _check_superuser, allowed_groups, first_party_only, impersonator_of
 from ...backends.abstract import user_is_active
 from ...events.types import user_fields
 from ...exceptions import AuthException, UserNotFound
@@ -28,6 +28,37 @@ from ..recovery.revoke import RevocationError
 
 _USERS = f"{AUTH_DB_SCHEMA}.{AUTH_USERS_TABLE}"
 _BLANK_PASSWORD = "Password must be a non-empty text"
+#: Session keys the server trusts for identity or authorization. Keys starting with "_" are reserved too.
+_RESERVED_SESSION_KEYS = frozenset(
+    {
+        AUTH_SESSION_OBJECT,
+        SESSION_KEY,
+        "id",
+        "session_id",
+        "user",
+        "user_id",
+        "username",
+        "groups",
+        "superuser",
+        "is_superuser",
+        "tenant",
+        "partner",
+        "impersonator",
+        "act",
+        "auth_method",
+        "login_generation",
+        "renewal_expires_at",
+        "saml",
+        "auth_token",
+        "id_token",
+        "token_type",
+        "has_refresh_token",
+        "grants",
+        "external_issued_at",
+        "external_expires_at",
+        "external_provider_user_id",
+    }
+)
 
 
 def _is_usable_password(value: object) -> bool:
@@ -64,12 +95,20 @@ class UserSession(BaseHandler):
             return session
 
     async def in_session(self, request: web.Request):
-        """Adding (put) information (persistence) to User Session."""
+        """Adding (put) information (persistence) to User Session.
+
+        Keys that carry identity or authorization are refused, as is any
+        request made while impersonating.
+        """
         session = await self.session(request)
+        if await impersonator_of(request) is not None:
+            return self.error(reason="Not available while impersonating", status=403)
         try:
             data = await self.json_data()
         except (TypeError, ValueError, AuthException):
             return self.error(reason="Invalid or Empty Session Data", status=406)
+        if any(k in _RESERVED_SESSION_KEYS or k.startswith("_") for k in data):
+            return self.error(reason="Reserved session keys cannot be written", status=403)
         for k, value in data.items():
             session[k] = value
         headers = {"x-status": "OK", "x-message": "Session Saved"}

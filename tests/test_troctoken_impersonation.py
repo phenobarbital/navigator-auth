@@ -24,11 +24,14 @@ from navigator_session import AUTH_SESSION_OBJECT, SESSION_ID, SESSION_KEY, SESS
 
 from navigator_auth import AuthHandler, auth as auth_module, conf
 from navigator_auth.backends import abstract, troc
+from navigator_auth.backends.oauth2.backend import Oauth2Provider
+from navigator_auth.backends.saml.idp import AbstractSAMLIdentityProvider
 from navigator_auth.backends.troc import TrocToken
 from navigator_auth.events.types import EVENT_TYPES, UserImpersonated
 from navigator_auth.exceptions import InvalidAuth
 from navigator_auth.handlers.recovery.revoke import SessionRevoker
 from navigator_auth.handlers.users.session import UserSession
+from navigator_auth.libs.csrf import generate_csrf_token
 from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_decode, _b64url_encode
 from navigator_auth.libs.troctoken import TrocTokenCodec
 
@@ -589,3 +592,93 @@ async def test_failed_cap_leaves_no_session(live, monkeypatch, failure):
     assert await _keys(live, "session:*") <= before[0]
     assert await _keys(live, "user:impersonation:*") <= before[1]
     assert (await _redeem(live, ticket)).status == 401
+
+
+async def _cookie_of(env, ticket: str) -> dict:
+    """Redeem a ticket through the redirect form and return its session cookie."""
+    env.client.session.cookie_jar.clear()
+    response = await env.client.get(f"{_LOGIN_URL}?auth={ticket}&redirect_uri=/", allow_redirects=False)
+    env.client.session.cookie_jar.clear()
+    assert response.status == 302
+    return {env.storage.__name__: response.cookies[env.storage.__name__].value}
+
+
+@pytest.mark.asyncio
+async def test_cookie_cannot_drop_the_impersonator(live, monkeypatch):
+    # in_session calls json_data() without a request and crashes today; the stub lets the guard be reached.
+    monkeypatch.setattr(UserSession, "json_data", AsyncMock(return_value={"impersonator": None}))
+    cookies = await _cookie_of(live, await _ticket(live, 600))
+    # The holder of the cookies can always send a valid CSRF token, so CSRF is not the control here.
+    sid = live.storage._decoder(cookies[live.storage.__name__])["session_id"]
+    csrf = generate_csrf_token(conf.SECRET_KEY, sid)
+    cookies[conf.CSRF_COOKIE_NAME] = csrf
+    headers = {conf.CSRF_HEADER_NAME: csrf}
+
+    written = await live.client.put("/api/v2/user/in_session", json={}, cookies=cookies, headers=headers)
+    live.client.session.cookie_jar.clear()
+    assert written.status == 403
+    assert "impersonating" in written.reason + await written.text()
+    created = await live.client.post("/api/v1/token/create", cookies=cookies, headers=headers)
+    live.client.session.cookie_jar.clear()
+    assert created.status == 403
+    assert "impersonating" in created.reason + await created.text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {AUTH_SESSION_OBJECT: {"superuser": True, "user_id": 1}},
+        {"user_id": 1},
+        {"impersonator": None},
+        {"_vault": "x"},
+    ],
+    ids=["userinfo", "user-id", "impersonator", "private"],
+)
+async def test_in_session_refuses_reserved_keys(live, monkeypatch, payload):
+    """An ordinary login cannot write the keys the server trusts, once the body is readable."""
+    body = AsyncMock(return_value=payload)
+    monkeypatch.setattr(UserSession, "json_data", body)
+    login = await _password_login(live.client, _TARGET_NAME)
+
+    written = await live.client.put("/api/v2/user/in_session", json=payload, headers=_bearer(login))
+    live.client.session.cookie_jar.clear()
+    assert written.status == 403
+    assert "Reserved session keys" in written.reason + await written.text()
+    issued = await live.client.post(f"/api/v2/user/gen_token/{live.actor_id}", headers=_bearer(login))
+    assert issued.status == 403
+
+    body.return_value = {"theme": "dark"}
+    allowed = await live.client.put("/api/v2/user/in_session", json={"theme": "dark"}, headers=_bearer(login))
+    live.client.session.cookie_jar.clear()
+    assert allowed.status == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method, path",
+    [("GET", "/api/v1/oauth2/grants"), ("DELETE", "/api/v1/oauth2/grants/client-1")],
+)
+async def test_grants_refuse_impersonation(method, path):
+    provider = object.__new__(Oauth2Provider)
+    provider._error_response = lambda error, message, status: web.json_response({"message": message}, status=status)
+    request = make_mocked_request(method, path)
+    request["userdata"] = {"user_id": TARGET_ID, "act": {"sub": str(ACTOR_ID)}}
+    handler = provider.list_grants if method == "GET" else provider.revoke_grant
+
+    response = await handler(request)
+
+    assert response.status == 403
+    assert "impersonating" in response.text
+
+
+@pytest.mark.asyncio
+async def test_saml_assertion_refuses_impersonation():
+    provider = SimpleNamespace(ForbiddenAccess=lambda reason: web.HTTPForbidden(reason=reason))
+    request = make_mocked_request("GET", "/auth/saml-idp/initiate/acme")
+    request["userdata"] = {"user_id": TARGET_ID, "act": {"sub": str(ACTOR_ID)}}
+
+    with pytest.raises(web.HTTPForbidden) as refused:
+        await AbstractSAMLIdentityProvider.issue_assertion(provider, request, MagicMock(), MagicMock())
+
+    assert refused.value.reason == "SAML_IMPERSONATION"

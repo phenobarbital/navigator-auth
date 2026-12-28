@@ -60,7 +60,7 @@ and scope checks. API keys work only on routes that explicitly allow them under 
 | `/api/v1/auth/passkey/login/options`, `/auth/mfa/challenge`, `/auth/mfa/verify` | POST | Login flow | Existing challenge and verification rules apply. |
 | `/api/v1/abac/{authorize,is_allowed,check}` | Registered decision queries | Endpoint-specific | Existing policy evaluation applies. |
 | Tenant client manager, where mounted (for example `/api/v1/clients`) | All methods except the public collection `GET` | `403` | Existing authorization applies. |
-| `/api/v2/user/logout`, `/api/v2/user/session`, `/api/v2/user/profile`, `/api/v2/user/in_session` | Route-specific methods | Not classified as privileged | Endpoint-specific validation applies. |
+| `/api/v2/user/logout`, `/api/v2/user/session`, `/api/v2/user/profile`, `/api/v2/user/in_session` | Route-specific methods | Not classified as privileged | Endpoint-specific validation applies. `in_session` refuses reserved session keys and impersonated requests with `403`. |
 | `/api/v1/password-recovery`, `/api/v1/forgot-password`, `/api/v1/reset-password`, `/auth/welcome/` | Route-specific methods | Not classified as privileged | Endpoint-specific validation applies. |
 
 ## Configuration & Parameters

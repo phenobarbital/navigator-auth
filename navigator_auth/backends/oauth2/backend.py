@@ -3739,6 +3739,8 @@ class Oauth2Provider(BaseAuthBackend):
 
     async def list_grants(self, request):
         """GET /api/v1/oauth2/grants — list current user's authorized apps."""
+        if await impersonator_of(request) is not None:
+            return self._error_response("access_denied", "Not available while impersonating.", status=403)
         user_id = self._get_request_user_id(request)
         if not user_id:
             return self._error_response("unauthorized", "Not authenticated.", status=401)
@@ -3760,6 +3762,8 @@ class Oauth2Provider(BaseAuthBackend):
 
     async def revoke_grant(self, request):
         """DELETE /api/v1/oauth2/grants/{client_id} — revoke grant + cascade."""
+        if await impersonator_of(request) is not None:
+            return self._error_response("access_denied", "Not available while impersonating.", status=403)
         user_id = self._get_request_user_id(request)
         if not user_id:
             return self._error_response("unauthorized", "Not authenticated.", status=401)

@@ -206,6 +206,7 @@ Before the session is opened, the actor is checked again: it must still be an ac
 
 - Every endpoint that uses `first_party_only` answers `403` to an impersonated request, with the reason "Not available while impersonating".
 - The OAuth2 `authorize`, consent and device verification endpoints answer `403` to an impersonated request.
+- The OAuth2 grant list and revoke endpoints, SAML assertion issuing and `PUT /api/v2/user/in_session` answer `403` to an impersonated request. `in_session` also refuses, for every session, keys that carry identity or authorization and keys starting with `_`.
 - Superusers cannot be targets. `gen_token` answers `403` and redemption answers `401`.
 - Endpoints that do not use `first_party_only` do not refuse impersonation. Applications must check `session["impersonator"]` (or the `act` claim) themselves before any sensitive action of their own, and must read the target's identity from `user_id` and username, not from `session["id"]`.
 

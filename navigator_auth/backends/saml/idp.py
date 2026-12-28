@@ -22,6 +22,7 @@ import redis.asyncio as aioredis
 from aiohttp import web
 from ...responses import RedirectResponse
 
+from ...decorators import impersonator_of
 from ...conf import (
     AUTH_EXCLUDE_LIST_KEY,
     AUTH_LOGIN_FAILED_URI,
@@ -235,7 +236,12 @@ class AbstractSAMLIdentityProvider(BaseAuthBackend, ABC):
         in_response_to: Optional[str] = None,
         relay_state: Optional[str] = None,
     ) -> web.Response:
-        """Build, sign, audit, and render the auto-POST form to `sp.acs_url`."""
+        """Build, sign, audit, and render the auto-POST form to `sp.acs_url`.
+
+        An impersonated request is refused: the assertion would carry no actor.
+        """
+        if await impersonator_of(request) is not None:
+            raise self.ForbiddenAccess(reason="SAML_IMPERSONATION")
         from saml2 import BINDING_HTTP_POST
         from saml2.saml import AUTHN_PASSWORD, NameID
         from saml2.time_util import instant
