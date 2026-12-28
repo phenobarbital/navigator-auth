@@ -10,8 +10,7 @@ import uuid
 from collections.abc import Mapping
 from typing import Optional
 from aiohttp import hdrs, web
-from navigator_session import AUTH_SESSION_OBJECT
-from navigator_session import SESSION_ID
+from navigator_session import AUTH_SESSION_OBJECT, SESSION_ID, SESSION_KEY, SessionData, get_session
 from datamodel.exceptions import ValidationError
 from redis.exceptions import RedisError
 
@@ -699,12 +698,19 @@ class BasicAuth(BaseAuthBackend):
         return session
 
     async def check_credentials(self, request):
-        """Using for check the user credentials to the backend."""
+        """Report the user and the live session of a bearer token.
+
+        A session that ended is never created again, and a live one is not rebuilt from the token.
+
+        Raises:
+            web.HTTPUnauthorized: The token is invalid, revoked or an impersonation, its user is
+                unknown or disabled, or its session has ended.
+            web.HTTPServiceUnavailable: The session storage is not available.
+        """
         try:
             token = await self._idp.get_payload(request)
             _, payload = self._idp.decode_token(code=token)
-            # This route rewrites the session from the token: an impersonation
-            # would lose its actor and deadline, a revoked token would revive one.
+            # An impersonation is not the user's own login, and a revoked token proves nothing.
             if "act" in payload:
                 raise InvalidAuth("Not available while impersonating", status=401)
             auth = request.app.get("auth")
@@ -714,6 +720,7 @@ class BasicAuth(BaseAuthBackend):
             user = await self._idp.get_user(username)
             if not user:
                 raise UserNotFound(f"User {username} not found")
+            await self._reject_disabled(request, {"user_id": user[self.userid_attribute]}, user)
         except UserNotFound as err:
             self.logger.error(f"User Not Found: {err}")
             raise self.Unauthorized(reason="User Not Found") from err
@@ -722,31 +729,41 @@ class BasicAuth(BaseAuthBackend):
         except Exception as err:
             self.logger.error(f"Auth Middleware: Access Denied: {err}")
             raise self.Unauthorized(reason=err.message) from err
+        session = await self._live_session(request, payload)
+        if session is None:
+            raise self.Unauthorized(reason="Session has ended")
         # User information:
-        session_id = payload.get(SESSION_ID, None)
         userdata = self.get_userdata(user=user)
-        if session_id:
-            userdata[SESSION_ID] = session_id
-        if not userdata:
-            raise InvalidAuth("Invalid User Information")
-        uid = user[self.userid_attribute]
+        for key in (SESSION_KEY, SESSION_ID, "created", "last_visit"):
+            if key in session:
+                userdata[key] = session[key]
         usr = await self.create_user(userdata[AUTH_SESSION_OBJECT])
-        usr.id = uid
+        usr.id = user[self.userid_attribute]
         usr.set(self.username_attribute, username)
-        # load session information
+        self._set_user_request(request, usr)
+        return JSONResponse(
+            {
+                "status": "success",
+                "message": "User Authenticated",
+                "username": username,
+                "session": userdata,
+            },
+            status=200,
+        )
+
+    async def _live_session(self, request: web.Request, claims: dict) -> Optional[SessionData]:
+        """Return the stored session a token names, or None when it ended or is not that token's.
+
+        Raises:
+            web.HTTPServiceUnavailable: The session storage is not available.
+        """
         try:
-            session = await self.remember(request, username, userdata, usr)
-            try:
-                request.user = await self.get_session_user(session)
-                self._set_user_request(request, usr)
-                sessioninfo = {
-                    "status": "success",
-                    "message": "User Authenticated",
-                    "username": username,
-                    "session": userdata,
-                }
-                return JSONResponse(sessioninfo, status=200)
-            except Exception as ex:  # pylint: disable=W0703
-                self.logger.error(f"Missing User Object from Session: {ex}")
-        except Exception as err:
-            raise self.Unauthorized(reason=err.message) from err
+            session = await get_session(request, claims, new=False)
+        except RuntimeError as err:
+            self.logger.error(f"BasicAuth: session storage unavailable: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
+        if not session:
+            return None
+        # The request may already hold another session, e.g. the one of a cookie.
+        same = session.get(SESSION_KEY) == claims.get(SESSION_KEY) and session.session_id == claims.get(SESSION_ID)
+        return session if same else None
