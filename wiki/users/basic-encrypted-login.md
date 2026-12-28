@@ -87,20 +87,46 @@ These are the rules `/api/v1/login` applies to the credentials in the request.
 | `POST` with a plaintext password and no `credentials` | on | `400` "Encrypted credentials required", for every client. |
 | `POST` with any body | off | Unchanged: a plaintext `username` and `password` log in. A `credentials` field is ignored. |
 
-Send the header `X-Auth-Method: BasicAuth` to get the BasicAuth answer for a refused login. Without that header the
-server tries its backends in order, and when none accepts the request the answer is `403` "Access Denied".
+Send the header `X-Auth-Method: BasicAuth` to get the BasicAuth answer for a refused login without a Basic or
+BasicEncrypted header. Without that header the server tries its backends in order, and when none accepts the request
+the answer is `403` "Access Denied".
 
 A password, in clear or in the envelope, is checked by a password backend only. Redirect backends (Azure, Google,
 ADFS, Okta, GitHub, SAML and every other OAuth2 or OIDC backend) never receive it: without `X-Auth-Method` they are
 skipped, and with one of their names in it the answer is `400`. A refused password never opens an anonymous session.
+
+### Credentials in the Authorization header
+
+A `POST /api/v1/login` can carry the credentials in one `Authorization` header instead of the body. The startup value
+of `AUTH_BASIC_SECURITY` decides which format is accepted. `E` is a fresh envelope, as described above.
+
+| `Authorization` value | Flag off | Flag on |
+|---|---|---|
+| `Basic ` + Base64 of `username:password` (UTF-8) | Logs in | `400` "Encrypted credentials required" |
+| `Basic ` + Base64 of `encrypted:` + `E` | `400` | The envelope is opened and the login continues |
+| `BasicEncrypted ` + `E` | `400` | The envelope is opened and the login continues |
+
+With the flag off, `Authorization: Basic dGVzdDoxMjM0` is the user `test` with the password `1234`.
+
+A client with Basic username and password fields supplies literal lowercase `encrypted` as the username and the whole
+envelope as the password; the marker is not an account. `BasicEncrypted` is specific to Navigator and carries the
+envelope directly, without another Base64 encoding. Either header selects BasicAuth, with or without
+`X-Auth-Method: BasicAuth`, and a refusal never falls back to another backend or credential source.
+
+A header login must be `POST` with exactly one `Authorization` value. A `GET`, a second Authorization value, another
+selector, `X-Token`, `X-API-KEY`, `auth` or `apikey`, credentials in the query, or any body field other than `pow` and
+`unlock_code` is `400`; the proof-only body may be JSON or URL-encoded. These transport conflicts are refused before
+the envelope is opened, so they do not spend it.
 
 ### Errors
 
 | Status | When | What the client does |
 |---|---|---|
 | `400` | An envelope is refused for any reason: bad shape or length over 4096, unknown, expired or used `kid`, a modified part, a bad tag, a malformed payload. Every case returns the same message, "Invalid encrypted credentials". Also a plaintext password on `GET`, or on `POST` with the flag on. | Build a new envelope from a new handshake. Do not retry the same envelope. |
-| `401` | No credentials in the request. Also the second-factor challenge (see the JavaScript module below). | Send credentials, or answer the challenge. |
-| `403` | The account is disabled, or no backend accepted the request. | Do not retry with the same account. |
+| `400` | A Basic or BasicEncrypted header is refused: "Invalid Authorization header" (method or framing), "Conflicting login credentials" (a second source or selector), "Invalid Basic credentials" (malformed value), "Encrypted credentials are not enabled" (envelope with the flag off) or "Encrypted credentials required" (plain pair with the flag on). | Correct the request. With the flag off, send a plain `Basic` pair. With the flag on, send an envelope from a new handshake. |
+| `413` | The body of a header login is over the server's request-size limit. | Send only `pow` and `unlock_code`, or no body. |
+| `401` | No credentials in the request; no password backend is enabled; or the user of a header login is unknown. Also the second-factor challenge (see the JavaScript module below). | Send credentials, or answer the challenge. |
+| `403` | The account is disabled, the password is wrong, or no backend accepted the request. | Do not retry with the same account. |
 | `404` | `POST /auth/basic/handshake` while `AUTH_BASIC_SECURITY` is off. | Use a plaintext `POST` login, or turn the flag on and restart. |
 | `429` | The handshake is over its per-IP limit (the answer has `Retry-After`, in seconds, equal to the window). Also when the limiter store fails while a limit is set. Also a login refused because of too many failed attempts (`Retry-After`). | Wait for `Retry-After`. |
 | `503` | The handshake store is unavailable and no handshake limit is set, or an envelope login cannot reach the store. The answer says "Authentication temporarily unavailable". | Retry later. The client never falls back to a plaintext password. |
@@ -172,6 +198,37 @@ try {
 
 TypeScript: the file has JSDoc types (`Handshake`, `LoginOptions`). A TypeScript project that allows JavaScript
 reads them. No `.d.ts` file is shipped.
+
+### Authorization header
+
+Each example uses its own handshake. For a client that only has Basic username and password fields:
+
+```js
+import { requestHandshake, encryptCredentials } from "/static/js/basic_login.js";
+
+const envelope = await encryptCredentials(await requestHandshake(baseUrl), username, password);
+const response = await fetch(baseUrl + "/api/v1/login", {
+  method: "POST",
+  redirect: "error",
+  headers: { Authorization: "Basic " + btoa("encrypted:" + envelope) },
+});
+```
+
+For a client that can set the whole header:
+
+```js
+import { requestHandshake, encryptCredentials } from "/static/js/basic_login.js";
+
+const envelope = await encryptCredentials(await requestHandshake(baseUrl), username, password);
+const response = await fetch(baseUrl + "/api/v1/login", {
+  method: "POST",
+  redirect: "error",
+  headers: { Authorization: "BasicEncrypted " + envelope },
+});
+```
+
+For a second-factor challenge or proof, send `pow` and `unlock_code` in the body. A repeated encrypted login needs a
+new handshake and envelope; never reuse the envelope from either example.
 
 ### Postman
 
@@ -333,6 +390,12 @@ A GET with `credentials` in the query string also works when the flag is on, but
   available elsewhere.
 - Clients behind one NAT share the handshake limit. The client IP is resolved with `ALLOWED_IP_TRUSTED_PROXIES`
   applied. The default `30/minute` is per client IP.
+- A static Basic username and password logs in only with the flag off. Base64 is not encryption: never send the real
+  password that way to a server with the flag on. The refusal does not undo the exposure.
+- A refused encrypted login may have spent its key. Always start from a new handshake, never retry in a weaker format,
+  and never forward a credential across redirects.
+- Proxies must forward exactly one Authorization value, allow about 5.5 KB for it, and redact it in logs.
+- A stale Basic header next to a valid body is now a `400`; remove it before rollout.
 - Prefer POST. An encrypted GET still puts the envelope in URLs and in logs. It stops working after first use or after
   120 seconds, because the key that opens it is deleted on use.
 - The Postman script keeps a timer running while it waits. Postman ends a script when no timer or request is pending,

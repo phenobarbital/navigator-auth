@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-145 — Basic and BasicEncrypted headers for BasicAuth login
 **Spec**: `sdd/specs/basicauth-authorization-headers.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: none
@@ -433,10 +433,18 @@ Live (`live_app` flag off, `secure_app` flag on, always with `BASIC_HEADERS`):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-coder (native sonnet, one attempt), merged and closed by sdd-worker
+**Date**: 2026-12-28
+**Notes**: Code commit 51768f6, merge 88999da. The engine's task-tier validation failed in the sandbox (91 PostgreSQL
+and 15 Redis connection refusals), so the operator authorized a hand merge. The operator ran these on the host against
+the held copy and reported: `test_basic_auth.py` 182 passed, 1 skipped; `test_credential_envelope.py` 22 passed;
+`test_login_attempts.py` 56 passed; `test_troctoken_jti.py` 63 passed. `test_mfa_basic_auth_hook.py` passed (17) in
+the coder's sandbox run. Reviewed the full diff: no blocking finding. Minor: an oversized body on a header login is
+answered 400, not 413.
 
-**Completed by**:
-**Date**:
-**Notes**:
+Reuse Assessment: header login credentials; risks are spending a handshake on a refused request and leaking
+credentials in errors.
+Decision: R7, reuses `_open_envelope` and stdlib `base64.b64decode`; the OAuth2 and TrocToken helpers own other
+semantics.
 
 **Deviations from spec**: none

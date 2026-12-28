@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-145 — Basic and BasicEncrypted headers for BasicAuth login
 **Spec**: `sdd/specs/basicauth-authorization-headers.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -227,10 +227,16 @@ No pytest for this task; the techwiki check is the validation. Compare every sta
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-413
+- Feature: basicauth-authorization-headers
+- Implementation SHA: d8bfbe7264216d90f413aee9a969a299c4e3f8b3
+- Closed at (UTC): 2026-12-28T14:12:31+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | merge-tier live tests (tests/test_basic_auth.py, tests/test_credential_envelope.py, tests/test_troctoken_jti.py) :: command=coder_run_validation tier=merge :: prerequisite=reachable PostgreSQL and Redis |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 266.4s · Tokens: n/a |

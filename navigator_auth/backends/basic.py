@@ -3,11 +3,13 @@
 Navigator Authentication using JSON Web Tokens.
 """
 
+import base64
 import logging
+import re
 import uuid
 from collections.abc import Mapping
 from typing import Optional
-from aiohttp import web
+from aiohttp import hdrs, web
 from navigator_session import AUTH_SESSION_OBJECT
 from navigator_session import SESSION_ID
 from datamodel.exceptions import ValidationError
@@ -31,7 +33,7 @@ from ..exceptions import (
 from ..responses import JSONResponse
 from ..libs.expiry import expiry_fields
 from navigator_auth.libs.passwords import run_password_work
-from ..libs.credential_envelope import CredentialHandshake, ENVELOPE_FIELD
+from ..libs.credential_envelope import CredentialHandshake, ENVELOPE_FIELD, ENVELOPE_MAX_LENGTH
 from ..libs.login_attempts import (
     Admission,
     LoginAttemptGuard,
@@ -51,6 +53,19 @@ from ..mfa.types import MFA_DEVICE_TOKEN_KEY
 # future admin action) can find and revoke every outstanding JWT for a
 # user without scanning the whole jti keyspace.
 JTI_INDEX_PREFIX = "auth:user:jti:"
+
+# FEAT-145 — login credentials in the Authorization header.
+_BASIC_SCHEMES = ("basic", "basicencrypted")
+_BASIC_FIELD = re.compile(r"(?:basic|basicencrypted) +([^\s,]+)", re.IGNORECASE)
+#: A quoted string of an auth parameter; the group is empty when it is never closed.
+_QUOTED = re.compile(r'"(?:\\.|[^"\\])*("?)')
+#: Username of a Basic pair whose password is an encrypted envelope.
+_BASIC_MARKER = "encrypted"
+#: Base64 length of the marker, its colon and the longest envelope (5476).
+_BASIC_TOKEN_MAX = 4 * ((ENVELOPE_MAX_LENGTH + len(_BASIC_MARKER) + 1 + 2) // 3)
+_PROOF_FIELDS = frozenset(("pow", "unlock_code"))
+#: Request key set by the login dispatcher: only then are header credentials read.
+BASIC_HEADER_LOGIN = "navigator_auth.basic_header_login"
 
 
 class BasicUser(AuthUser):
@@ -242,17 +257,119 @@ class BasicAuth(BaseAuthBackend):
 
         return LoginProof.from_body(data)
 
+    @staticmethod
+    def _basic_login_scheme(request: web.Request) -> Optional[str]:
+        """Return ``basic``, ``basicencrypted`` or None, recognizing malformed attempts too.
+
+        Every field and every comma-separated member is inspected; nothing is decoded or consumed.
+        A comma inside a closed quoted string separates nothing.
+        """
+        for value in request.headers.getall(hdrs.AUTHORIZATION, []):
+            unquoted = _QUOTED.sub(lambda quoted: '""' if quoted[1] else quoted[0], value)
+            for member in unquoted.split(","):
+                words = member.split(None, 1)
+                if words and words[0].lower() in _BASIC_SCHEMES:
+                    return words[0].lower()
+        return None
+
+    @staticmethod
+    def _basic_login_token(request: web.Request) -> str:
+        """Return the token of the only Authorization field of a POST login.
+
+        Raises:
+            InvalidAuth: Status 400 for another method or a malformed or repeated field.
+        """
+        values = request.headers.getall(hdrs.AUTHORIZATION, [])
+        value = values[0].strip(" \t") if len(values) == 1 else ""
+        match = _BASIC_FIELD.fullmatch(value) if value.isascii() else None
+        if request.method != hdrs.METH_POST or match is None:
+            raise InvalidAuth("Invalid Authorization header", status=400)
+        return match.group(1)
+
+    async def _header_payload(self, request: web.Request, scheme: str) -> list[str]:
+        """Return ``[user, password]`` from the Authorization header, the only source allowed.
+
+        Args:
+            request: The login request.
+            scheme: The scheme found by :meth:`_basic_login_scheme`.
+
+        Raises:
+            InvalidAuth: Status 400 for a malformed, mixed or disabled credential.
+            web.HTTPServiceUnavailable: The handshake store is unavailable.
+        """
+        token = self._basic_login_token(request)
+        credential_keys = (
+            "username",
+            "password",
+            ENVELOPE_FIELD,
+            self.username_attribute,
+            self.pwd_atrribute,
+            auth_conf.AUTH_USERNAME_ATTRIBUTE,
+            auth_conf.AUTH_PASSWORD_ATTRIBUTE,
+        )
+        if any(key in request.query for key in credential_keys):
+            raise InvalidAuth("Conflicting login credentials", status=400)
+        # Only proof fields may travel in the body. json() and post() cache it for _login_proof.
+        try:
+            data = {}
+            if await request.read():
+                if request.content_type == "application/json":
+                    data = await request.json()
+                elif request.content_type == "application/x-www-form-urlencoded":
+                    data = await request.post()
+                else:
+                    data = None
+        except Exception:  # pylint: disable=W0703
+            data = None
+        if not isinstance(data, Mapping) or not _PROOF_FIELDS.issuperset(data.keys()):
+            raise InvalidAuth("Conflicting login credentials", status=400)
+        if scheme == "basicencrypted":
+            if not self._credentials_required:
+                raise InvalidAuth("Encrypted credentials are not enabled", status=400)
+            return await self._open_envelope(token)
+        user, password = self._basic_pair(token)
+        if not self._credentials_required:
+            if user == _BASIC_MARKER and password.startswith("v1."):
+                raise InvalidAuth("Encrypted credentials are not enabled", status=400)
+            return [user, password]
+        if user != _BASIC_MARKER:
+            raise InvalidAuth("Encrypted credentials required", status=400)
+        return await self._open_envelope(password)
+
+    @staticmethod
+    def _basic_pair(token: str) -> tuple[str, str]:
+        """Decode a canonical Base64 ``username:password`` pair; InvalidAuth(400) for anything else."""
+        if len(token) <= _BASIC_TOKEN_MAX:
+            try:
+                raw = base64.b64decode(token, validate=True)
+                pair = raw.decode("utf-8")
+            except ValueError:  # binascii.Error and UnicodeDecodeError included
+                pass
+            else:
+                user, _, password = pair.partition(":")
+                control = any(char < " " or "\x7f" <= char <= "\x9f" for char in pair)
+                canonical = base64.b64encode(raw).decode("ascii") == token
+                if canonical and not control and user and password:
+                    return user, password
+        raise InvalidAuth("Invalid Basic credentials", status=400) from None
+
     async def get_payload(self, request):
         """Return ``[user, password]`` from the request, or ``[None, None]``.
 
         GET never accepts a plaintext password. With AUTH_BASIC_SECURITY on, GET
-        and POST accept only the encrypted envelope (field ``credentials``).
+        and POST accept only the encrypted envelope (field ``credentials``). At
+        login, a ``Basic`` or ``BasicEncrypted`` Authorization header is the only
+        source of a POST that carries one (see :meth:`_header_payload`). On other
+        routes the header is not read.
 
         Raises:
             InvalidAuth: Status 400 for a refused plaintext password or an
                 envelope that cannot be opened.
             web.HTTPServiceUnavailable: The handshake store is unavailable.
         """
+        if request.get(BASIC_HEADER_LOGIN) and (scheme := self._basic_login_scheme(request)) is not None:
+            # Terminal: a refused header never falls back to the body or the query.
+            return await self._header_payload(request, scheme)
         ctype = request.content_type
         if request.method == "GET":
             if self.pwd_atrribute in request.query:
