@@ -70,14 +70,14 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: first task; only one to modify navigator_auth/decorators.py and navigator_auth/conf.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-401-resource-markers-settings.md"
     },
@@ -88,7 +88,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -97,7 +97,7 @@
       "parallel": true,
       "parallelism_notes": "Reads JWKS_CACHE_TTL and JWKS_KID_REFRESH_MIN_SECONDS created by TASK-401 (navigator_auth/conf.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-402-jwks-ttl-cache.md"
     },
@@ -108,7 +108,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -117,7 +117,7 @@
       "parallel": true,
       "parallelism_notes": "Reads the __allow_basic_apikeys__ marker created by TASK-401 (navigator_auth/decorators.py). First task to modify navigator_auth/auth.py, navigator_auth/backends/api.py and navigator_auth/abac/guardian.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-403-resource-dispatch-basic-apikey.md"
     },
@@ -128,14 +128,14 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "Exclusive: adds identity migration 010 and its live tests run DDL against the disposable PostgreSQL of NAVAUTH_MIGRATIONS_TEST_DSN, shared with other migration tests. First task to modify navigator_auth/migrations/checks.py, tests/unit/migrations/test_checks.py and tests/unit/migrations/test_catalog.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-404-apikey-rotation-migration.md"
     },
@@ -146,7 +146,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -156,7 +156,7 @@
       "parallel": true,
       "parallelism_notes": "Reads APIKEY_ROTATION_GRACE_HOURS from TASK-401 (navigator_auth/conf.py); needs the rotated_from column and unique index from TASK-404 (migration 010) and appends to tests/test_apikey_rotation.py created by TASK-404.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-405-apikey-rotation-endpoint.md"
     },
@@ -167,7 +167,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -176,7 +176,7 @@
       "parallel": false,
       "parallelism_notes": "Exclusive: adds identity migration 011 and runs DDL against the disposable PostgreSQL shared with other migration tests. Depends on TASK-404 because both modify navigator_auth/migrations/checks.py, tests/unit/migrations/test_checks.py and tests/unit/migrations/test_catalog.py (010 is added before 011).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-406-azure-identity-tenant-migration.md"
     },
@@ -187,7 +187,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -196,7 +196,7 @@
       "parallel": true,
       "parallelism_notes": "Writes and reads UserIdentity.azure_tenant_id created by TASK-406 (navigator_auth/models.py, migration 011) and appends to tests/test_entra_resource_bearer.py created by TASK-406.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-407-azure-tenant-binding-lookup.md"
     },
@@ -207,7 +207,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "XL",
       "depends_on": [
@@ -218,7 +218,7 @@
       "parallel": true,
       "parallelism_notes": "Uses get_jwk / JWKSUnavailable from TASK-402 (navigator_auth/backends/jwksutils.py); extends resource_middleware and the Guardian branch added by TASK-403 (navigator_auth/auth.py, navigator_auth/abac/guardian.py); calls IdentityStore.resolve_azure_resource_user from TASK-407 (navigator_auth/identity/store.py) and appends to tests/test_entra_resource_bearer.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-408-entra-resource-backend.md"
     },
@@ -229,7 +229,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -238,7 +238,7 @@
       "parallel": true,
       "parallelism_notes": "Corrects the Navigator bearer branch of resource_middleware and _auth_middleware after TASK-408 extended them (navigator_auth/auth.py) and tests it on a route that also carries the TASK-408 Entra marker.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-409-resource-route-oauth-token.md"
     },
@@ -249,7 +249,7 @@
       "feature_id": "FEAT-144",
       "feature": "entra-resource-bearer-apikey-rotation",
       "spec": "sdd/specs/entra-resource-bearer-apikey-rotation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -263,7 +263,7 @@
       "parallel": true,
       "parallelism_notes": "Documents the markers and settings of TASK-401 (decorators.py, conf.py), the JWKS behaviour of TASK-402, the rotation endpoint of TASK-405 (handlers/apikeys.py), re-linking from TASK-407, EntraResourceAuth and refusal codes of TASK-408 (backends/entra_resource.py) and the OAuth2 resource-route rules of TASK-409 (auth.py). TASK-403, TASK-404 and TASK-406 are reached through those.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T15:45:16+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-410-docs-resource-credentials-release.md"
     }
