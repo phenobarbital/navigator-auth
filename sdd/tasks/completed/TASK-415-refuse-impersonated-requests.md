@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-146 — TrocToken impersonation
 **Spec**: `sdd/specs/troctoken-impersonation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -213,10 +213,15 @@ async def impersonator_of(request: web.Request) -> Optional[Any]:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-415
+- Feature: troctoken-impersonation
+- Implementation SHA: 0490c7a3a3bc01cc445c09c316b801a143cbe8e0
+- Closed at (UTC): 2026-12-28T20:53:16+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 430s · Tokens: n/a |
