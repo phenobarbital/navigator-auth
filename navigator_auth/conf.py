@@ -496,7 +496,7 @@ def _validate_resource_settings(
     v2_audiences = []
     for audience in audiences:
         if _is_guid(audience):
-            v2_audiences.append(audience)
+            v2_audiences.append(str(UUID(audience)))
             continue
 
         scheme, separator, resource = audience.partition("://")

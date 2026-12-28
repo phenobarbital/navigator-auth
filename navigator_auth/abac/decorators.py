@@ -18,6 +18,7 @@ from navigator_auth.decorators import _apply_decorator
 from navigator_auth.scopes import SCOPES_ATTRIBUTE, ScopeRequirement, insufficient_scope
 
 from navigator_auth.abac.context import EvalContext, effective_userinfo
+from navigator_auth.backends.api import resource_identity
 from navigator_auth.abac.policies.resources import ResourceType
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -46,7 +47,9 @@ async def _get_userinfo(request: web.Request) -> tuple:
     Returns:
         (session, userinfo, member_check_possible)
     """
-    session = await get_session(request)
+    session = resource_identity(request)
+    if session is None:
+        session = await get_session(request)
     userinfo = None
     try:
         userinfo = session[AUTH_SESSION_OBJECT]

@@ -432,7 +432,7 @@ class AzureAuth(ExternalAuth):
         token = self._token_from_msal_result(result, cache)
         claims = await self._login_claims(token.id_token)
         if claims:
-            profile = await self.get_identity_userinfo(token)
+            profile = token.userinfo = await self.get_identity_userinfo(token)
             token.verified_tenant = self._tenant_evidence(claims, profile)
         return token
 

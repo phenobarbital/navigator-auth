@@ -4,10 +4,9 @@ from aiohttp import web
 from asyncdb.exceptions import NoDataFound
 from asyncdb.exceptions import DriverError
 from datamodel.exceptions import ValidationError
-from navigator_session import get_session, AUTH_SESSION_OBJECT
 from ..identity.store import carries_delegated_marker, is_delegated_grant
 from ..decorators import first_party_only
-from ..models import UserAccount, UserIdentity, VwUserIdentity
+from ..models import UserAccount, UserIdentity
 from ..conf import AUTH_USER_IDENTITY_MODEL
 
 # from .model import ModelHandler

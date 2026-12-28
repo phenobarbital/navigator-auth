@@ -55,6 +55,31 @@ authentication, CSRF, security headers, and ABAC then run with that verified
 identity. A selected credential that fails is not retried through a cookie or
 another credential.
 
+### App registration
+
+In the Entra application that represents your API:
+
+1. Expose an API: set the Application ID URI and add the delegated scope named in
+   `ENTRA_RESOURCE_SCOPE`.
+2. Choose the token version (`accessTokenAcceptedVersion` in the manifest) and
+   list the matching audience in `ENTRA_RESOURCE_AUDIENCES`.
+3. Grant each calling client that delegated scope, and list its client ID in
+   `ENTRA_RESOURCE_CLIENT_IDS` to refuse any other client.
+
+### Why a token is refused
+
+The response is always `401 entra_invalid`. The log line
+`Entra resource token refused: reason=<reason>` names the cause:
+
+| Reason | Check |
+|---|---|
+| `disabled` | No audience for this token version, no single tenant, or the user is not active |
+| `malformed` | Not a JWT, unsupported `ver`, or a claim of the wrong type |
+| `signature` | Not `RS256`, missing or unknown `kid`, or a bad signature |
+| `time` | Expired, not yet valid, or `exp`/`nbf` missing |
+| `tenant`, `issuer`, `audience`, `client`, `scope` | That claim does not match the configuration |
+| `unlinked` | No single enabled Azure identity is bound to `(tid, oid)` |
+
 ## Usage Examples
 
 Mark a handler and read the projected local user and the verified Entra claim

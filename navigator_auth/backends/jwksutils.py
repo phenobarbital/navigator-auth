@@ -76,7 +76,7 @@ def _cached_document(url: str, validate: Callable[[dict], None], *, force: bool 
         lock = _url_locks.get(url)
         if lock is None:
             lock = threading.Lock()
-            _url_locks[url] = lock
+            _bounded_set(_url_locks, url, lock)
 
     with lock:
         now = _now()

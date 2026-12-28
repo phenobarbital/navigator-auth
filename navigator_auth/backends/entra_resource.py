@@ -27,7 +27,7 @@ from .jwksutils import (
     InvalidToken,
     JWKSUnavailable,
     _fetch_discovery_meta,
-    get_jwks,
+    get_jwk,
     rsa_pem_from_jwk,
 )
 
@@ -108,15 +108,9 @@ def _load_signing_key(
     if not isinstance(issuer, str) or issuer.replace("{tenantid}", tenant) != expected_issuer:
         raise _invalid("issuer")
 
-    document = get_jwks(discovery_url=discovery_url, jwks_url=metadata["jwks_uri"])
-    key = _matching_key(document, kid)
-    if key is None:
-        document = get_jwks(
-            discovery_url=discovery_url,
-            jwks_url=metadata["jwks_uri"],
-            force=True,
-        )
-        key = _matching_key(document, kid)
+    # get_jwk() owns the refresh rule: it forces one fetch for an unknown kid only on a warm cache.
+    candidate = get_jwk(kid, discovery_url=discovery_url, jwks_url=metadata["jwks_uri"])
+    key = _matching_key({"keys": [candidate]}, kid)
     if key is None:
         raise InvalidToken("Unknown or incompatible kid")
 

@@ -4,7 +4,7 @@ Resource.
 Evaluates a Resource Object.
 """
 
-from typing import List, Optional, Set, Pattern, Dict, Any, Mapping
+from typing import List, Optional, Set, Pattern, Any, Mapping
 import logging
 import re
 import fnmatch

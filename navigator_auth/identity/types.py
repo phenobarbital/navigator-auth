@@ -68,6 +68,9 @@ class TokenResponse:
     #: never serialised, never taken from caller input.
     verified_tenant: Optional[tuple[UUID, UUID]] = field(default=None, repr=False, compare=False)
 
+    #: Profile already read during the code exchange, so the caller need not fetch it again.
+    userinfo: Optional[dict] = field(default=None, repr=False, compare=False)
+
     def __post_init__(self):
         if self.expires_at is None and self.expires_in is not None:
             self.expires_at = datetime.now(timezone.utc) + timedelta(

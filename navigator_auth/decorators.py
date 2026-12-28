@@ -7,7 +7,7 @@ from aiohttp.abc import AbstractView
 from navigator_session import get_session
 from navconfig.logging import logger
 from .exceptions import AuthException, MfaSignal
-from .conf import AUTH_SESSION_OBJECT, AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_ENTRA, AUTH_MECHANISM_KEY
+from .conf import AUTH_SESSION_OBJECT, AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_KEY
 from .exclusions import is_excluded
 from .backends.noauth import AnonymousUser
 from .vault.integration import _attach_vault_to_request
@@ -33,27 +33,12 @@ def _is_path_excluded(request: web.Request) -> bool:
 F = TypeVar("F", bound=Callable[..., Any])
 
 
-class _RequestIdentity(dict):
-    """The verified identity of a resource credential, shaped like a session."""
-
-    def __init__(self, userdata: dict, user: object) -> None:
-        super().__init__(userdata)
-        self._user = user
-
-    def decode(self, key: str) -> Any:
-        """Return the verified user, or a stored value."""
-        return self._user if key == "user" else self[key]
-
-
 async def _policy_session(request: web.Request) -> Any:
     """Return what authorization decorators read: the session, or the verified resource identity."""
-    from .backends.api import RESOURCE_AUTH_DONE
+    from .backends.api import resource_identity
 
-    mechanisms = (AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_ENTRA)
-    if request.get(RESOURCE_AUTH_DONE) is True and request.get(AUTH_MECHANISM_KEY) in mechanisms:
-        # FEAT-144: a resource credential has no session and never reads one.
-        return _RequestIdentity(request["userdata"], request.user)
-    return await get_session(request)
+    identity = resource_identity(request)
+    return identity if identity is not None else await get_session(request)
 
 
 def get_auth(app) -> Awaitable:

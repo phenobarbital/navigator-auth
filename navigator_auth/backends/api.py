@@ -26,6 +26,8 @@ from ..conf import (
     ALLOWED_IP_TRUSTED_PROXIES,
     AUTH_API_KEY_IDENTITY_KEY,
     AUTH_MECHANISM_APIKEY,
+    AUTH_MECHANISM_ENTRA,
+    AUTH_MECHANISM_KEY,
     AUTH_USERID_ATTRIBUTE,
     AUTH_SESSION_OBJECT,
 )
@@ -47,6 +49,29 @@ _APIKEY_ROW: str = "_apikey_row"
 
 #: FEAT-144: set only by ``AuthHandler.resource_middleware`` once a resource credential succeeded.
 RESOURCE_AUTH_DONE: str = "_navauth_resource_auth_done"
+
+
+class _ResourceIdentity(dict):
+    """The verified identity of a resource credential, shaped like a session."""
+
+    def __init__(self, userdata: dict, user: Any) -> None:
+        super().__init__(userdata)
+        self._user = user
+
+    def decode(self, key: str) -> Any:
+        """Return the verified user, or a stored value."""
+        return self._user if key == "user" else self[key]
+
+
+def resource_identity(request: web.Request) -> Optional[dict]:
+    """Return the request-scoped identity of an API-key or Entra credential, else None.
+
+    Such a credential has no session, so no check may read one for it, even beside a cookie.
+    """
+    mechanisms = (AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_ENTRA)
+    if request.get(RESOURCE_AUTH_DONE) is True and request.get(AUTH_MECHANISM_KEY) in mechanisms:
+        return _ResourceIdentity(request["userdata"], request.user)
+    return None
 
 
 def route_marked(request: web.Request, marker: str) -> bool:

@@ -27,8 +27,10 @@ from navigator_auth.backends.entra_resource import (
     EntraResourceAuth,
     is_microsoft_issuer,
 )
+from navigator_auth import conf
+from navigator_auth.backends import jwksutils as jwks_module
 from navigator_auth.conf import AUTH_MECHANISM_ENTRA, AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
-from navigator_auth.decorators import allow_entra_bearer, allowed_groups, is_superuser
+from navigator_auth.decorators import allow_basic_apikeys, allow_entra_bearer, allowed_groups, is_superuser
 from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth
 from navigator_auth.handlers.userattrs import UserIdentityHandler
 from navigator_auth.identity import store as store_module
@@ -508,15 +510,15 @@ def _mock_resource_documents(monkeypatch, jwk: dict) -> list[str]:
         )
         return {"issuer": issuer, "jwks_uri": "https://keys.example.test/entra"}
 
-    def keys(*args, **kwargs):
-        calls.append(kwargs["jwks_url"])
+    def keys(tenant_id=None, discovery_url=None, jwks_url=None, *, force=False):
+        calls.append(jwks_url)
         key = dict(jwk)
-        if "/v2.0/" not in kwargs["discovery_url"]:
+        if "/v2.0/" not in discovery_url:
             key["issuer"] = "https://sts.windows.net/{tenantid}/"
         return {"keys": [key]}
 
     monkeypatch.setattr(entra_module, "_fetch_discovery_meta", discovery)
-    monkeypatch.setattr(entra_module, "get_jwks", keys)
+    monkeypatch.setattr(jwks_module, "get_jwks", keys)
     return calls
 
 
@@ -811,3 +813,57 @@ async def test_empty_bearer_is_refused(header):
     request.match_info._route = MagicMock(handler=handler)
     with pytest.raises(web.HTTPUnauthorized):
         await auth.resource_middleware(request, handler)
+
+
+@pytest.mark.asyncio
+async def test_unknown_kid_on_a_cold_cache_fetches_once(monkeypatch, resource_keypair):
+    """A cold fetch already asked the network, so an unknown kid does not force a second one."""
+    _configure_resource(monkeypatch)
+    private_key, jwk = resource_keypair
+    calls = _mock_resource_documents(monkeypatch, jwk)
+    jwks_module.clear_jwks_cache()
+    token = _resource_token(private_key, _resource_claims(), kid="rotated-away")
+    with pytest.raises(InvalidAuth) as refused:
+        await _resource_backend().verify_resource_token(token)
+    assert refused.value.code == "signature"
+    assert calls.count("https://keys.example.test/entra") == 1
+
+
+@pytest.mark.asyncio
+async def test_resource_identity_replaces_the_session_in_guardian_checks():
+    """has_scope never reads a cookie session for a resource credential."""
+    request = make_mocked_request("GET", "/resource", app=web.Application())
+    request["authenticated"] = True
+    request["_navauth_resource_auth_done"] = True
+    request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_ENTRA
+    request["userdata"] = {AUTH_SESSION_OBJECT: {"user_id": 7}}
+    request.user = MagicMock()
+    cookie = AsyncMock(return_value={AUTH_SESSION_OBJECT: {"scopes": ["admin"]}})
+    with patch("navigator_session.get_session", cookie), patch("navigator_auth.abac.guardian.get_session", cookie):
+        with pytest.raises(web.HTTPException):
+            await Guardian(MagicMock()).has_scope(request, ["admin"])
+    cookie.assert_not_awaited()
+
+
+def test_v2_audience_guid_is_normalised():
+    audience = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+    v1, v2 = conf._validate_resource_settings([audience], [TID], "user_impersonation", [])
+    assert (v1, v2) == ([], [audience.lower()])
+
+
+@pytest.mark.asyncio
+async def test_malformed_basic_credential_is_audited():
+    """A refusal made before the key is read still leaves a usage record."""
+    auth = AuthHandler(enable_authdb=False, backends=("navigator_auth.backends.APIKeyAuth",), authz_backends=())
+    backend = auth.backends["APIKeyAuth"]
+    backend._record_usage = AsyncMock()
+
+    @allow_basic_apikeys
+    async def handler(request):
+        raise AssertionError("malformed credential reached the handler")
+
+    request = make_mocked_request("GET", "/resource", headers={"Authorization": "Basic !!!"}, app=web.Application())
+    request.match_info._route = MagicMock(handler=handler)
+    with pytest.raises(web.HTTPUnauthorized):
+        await auth.resource_middleware(request, handler)
+    backend._record_usage.assert_awaited_once_with(request, "invalid", None, 401, transport="basic")

@@ -11,7 +11,7 @@ from navigator_auth.conf import (
     AUTH_MECHANISM_KEY,
     AUTH_SESSION_OBJECT,
 )
-from ..backends.api import RESOURCE_AUTH_DONE
+from ..backends.api import RESOURCE_AUTH_DONE, resource_identity
 from .errors import PreconditionFailed, AccessDenied
 from .policies import PolicyEffect, Environment
 from .context import EvalContext, effective_userinfo, snapshot_request_credentials
@@ -95,7 +95,9 @@ class Guardian:
             from navigator_auth.conf import AUTH_SESSION_OBJECT
             from navigator_session import get_session
 
-            session = await get_session(request, new=False)
+            session = resource_identity(request)
+            if session is None:
+                session = await get_session(request, new=False)
             userinfo = session.get(AUTH_SESSION_OBJECT, {}) if session else {}
         except Exception:
             userinfo = {}
@@ -377,7 +379,9 @@ class PEP(BaseHandler):
         caller = {}
         if authenticated:
             try:
-                session = await get_session(request, new=False)
+                session = resource_identity(request)
+                if session is None:
+                    session = await get_session(request, new=False)
                 caller = session.get(AUTH_SESSION_OBJECT, {}) or {}
             except Exception as exc:  # pylint: disable=W0703
                 logger.warning(f"/check: caller session unavailable: {type(exc).__name__}")
@@ -449,7 +453,6 @@ class PEP(BaseHandler):
         except Exception as exc:
             return self.json_response(response={"error": f"Invalid request body: {exc}"}, status=400)
 
-        user_id = data.get("user", "")
         resource = data.get("resource", "")
         action = data.get("action", "")
 

@@ -2264,7 +2264,13 @@ class AuthHandler:
             if len(request.headers.getall(hdrs.AUTHORIZATION, [])) > 1:
                 raise APIKeyAuth._refusal(401, "apikey_invalid", "API Key: Invalid Token")
         else:
-            transport, key = backend.resource_key(request, basic=basic_marked)
+            try:
+                transport, key = backend.resource_key(request, basic=basic_marked)
+            except web.HTTPUnauthorized as error:
+                scheme = request.headers.get(hdrs.AUTHORIZATION, "").split(None, 1)[:1]
+                transport = "basic" if [word.lower() for word in scheme] == ["basic"] else "header"
+                await backend._record_usage(request, "invalid", None, error.status, transport=transport)
+                raise
             if transport is not None:
 
                 async def resume(served: web.Request) -> web.StreamResponse:

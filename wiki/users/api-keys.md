@@ -82,8 +82,16 @@ Basic keeps its ordinary login behavior instead of being read as an API key.
 
 Rotate a live key with a cookie or first-party bearer session. The endpoint
 creates a successor for the same owner and returns its `api_key` only in this
-`201` response. The optional JSON body accepts `name`, `duration_days`, and
-`grace_hours`.
+`201` response. The optional JSON body accepts:
+
+| Field | Range | Default |
+|---|---|---|
+| `name` | 1 to 60 characters | |
+| `duration_days` | 90 to 730 | the predecessor's value |
+| `grace_hours` | 0 to 720 | `APIKEY_ROTATION_GRACE_HOURS` (168) |
+
+Run `navauth self upgrade` (migration `010`) before deploying: rotation needs the
+`rotated_from` column.
 
 ```http
 POST /api/v1/api_keys/<device_id>/rotate
@@ -114,6 +122,9 @@ successor instead.
 | A key is expired | 401 | `apikey_expired` | `API Key expired` |
 | The key owner is missing or disabled | 403 | `user_disabled` | `User account is disabled` |
 | A Basic credential on a Basic-key route is malformed, unknown, revoked, or mismatched | 401 | `apikey_invalid` | `API Key: Invalid Token` |
+| The rotation body has an unknown field or a value out of range | 400 | none | `{"error":"..."}` |
+| The key to rotate does not exist, or the caller may not rotate it | 404 | none | `{"error":"Not Found"}` |
+| The key store failed during rotation; nothing changed | 503 | none | `API key store unavailable` |
 | A key is revoked, expired, or already has a successor when rotated | 409 | `apikey_not_rotatable` | `{"error":"apikey_not_rotatable"}` |
 | A key is sent to `/api/v1/login` | 403 | none in the response | `Access Denied`; with `X-Auth-Method: APIKeyAuth`, `API Keys cannot be used to log in` |
 | The device JWT of an API-key row, live or revoked, is used as a bearer token | 401 | `device_token_disabled` | `Device tokens are no longer accepted` |
