@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-148 — BasicAuth fixes: login code limits and ended sessions
 **Spec**: `sdd/specs/backends-basic-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -296,4 +296,15 @@ async def test_check_credentials_without_session_storage_is_503(live_app: TestCl
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-420
+- Feature: backends-basic-fixes
+- Implementation SHA: 8bf8275443c039efc374d11eceafde4943e97124
+- Closed at (UTC): 2026-12-28T23:54:13+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 291s · Tokens: n/a |
