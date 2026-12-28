@@ -80,7 +80,7 @@
       "feature_id": "FEAT-145",
       "feature": "basicauth-authorization-headers",
       "spec": "sdd/specs/basicauth-authorization-headers.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -88,8 +88,9 @@
       "parallelism_notes": "Documents the HTTP contract of spec §2, no created symbol; the only task that edits wiki/users/basic-encrypted-login.md",
       "assigned_to": null,
       "started_at": "2026-12-28T14:05:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-413-docs-basic-login-headers.md"
+      "completed_at": "2026-12-28T14:12:31+00:00",
+      "file": "sdd/tasks/completed/TASK-413-docs-basic-login-headers.md",
+      "verification": "partial"
     }
   ]
 }
