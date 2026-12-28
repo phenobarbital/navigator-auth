@@ -247,7 +247,7 @@ class TestObjectPolicyScopeCondition:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("method", ["apikey", "bearer", "cookie", "django", "partner", "token"])
+@pytest.mark.parametrize("method", ["apikey", "bearer", "cookie", "django", "entra", "partner", "token"])
 def test_credential_selectors(method: str) -> None:
     """Check normalized selectors, invalid inputs and safe diagnostics."""
     from navigator_auth.abac.policies.abstract import PolicyEffect

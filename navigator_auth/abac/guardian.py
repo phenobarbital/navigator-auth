@@ -7,6 +7,7 @@ from navconfig.logging import logger
 from navigator_auth.conf import (
     ABAC_TENANT_SQL_FILTERING,
     AUTH_MECHANISM_APIKEY,
+    AUTH_MECHANISM_ENTRA,
     AUTH_MECHANISM_KEY,
     AUTH_SESSION_OBJECT,
 )
@@ -38,7 +39,10 @@ class Guardian:
             raise AccessDenied(reason="User not authenticated.")
 
     async def get_user(self, request: web.Request) -> tuple:
-        if request.get(RESOURCE_AUTH_DONE) is True and request.get(AUTH_MECHANISM_KEY) == AUTH_MECHANISM_APIKEY:
+        if request.get(RESOURCE_AUTH_DONE) is True and request.get(AUTH_MECHANISM_KEY) in (
+            AUTH_MECHANISM_APIKEY,
+            AUTH_MECHANISM_ENTRA,
+        ):
             # FEAT-144: a resource credential never reads a session, even when a cookie is present.
             return (request["userdata"], request.user)
         try:
