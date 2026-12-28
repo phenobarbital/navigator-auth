@@ -2268,12 +2268,7 @@ class AuthHandler:
 
         authorization = request.headers.get(hdrs.AUTHORIZATION, "")
         words = authorization.split(None, 1)
-        if (
-            not entra_marked
-            or len(words) != 2
-            or words[0].lower() != "bearer"
-            or not is_microsoft_issuer(words[1])
-        ):
+        if not entra_marked or len(words) != 2 or words[0].lower() != "bearer" or not is_microsoft_issuer(words[1]):
             return await handler(request)
 
         outcome, status = "invalid", 500

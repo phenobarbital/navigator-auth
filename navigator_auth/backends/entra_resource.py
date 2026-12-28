@@ -31,9 +31,7 @@ from .jwksutils import (
     rsa_pem_from_jwk,
 )
 
-MICROSOFT_ISSUER_HOSTS: frozenset[str] = frozenset(
-    {"sts.windows.net", "login.microsoftonline.com"}
-)
+MICROSOFT_ISSUER_HOSTS: frozenset[str] = frozenset({"sts.windows.net", "login.microsoftonline.com"})
 CLOCK_TOLERANCE_SECONDS: int = 30
 PUBLISHED_CLAIMS: tuple[str, ...] = (
     "tid",
@@ -66,20 +64,14 @@ def _version_contract(version: Any, tenant: str) -> dict[str, Any] | None:
     """Return the fixed validation contract for a supported token version."""
     if version == "1.0":
         return {
-            "discovery": (
-                f"https://login.microsoftonline.com/{tenant}/"
-                ".well-known/openid-configuration"
-            ),
+            "discovery": (f"https://login.microsoftonline.com/{tenant}/" ".well-known/openid-configuration"),
             "issuer": f"https://sts.windows.net/{tenant}/",
             "audiences": ENTRA_RESOURCE_AUDIENCES_V1,
             "client_claim": "appid",
         }
     if version == "2.0":
         return {
-            "discovery": (
-                f"https://login.microsoftonline.com/{tenant}/v2.0/"
-                ".well-known/openid-configuration"
-            ),
+            "discovery": (f"https://login.microsoftonline.com/{tenant}/v2.0/" ".well-known/openid-configuration"),
             "issuer": f"https://login.microsoftonline.com/{tenant}/v2.0",
             "audiences": ENTRA_RESOURCE_AUDIENCES_V2,
             "client_claim": "azp",
@@ -244,8 +236,7 @@ class EntraResourceAuth(BaseAuthBackend):
             raise _invalid("malformed")
         numeric_claims = ("exp", "nbf") + (("iat",) if "iat" in verified else ())
         if any(
-            isinstance(verified.get(name), bool)
-            or not isinstance(verified.get(name), (int, float))
+            isinstance(verified.get(name), bool) or not isinstance(verified.get(name), (int, float))
             for name in numeric_claims
         ):
             raise _invalid("time")

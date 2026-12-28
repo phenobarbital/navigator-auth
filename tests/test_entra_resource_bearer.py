@@ -550,9 +550,7 @@ async def test_entra_claim_checks(monkeypatch, resource_keypair):
     backend = _resource_backend()
 
     for version in ("1.0", "2.0"):
-        verified = await backend.verify_resource_token(
-            _resource_token(private_key, _resource_claims(version))
-        )
+        verified = await backend.verify_resource_token(_resource_token(private_key, _resource_claims(version)))
         assert verified["ver"] == version
         assert verified["oid"] == OID
 
@@ -731,9 +729,7 @@ async def test_resource_refusals_and_audit(monkeypatch, resource_keypair):
     assert "Authorization" not in sink.records[0]
 
     sink.records.clear()
-    auth._entra_resource.check_credentials = AsyncMock(
-        side_effect=IdentityStoreUnavailable("private database detail")
-    )
+    auth._entra_resource.check_credentials = AsyncMock(side_effect=IdentityStoreUnavailable("private database detail"))
     request = _marked_request(token, handler)
     with pytest.raises(web.HTTPServiceUnavailable) as unavailable:
         await auth.resource_middleware(request, handler)
