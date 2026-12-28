@@ -248,8 +248,6 @@ tests:
 - tests/unit/test_first_party_only.py
 markers: none
 
----
-
 ## 5. Acceptance Criteria
 
 - [ ] `gen_token` applies 3600 s by default and refuses durations outside 60..28800 (G1)

@@ -1,0 +1,133 @@
+{
+  "feature": "troctoken-impersonation",
+  "feature_id": "FEAT-146",
+  "spec": "sdd/specs/troctoken-impersonation.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-28T20:21:14Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_troctoken_impersonation.py",
+          "tests/test_troctoken_jti.py",
+          "tests/test_troctoken_claims.py",
+          "tests/test_session_invalidation.py",
+          "tests/unit/test_first_party_only.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:824b63dae084160fa8d151f37b773bae0265902e9ead8029b5219687e6e2a516"
+  },
+  "tasks": [
+    {
+      "id": "TASK-414",
+      "slug": "impersonation-ticket-issuer",
+      "title": "Impersonation ticket and gen_token duration",
+      "feature_id": "FEAT-146",
+      "feature": "troctoken-impersonation",
+      "spec": "sdd/specs/troctoken-impersonation.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: only extends the existing codec and issuer handler.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-414-impersonation-ticket-issuer.md"
+    },
+    {
+      "id": "TASK-415",
+      "slug": "refuse-impersonated-requests",
+      "title": "Refuse impersonated requests on first-party endpoints",
+      "feature_id": "FEAT-146",
+      "feature": "troctoken-impersonation",
+      "spec": "sdd/specs/troctoken-impersonation.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: tests set the impersonator key and the act claim directly.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-415-refuse-impersonated-requests.md"
+    },
+    {
+      "id": "TASK-416",
+      "slug": "revoke-impersonation-sessions",
+      "title": "Revoke impersonation sessions of a target or an actor",
+      "feature_id": "FEAT-146",
+      "feature": "troctoken-impersonation",
+      "spec": "sdd/specs/troctoken-impersonation.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: tests seed the Redis keys directly.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-416-revoke-impersonation-sessions.md"
+    },
+    {
+      "id": "TASK-417",
+      "slug": "impersonation-session",
+      "title": "Redeem impersonation tickets into a capped, marked session",
+      "feature_id": "FEAT-146",
+      "feature": "troctoken-impersonation",
+      "spec": "sdd/specs/troctoken-impersonation.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-414",
+        "TASK-415",
+        "TASK-416"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-414: act/dur claims from TrocTokenCodec.open and the shared files tests/test_troctoken_impersonation.py, tests/test_troctoken_jti.py. TASK-415: escalation test asserts the first_party_only refusal through impersonator_of (navigator_auth/decorators.py). TASK-416: end-to-end test calls SessionRevoker.revoke_impersonations (navigator_auth/handlers/recovery/revoke.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-417-impersonation-session.md"
+    },
+    {
+      "id": "TASK-418",
+      "slug": "impersonation-documentation",
+      "title": "Documentation — wiki/users/troctoken-v2.md",
+      "feature_id": "FEAT-146",
+      "feature": "troctoken-impersonation",
+      "spec": "sdd/specs/troctoken-impersonation.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-417"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-417: documents the session behaviour, UserImpersonated and the impersonator/act markers it creates (navigator_auth/backends/troc.py); the issuer and restrictions arrive transitively.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-418-impersonation-documentation.md"
+    }
+  ]
+}
