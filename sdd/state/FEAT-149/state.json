@@ -1,0 +1,95 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-149",
+  "feature_slug": "short-lived-tokens",
+  "started_at": "2026-12-28T23:34:46Z",
+  "updated_at": "2026-12-28T23:44:37Z",
+  "source": {
+    "kind": "inline",
+    "jira_key": null,
+    "raw_path": "sdd/state/FEAT-149/source.md",
+    "fetched_at": "2026-12-28T23:34:46Z",
+    "summary_oneline": "Audited, short-lived JWT impersonation issued through gen_token with kind negotiation"
+  },
+  "mode": "auto",
+  "phase": "committed",
+  "phases": {
+    "source": {
+      "status": "completed",
+      "completed_at": "2026-12-28T23:34:46Z"
+    },
+    "plan": {
+      "status": "completed",
+      "started_at": "2026-12-28T23:34:46Z",
+      "queries_total": 20,
+      "approved_by_user": true,
+      "plan_path": "sdd/state/FEAT-149/research_plan.json",
+      "completed_at": "2026-12-28T23:37:42Z"
+    },
+    "research": {
+      "status": "completed",
+      "completed_at": "2026-12-28T23:37:42Z",
+      "queries_executed": 20,
+      "queries_skipped": 0,
+      "depth_reached": 1,
+      "files_read": 30,
+      "grep_calls": 20,
+      "git_calls": 5,
+      "truncated": false,
+      "truncation_reason": null,
+      "parallel": {
+        "enabled": false,
+        "fallback_reason": "agent-unavailable"
+      }
+    },
+    "synthesis": {
+      "status": "completed",
+      "completed_at": "2026-12-28T23:38:34Z",
+      "synthesis_path": "sdd/state/FEAT-149/synthesis.json",
+      "thinking_path": null,
+      "overall_confidence": "medium",
+      "claims_total": 10,
+      "claims_high_conf": 7,
+      "claims_medium_conf": 3,
+      "claims_low_conf": 0,
+      "unknowns_count": 5,
+      "lint_passed": true,
+      "lint_iterations": 2
+    },
+    "qa": {
+      "status": "completed",
+      "completed_at": "2026-12-28T23:44:37Z",
+      "questions_total": 5,
+      "questions_answered": 5,
+      "skipped_reason": null
+    },
+    "output": {
+      "status": "completed",
+      "completed_at": "2026-12-28T23:44:37Z",
+      "proposal_path": "sdd/proposals/short-lived-tokens.proposal.md",
+      "commit_sha": null,
+      "next_command_recommended": "sdd-spec",
+      "next_command_rationale": "Localization is verified and the five open points are user decisions, not architectural research."
+    }
+  },
+  "budget": {
+    "profile": "default",
+    "max_files_read": 40,
+    "max_grep_calls": 25,
+    "max_git_calls": 10,
+    "max_depth": 2,
+    "max_wall_seconds": 300
+  },
+  "consumed": {
+    "files_read": 30,
+    "grep_calls": 20,
+    "git_calls": 5,
+    "wall_seconds": 186
+  },
+  "errors": [],
+  "resume_hint": {
+    "next_phase": "done",
+    "next_action": "/sdd-spec FEAT-149"
+  },
+  "detected_mode": "enrichment"
+}
