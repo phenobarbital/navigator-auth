@@ -122,7 +122,9 @@ the envelope is opened, so they do not spend it.
 
 | Status | When | What the client does |
 |---|---|---|
-| `400` | An envelope is refused for any reason: bad shape or length over 4096, unknown, expired or used `kid`, a modified part, a bad tag, a malformed payload. Every case returns the same message, "Invalid encrypted credentials". Also a plaintext password on `GET`, or on `POST` with the flag on, and a refused Basic or BasicEncrypted header transport, mixed source, malformed Basic value or disabled scheme. | Build a new envelope from a new handshake. Do not retry the same envelope. |
+| `400` | An envelope is refused for any reason: bad shape or length over 4096, unknown, expired or used `kid`, a modified part, a bad tag, a malformed payload. Every case returns the same message, "Invalid encrypted credentials". Also a plaintext password on `GET`, or on `POST` with the flag on. | Build a new envelope from a new handshake. Do not retry the same envelope. |
+| `400` | A Basic or BasicEncrypted header is refused: "Invalid Authorization header" (method or framing), "Conflicting login credentials" (a second source or selector), "Invalid Basic credentials" (malformed value), "Encrypted credentials are not enabled" (envelope with the flag off) or "Encrypted credentials required" (plain pair with the flag on). | Correct the request. With the flag off, send a plain `Basic` pair. With the flag on, send an envelope from a new handshake. |
+| `413` | The body of a header login is over the server's request-size limit. | Send only `pow` and `unlock_code`, or no body. |
 | `401` | No credentials in the request; no password backend is enabled; or the user of a header login is unknown. Also the second-factor challenge (see the JavaScript module below). | Send credentials, or answer the challenge. |
 | `403` | The account is disabled, the password is wrong, or no backend accepted the request. | Do not retry with the same account. |
 | `404` | `POST /auth/basic/handshake` while `AUTH_BASIC_SECURITY` is off. | Use a plaintext `POST` login, or turn the flag on and restart. |

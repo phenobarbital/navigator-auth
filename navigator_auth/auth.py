@@ -1274,6 +1274,8 @@ class AuthHandler:
             backend = self.backends.get("BasicAuth")
             if backend is None or type(backend).authenticate is not BasicAuth.authenticate:
                 raise self.Unauthorized(reason="Invalid Credentials")
+            # Read here so an oversized body stays 413: the backend's error mapping would rewrite it.
+            await request.read()
             request[BASIC_HEADER_LOGIN] = True
             return await self._backend_auth(request, backend)
         if extract_troc_v2(request) is not None:

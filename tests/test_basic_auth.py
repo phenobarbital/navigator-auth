@@ -1741,7 +1741,10 @@ async def test_basic_header_modes_bounds(header_client):
     await _expect(header_client, 200, ["inner", "secret"], headers={"Authorization": longest})
     assert header_client.opened == ["e" * ENVELOPE_MAX_LENGTH]
     header_client.opened.clear()
-    await _expect(header_client, 400, "Invalid Basic credentials", headers={"Authorization": longest + "A"})
+    # Canonical Base64 one size over the bound, so only the length check can refuse it.
+    oversized = _basic("encrypted", "e" * (ENVELOPE_MAX_LENGTH + 2))
+    assert len(oversized.split()[1]) == 5480
+    await _expect(header_client, 400, "Invalid Basic credentials", headers={"Authorization": oversized})
     assert header_client.opened == []
     # The real opener, which refuses before touching its store.
     store = CredentialHandshake.__new__(CredentialHandshake)
@@ -1830,6 +1833,9 @@ async def test_header_login_matches_body_login(live_app: TestClient):
     assert resp.headers["Cache-Control"] == "no-store"
     data = await resp.json()
     assert set(data) == set(body_login)
+    # Same token lifetime as the body login, a few seconds apart at most.
+    assert abs(data["expires_in"] - body_login["expires_in"]) <= 5
+    assert 0 <= data["expires_at"] - body_login["expires_at"] <= 60
     assert data["username"] == TEST_USERNAME
     assert data["auth_method"] == "basic"
     conn = await _session_redis(live_app)

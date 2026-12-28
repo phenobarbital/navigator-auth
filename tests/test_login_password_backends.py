@@ -236,6 +236,19 @@ async def test_basic_header_selection_conflicts_are_terminal(client, headers, pa
     _assert_no_fallback(client)
 
 
+async def test_basic_header_selection_oversized_body_is_413(client):
+    """A body over the request-size limit keeps its own status."""
+    await _assert_refused(
+        client,
+        method="POST",
+        url=LOGIN,
+        status=413,
+        headers={"Authorization": _basic(USER, "good")},
+        data=b"x" * (1024**2 + 1),
+    )
+    client.handler.backends["BasicAuth"].open_session.assert_not_awaited()
+
+
 async def test_basic_header_selection_wrong_and_unknown_user_are_terminal(client):
     """Explicit credential results are preserved without another backend attempt."""
     for user, password, status in ((USER, "bad", 403), ("missing@example.com", "good", 401)):
