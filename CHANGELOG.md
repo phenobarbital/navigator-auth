@@ -12,6 +12,19 @@
 - Custom replacements for `api_keys_admin_access` must permit `apikey:rotate`
   for administrators who rotate another user's key.
 
+## Password login fixes
+
+- A BasicAuth login with an unknown user, a wrong password or an account with
+  no local password now answers the same `403 Invalid Credentials`. Before, an
+  unknown user got `401`, a wrong password named the user, and a `NULL`
+  password got `412`. Clients that relied on those answers must be updated.
+- Attempts against an account with no local password now count toward the
+  login lock.
+- The OAuth2 login form shows one message, `Auth: Invalid Credentials`, for the
+  same three cases.
+- `password_change` and `password_reset` answer `400` for a new password that
+  is blank or is not a string.
+
 ## Features
 
 - Opted-in routes can accept an API key carried as the password of an HTTPS

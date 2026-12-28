@@ -232,6 +232,9 @@ class IdentityProvider:
         except (KeyError, ValidationError, TypeError, ValueError) as ex:
             raise InvalidAuth("Invalid credentials for User") from ex
         try:
+            if not pwd:
+                # No local password (NULL or empty): a failed login like any other.
+                raise FailedAuth(f"Basic Auth: Invalid Credentials for user {login}, no local password")
             if await run_password_work(self.check_password, pwd, password, login=login):
                 await self.upgrade_password_hash(user, pwd, password)
                 # return the user Object

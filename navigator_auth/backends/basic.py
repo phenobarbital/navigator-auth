@@ -218,6 +218,9 @@ class BasicAuth(BaseAuthBackend):
         except (ValidationError, TypeError, ValueError) as ex:
             raise InvalidAuth(f"Invalid credentials on User {login}") from ex
         try:
+            if not pwd:
+                # No local password (NULL or empty): a failed login like any other.
+                raise FailedAuth(f"User {login}: Invalid Credentials, no local password")
             if await run_password_work(self._idp.check_password, pwd, password, login=login):
                 await self._idp.upgrade_password_hash(user, pwd, password)
                 # return the user Object
@@ -648,7 +651,9 @@ class BasicAuth(BaseAuthBackend):
                     )
                 else:
                     await guard.failure(request, login)
-            raise
+            # One answer for an unknown user, a wrong password and a missing one:
+            # the client must not learn which accounts exist.
+            raise FailedAuth("Invalid Credentials") from err
         except InvalidAuth:  # pylint: disable=W0706
             raise
         except ValidationError as err:

@@ -2595,7 +2595,8 @@ class Oauth2Provider(BaseAuthBackend):
                 except (FailedAuth, UserNotFound) as exc:
                     if guard is not None:
                         await guard.failure(request, username, admission, unknown_user=isinstance(exc, UserNotFound))
-                    raise web.HTTPBadRequest(reason=f"Auth: User not Found {exc}")
+                    # Same text for an unknown user and a wrong or missing password.
+                    raise web.HTTPBadRequest(reason="Auth: Invalid Credentials") from exc
                 except (ValidationError, InvalidAuth) as exc:
                     raise web.HTTPBadRequest(reason=f"Auth: User Invalid {exc}")
                 except Exception as exc:

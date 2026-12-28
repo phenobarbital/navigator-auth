@@ -9,6 +9,7 @@ from ...decorators import allowed_groups, first_party_only
 from ...backends.abstract import user_is_active
 from ...events.types import user_fields
 from ...exceptions import AuthException, UserNotFound
+from ...libs.login_attempts import is_credential_text
 from ...models import User
 from ...conf import (
     AUTH_DB_SCHEMA,
@@ -25,6 +26,12 @@ from ..recovery.handler import PasswordRecoveryHandler
 from ..recovery.revoke import RevocationError
 
 _USERS = f"{AUTH_DB_SCHEMA}.{AUTH_USERS_TABLE}"
+_BLANK_PASSWORD = "Password must be a non-empty text"
+
+
+def _is_usable_password(value: object) -> bool:
+    """Tell whether a new password is a string that is not blank and can be encoded."""
+    return is_credential_text(value) and bool(value.strip())
 
 
 class UserSession(BaseHandler):
@@ -129,6 +136,8 @@ class UserSession(BaseHandler):
             old_password = data["old_password"]
         except (TypeError, ValueError, AuthException):
             return self.error(reason="Invalid User Data", status=406)
+        if not _is_usable_password(new_password):
+            return self.error(reason=_BLANK_PASSWORD, status=400)
         try:
             userinfo = session[AUTH_SESSION_OBJECT]
             user_id = userinfo["user_id"]
@@ -199,6 +208,8 @@ class UserSession(BaseHandler):
         userinfo = session[AUTH_SESSION_OBJECT]
         if userinfo.get("superuser") is not True:
             return self.error(reason="Forbidden: only a superuser can reset a password.", status=403)
+        if not link_mode and not _is_usable_password(new_password):
+            return self.error(reason=_BLANK_PASSWORD, status=400)
         db = request.app["authdb"]
         try:
             # Phase 1: existence check only, on a connection released before the lock.
