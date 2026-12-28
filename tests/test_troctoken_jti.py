@@ -410,7 +410,7 @@ async def test_middleware_does_not_spend_token(backend):
 @pytest.fixture(autouse=True)
 def _no_group_superuser(monkeypatch):
     """The issuer tests stub the identity store, so they have no membership table either."""
-    monkeypatch.setattr(session_module, "is_group_superuser", AsyncMock(return_value=False))
+    monkeypatch.setattr(session_module, "is_stored_superuser", AsyncMock(return_value=False))
 
 
 def _issuer_session(*, superuser=True) -> SessionData:

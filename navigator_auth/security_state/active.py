@@ -6,7 +6,7 @@ from typing import Any
 from navconfig.logging import logging
 
 from ..backends.abstract import user_is_active
-from ..conf import AUTH_ACTIVE_CHECK_TTL, AUTH_DB_SCHEMA, AUTH_GROUPS_TABLE
+from ..conf import AUTH_ACTIVE_CHECK_TTL, AUTH_DB_SCHEMA, AUTH_GROUPS_TABLE, AUTH_USERS_TABLE
 from ..exceptions import IdentityStoreUnavailable, UserNotFound
 
 #: app key holding the per-application ``{user_id: (expires_at, active)}`` cache.
@@ -16,8 +16,10 @@ _MAX_ENTRIES = 10000
 logger = logging.getLogger("navigator_auth.security_state")
 
 
-_GROUP_SUPERUSER = f"""
+_STORED_SUPERUSER = f"""
 SELECT EXISTS(
+    SELECT 1 FROM {AUTH_DB_SCHEMA}.{AUTH_USERS_TABLE} WHERE user_id = $1 AND is_superuser
+) OR EXISTS(
     SELECT 1 FROM {AUTH_DB_SCHEMA}.user_groups ug
       JOIN {AUTH_DB_SCHEMA}.{AUTH_GROUPS_TABLE} g ON g.group_id = ug.group_id
      WHERE ug.user_id = $1 AND g.group_name = 'superuser' AND g.is_active IS NOT FALSE
@@ -25,24 +27,24 @@ SELECT EXISTS(
 """
 
 
-async def is_group_superuser(app: Any, user_id: int) -> bool:
-    """Tell whether the stored membership makes a user a superuser.
+async def is_stored_superuser(app: Any, user_id: int) -> bool:
+    """Tell whether the stored flag or group membership makes a user a superuser.
 
-    Session data carries groups only when ``AUTH_USER_MAPPING`` maps them, so a
-    check of another account has to read the store.
+    Session data carries the flag and the groups only when ``AUTH_USER_MAPPING``
+    maps them, so a check of another account has to read the store.
 
     Args:
         app: The aiohttp application, holding the ``authdb`` pool.
         user_id: The user to check.
 
     Raises:
-        IdentityStoreUnavailable: The membership could not be read (fail closed).
+        IdentityStoreUnavailable: The store could not be read (fail closed).
     """
     try:
         async with await app["authdb"].acquire() as conn:
-            return bool(await conn.fetchval(_GROUP_SUPERUSER, int(user_id)))
+            return bool(await conn.fetchval(_STORED_SUPERUSER, int(user_id)))
     except Exception as err:  # pylint: disable=W0703
-        logger.error(f"Group membership check failed for user_id={user_id}: {type(err).__name__}")
+        logger.error(f"Superuser check failed for user_id={user_id}: {type(err).__name__}")
         raise IdentityStoreUnavailable() from err
 
 

@@ -22,7 +22,7 @@ from ..exceptions import (
 from ..events import publish
 from ..events.dispatcher import new_trace
 from ..events.types import UserImpersonated
-from ..security_state.active import is_group_superuser
+from ..security_state.active import is_stored_superuser
 from ..conf import (
     AUTH_MECHANISM_PARTNER,
     AUTH_SUCCESSFUL_CALLBACKS,
@@ -311,7 +311,7 @@ class TrocToken(BaseAuthBackend):
             userdata[AUTH_SESSION_OBJECT]
         )
         try:
-            refused = refused or await is_group_superuser(request.app, userid)
+            refused = refused or await is_stored_superuser(request.app, userid)
         except IdentityStoreUnavailable:
             raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from None
         if refused:

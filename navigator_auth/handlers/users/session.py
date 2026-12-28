@@ -3,13 +3,14 @@ from urllib.parse import urlparse
 from aiohttp import web
 from asyncdb.exceptions import NoDataFound
 from datamodel.exceptions import ValidationError
-from navigator_session import get_session, SESSION_KEY, AUTH_SESSION_OBJECT
+from navigator_session import get_session, SESSION_ID, SESSION_KEY, SESSION_USER_PROPERTY, AUTH_SESSION_OBJECT
 from navigator.views import BaseHandler
 from ... import conf
-from ...decorators import _check_superuser, allowed_groups, first_party_only, impersonator_of
+from ...decorators import _check_superuser, allowed_groups, first_party_only
 from ...backends.abstract import user_is_active
+from ...backends.basic import BasicAuth
 from ...events.types import user_fields
-from ...security_state.active import is_group_superuser
+from ...security_state.active import is_stored_superuser
 from ...exceptions import AuthException, UserNotFound
 from ...libs.login_attempts import is_credential_text
 from ...libs.troctoken import _DEFAULT_DURATION, _MAX_DURATION, _MIN_DURATION
@@ -35,6 +36,8 @@ _RESERVED_SESSION_KEYS = frozenset(
     {
         AUTH_SESSION_OBJECT,
         SESSION_KEY,
+        SESSION_ID,
+        SESSION_USER_PROPERTY,
         "id",
         "session_id",
         "user",
@@ -68,7 +71,7 @@ _RESERVED_SESSION_KEYS = frozenset(
         "org_id",
         "client_id",
     }
-)
+) | frozenset(BasicAuth._JWT_EXTRA_KEYS)
 
 
 def _is_usable_password(value: object) -> bool:
@@ -104,15 +107,15 @@ class UserSession(BaseHandler):
                 )
             return session
 
+    @first_party_only()
     async def in_session(self, request: web.Request):
         """Adding (put) information (persistence) to User Session.
 
         Only the keys of ``AUTH_SESSION_WRITABLE_KEYS`` can be written, never one
-        that carries identity or authorization, and never while impersonating.
+        that carries identity or authorization. OAuth2 clients and impersonated
+        requests are refused.
         """
         session = await self.session(request)
-        if await impersonator_of(request) is not None:
-            return self.error(reason="Not available while impersonating", status=403)
         data = await self.json_data(request)
         if not isinstance(data, dict) or not data:
             return self.error(reason="Invalid or Empty Session Data", status=406)
@@ -156,7 +159,7 @@ class UserSession(BaseHandler):
                     raise web.HTTPForbidden(reason="Access Denied")
                 if _check_superuser(backend.get_userdata(user)[AUTH_SESSION_OBJECT]):
                     raise web.HTTPForbidden(reason="Access Denied")
-                if await is_group_superuser(request.app, userid):
+                if await is_stored_superuser(request.app, userid):
                     raise web.HTTPForbidden(reason="Access Denied")
             except UserNotFound:
                 raise web.HTTPForbidden(reason="Access Denied") from None

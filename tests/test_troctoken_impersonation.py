@@ -98,7 +98,7 @@ def _record(**fields) -> dict:
 def backend(codec, monkeypatch) -> TrocToken:
     """A TrocToken backend with the real user mapping and a stubbed identity store."""
     for module in (troc, session_module):
-        monkeypatch.setattr(module, "is_group_superuser", AsyncMock(return_value=False))
+        monkeypatch.setattr(module, "is_stored_superuser", AsyncMock(return_value=False))
     obj = TrocToken.__new__(TrocToken)
     obj.logger = logging.getLogger(__name__)
     obj.userid_attribute = "user_id"
@@ -638,9 +638,10 @@ async def test_cookie_cannot_drop_the_impersonator(live, monkeypatch):
         {"impersonator": None},
         {"created": 9999999999},
         {"_vault": "x"},
+        {"mfa": True},
         {"not_listed": "x"},
     ],
-    ids=["userinfo", "user-id", "impersonator", "lifetime", "private", "unlisted"],
+    ids=["userinfo", "user-id", "impersonator", "lifetime", "private", "assurance", "unlisted"],
 )
 async def test_in_session_refuses_reserved_keys(live, monkeypatch, payload):
     """A login cannot write trusted or unlisted keys, even when the setting names a trusted one."""
@@ -671,6 +672,49 @@ async def test_in_session_writes_listed_keys(live, monkeypatch):
     empty = await live.client.put("/api/v2/user/in_session", data="not json", headers=_bearer(login))
     live.client.session.cookie_jar.clear()
     assert empty.status == 406
+
+
+@pytest.mark.asyncio
+async def test_check_credentials_refuses_impersonation(live, monkeypatch):
+    """The route rewrites the session from the token, which would drop the actor and the deadline."""
+    # With the username attribute in the token, the route would otherwise reach remember().
+    monkeypatch.setattr(live.auth.backends["BasicAuth"], "username_attribute", "email")
+    response = await _redeem(live, await _ticket(live, 600))
+    data = await response.json()
+
+    checked = await live.client.get("/auth/basic/check_credentials", headers=_bearer(data))
+    live.client.session.cookie_jar.clear()
+    assert checked.status == 401
+    async with _redis(live) as redis:
+        row = live.storage._decoder(await redis.get(f"session:{data[SESSION_ID]}"))
+    assert row["impersonator"]["user_id"] == live.actor_id
+    assert row["renewal_expires_at"] <= time.time() + 600
+
+
+@pytest.mark.asyncio
+async def test_check_credentials_refuses_a_revoked_token(live, monkeypatch):
+    login = await _password_login(live.client, _TARGET_NAME)
+    monkeypatch.setattr(live.auth.backends["BasicAuth"], "username_attribute", "email")
+    jti = jwt.decode(login["token"], options={"verify_signature": False})["jti"]
+    await live.auth.backends["BasicAuth"].access_token_storage.revoke(jti, ttl=60)
+
+    checked = await live.client.get("/auth/basic/check_credentials", headers=_bearer(login))
+    live.client.session.cookie_jar.clear()
+    assert checked.status == 401
+
+
+@pytest.mark.asyncio
+async def test_superuser_flag_counts_without_a_mapping(live, monkeypatch):
+    """A custom AUTH_USER_MAPPING without ``superuser`` must not open superusers to impersonation."""
+    mapping = {key: value for key, value in abstract.USER_MAPPING.items() if key != "superuser"}
+    monkeypatch.setattr(abstract, "USER_MAPPING", mapping)
+    await live.client.server.app["authdb"].execute(
+        f"UPDATE auth.users SET is_superuser = true WHERE user_id = {int(live.target_id)}"
+    )
+
+    issued = await live.client.post(f"/api/v2/user/gen_token/{live.target_id}", headers=_bearer(live.actor))
+    live.client.session.cookie_jar.clear()
+    assert issued.status == 403
 
 
 @pytest.mark.asyncio
