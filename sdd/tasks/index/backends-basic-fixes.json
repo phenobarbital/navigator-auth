@@ -42,7 +42,7 @@
       "feature_id": "FEAT-148",
       "feature": "backends-basic-fixes",
       "spec": "sdd/specs/backends-basic-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -50,8 +50,9 @@
       "parallelism_notes": "No dependencies: only navigator_auth/mfa/login.py and MFA tests.",
       "assigned_to": null,
       "started_at": "2026-12-28T23:47:17+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-419-login-code-limits.md"
+      "completed_at": "2026-12-28T23:54:08+00:00",
+      "file": "sdd/tasks/completed/TASK-419-login-code-limits.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-420",
