@@ -1,0 +1,95 @@
+{
+  "feature": "basicauth-authorization-headers",
+  "feature_id": "FEAT-145",
+  "spec": "sdd/specs/basicauth-authorization-headers.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-28T13:56:06Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_login_password_backends.py",
+          "tests/test_basic_auth.py",
+          "tests/test_credential_envelope.py",
+          "tests/test_login_attempts.py",
+          "tests/test_mfa_basic_auth_hook.py",
+          "tests/test_login_failure_audit.py",
+          "tests/test_troctoken_jti.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:4869eb566294b61f3cb4d2b72583851097e84b865c8d38bc3b150088ac13ea23"
+  },
+  "tasks": [
+    {
+      "id": "TASK-411",
+      "slug": "header-credential-extraction",
+      "title": "Extract Basic and BasicEncrypted header credentials in BasicAuth",
+      "feature_id": "FEAT-145",
+      "feature": "basicauth-authorization-headers",
+      "spec": "sdd/specs/basicauth-authorization-headers.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency; the only task that edits navigator_auth/backends/basic.py and tests/test_basic_auth.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-411-header-credential-extraction.md"
+    },
+    {
+      "id": "TASK-412",
+      "slug": "basic-header-login-routing",
+      "title": "Route Basic-family login headers to BasicAuth only",
+      "feature_id": "FEAT-145",
+      "feature": "basicauth-authorization-headers",
+      "spec": "sdd/specs/basicauth-authorization-headers.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-411"
+      ],
+      "parallel": true,
+      "parallelism_notes": "calls BasicAuth._basic_login_scheme and _basic_login_token from TASK-411 (navigator_auth/backends/basic.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-412-basic-header-login-routing.md"
+    },
+    {
+      "id": "TASK-413",
+      "slug": "docs-basic-login-headers",
+      "title": "Documentation — wiki/users/basic-encrypted-login.md",
+      "feature_id": "FEAT-145",
+      "feature": "basicauth-authorization-headers",
+      "spec": "sdd/specs/basicauth-authorization-headers.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Documents the HTTP contract of spec §2, no created symbol; the only task that edits wiki/users/basic-encrypted-login.md",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-413-docs-basic-login-headers.md"
+    }
+  ]
+}
