@@ -187,6 +187,17 @@ The challenge answer and a failed or locked response set no device cookie. For a
 completed OAuth2 password-login tails set the cookie for the verified username. Passkey, token-exchange, TrocToken and
 external-provider logins do not set it.
 
+### E-mail codes sent by a login
+
+When the second factor of a password login is an e-mail code, sending it is limited per user (`AUTH_OTP_RATE_USER`, default `10/hour`) and
+per client IP (`AUTH_OTP_RATE_IP`, default `30/hour`). Over a limit, `POST /api/v1/login` answers `429` with
+`{"error": "rate_limited", "message": "..."}`, sends no message and opens no challenge; the OAuth2 login form answers `429` too. There is no
+`Retry-After` header. If Redis fails, the code is refused.
+
+These counters use the same settings as `/auth/mfa/verify` and `/auth/mfa/challenge` but are separate from theirs. Logins that send no
+e-mail are not counted. Users behind one address share the IP limit: raise `AUTH_OTP_RATE_IP` for a large office. Someone who knows a password
+can still use up that user's login codes until the window ends, so change a leaked password.
+
 ## Gotchas
 
 - **Redis fail-open:** Redis errors are logged by the security logger and the password login proceeds without a new
