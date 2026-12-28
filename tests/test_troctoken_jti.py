@@ -408,7 +408,9 @@ async def test_middleware_does_not_spend_token(backend):
 
 def _issuer_session(*, superuser=True) -> SessionData:
     """Build the real dict-like session object used by the issuer."""
-    return SessionData(data={SESSION_KEY: "issuer-session", AUTH_SESSION_OBJECT: {"superuser": superuser, "user_id": 7}})
+    return SessionData(
+        data={SESSION_KEY: "issuer-session", AUTH_SESSION_OBJECT: {"superuser": superuser, "user_id": 7}}
+    )
 
 
 def _issuer_handler(*, session=None, userid="42") -> UserSession:

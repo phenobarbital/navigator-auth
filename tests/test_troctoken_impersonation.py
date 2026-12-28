@@ -65,9 +65,7 @@ def _seal(*, typ="troctoken-v2-imp", kid="test-login-1", key=LOGIN_KEY, issuer="
     protected = _b64url_encode(json.dumps(header, separators=(",", ":")).encode())
     iv = os.urandom(12)
     sealed = AESGCM(key).encrypt(iv, json.dumps(payload, separators=(",", ":")).encode(), protected.encode())
-    return ".".join(
-        (protected, "", _b64url_encode(iv), _b64url_encode(sealed[:-16]), _b64url_encode(sealed[-16:]))
-    )
+    return ".".join((protected, "", _b64url_encode(iv), _b64url_encode(sealed[:-16]), _b64url_encode(sealed[-16:])))
 
 
 @pytest.fixture
