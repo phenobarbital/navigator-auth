@@ -8,6 +8,7 @@ import base64
 import time
 from datetime import datetime, timezone
 from typing import Optional
+from uuid import UUID
 import orjson
 import jwt
 from aiohttp import web
@@ -212,6 +213,9 @@ class AzureAuth(ExternalAuth):
                     cache,
                     requested_scopes=["https://graph.microsoft.com/.default"],
                 )
+                # FEAT-144: the id_token of THIS authorization-code exchange
+                # (a refresh below may return none).
+                login_id_token = grant.id_token
                 # A silent round-trip at Entra returns the token it already
                 # issued for the surviving SSO session — refresh it before it
                 # reaches the Graph call or the session (issue:3fd80396c685).
@@ -229,11 +233,13 @@ class AzureAuth(ExternalAuth):
                         token=access_token,
                         token_type=token_type,
                     )
+                    profile = data
                     # build user information:
                     data = {**data, **client_info}
                     # FEAT-103 Module 3: the external account id comes from the
                     # VERIFIED Graph profile, never from a request parameter.
                     grant.provider_user_id = self.get_identity_userid(data)
+                    grant.verified_tenant = self._tenant_evidence(await self._login_claims(login_id_token), profile)
                     userdata, uid = self.build_user_info(
                         userdata=data,
                         token=access_token,
@@ -318,6 +324,45 @@ class AzureAuth(ExternalAuth):
         return None
 
     @staticmethod
+    def _tenant_evidence(id_claims: Optional[dict], profile: Optional[dict]) -> Optional[tuple[UUID, UUID]]:
+        """Return (tid, oid) when validated ID-token claims and the Graph profile name the same subject.
+
+        Args:
+            id_claims: Claims already validated by ``_verify_id_token``.
+            profile: Graph ``/me`` profile fetched with the same grant.
+
+        Returns:
+            The ``(tenant_id, object_id)`` pair, or ``None`` when either claim is
+            not a canonical GUID string or the profile ``id`` is not ``oid``.
+        """
+        if not id_claims or not profile:
+            return None
+        tid, oid, subject = id_claims.get("tid"), id_claims.get("oid"), profile.get("id")
+        if not all(isinstance(value, str) for value in (tid, oid, subject)):
+            return None
+        try:
+            tenant_id, object_id = UUID(tid), UUID(oid)
+        except ValueError:
+            return None
+        if (str(tenant_id), str(object_id)) != (tid.lower(), oid.lower()) or subject.lower() != oid.lower():
+            return None
+        return tenant_id, object_id
+
+    async def _login_claims(self, id_token: Optional[str]) -> Optional[dict]:
+        """Validated ID-token claims of a sign-in or link, or ``None``.
+
+        The tenant binding is optional, so a token that cannot be verified
+        never fails the flow that carried it.
+        """
+        if not id_token:
+            return None
+        try:
+            return await self._verify_id_token(id_token)
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.warning(f"azure: id_token not verified, no tenant binding: {type(err).__name__}: {err}")
+            return None
+
+    @staticmethod
     def _token_from_msal_result(
         result: dict,
         cache: msal.SerializableTokenCache,
@@ -384,7 +429,12 @@ class AzureAuth(ExternalAuth):
             auth_code_flow=flow["extra"]["msal_flow"],
             auth_response=auth_response,
         )
-        return self._token_from_msal_result(result, cache)
+        token = self._token_from_msal_result(result, cache)
+        claims = await self._login_claims(token.id_token)
+        if claims:
+            profile = await self.get_identity_userinfo(token)
+            token.verified_tenant = self._tenant_evidence(claims, profile)
+        return token
 
     async def refresh_identity_tokens(self, refresh_token: str) -> TokenResponse:
         cache = msal.SerializableTokenCache()
