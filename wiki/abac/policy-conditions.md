@@ -52,8 +52,9 @@ manager flag of the hierarchy check, and its value must be a `bool`.
 | present, equal to `expected` (or contained in the list) | condition holds | condition holds |
 | present, different | does not match | does not match |
 
-Comparison is numeric for numbers, so `1` equals `1.0`. A `bool` never equals a number or a
-string, so `True` is not `1`. Strings must match exactly, including case.
+Numbers compare exactly by value, so `1` equals `1.0` while `0.1 + 0.2` does not equal `0.3`. A
+`bool` never equals a number or a string, so `True` is not `1`. Strings must match exactly,
+including case. A request attribute integer beyond signed 64 bits counts as absent.
 
 **Cache.** The evaluator cache key includes each attribute value together with its Python type
 name. A cached decision is never reused for a different value, and `True` and `1` never share one.
@@ -93,6 +94,15 @@ request's evaluation context. The context sets `mfa` to `False` when the token d
   carry still matches by name. It also compares with Python `==`, so `True == 1`. The engine
   stops a policy in both cases. Because `ABACMixin` checks the primary decision first, the
   engine's rule decides. Aligning the named path is not part of this feature.
+- **A wrong type makes a DENY inert.** A DENY with `{"mfa": "true"}` never applies to `mfa=True`,
+  because a string never equals a `bool`.
+- **Keys are context attributes, not `userinfo` claims.** A claim such as `department` inside
+  `userinfo` is not read by that name. An ALLOW on it never grants, and a DENY on it applies to
+  everyone.
+- **Other restrictions are rejected.** `PDP.add_policy` rejects a `ResourcePolicy` that has
+  `context` or `scopes`, or a `conditions` or `context` value that is not a `dict`, because the
+  evaluator would ignore it.
+- **`is_manager` on stored policies.** A value other than `True` never narrows a DENY to managers.
 - **Absent attributes.** An ALLOW whose condition names an attribute the context does not carry never
   grants. For a dict `userinfo`, the context always sets `mfa` (default `False`). It sets
   `auth_method` only when the token has one. A `None` value is absent.

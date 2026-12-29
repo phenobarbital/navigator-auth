@@ -1,6 +1,7 @@
 """Tests for PolicyAdapter.from_policy and AbstractPolicy.raw_resources (FEAT-109 M1)."""
 
 import copy
+from types import MappingProxyType
 
 import pytest
 
@@ -268,6 +269,25 @@ def test_from_policy_resource_policy_conditions_rejected(effect, conditions):
     assert result.skipped
     assert "condition" in result.reason
     assert repr(next(iter(conditions))) in result.reason
+    assert result.policy is None and result.additional_policies == []
+
+
+@pytest.mark.parametrize("effect", [PolicyEffect.ALLOW, PolicyEffect.DENY])
+@pytest.mark.parametrize(
+    "restriction, label",
+    [
+        ({"context": {"mfa": True}}, "context"),
+        ({"scopes": ["admin"]}, "scopes"),
+        ({"conditions": MappingProxyType({"mfa": True})}, "non-dict conditions"),
+        ({"context": MappingProxyType({"mfa": True})}, "non-dict context"),
+    ],
+)
+def test_from_policy_resource_policy_dropped_restrictions_rejected(effect, restriction, label):
+    """A restriction the evaluator would silently ignore rejects a native ResourcePolicy."""
+    result = PolicyAdapter.from_policy(ResourcePolicy(name="rp", resources=["tool:*"], effect=effect, **restriction))
+
+    assert result.skipped
+    assert f"{label} restrictions are not enforced" in result.reason
     assert result.policy is None and result.additional_policies == []
 
 

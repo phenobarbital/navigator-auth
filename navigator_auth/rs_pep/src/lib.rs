@@ -302,14 +302,24 @@ fn matches_subject(policy: &PolicyDef, user: &UserContext) -> bool {
         && spec.roles.is_empty()
 }
 
+/// Exact equality. Numbers compare by value (`1 == 1.0`) without rounding an
+/// integer through f64; a bool or a string never equals a number.
 fn compare_json_nums(v1: &serde_json::Value, v2: &serde_json::Value) -> bool {
-    if let (Some(i1), Some(i2)) = (v1.as_i64(), v2.as_i64()) {
-        return i1 == i2;
+    let integer = |v: &serde_json::Value| {
+        v.as_i64()
+            .map(i128::from)
+            .or_else(|| v.as_u64().map(i128::from))
+    };
+    let is_integer = |f: f64, i: i128| f.fract() == 0.0 && f as i128 == i;
+    match (integer(v1), integer(v2)) {
+        (Some(i1), Some(i2)) => i1 == i2,
+        (Some(i), None) => v2.as_f64().is_some_and(|f| is_integer(f, i)),
+        (None, Some(i)) => v1.as_f64().is_some_and(|f| is_integer(f, i)),
+        (None, None) => match (v1.as_f64(), v2.as_f64()) {
+            (Some(f1), Some(f2)) => f1 == f2,
+            _ => v1 == v2,
+        },
     }
-    if let (Some(f1), Some(f2)) = (v1.as_f64(), v2.as_f64()) {
-        return (f1 - f2).abs() < f64::EPSILON;
-    }
-    v1 == v2
 }
 
 /// Check environment conditions.
@@ -563,17 +573,8 @@ fn parse_user_context(user_context: &Bound<'_, PyDict>) -> PyResult<UserContext>
             let parsed = if value.is_instance_of::<PyBool>() {
                 value.extract::<bool>().ok().map(serde_json::Value::Bool)
             } else if value.is_instance_of::<pyo3::types::PyInt>() {
-                value
-                    .extract::<i64>()
-                    .ok()
-                    .map(serde_json::Value::from)
-                    .or_else(|| {
-                        value
-                            .extract::<f64>()
-                            .ok()
-                            .and_then(serde_json::Number::from_f64)
-                            .map(serde_json::Value::Number)
-                    })
+                // Beyond i64 the value is left out, never rounded into a float.
+                value.extract::<i64>().ok().map(serde_json::Value::from)
             } else if value.is_instance_of::<pyo3::types::PyFloat>() {
                 value
                     .extract::<f64>()
@@ -1284,6 +1285,25 @@ mod tests {
                     "{effect}: {context}, actual {actual:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn test_numbers_compare_without_rounding() {
+        for (left, right, equal) in [
+            ("1", "1.0", true),
+            ("9007199254740993", "9007199254740992.0", false),
+            ("9007199254740992", "9007199254740992.0", true),
+            ("9223372036854775807", "9223372036854775808.0", false),
+            ("0.0", "1e-17", false),
+            ("1", "1.5", false),
+            ("true", "1", false),
+            (r#""1""#, "1", false),
+        ] {
+            let l = serde_json::from_str(left).unwrap();
+            let r = serde_json::from_str(right).unwrap();
+            assert_eq!(compare_json_nums(&l, &r), equal, "{left} vs {right}");
+            assert_eq!(compare_json_nums(&r, &l), equal, "{right} vs {left}");
         }
     }
 

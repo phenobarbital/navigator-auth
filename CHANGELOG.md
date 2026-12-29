@@ -10,6 +10,9 @@
   request does not carry no longer matches, a DENY still applies, and `PolicyAdapter.from_policy` rejects
   unsupported condition values. Rebuild the native extension when you upgrade: an older build refuses to
   load policies with context conditions.
+- `PDP.add_policy` now rejects a `ResourcePolicy` with `context`, `scopes` or non-`dict` restrictions,
+  which the evaluator silently ignored. A malformed `is_manager` no longer narrows a DENY, and
+  condition numbers compare exactly (rebuild the native extension).
 
 # 1.2.0
 

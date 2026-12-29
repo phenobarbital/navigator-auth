@@ -13,7 +13,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from collections import defaultdict
 from collections.abc import Mapping
-import math
 import time
 import json
 import yaml
@@ -95,6 +94,29 @@ def _coerce_default_effect(value: Any) -> str:
     return "deny"
 
 
+def _context_items(policy: ResourcePolicy) -> list:
+    """Return the ``(key, expected)`` conditions of policy the engine must enforce.
+
+    Empty for a policy loaded without its conditions; never includes is_manager.
+    """
+    if getattr(policy, "_context_conditions_enforced", True) is False:
+        return []
+    conditions = getattr(policy, "conditions", None) or {}
+    return [(key, value) for key, value in conditions.items() if key != "is_manager"]
+
+
+def _manager_only(policy: ResourcePolicy) -> bool:
+    """Return whether the engine restricts policy to the hierarchy check.
+
+    The flag narrows a policy, so an ALLOW takes any truthy value and a DENY only
+    ``True``: a malformed flag never narrows a DENY.
+    """
+    flags = (policy.conditions.get("is_manager", False), policy._env_conditions.get("is_manager", False))
+    if policy.effect == PolicyEffect.ALLOW:
+        return any(bool(flag) for flag in flags)
+    return any(flag is True for flag in flags)
+
+
 def _context_conditions(policy: ResourcePolicy) -> dict:
     """Return the conditions the engine enforces for policy (never is_manager).
 
@@ -108,12 +130,8 @@ def _context_conditions(policy: ResourcePolicy) -> dict:
     Raises:
         ValueError: An ALLOW policy carries a condition value the engine cannot enforce.
     """
-    if getattr(policy, "_context_conditions_enforced", True) is False:
-        return {}
     enforced: dict = {}
-    for key, value in policy.conditions.items():
-        if key == "is_manager":
-            continue
+    for key, value in _context_items(policy):
         error = PolicyAdapter._condition_value_error(key, value)  # pylint: disable=W0212
         if error:
             if policy.effect == PolicyEffect.ALLOW:
@@ -175,12 +193,7 @@ class PolicyIndex:
         self._all_by_name[policy.name].append(policy)
         self._all_policies.append(policy)
 
-        if getattr(policy, "_context_conditions_enforced", True) is not False:
-            self.condition_keys.update(
-                key
-                for key in (getattr(policy, "conditions", None) or {})
-                if isinstance(key, str) and key != "is_manager"
-            )
+        self.condition_keys.update(key for key, _ in _context_items(policy) if isinstance(key, str))
 
         # Index by resource type
         for resource_type in policy._patterns_by_type.keys():
@@ -485,7 +498,7 @@ class PolicyEvaluator:
                 },
                 "conditions": {
                     "environment": policy._env_conditions,
-                    "is_manager": bool(policy.conditions.get("is_manager", False) or policy._env_conditions.get("is_manager", False))
+                    "is_manager": _manager_only(policy)
                 },
                 "priority": policy.priority,
                 "enforcing": policy.enforcing,
@@ -593,7 +606,7 @@ class PolicyEvaluator:
                 value = getattr(ctx, key, None)
             except Exception:  # noqa: BLE001 — an unreadable attribute is an absent one
                 continue
-            if isinstance(value, (bool, int, str)) or (isinstance(value, float) and math.isfinite(value)):
+            if PolicyAdapter._is_condition_scalar(value):  # pylint: disable=W0212
                 attributes[key] = value
         return attributes
 

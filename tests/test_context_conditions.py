@@ -1,5 +1,6 @@
 """Context conditions of a ResourcePolicy are enforced by the primary decision (FEAT-150)."""
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock
 
@@ -189,3 +190,40 @@ def test_deny_condition_absent_attribute_applies():
     granting.load_policies([_policy(badge="x")])
     assert _allowed(granting, _ctx()) is False
     assert _allowed(granting, _ctx_with(badge="x")) is True
+
+
+@pytest.mark.parametrize("flag", ["yes", 1])
+def test_malformed_is_manager_never_narrows_a_deny(flag):
+    """Only True narrows a DENY to the hierarchy check; an ALLOW stays restricted."""
+    denying = PolicyEvaluator()
+    denying.load_policies([_policy(name="grant"), _policy(PolicyEffect.DENY, is_manager=flag)])
+    assert _serialized(denying)["p_deny"]["conditions"]["is_manager"] is False
+    assert _allowed(denying, _ctx()) is False
+
+    granting = PolicyEvaluator()
+    granting.load_policies([_policy(is_manager=flag)])
+    assert _serialized(granting)["p_allow"]["conditions"]["is_manager"] is True
+
+
+def test_named_path_treats_a_tuple_as_membership():
+    """The named evaluation accepts the same tuple values as the primary decision."""
+    policy = _policy(auth_method=("otp", "passkey"))
+    assert policy.evaluate_conditions(_ctx_with(auth_method="otp"), None) is True
+    assert policy.evaluate_conditions(_ctx_with(auth_method="bearer"), None) is False
+
+
+def test_tenant_evaluator_enforces_conditions(monkeypatch):
+    """The tenant-filtered evaluator applies the same conditions."""
+    monkeypatch.setattr(pdp_module, "ABAC_TENANT_SQL_FILTERING", True)
+    pdp = PDP(storage=MagicMock(), evaluator=build_evaluator_from_dicts([]))
+    pdp.add_policy(_policy(mfa=True))
+    pdp._published = True
+
+    tenant = asyncio.run(pdp._get_tenant_evaluator(9, 3))
+
+    assert tenant is not pdp.evaluator
+    for mfa in (False, True):
+        result = tenant.check_access(
+            _ctx(mfa=mfa), ResourceType.URI, "/secure", "item:read", org_id=9, client_id=3
+        )
+        assert result.allowed is mfa

@@ -615,6 +615,27 @@ class PolicyAdapter:
             return None, f"cannot validate restrictions: {exc}"
 
     @staticmethod
+    def _is_condition_scalar(item: Any) -> bool:
+        """Return whether the engine can hold ``item`` as a condition or attribute value.
+
+        Args:
+            item: An expected condition value or a request attribute.
+
+        Returns:
+            True for a bool, signed 64-bit int, finite float or UTF-8 encodable str.
+            A larger int or a lone surrogate would make the engine reject the policy JSON.
+        """
+        if isinstance(item, str):
+            try:
+                item.encode("utf-8")
+            except UnicodeEncodeError:
+                return False
+            return True
+        if isinstance(item, int):
+            return -(2**63) <= item < 2**63
+        return isinstance(item, float) and math.isfinite(item)
+
+    @staticmethod
     def _condition_value_error(key: Any, value: Any) -> Optional[str]:
         """Return why a ResourcePolicy condition cannot be enforced, or None.
 
@@ -628,24 +649,9 @@ class PolicyAdapter:
             None when the engine can compare the value, otherwise a reason.
         """
 
-        def valid_text(item: str) -> bool:
-            # A lone surrogate makes the engine reject the whole policy JSON.
-            try:
-                item.encode("utf-8")
-            except UnicodeEncodeError:
-                return False
-            return True
-
-        if not isinstance(key, str) or not key or not valid_text(key):
+        valid_scalar = PolicyAdapter._is_condition_scalar
+        if not isinstance(key, str) or not key or not valid_scalar(key):
             return f"unsupported condition key: {key!r}"
-
-        def valid_scalar(item: Any) -> bool:
-            if isinstance(item, str):
-                return valid_text(item)
-            # So does an integer the engine cannot hold.
-            if isinstance(item, int):
-                return -(2**63) <= item < 2**63
-            return isinstance(item, float) and math.isfinite(item)
 
         if key == "is_manager":
             valid = isinstance(value, bool)
@@ -659,7 +665,7 @@ class PolicyAdapter:
 
     @staticmethod
     def _resource_policy_error(policy: ResourcePolicy) -> Optional[str]:
-        """Validate a native ResourcePolicy's environment and conditions without reinterpreting them.
+        """Validate a native ResourcePolicy's restrictions without reinterpreting them.
 
         Unlike classic policies, no alias is normalised: the policy is passed
         through unchanged, so ``day_of_week`` is rejected rather than rewritten.
@@ -668,9 +674,12 @@ class PolicyAdapter:
             policy: The ResourcePolicy given to :meth:`from_policy`. Never mutated.
 
         Returns:
-            None when every environment and condition value is honoured,
-            otherwise the rejection reason.
+            None when every restriction is honoured, otherwise the rejection reason.
         """
+        lost = [label for label, value in (("context", policy.context), ("scopes", policy.scopes)) if value]
+        lost += policy._dropped_restrictions  # pylint: disable=W0212
+        if lost:
+            return f"{', '.join(lost)} restrictions are not enforced by the policy evaluator"
         env = policy._env_conditions  # pylint: disable=W0212
         if env:
             if not isinstance(env, Mapping):
@@ -715,7 +724,7 @@ class PolicyAdapter:
             try:
                 error = PolicyAdapter._resource_policy_error(policy)
             except Exception as exc:  # pylint: disable=W0703
-                error = f"cannot validate environment: {exc}"
+                error = f"cannot validate restrictions: {exc}"
             if error:
                 return AdapterResult(skipped=True, reason=f"Policy '{policy.name}': {error}")
             return AdapterResult(policy=policy)
