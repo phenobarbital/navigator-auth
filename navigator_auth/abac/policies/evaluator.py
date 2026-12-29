@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from collections import defaultdict
 from collections.abc import Mapping
+import math
 import time
 import json
 import yaml
@@ -43,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 # (user_id, groups, resource_type, resource_name, action, env, org_id,
 #  client_id, scopes, client_uid, authenticated, auth_mechanism,
-#  api_key_identity, roles, user_id) — see PolicyEvaluator._make_cache_key.
+#  api_key_identity, roles, user_id, attributes) — see PolicyEvaluator._make_cache_key.
 CacheKey = Tuple[
     str,
     frozenset,
@@ -60,6 +61,7 @@ CacheKey = Tuple[
     Optional[tuple[int, str]],
     frozenset[str],
     str,
+    tuple,
 ]
 
 
@@ -91,6 +93,40 @@ def _coerce_default_effect(value: Any) -> str:
         if normalized in ("allow", "deny"):
             return normalized
     return "deny"
+
+
+def _context_conditions(policy: ResourcePolicy) -> dict:
+    """Return the conditions the engine enforces for policy (never is_manager).
+
+    Args:
+        policy: An indexed policy. Never mutated.
+
+    Returns:
+        ``{key: expected}`` with tuples as lists; empty when the policy has none or
+        was loaded without its conditions (``_context_conditions_enforced`` is False).
+
+    Raises:
+        ValueError: An ALLOW policy carries a condition value the engine cannot enforce.
+    """
+    if getattr(policy, "_context_conditions_enforced", True) is False:
+        return {}
+    enforced: dict = {}
+    for key, value in policy.conditions.items():
+        if key == "is_manager":
+            continue
+        error = PolicyAdapter._condition_value_error(key, value)  # pylint: disable=W0212
+        if error:
+            if policy.effect == PolicyEffect.ALLOW:
+                raise ValueError(f"Policy '{policy.name}': {error}")
+            # Leaving the condition out only makes a DENY wider.
+            logger.error(
+                "DENY policy '%s' is loaded without a condition, so it denies more than written: %s",
+                policy.name,
+                error,
+            )
+            continue
+        enforced[key] = list(value) if isinstance(value, tuple) else value
+    return enforced
 
 
 @dataclass
@@ -130,12 +166,21 @@ class PolicyIndex:
         self._all_by_name: Dict[str, List[ResourcePolicy]] = defaultdict(list)
         self._enforcing: List[ResourcePolicy] = []
         self._all_policies: List[ResourcePolicy] = []
+        # Attribute names read by the context conditions of the indexed policies.
+        self.condition_keys: Set[str] = set()
 
     def add(self, policy: ResourcePolicy) -> None:
         """Add policy to index (call finalize() after batch loading)."""
         self._by_name[policy.name] = policy
         self._all_by_name[policy.name].append(policy)
         self._all_policies.append(policy)
+
+        if getattr(policy, "_context_conditions_enforced", True) is not False:
+            self.condition_keys.update(
+                key
+                for key in (getattr(policy, "conditions", None) or {})
+                if isinstance(key, str) and key != "is_manager"
+            )
 
         # Index by resource type
         for resource_type in policy._patterns_by_type.keys():
@@ -198,6 +243,7 @@ class PolicyIndex:
         clone._all_by_name = defaultdict(list, {name: list(items) for name, items in self._all_by_name.items()})
         clone._enforcing = list(self._enforcing)
         clone._all_policies = list(self._all_policies)
+        clone.condition_keys = set(self.condition_keys)
         return clone
 
 
@@ -418,6 +464,9 @@ class PolicyEvaluator:
         Raises:
             CredentialSubjectError: A policy carries credential selectors and
                 the native extension cannot enforce them.
+            ValueError: A policy carries context conditions and the native
+                extension cannot enforce them, or an ALLOW policy carries an
+                unsupported condition value.
         """
         policies_data = []
         for policy in index.all():
@@ -459,6 +508,14 @@ class PolicyEvaluator:
                         {"user_id": owner} if device is None else {"user_id": owner, "device_id": device}
                         for owner, device in sorted(api_keys, key=lambda k: (k[0], k[1] or ""))
                     ]
+            context = _context_conditions(policy)
+            if context:
+                # Imported here: an older extension must still load policies without conditions.
+                import navigator_auth.rs_pep as rs_pep_module
+
+                if getattr(rs_pep_module, "CONTEXT_CONDITIONS_V1", False) is not True:
+                    raise ValueError("Native context conditions are unavailable")
+                entry["conditions"]["context"] = context
             policies_data.append(entry)
         return json.dumps(policies_data)
 
@@ -521,6 +578,25 @@ class PolicyEvaluator:
                 user_ctx["api_key_device_id"] = device
         return user_ctx
 
+    def _condition_attributes(self, ctx: EvalContext) -> dict:
+        """Return the scalar request attributes named by the index's context conditions.
+
+        Args:
+            ctx: The evaluation context. Each key is read with ``getattr(ctx, key, None)``.
+
+        Returns:
+            ``{key: value}`` for values that are a bool, int, finite float or str. Never raises.
+        """
+        attributes: dict = {}
+        for key in self._index.condition_keys:
+            try:
+                value = getattr(ctx, key, None)
+            except Exception:  # noqa: BLE001 — an unreadable attribute is an absent one
+                continue
+            if isinstance(value, (bool, int, str)) or (isinstance(value, float) and math.isfinite(value)):
+                attributes[key] = value
+        return attributes
+
     def _build_env_dict(self, env: Environment) -> dict:
         return {
             "hour": env.hour,
@@ -558,6 +634,7 @@ class PolicyEvaluator:
         api_key_identity: Optional[tuple[int, str]] = None,
         roles: "frozenset[str]" = frozenset(),
         owner_id: str = "",
+        attributes: tuple = (),
     ) -> CacheKey:
         """Generate cache key for evaluation.
 
@@ -574,6 +651,9 @@ class PolicyEvaluator:
 
         ``auth_mechanism``, ``api_key_identity`` (owner and device, never the
         key itself) and ``roles`` are part of the key: each can change the decision.
+
+        ``attributes`` holds the ``(key, type name, value)`` triples of the request
+        attributes named by context conditions; the type keeps ``True`` and ``1`` apart.
         """
         rtype_val = resource_type.value if hasattr(resource_type, 'value') else resource_type
         env_str = json.dumps(env_dict, sort_keys=True) if env_dict else ""
@@ -596,6 +676,7 @@ class PolicyEvaluator:
             api_key_identity,
             frozenset(roles or ()),
             owner_id,
+            attributes,
         )
 
     def _check_cache(self, cache_key: CacheKey) -> Optional[EvaluationResult]:
@@ -670,6 +751,9 @@ class PolicyEvaluator:
 
         # One snapshot drives both the cache key and the evaluation.
         user_ctx = self._build_user_context(ctx)
+        attributes = self._condition_attributes(ctx)
+        if attributes:
+            user_ctx["attributes"] = attributes
 
         # Check cache (Hierarchy checks are NOT cached easily if owner_reports_to varies)
         # Tenant is included in the cache key for isolation — two tenants must never
@@ -707,6 +791,7 @@ class PolicyEvaluator:
                 api_key_identity=api_key_identity,
                 roles=frozenset(user_ctx["roles"]),
                 owner_id=str((getattr(ctx, "userinfo", None) or {}).get("user_id", "")),
+                attributes=tuple(sorted((k, type(v).__name__, v) for k, v in attributes.items())),
             )
             cached_result = self._check_cache(cache_key)
             if cached_result:
@@ -783,6 +868,9 @@ class PolicyEvaluator:
 
         # Build context for Rust
         user_ctx = self._build_user_context(ctx)
+        attributes = self._condition_attributes(ctx)
+        if attributes:
+            user_ctx["attributes"] = attributes
         user_ctx["action"] = action
         # Thread tenant into the Rust engine via user_ctx (FEAT-092)
         user_ctx["org_id"] = org_id
