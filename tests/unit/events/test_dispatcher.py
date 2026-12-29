@@ -2,13 +2,14 @@
 
 import asyncio
 import logging
-from unittest.mock import Mock
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from navigator_auth.events import dispatcher as dispatcher_module
 from navigator_auth.events.dispatcher import AuthEvents, publish
-from navigator_auth.events.types import UserCreated
+from navigator_auth.events.types import ImpersonationEnded, ImpersonationStarted, UserCreated
 
 
 def event() -> UserCreated:
@@ -125,6 +126,64 @@ async def test_configure_and_drain(
     assert pending_task.cancelling()
     await asyncio.sleep(0)
     assert pending_task.cancelled()
+
+
+def _impersonation(cls, **extra):
+    return cls(
+        trace_context=dispatcher_module.new_trace(), user_id=42, username="private-name", email="p@example.test",
+        impersonation_id="2b715c9a-7fea-4631-8b47-c00599fc985a", kind="jwt", actor_user_id=17, **extra,
+    )
+
+
+@pytest.mark.asyncio
+async def test_attach_bus() -> None:
+    """Both events reach the bus once with the allow-listed payload; nothing else is forwarded."""
+    dispatcher, first, second = AuthEvents(), AsyncMock(), AsyncMock()
+    dispatcher.attach_bus(first)
+    dispatcher.attach_bus(second)
+    expires_at = datetime(2030, 1, 1, 12, 0, tzinfo=timezone(timedelta(hours=2)))
+
+    class UnknownStarted(ImpersonationStarted):
+        pass
+
+    dispatcher.publish(_impersonation(ImpersonationStarted, expires_at=expires_at))
+    dispatcher.publish(_impersonation(ImpersonationEnded, end_reason="deleted", ended_by=17))
+    dispatcher.publish(_impersonation(UnknownStarted, expires_at=expires_at))
+    dispatcher.publish(event())
+    await dispatcher.drain()
+    first.emit.assert_not_awaited()
+    assert [call.args[0] for call in second.emit.await_args_list] == [
+        "auth.ImpersonationStarted", "auth.ImpersonationEnded"]
+    base = {
+        "impersonation_id": "2b715c9a-7fea-4631-8b47-c00599fc985a",
+        "kind": "jwt", "actor_user_id": 17, "user_id": 42,
+    }
+    assert second.emit.await_args_list[0].args[1] == {
+        **base, "expires_at": "2030-01-01T10:00:00+00:00",
+    }
+    assert second.emit.await_args_list[1].args[1] == {
+        **base, "end_reason": "deleted", "ended_by": 17,
+    }
+
+
+@pytest.mark.asyncio
+async def test_attach_bus_failure(caplog: pytest.LogCaptureFixture) -> None:
+    """A failing bus is logged by type and does not stop another subscriber or the publisher."""
+    dispatcher, bus, seen = AuthEvents(), AsyncMock(), []
+    bus.emit.side_effect = RuntimeError("secret-token-value")
+
+    async def subscriber(received: ImpersonationEnded) -> None:
+        seen.append(received)
+
+    dispatcher.attach_bus(bus)
+    dispatcher.subscribe(ImpersonationEnded, subscriber)
+    ended = _impersonation(ImpersonationEnded, end_reason="deleted", ended_by=17)
+    with caplog.at_level(logging.ERROR, logger="navigator.events"):
+        dispatcher.publish(ended)
+        await dispatcher.drain()
+    assert seen == [ended]
+    assert "RuntimeError" in caplog.text
+    assert "secret-token-value" not in caplog.text
 
 
 @pytest.mark.asyncio
