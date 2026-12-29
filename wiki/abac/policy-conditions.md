@@ -17,8 +17,8 @@ The primary decision enforces these conditions: `PolicyEvaluator.check_access` a
 Python, but it matches differently from the engine (see Gotchas). `ABACMixin` runs the primary
 decision first, so the engine's rule decides first.
 
-Conditions are set only through the `ResourcePolicy` constructor. Policies loaded from storage
-(DB or YAML) do not carry conditions. See Gotchas.
+Context conditions are supported only on a `ResourcePolicy` built in code and registered with the
+evaluator. Policies loaded from storage (DB or YAML) do not support them. See Gotchas.
 
 ## Public API
 
@@ -97,9 +97,10 @@ request's evaluation context. The context sets `mfa` to `False` when the token d
   `auth_method` only when the token has one. A `None` value is absent.
 - **Attribute names are read with `getattr`.** A name such as `items` or `request` returns a
   method or object, which is not a scalar. It is not sent, so the condition behaves as absent.
-- **Stored policies do not support conditions.** A stored ALLOW with conditions is not loaded
-  (it is skipped and an error is logged). A stored DENY with conditions is loaded without them,
-  so it denies more than written. An error is logged in both cases.
+- **Stored policies do not support context conditions.** A stored ALLOW with a context condition is
+  not loaded (it is skipped and an error is logged). A stored DENY with one is loaded without its
+  context conditions, so it denies more than written, and an error is logged. A boolean
+  `is_manager` on a stored resource policy is not affected: it is loaded and enforced.
 - **Rebuild the native extension.** Python and the native extension ship together. After a
   change to `navigator_auth/rs_pep`, rebuild the extension; an older build fails loudly with
   "Native context conditions are unavailable" instead of ignoring the conditions.
