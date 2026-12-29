@@ -447,6 +447,17 @@ AUTH_DEFAULT_SCHEME = config.get("AUTH_DEFAULT_SCHEME", fallback="Bearer")
 AUTH_DEFAULT_ISSUER = AUTH_TOKEN_ISSUER
 # Maximum users per call of POST /api/v1/users/sessions/revoke.
 AUTH_SESSION_REVOKE_MAX_USERS = config.getint("AUTH_SESSION_REVOKE_MAX_USERS", fallback=100)
+# Groups whose members may issue and end impersonations (comma-separated). Only an absent
+# setting selects the default; an empty value grants nobody.
+AUTH_IMPERSONATION_GROUPS: frozenset[str] = frozenset(
+    e.strip()
+    for e in config.get("AUTH_IMPERSONATION_GROUPS", fallback="superuser,security_admin").split(",")
+    if e.strip()
+)
+#: Issuer of the dedicated impersonation JWT. A constant, not a setting.
+IMPERSONATION_ISSUER = "urn:Navigator:impersonation"
+if AUTH_TOKEN_ISSUER == IMPERSONATION_ISSUER:
+    raise ConfigError("Invalid AUTH_TOKEN_ISSUER")
 
 ### Azure Authentication
 # Microsoft Azure
