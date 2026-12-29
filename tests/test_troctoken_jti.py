@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs, urlsplit
@@ -36,6 +37,7 @@ from navigator_auth.libs.cipher import Cipher
 from navigator_auth.libs.token_replay import JTI_MAX_LENGTH, JTI_TTL_MARGIN, claim_jti, get_jti
 from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_decode, _b64url_encode
 from navigator_auth.libs.troctoken import TrocTokenCodec
+from navigator_auth.security_state.impersonation import Impersonation
 from navigator_auth.middlewares import troc as troc_middleware
 from navigator_auth.middlewares.strategies import TrocTokenStrategy
 
@@ -410,27 +412,53 @@ async def test_middleware_does_not_spend_token(backend):
 @pytest.fixture(autouse=True)
 def _no_group_superuser(monkeypatch):
     """The issuer tests stub the identity store, so they have no membership table either."""
-    monkeypatch.setattr(session_module, "is_stored_superuser", AsyncMock(return_value=False))
+    monkeypatch.setattr(session_module, "impersonation_allowed", AsyncMock(return_value=True))
+    row = Impersonation(
+        id=str(uuid4()),
+        kind="troctoken",
+        actor_user_id=7,
+        target_user_id=42,
+        expires_at=datetime.now(timezone.utc) + timedelta(seconds=300),
+        started_at=None,
+        ended_at=None,
+        ended_by=None,
+        end_reason=None,
+        live=False,
+    )
+    monkeypatch.setattr(session_module, "open_impersonation", AsyncMock(return_value=row))
 
 
-def _issuer_session(*, superuser=True) -> SessionData:
+def _issuer_session() -> SessionData:
     """Build the real dict-like session object used by the issuer."""
     return SessionData(
-        data={SESSION_KEY: "issuer-session", AUTH_SESSION_OBJECT: {"superuser": superuser, "user_id": 7}}
+        data={SESSION_KEY: "issuer-session", AUTH_SESSION_OBJECT: {"user_id": 7}}
     )
 
 
-def _issuer_handler(*, session=None, userid="42") -> UserSession:
+def _issuer_handler(*, userid="42", gate=True) -> UserSession:
     """Build the narrowly configured handler used by issuer-boundary tests."""
     handler = UserSession.__new__(UserSession)
     handler.logger = logging.getLogger("tests.troctoken_issuer")
-    handler.session = AsyncMock(return_value=session or _issuer_session())
+    handler.session = AsyncMock(return_value=_issuer_session())
     handler.match_parameters = MagicMock(return_value={"userid": userid})
+    if gate:
+        handler._impersonation_issuer = AsyncMock(return_value=7)
     return handler
 
 
 def _issuer_request(backend):
-    auth = SimpleNamespace(get_token_backend=MagicMock(return_value=backend))
+    mapper = backend or MagicMock(userid_attribute="user_id", username_attribute="email")
+
+    async def user_from_id(uid: int) -> dict:
+        if uid == 7 or backend is None:
+            return {"email": EMAIL, "user_id": uid}
+        return await backend.validate_user(userid=uid)
+
+    auth = SimpleNamespace(
+        get_token_backend=MagicMock(return_value=backend),
+        _impersonation_mapper=MagicMock(return_value=mapper),
+        _idp=SimpleNamespace(user_from_id=user_from_id),
+    )
     request = make_mocked_request("POST", "/api/v2/user/gen_token/42", app={"auth": auth})
     request["authenticated"] = True
     return request
@@ -440,7 +468,7 @@ def _issuer_request(backend):
 @pytest.mark.parametrize("delegated, error", [(False, web.HTTPUnauthorized), (True, web.HTTPForbidden)])
 async def test_issuer_requires_first_party_before_session_lookup(delegated, error):
     """Anonymous and delegated callers cannot use a superuser session to issue a ticket."""
-    handler = _issuer_handler()
+    handler = _issuer_handler(gate=False)
     request = _issuer_request(None)
     if delegated:
         request["userdata"] = {"user_id": 1, "client_id": "app", "scope": "admin"}
@@ -459,7 +487,8 @@ async def test_issuer_ticket_logs_in_once_without_leaking(caplog, backend):
     response = await handler.gen_token(_issuer_request(backend))
     payload = json.loads(response.body)
 
-    assert set(payload) == {"token", "expires_at", "duration"}
+    assert set(payload) == {"impersonation_id", "token", "token_type", "expires_at", "duration", "actor", "subject"}
+    assert payload["token_type"] == "TrocToken"
     assert isinstance(payload["expires_at"], int)
     assert "uri" not in payload
     assert response.headers["Cache-Control"] == "no-store"
@@ -497,12 +526,13 @@ async def test_issuer_route_is_post_only():
 )
 async def test_issuer_rejects_untrusted_subjects(backend, case, userid):
     """Every denial is a no-store 403 and never spends an issuance reservation."""
-    session = _issuer_session(superuser=case != "non_superuser")
-    handler = _issuer_handler(session=session, userid=userid)
+    handler = _issuer_handler(userid=userid)
     issue = MagicMock(wraps=backend.codec.issue_impersonation)
     backend.codec.issue_impersonation = issue
-    if case == "no_session":
-        handler.session.side_effect = web.HTTPForbidden(reason="Unauthorized")
+    if case == "non_superuser":
+        handler._impersonation_issuer.side_effect = web.HTTPForbidden(reason="Access Denied")
+    elif case == "no_session":
+        handler._impersonation_issuer.side_effect = web.HTTPForbidden(reason="Unauthorized")
     elif case == "unknown":
         backend.validate_user.side_effect = UserNotFound()
     elif case == "inactive":

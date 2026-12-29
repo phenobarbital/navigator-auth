@@ -1,31 +1,58 @@
 import secrets
+from collections.abc import Mapping
+from datetime import datetime, timezone
 from urllib.parse import urlparse
-from aiohttp import web
+from aiohttp import hdrs, web
 from asyncdb.exceptions import NoDataFound
 from datamodel.exceptions import ValidationError
-from navigator_session import get_session, SESSION_ID, SESSION_KEY, SESSION_USER_PROPERTY, AUTH_SESSION_OBJECT
+from navigator_session import (
+    AUTH_SESSION_OBJECT,
+    SESSION_ID,
+    SESSION_KEY,
+    SESSION_OBJECT,
+    SESSION_USER_PROPERTY,
+    get_session,
+)
 from navigator.views import BaseHandler
 from ... import conf
-from ...decorators import _check_superuser, allowed_groups, first_party_only
+from ...decorators import allowed_groups, first_party_only
 from ...backends.abstract import user_is_active
+from ...backends.api import APIKeyAuth
 from ...backends.basic import BasicAuth
 from ...events.types import user_fields
-from ...security_state.active import is_stored_superuser
-from ...exceptions import AuthException, UserNotFound
+from ...security_state.active import is_stored_member
+from ...exceptions import AuthException, IdentityStoreUnavailable, UserNotFound
 from ...libs.login_attempts import is_credential_text
-from ...libs.troctoken import _DEFAULT_DURATION, _MAX_DURATION, _MIN_DURATION
+from ...libs.expiry import expiry_fields
+from ...libs.troc_keys import _strict_json
+from ...libs.troctoken import _DEFAULT_DURATION, _MAX_DURATION, _MAX_USER_ID, _MIN_DURATION, _SUBJECT
 from ...models import User
 from ...conf import (
     AUTH_DB_SCHEMA,
     AUTH_INVITATION_TTL,
+    AUTH_MECHANISM_BEARER,
+    AUTH_MECHANISM_COOKIE,
+    AUTH_MECHANISM_KEY,
     AUTH_USERS_TABLE,
+    IMPERSONATION_ISSUER,
     PREFERRED_AUTH_SCHEME,
+    TROCTOKEN_MAX_AGE,
 )
 from .passwd import check_password, set_basic_password
 from navigator_auth.libs.passwords import run_password_work
 from ...mfa.events import TransitionAborted, security_transition
 from ...mfa.exceptions import MfaStorageError
-from ...security_state.impersonation import publish_ended
+from ...security_state.impersonation import (
+    JWT_DEFAULT_DURATION,
+    JWT_MAX_DURATION,
+    JWT_MIN_DURATION,
+    Impersonation,
+    end_impersonations,
+    impersonation_allowed,
+    open_impersonation,
+    publish_ended,
+    start_impersonation,
+)
 from ...security_state.store import SecurityStateError, increment_generation
 from ..recovery.handler import PasswordRecoveryHandler
 from ..recovery.revoke import RevocationError
@@ -50,6 +77,8 @@ _RESERVED_SESSION_KEYS = frozenset(
         "tenant",
         "partner",
         "impersonator",
+        "impersonation_id",
+        "impersonated_by",
         "act",
         "auth_method",
         "login_generation",
@@ -136,68 +165,179 @@ class UserSession(BaseHandler):
 
     @first_party_only()
     async def gen_token(self, request: web.Request):
-        """Issue an impersonation login ticket to a superuser.
+        """Issue an impersonation token of the requested kind.
 
-        The target must be an active user who is not a superuser. The optional
-        ``duration`` of the JSON body is the session lifetime in seconds.
+        Require the active issuer before reading input. Parse the body, validate target and rule,
+        then commit open_impersonation. Mint a ticket or sign and start a JWT. Return a JWT only
+        after a successful start. On failure withhold the result and attempt issue_failed only
+        for this operation's row. Never overwrite another ending. Report outages as 503.
+        Log only ids, kind and duration, never the credential or decoded claims.
         """
         headers = {"Cache-Control": "no-store"}
+        record = None
         try:
-            session = await self.session(request)
-            userinfo = session.get(AUTH_SESSION_OBJECT) or {}
-            if userinfo.get("superuser") is not True:
-                raise web.HTTPForbidden(reason="Access Denied")
-            actor_id = self._ticket_subject(str(userinfo.get("user_id")))
-            duration = await self._impersonation_duration(request)
-            auth = request.app.get("auth")
-            backend = auth.get_token_backend() if auth is not None else None
-            if backend is None or getattr(backend, "codec", None) is None:
-                raise web.HTTPServiceUnavailable(reason="TrocToken issuance unavailable")
+            actor_id = await self._impersonation_issuer(request)
+            kind, duration = await self._impersonation_request(request)
             userid = self._ticket_subject(self.match_parameters(request).get("userid"))
+            auth = request.app["auth"]
+            mapper = auth._impersonation_mapper()
             try:
-                user = await backend.validate_user(userid=userid)
-                if int(user[backend.userid_attribute]) != userid or not user_is_active(user):
-                    raise web.HTTPForbidden(reason="Access Denied")
-                if _check_superuser(backend.get_userdata(user)[AUTH_SESSION_OBJECT]):
-                    raise web.HTTPForbidden(reason="Access Denied")
-                if await is_stored_superuser(request.app, userid):
-                    raise web.HTTPForbidden(reason="Access Denied")
+                actor = await auth._idp.user_from_id(actor_id)
+                target = await auth._idp.user_from_id(userid)
             except UserNotFound:
                 raise web.HTTPForbidden(reason="Access Denied") from None
-            token, expires_at = backend.codec.issue_impersonation(userid, actor_id, duration)
+            if not (user_is_active(actor) and user_is_active(target)):
+                raise web.HTTPForbidden(reason="Access Denied")
+            if int(target[mapper.userid_attribute]) != userid:
+                raise web.HTTPForbidden(reason="Access Denied")
+            target_info = mapper.get_userdata(target)[AUTH_SESSION_OBJECT]
+            if await impersonation_allowed(request.app, actor_id, userid, target_info) is not True:
+                raise web.HTTPForbidden(reason="Access Denied")
+            if kind == "troctoken":
+                backend = auth.get_token_backend()
+                if backend is None or getattr(backend, "codec", None) is None:
+                    raise web.HTTPServiceUnavailable(reason="TrocToken issuance unavailable")
+            record = await open_impersonation(
+                request.app,
+                kind=kind,
+                actor_id=actor_id,
+                target_id=userid,
+                ttl=TROCTOKEN_MAX_AGE if kind == "troctoken" else duration,
+            )
+            if kind == "troctoken":
+                token, expires_at = backend.codec.issue_impersonation(userid, actor_id, duration, str(record.id))
+                token_type = "TrocToken"
+            else:
+                claims = auth._impersonation_claims(mapper, record, target)
+                token, _, exp, token_type = auth._idp.create_token(
+                    data=claims, issuer=IMPERSONATION_ISSUER, expiration=duration
+                )
+                started = await start_impersonation(
+                    request.app, record, deadline=datetime.fromtimestamp(exp, tz=timezone.utc), user=target
+                )
+                if started is None:
+                    raise RuntimeError("impersonation not started")
+                expires_at = expiry_fields(min(exp, started.expires_at.timestamp()))["expires_at"]
+            attribute = mapper.username_attribute
+            response = {
+                "impersonation_id": str(record.id),
+                "token": token,
+                "token_type": token_type,
+                "expires_at": expires_at,
+                "duration": duration,
+                "actor": {"user_id": actor_id, "username": self._record_field(actor, attribute)},
+                "subject": {"user_id": userid, "username": self._record_field(target, attribute)},
+            }
         except web.HTTPException as err:
             err.headers["Cache-Control"] = "no-store"
+            if record is not None:
+                await self._abandon_impersonation(request, record)
             raise
         except Exception as err:  # pylint: disable=W0703
-            self.logger.error(f"TrocToken issuance failed: {type(err).__name__}")
-            raise web.HTTPServiceUnavailable(reason="TrocToken issuance unavailable", headers=headers) from None
-        self.logger.info(f"TrocToken impersonation ticket issued: actor={actor_id} target={userid} duration={duration}")
-        return self.json_response(
-            response={"token": token, "expires_at": expires_at, "duration": duration}, headers=headers
+            record_id = None if record is None else record.id
+            self.logger.error(f"Impersonation issuance failed: id={record_id}: {type(err).__name__}")
+            if record is not None:
+                await self._abandon_impersonation(request, record)
+            raise web.HTTPServiceUnavailable(reason="Impersonation issuance unavailable", headers=headers) from None
+        self.logger.info(
+            f"Impersonation issued: id={record.id} kind={kind} actor={actor_id} target={userid} duration={duration}"
         )
+        return self.json_response(response=response, headers=headers)
+
+    async def _abandon_impersonation(self, request: web.Request, record: Impersonation) -> None:
+        """End the row of a failed issuance as ``issue_failed``. Try once; a failure is only logged."""
+        try:
+            async with await request.app["authdb"].acquire() as conn:
+                ended = await end_impersonations(
+                    conn, reason="issue_failed", ended_by=None, impersonation_id=str(record.id)
+                )
+            publish_ended(request.app, ended)
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"Impersonation cleanup failed: id={record.id}: {type(err).__name__}")
+
+    async def _impersonation_issuer(self, request: web.Request) -> int:
+        """Return the id of the eligible first-party caller, or refuse before any input is read.
+
+        Raises:
+            web.HTTPUnauthorized: No live session proves the caller.
+            web.HTTPForbidden: The credential or the identity may not issue.
+            web.HTTPServiceUnavailable: The session or identity store could not be read.
+        """
+        claims = request.get("userdata")
+        if not isinstance(claims, Mapping):
+            claims = {}
+        mechanism = request.get(AUTH_MECHANISM_KEY)
+        if (
+            mechanism not in (AUTH_MECHANISM_BEARER, AUTH_MECHANISM_COOKIE)
+            or APIKeyAuth._explicit_key(request) != (None, None)
+            or len(request.headers.getall(hdrs.AUTHORIZATION, [])) > 1
+            or any(key in claims for key in ("client_id", "scope", "act", "impersonation_id"))
+        ):
+            raise web.HTTPForbidden(reason="Access Denied")
+        session = await self.session(request)
+        bearer = mechanism == AUTH_MECHANISM_BEARER
+        # The middleware synthesizes a replacement for a bearer whose session is gone: no proof.
+        proof = request.get(SESSION_OBJECT) if bearer else session
+        if proof is None or getattr(proof, "new", False):
+            if bearer:
+                await request.app["auth"]._require_session_store()
+            raise web.HTTPUnauthorized(reason="Invalid or expired session")
+        userinfo = session.get(AUTH_SESSION_OBJECT) or {}
+        actor_id = self._ticket_subject(str(userinfo.get("user_id")))
+        user = getattr(request, "user", None)
+        if str(self._record_field(user, "user_id") or self._record_field(user, "id")) != str(actor_id):
+            raise web.HTTPForbidden(reason="Access Denied")
+        if bearer:
+            expected = {
+                "user_id": str(actor_id),
+                SESSION_ID: str(getattr(proof, "session_id", None)),
+                "login_generation": str(proof.get("login_generation")),
+            }
+            if any(claims.get(key) is not None and str(claims[key]) != value for key, value in expected.items()):
+                raise web.HTTPForbidden(reason="Access Denied")
+        try:
+            member = await is_stored_member(request.app, actor_id, conf.AUTH_IMPERSONATION_GROUPS)
+        except IdentityStoreUnavailable:
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from None
+        if member is not True:
+            raise web.HTTPForbidden(reason="Access Denied")
+        return actor_id
 
     @staticmethod
-    async def _impersonation_duration(request: web.Request) -> int:
-        """Return the requested session duration in seconds, or refuse with 400."""
-        if not request.can_read_body:
-            return _DEFAULT_DURATION
+    def _record_field(record, name: str):
+        """Read one field of a user record (mapping or model)."""
+        return record.get(name) if isinstance(record, Mapping) else getattr(record, name, None)
+
+    @staticmethod
+    async def _impersonation_request(request: web.Request) -> tuple[str, int]:
+        """Return (kind, duration) from the cached request bytes. Empty or whitespace means the defaults.
+
+        Accept only ``kind`` and ``duration``. Require an exact kind string and an integer in its
+        bounds, excluding bool. Only omitted fields default. Refuse malformed, duplicate,
+        non-object, unknown or null inputs with 400.
+        """
+        bounds = {
+            "troctoken": (_DEFAULT_DURATION, _MIN_DURATION, _MAX_DURATION),
+            "jwt": (JWT_DEFAULT_DURATION, JWT_MIN_DURATION, JWT_MAX_DURATION),
+        }
+        raw = await request.read() if request.can_read_body else b""
         try:
-            if not (await request.text()).strip():
-                return _DEFAULT_DURATION
-            data = await request.json()
+            data = _strict_json(raw) if raw.strip() else {}
         except (ValueError, LookupError, RecursionError):
-            raise web.HTTPBadRequest(reason="Invalid duration") from None
-        if not isinstance(data, dict):
+            raise web.HTTPBadRequest(reason="Invalid request") from None
+        kind = data.get("kind", "troctoken")
+        if data.keys() - {"kind", "duration"} or not isinstance(kind, str) or kind not in bounds:
+            raise web.HTTPBadRequest(reason="Invalid kind")
+        default, low, high = bounds[kind]
+        duration = data.get("duration", default)
+        if type(duration) is not int or not low <= duration <= high:
             raise web.HTTPBadRequest(reason="Invalid duration")
-        duration = data.get("duration", _DEFAULT_DURATION)
-        if type(duration) is not int or not _MIN_DURATION <= duration <= _MAX_DURATION:
-            raise web.HTTPBadRequest(reason="Invalid duration")
-        return duration
+        return kind, duration
 
     @staticmethod
     def _ticket_subject(value) -> int:
         """Return a canonical positive user id or refuse with 403."""
-        if not isinstance(value, str) or not value.isascii() or not value.isdigit() or value[0] == "0":
+        if not isinstance(value, str) or not _SUBJECT.fullmatch(value) or int(value) > _MAX_USER_ID:
             raise web.HTTPForbidden(reason="Access Denied")
         return int(value)
 

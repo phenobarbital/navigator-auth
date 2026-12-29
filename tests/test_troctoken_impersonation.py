@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import logging
@@ -9,6 +10,7 @@ import os
 import secrets
 import time
 import warnings
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -20,7 +22,7 @@ from aiohttp import web
 from aiohttp.streams import StreamReader
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from navigator_session import AUTH_SESSION_OBJECT, SESSION_ID, SESSION_KEY, SESSION_STORAGE, SessionData
+from navigator_session import AUTH_SESSION_OBJECT, SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESSION_STORAGE, SessionData
 
 from navigator_auth import AuthHandler, auth as auth_module, conf
 from navigator_auth.backends import abstract, troc
@@ -28,19 +30,39 @@ from navigator_auth.backends.oauth2.backend import Oauth2Provider
 from navigator_auth.backends.saml.idp import AbstractSAMLIdentityProvider
 from navigator_auth.backends.troc import TrocToken
 from navigator_auth.events.types import EVENT_TYPES, UserImpersonated
-from navigator_auth.exceptions import InvalidAuth
+from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth
 from navigator_auth.handlers.recovery.revoke import SessionRevoker
 from navigator_auth.handlers.users import session as session_module
 from navigator_auth.handlers.users.session import UserSession
 from navigator_auth.libs.csrf import generate_csrf_token
 from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_decode, _b64url_encode
 from navigator_auth.libs.troctoken import TrocTokenCodec
+from navigator_auth.security_state import impersonation
+from navigator_auth.security_state.store import SecurityStateError
 
 # Synthetic keys, used by tests only.
 LOGIN_KEY = bytes(range(32))
 ACCESS_KEY = bytes(range(32, 64))
 EXTERNAL_LOGIN_KEY = bytes(range(64, 96))
 ACTOR_ID, TARGET_ID = 7, 42
+IMP_ID = "2b715c9a-7fea-4631-8b47-c00599fc985a"
+
+
+def _row(kind: str, **fields):
+    """An Impersonation row double for the issuer tests."""
+    values = {
+        "id": IMP_ID,
+        "kind": kind,
+        "actor_user_id": ACTOR_ID,
+        "target_user_id": TARGET_ID,
+        "expires_at": datetime.now(timezone.utc) + timedelta(seconds=300),
+        "started_at": None,
+        "ended_at": None,
+        "ended_by": None,
+        "end_reason": None,
+        "live": False,
+    }
+    return impersonation.Impersonation(**{**values, **fields})
 
 
 def _keyring_document() -> str:
@@ -72,8 +94,11 @@ def _seal(*, typ="troctoken-v2-imp", kid="test-login-1", key=LOGIN_KEY, issuer="
         "jti": _b64url_encode(os.urandom(16)),
         "act": str(ACTOR_ID),
         "dur": 1800,
+        "imp": IMP_ID,
         **claims,
     }
+    if payload["imp"] is None:
+        del payload["imp"]  # so that a ticket without the claim can be presented
     header = {"alg": "dir", "enc": "A256GCM", "typ": typ, "kid": kid}
     protected = _b64url_encode(json.dumps(header, separators=(",", ":")).encode())
     iv = os.urandom(12)
@@ -97,12 +122,17 @@ def _record(**fields) -> dict:
 @pytest.fixture
 def backend(codec, monkeypatch) -> TrocToken:
     """A TrocToken backend with the real user mapping and a stubbed identity store."""
-    for module in (troc, session_module):
-        monkeypatch.setattr(module, "is_stored_superuser", AsyncMock(return_value=False))
+    monkeypatch.setattr(troc, "is_stored_superuser", AsyncMock(return_value=False))
+    monkeypatch.setattr(session_module, "impersonation_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        session_module, "open_impersonation", AsyncMock(side_effect=lambda app, **kwargs: _row(kwargs["kind"]))
+    )
     obj = TrocToken.__new__(TrocToken)
     obj.logger = logging.getLogger(__name__)
     obj.userid_attribute = "user_id"
     obj.password_attribute = "password"
+    obj.username_attribute = "email"
+    obj.user_property = "user"
     obj._user_attributes = []
     obj.codec = codec
     obj.validate_user = AsyncMock(return_value=_record())
@@ -114,6 +144,8 @@ def _handler(*, superuser=True) -> UserSession:
     handler = UserSession.__new__(UserSession)
     handler.logger = logging.getLogger("tests.troctoken_impersonation")
     userinfo = {"superuser": superuser, "user_id": ACTOR_ID}
+    refusal = None if superuser else web.HTTPForbidden(reason="Access Denied")
+    handler._impersonation_issuer = AsyncMock(return_value=ACTOR_ID, side_effect=refusal)
     handler.session = AsyncMock(
         return_value=SessionData(data={SESSION_KEY: "actor-session", AUTH_SESSION_OBJECT: userinfo})
     )
@@ -121,22 +153,39 @@ def _handler(*, superuser=True) -> UserSession:
     return handler
 
 
+def _pool() -> SimpleNamespace:
+    """An ``authdb`` double whose connection answers every statement with True."""
+    conn = SimpleNamespace(fetchval=AsyncMock(return_value=True))
+    return SimpleNamespace(acquire=AsyncMock(return_value=contextlib.nullcontext(conn)))
+
+
 def _issuer_request(backend, body: bytes = None) -> web.Request:
     """An authenticated ``gen_token`` request, with an optional raw body."""
-    auth = SimpleNamespace(get_token_backend=MagicMock(return_value=backend))
+
+    async def user_from_id(uid: int) -> dict:
+        return _record(user_id=ACTOR_ID) if uid == ACTOR_ID else await backend.validate_user(userid=uid)
+
+    signed = ("signed.jwt.value", "unused-refresh", time.time() + 900, "Bearer")
+    auth = SimpleNamespace(
+        get_token_backend=MagicMock(return_value=backend),
+        _impersonation_mapper=MagicMock(return_value=backend),
+        _impersonation_claims=AuthHandler._impersonation_claims,
+        _idp=SimpleNamespace(user_from_id=user_from_id, create_token=MagicMock(return_value=signed)),
+    )
     kwargs = {}
     if body is not None:
         reader = StreamReader(MagicMock(), 2**16, loop=asyncio.get_running_loop())
         reader.feed_data(body)
         reader.feed_eof()
         kwargs["payload"] = reader
-    request = make_mocked_request("POST", f"/api/v2/user/gen_token/{TARGET_ID}", app={"auth": auth}, **kwargs)
+    app = {"auth": auth, "authdb": _pool()}
+    request = make_mocked_request("POST", f"/api/v2/user/gen_token/{TARGET_ID}", app=app, **kwargs)
     request["authenticated"] = True
     return request
 
 
 def test_ticket_carries_actor_and_duration(codec):
-    token, _ = codec.issue_impersonation(TARGET_ID, ACTOR_ID, 1800)
+    token, _ = codec.issue_impersonation(TARGET_ID, ACTOR_ID, 1800, IMP_ID)
     assert json.loads(_b64url_decode(token.split(".")[0]))["typ"] == "troctoken-v2-imp"
     claims = codec.open(token, purpose="login")
     assert (claims["sub"], claims["act"], claims["dur"]) == (str(TARGET_ID), str(ACTOR_ID), 1800)
@@ -148,7 +197,7 @@ def test_ticket_carries_actor_and_duration(codec):
 @pytest.mark.parametrize("actor, duration", [(0, 1800), (True, 1800), ("7", 1800), (7, 59), (7, 28801), (7, True)])
 def test_issue_impersonation_refuses_bad_values(codec, actor, duration):
     with pytest.raises(InvalidAuth):
-        codec.issue_impersonation(TARGET_ID, actor, duration)
+        codec.issue_impersonation(TARGET_ID, actor, duration, IMP_ID)
 
 
 @pytest.mark.parametrize(
@@ -178,7 +227,7 @@ def test_imp_ticket_rejected_for_access_purpose(codec):
     with pytest.raises(InvalidAuth):
         codec.open(_seal(**access), purpose="access")
     with pytest.raises(InvalidAuth):
-        codec.open(codec.issue_impersonation(TARGET_ID, ACTOR_ID, 1800)[0], purpose="access")
+        codec.open(codec.issue_impersonation(TARGET_ID, ACTOR_ID, 1800, IMP_ID)[0], purpose="access")
 
 
 def test_external_act_claim_is_dropped(codec):
@@ -243,6 +292,8 @@ async def test_caller_is_checked_before_the_body(backend):
 @pytest.mark.parametrize("target", [{"is_superuser": True}, {"groups": ["superuser"]}], ids=["flag", "group"])
 async def test_gen_token_refuses_superuser_target(backend, monkeypatch, target):
     monkeypatch.setattr(abstract, "USER_MAPPING", {**abstract.USER_MAPPING, "groups": "groups"})
+    # The real rule: the stored half says yes, so the veto on the mapped target must refuse.
+    monkeypatch.setattr(session_module, "impersonation_allowed", impersonation.impersonation_allowed)
     backend.validate_user.return_value = _record(**{"groups": [], **target})
     remaining = backend.codec._ring._remaining
 
@@ -259,6 +310,219 @@ async def test_gen_token_logs_actor_target_duration_only(backend, caplog):
         response = await _handler().gen_token(_issuer_request(backend, b'{"duration": 1800}'))
     assert f"actor={ACTOR_ID} target={TARGET_ID} duration=1800" in caplog.text
     assert json.loads(response.body)["token"] not in caplog.text
+
+
+@pytest.mark.parametrize("imp", [None, IMP_ID.upper(), IMP_ID.replace("-", ""), 7, ""])
+def test_ticket_requires_imp(codec, imp):
+    """An impersonation ticket names its record canonically; a login ticket never carries one."""
+    with pytest.raises(InvalidAuth):
+        codec.open(_seal(imp=imp), purpose="login")
+    with pytest.raises(InvalidAuth):
+        codec.issue_impersonation(TARGET_ID, ACTOR_ID, 1800, imp)
+    assert "imp" not in codec.open(_seal(typ="troctoken-v2"), purpose="login")
+    assert codec.open(_seal(), purpose="login")["imp"] == IMP_ID
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body, kind, duration",
+    [
+        (None, "troctoken", 3600),
+        (b'{"kind": "troctoken", "duration": 60}', "troctoken", 60),
+        (b'{"kind": "jwt"}', "jwt", 900),
+        (b'{"kind": "jwt", "duration": 3600}', "jwt", 3600),
+    ],
+)
+async def test_gen_token_kinds(backend, monkeypatch, caplog, body, kind, duration):
+    started = _row("jwt", started_at=datetime.now(timezone.utc))
+    start = AsyncMock(return_value=started)
+    monkeypatch.setattr(session_module, "start_impersonation", start)
+    request = _issuer_request(backend, body)
+    create_token = request.app["auth"]._idp.create_token
+
+    with caplog.at_level(logging.DEBUG):
+        response = await _handler().gen_token(request)
+
+    payload = json.loads(response.body)
+    assert response.headers["Cache-Control"] == "no-store"
+    assert set(payload) == {"impersonation_id", "token", "token_type", "expires_at", "duration", "actor", "subject"}
+    assert (payload["impersonation_id"], payload["duration"]) == (IMP_ID, duration)
+    assert payload["actor"] == {"user_id": ACTOR_ID, "username": "user@example.com"}
+    assert payload["subject"] == {"user_id": TARGET_ID, "username": "user@example.com"}
+    assert payload["token"] not in caplog.text
+    opened = session_module.open_impersonation.await_args.kwargs
+    assert opened["ttl"] == (conf.TROCTOKEN_MAX_AGE if kind == "troctoken" else duration)
+    if kind == "troctoken":
+        assert payload["token_type"] == "TrocToken"
+        assert backend.codec.open(payload["token"], purpose="login")["imp"] == IMP_ID
+        create_token.assert_not_called()
+        start.assert_not_awaited()
+        return
+    assert (payload["token"], payload["token_type"]) == ("signed.jwt.value", "Bearer")
+    assert b"unused-refresh" not in response.body
+    signed = create_token.call_args.kwargs
+    assert (signed["issuer"], signed["expiration"]) == (conf.IMPERSONATION_ISSUER, duration)
+    assert signed["data"]["impersonation_id"] == IMP_ID
+    assert signed["data"]["act"] == {"sub": str(ACTOR_ID)}
+    assert start.await_args.kwargs["deadline"].tzinfo is not None
+    exp = create_token.return_value[2]
+    assert payload["expires_at"] == int(min(exp, started.expires_at.timestamp()))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"kind": "jwt", "duration": 3601}',
+        b'{"kind": "jwt", "duration": 59}',
+        b'{"kind": "other"}',
+        b'{"kind": "JWT"}',
+        b'{"kind": null}',
+        b'{"kind": ["jwt"]}',
+        b'{"kind": "jwt", "kind": "troctoken"}',
+        b'{"actor_id": 1}',
+        b"\xff",
+        b'{"duration": true}',
+    ],
+)
+async def test_gen_token_kinds_refuses_bad_input(backend, body):
+    with pytest.raises(web.HTTPBadRequest) as caught:
+        await _handler().gen_token(_issuer_request(backend, body))
+    assert caught.value.headers["Cache-Control"] == "no-store"
+    session_module.open_impersonation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["troctoken", "jwt"])
+async def test_no_record_no_token(backend, monkeypatch, kind):
+    """Nothing is signed when the row cannot be written."""
+    monkeypatch.setattr(session_module, "open_impersonation", AsyncMock(side_effect=SecurityStateError("down")))
+    backend.codec.issue_impersonation = MagicMock()
+    request = _issuer_request(backend, json.dumps({"kind": kind}).encode())
+
+    with pytest.raises(web.HTTPServiceUnavailable) as caught:
+        await _handler().gen_token(request)
+
+    assert caught.value.headers["Cache-Control"] == "no-store"
+    backend.codec.issue_impersonation.assert_not_called()
+    request.app["auth"]._idp.create_token.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["codec", "not_started", "start_error", "cleanup"])
+async def test_failed_issuance_ends_the_row(backend, monkeypatch, caplog, failure):
+    """A failure after the insert returns no credential and ends exactly this row."""
+    start = AsyncMock(return_value=None)
+    if failure == "start_error":
+        start.side_effect = SecurityStateError("down")
+    monkeypatch.setattr(session_module, "start_impersonation", start)
+    end = AsyncMock(return_value=[])
+    if failure == "cleanup":
+        end.side_effect = SecurityStateError("down")
+    monkeypatch.setattr(session_module, "end_impersonations", end)
+    if failure == "codec":
+        backend.codec.issue_impersonation = MagicMock(side_effect=InvalidAuth("budget"))
+    kind = "troctoken" if failure == "codec" else "jwt"
+
+    with pytest.raises(web.HTTPServiceUnavailable) as caught:
+        await _handler().gen_token(_issuer_request(backend, json.dumps({"kind": kind}).encode()))
+
+    assert caught.value.headers["Cache-Control"] == "no-store"
+    assert "signed.jwt.value" not in (caught.value.text or "") + caplog.text
+    end.assert_awaited_once()
+    assert end.await_args.kwargs == {"reason": "issue_failed", "ended_by": None, "impersonation_id": IMP_ID}
+    if failure == "cleanup":
+        assert f"Impersonation cleanup failed: id={IMP_ID}: SecurityStateError" in caplog.text
+
+
+def _gate_session(*, new: bool = False) -> SessionData:
+    data = {SESSION_ID: "sid-1", "login_generation": "gen-1", AUTH_SESSION_OBJECT: {"user_id": ACTOR_ID}}
+    return SessionData(data=data, new=new)
+
+
+def _gate_request(*, session, mechanism="bearer", claims=None, headers=None, user_id=ACTOR_ID, query=""):
+    """A request as the authentication middleware leaves it, for the issuer gate."""
+    auth = SimpleNamespace(_require_session_store=AsyncMock())
+    url = f"/api/v2/user/gen_token/{TARGET_ID}{query}"
+    request = make_mocked_request("POST", url, headers=headers or {}, app={"auth": auth})
+    request[conf.AUTH_MECHANISM_KEY] = mechanism
+    if claims is not None:
+        request["userdata"] = claims
+    if session is not None:
+        request[SESSION_OBJECT] = session
+    request.user = SimpleNamespace(user_id=user_id)
+    return request
+
+
+def _gate_handler(session) -> UserSession:
+    handler = UserSession.__new__(UserSession)
+    handler.logger = logging.getLogger("tests.troctoken_gate")
+    handler.session = AsyncMock(return_value=session)
+    return handler
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mechanism", ["bearer", "cookie"])
+async def test_issuer_gate_accepts_a_live_first_party_member(monkeypatch, mechanism):
+    member = AsyncMock(return_value=True)
+    monkeypatch.setattr(session_module, "is_stored_member", member)
+    session = _gate_session()
+    claims = {"user_id": ACTOR_ID, SESSION_ID: "sid-1", "login_generation": "gen-1"} if mechanism == "bearer" else None
+    request = _gate_request(session=session, mechanism=mechanism, claims=claims)
+
+    assert await _gate_handler(session)._impersonation_issuer(request) == ACTOR_ID
+    assert member.await_args.args[1:] == (ACTOR_ID, conf.AUTH_IMPERSONATION_GROUPS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case, status",
+    [
+        ({"mechanism": "apikey"}, 403),
+        ({"mechanism": None}, 403),
+        ({"query": "?apikey=x"}, 403),
+        ({"headers": [("Authorization", "Bearer a"), ("Authorization", "Bearer b")]}, 403),
+        ({"claims": {"client_id": "app"}}, 403),
+        ({"claims": {"scope": "admin"}}, 403),
+        ({"claims": {"act": {"sub": "1"}}}, 403),
+        ({"claims": {"impersonation_id": IMP_ID}}, 403),
+        ({"claims": {"user_id": 1}}, 403),
+        ({"claims": {SESSION_ID: "other"}}, 403),
+        ({"claims": {"login_generation": "old"}}, 403),
+        ({"user_id": 1}, 403),
+        ({"synthesized": True}, 401),
+        ({"no_session": True}, 401),
+    ],
+)
+async def test_issuer_gate_refuses(monkeypatch, case, status):
+    monkeypatch.setattr(session_module, "is_stored_member", AsyncMock(return_value=True))
+    case = dict(case)
+    session = _gate_session(new=case.pop("synthesized", False))
+    attached = None if case.pop("no_session", False) else session
+    request = _gate_request(session=attached, **case)
+
+    with pytest.raises(web.HTTPException) as caught:
+        await _gate_handler(session)._impersonation_issuer(request)
+
+    assert caught.value.status == status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "member, status",
+    [(AsyncMock(return_value=False), 403), (AsyncMock(side_effect=IdentityStoreUnavailable()), 503)],
+    ids=["outsider", "outage"],
+)
+async def test_issuer_gate_reads_stored_membership(monkeypatch, member, status):
+    """A stale superuser flag of the session decides nothing."""
+    monkeypatch.setattr(session_module, "is_stored_member", member)
+    session = _gate_session()
+    session[AUTH_SESSION_OBJECT]["superuser"] = True
+
+    with pytest.raises(web.HTTPException) as caught:
+        await _gate_handler(session)._impersonation_issuer(_gate_request(session=session))
+
+    assert caught.value.status == status
 
 
 # ---------------------------------------------------------------------------
@@ -285,7 +549,7 @@ async def test_redeem_rechecks_actor(backend, monkeypatch, actor, target):
     claim = AsyncMock(return_value=True)
     monkeypatch.setattr(troc, "claim_jti", claim)
     backend._pool = None
-    ticket, _ = backend.codec.issue_impersonation(TARGET_ID, ACTOR_ID, 1800)
+    ticket, _ = backend.codec.issue_impersonation(TARGET_ID, ACTOR_ID, 1800, IMP_ID)
     request = make_mocked_request("POST", "/api/v1/login", headers={"Authorization": f"TrocToken {ticket}"})
 
     with pytest.raises(InvalidAuth):
@@ -380,6 +644,12 @@ async def _purge(env) -> None:
         await redis.delete(f"user:{_ACTOR_NAME}", f"user:{_TARGET_NAME}")
         for uid in ids:
             await redis.delete(f"auth:impersonation:{uid}", f"auth:user:jti:{uid}")
+    async with await env.client.server.app["authdb"].acquire() as conn:
+        await conn.fetchval(
+            "WITH d AS (DELETE FROM auth.impersonations WHERE actor_user_id = ANY($1) "
+            "OR target_user_id = ANY($1) RETURNING 1) SELECT count(*) FROM d",
+            list(ids),
+        )
 
 
 def _redis(env) -> aioredis.Redis:
@@ -480,6 +750,28 @@ async def test_no_refresh_token_no_vault(live, monkeypatch):
     assert await _bearer_status(live, data) == 200
 
     assert (await _redeem(live, ticket)).status == 401
+
+
+@pytest.mark.asyncio
+async def test_gen_token_jwt_is_started_and_usable(live):
+    """The record is committed and started, and the returned bearer authenticates as the target."""
+    response = await live.client.post(
+        f"/api/v2/user/gen_token/{live.target_id}", json={"kind": "jwt"}, headers=_bearer(live.actor)
+    )
+    live.client.session.cookie_jar.clear()
+    assert response.status == 200, await response.text()
+    data = await response.json()
+
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "refresh_token" not in data
+    claims = jwt.decode(data["token"], options={"verify_signature": False})
+    assert claims["iss"] == conf.IMPERSONATION_ISSUER
+    assert claims["impersonation_id"] == data["impersonation_id"]
+    assert (claims["user_id"], claims["impersonated_by"]) == (live.target_id, live.actor_id)
+    record = await impersonation.get_impersonation(live.client.server.app, data["impersonation_id"])
+    assert record.live and record.kind == "jwt"
+    assert data["expires_at"] <= int(claims["exp"])
+    assert await _bearer_status(live, data) == 200
 
 
 @pytest.mark.asyncio
