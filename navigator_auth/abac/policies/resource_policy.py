@@ -70,6 +70,8 @@ class ResourcePolicy(AbstractPolicy):
 
         # Environment conditions (optional)
         self._env_conditions = environment or {}
+        # False: loaded without its conditions (a stored DENY); the engine then gets none.
+        self._context_conditions_enforced: bool = True
 
         # Call parent constructor
         super().__init__(
