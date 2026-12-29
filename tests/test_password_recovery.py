@@ -36,6 +36,23 @@ from navigator_auth.models import User
 TEST_SECRET = b"test-secret-key"
 
 
+def _records_db():
+    """Return a fake auth database with no impersonation rows to end."""
+    conn = SimpleNamespace(fetchval=AsyncMock(return_value=[]))
+
+    class _Acquire:
+        async def __aenter__(self):
+            return conn
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def acquire():
+        return _Acquire()
+
+    return SimpleNamespace(acquire=acquire)
+
+
 class TestRecoveryConfig:
     def test_defaults(self):
         from navigator_auth import conf
@@ -657,7 +674,7 @@ class TestSessionRevoker:
 
         fake_backend = SimpleNamespace(access_token_storage=storage)
         fake_auth = SimpleNamespace(backends={"BasicAuth": fake_backend})
-        fake_request = SimpleNamespace(app={"auth": fake_auth})
+        fake_request = SimpleNamespace(app={"auth": fake_auth, "authdb": _records_db()})
         user = SimpleNamespace(user_id=user_id, username=None)
 
         count = await revoker.revoke_user(fake_request, user)
@@ -700,7 +717,7 @@ class TestSessionRevoker:
 
         fake_backend = SimpleNamespace(access_token_storage=storage)
         fake_auth = SimpleNamespace(backends={"BasicAuth": fake_backend})
-        fake_request = SimpleNamespace(app={"auth": fake_auth})
+        fake_request = SimpleNamespace(app={"auth": fake_auth, "authdb": _records_db()})
         user = SimpleNamespace(user_id=user_id, username=None)
 
         count = await revoker.revoke_user(fake_request, user)
@@ -724,7 +741,7 @@ class TestPurgeUserSessions:
     def _request(pool):
         storage = SimpleNamespace(_redis=pool)
         auth = SimpleNamespace(_session=SimpleNamespace(storage=storage))
-        return SimpleNamespace(app={"auth": auth})
+        return SimpleNamespace(app={"auth": auth, "authdb": _records_db()})
 
     @staticmethod
     async def _put_session(redis, sid, identity, user_id, *, nested=False, index_sid=None):
@@ -962,7 +979,7 @@ class TestPurgeUserSessions:
             )
             await storage.redis.sadd(key, jti)
             fake_auth = SimpleNamespace(backends={}, _idp=SimpleNamespace(access_token_storage=storage))
-            request = SimpleNamespace(app={"auth": fake_auth})
+            request = SimpleNamespace(app={"auth": fake_auth, "authdb": _records_db()})
             user = SimpleNamespace(user_id=user_id, username="purge_test_provider_user")
 
             count = await revoker.revoke_user(request, user, strict=True)
@@ -980,7 +997,7 @@ class TestStrictSessionRevoker:
     @staticmethod
     def _request(storage):
         backend = SimpleNamespace(access_token_storage=storage)
-        return SimpleNamespace(app={"auth": SimpleNamespace(backends={"BasicAuth": backend})})
+        return SimpleNamespace(app={"auth": SimpleNamespace(backends={"BasicAuth": backend}), "authdb": _records_db()})
 
     @pytest.mark.asyncio
     async def test_strict_raises_on_token_revoke_failure_after_attempting_all(
@@ -1052,6 +1069,10 @@ class TestStrictSessionRevoker:
             with pytest.raises(RevocationError, match="jti_backend_missing"):
                 await revoker.revoke_user(req, user, strict=True)
             assert isinstance(await revoker.revoke_user(req, user), int)
+            if req is not None and not req.app:
+                failures = []
+                await revoker.revoke_impersonations(req, user.user_id, failures)
+                assert "impersonation_records" in failures
 
     def test_session_revoker_is_the_process_wide_instance(self):
         from navigator_auth.handlers.recovery.handler import PasswordRecoveryHandler
@@ -1817,10 +1838,13 @@ class TestRecoveryTransactional:
 
         original = SessionRevoker.revoke_user
 
-        async def failing(self, request, user, *, strict=False):
+        async def failing(self, request, user, *, strict=False, **kwargs):
             if strict:
+                assert kwargs["conn"] is not None
+                assert kwargs["ended_by"] == user.user_id
+                assert kwargs["pending_ends"] == []
                 raise RevocationError("injected")
-            return await original(self, request, user, strict=strict)
+            return await original(self, request, user, strict=strict, **kwargs)
 
         with monkeypatch.context() as patch:
             patch.setattr(SessionRevoker, "revoke_user", failing)

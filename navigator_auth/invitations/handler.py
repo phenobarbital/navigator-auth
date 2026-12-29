@@ -29,6 +29,7 @@ from navigator_auth.invitations.mail import template_parser
 from navigator_auth.invitations.store import consume_invitation, invitation_user
 from navigator_auth.models import User
 from navigator_auth.mfa.events import TransitionAborted, security_transition
+from navigator_auth.security_state.impersonation import publish_ended
 from navigator_auth.security_state.store import increment_generation
 
 logger = logging.getLogger("navigator.invitations")
@@ -126,6 +127,7 @@ class InvitationHandler(BaseView):
 
         new_hash = await run_password_work(set_basic_password, password)
         revoker = PasswordRecoveryHandler.session_revoker()
+        pending: list = []
 
         # Phase 2: ONE connection, ONE transaction, per-user advisory lock.
         try:
@@ -150,12 +152,15 @@ class InvitationHandler(BaseView):
                 if updated is None:
                     raise TransitionAborted("credentials_changed")
                 await increment_generation(conn, user_id)
-                await revoker.revoke_user(self.request, user, strict=True)
+                await revoker.revoke_user(
+                    self.request, user, strict=True, conn=conn, ended_by=user_id, pending_ends=pending
+                )
         except TransitionAborted as aborted:
             if aborted.reason == "credentials_changed":
                 return await self._page(409, valid=True, message=_CHANGED)
             return await self._page(410)
 
+        publish_ended(self.request.app, pending)
         # No auto-login: a plain redirect without session or token.
         raise web.HTTPSeeOther(location=AUTH_FAILED_REDIRECT_URI, headers=SAFE_HEADERS)
 

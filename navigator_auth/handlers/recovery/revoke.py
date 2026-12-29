@@ -23,7 +23,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Callable, Collection
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import redis.asyncio as aioredis
 from aiohttp import web
@@ -47,6 +47,10 @@ REFRESH_EPOCH_TTL = 7776000  # the lifetime of a refresh binding
 # Key prefixes purged by ``purge_user_sessions``. Bytes: the scan reads raw replies.
 _ROW_KINDS = {b"session:": "session", b"auth:refresh_binding:": "refresh_binding"}
 _SCAN_PAGE = 1000
+_FROM_REQUEST = object()
+
+if TYPE_CHECKING:
+    from navigator_auth.security_state.impersonation import Impersonation
 
 
 def _username_of(user) -> Optional[str]:
@@ -74,7 +78,16 @@ class SessionRevoker:
     def __init__(self, session_pool: aioredis.ConnectionPool):
         self._session_pool = session_pool
 
-    async def revoke_user(self, request, user, *, strict: bool = False) -> int:
+    async def revoke_user(
+        self,
+        request,
+        user,
+        *,
+        strict: bool = False,
+        conn: Any = None,
+        ended_by: Any = _FROM_REQUEST,
+        pending_ends: "list[Impersonation] | None" = None,
+    ) -> int:
         """Revoke a user's live session and every indexed JWT ``jti``.
 
         The refresh epoch is written first, so earlier non-Basic refresh
@@ -93,10 +106,21 @@ class SessionRevoker:
         Raises:
             RevocationError: Only in strict mode.
         """
+        if conn is not None and pending_ends is None:
+            raise ValueError("a borrowed connection requires pending_ends")
         failures: Optional[list[str]] = [] if strict else None
         count = 0
+        if ended_by is _FROM_REQUEST:
+            ended_by = self._acting_user(request)
         await self._mark_refresh_epoch(request, user, failures)
-        count += await self._revoke_session(user, failures, request)
+        count += await self._revoke_session(
+            user,
+            failures,
+            request,
+            conn=conn,
+            ended_by=ended_by,
+            pending_ends=pending_ends,
+        )
         count += await self._revoke_jtis(request, user, failures)
         if failures:
             logger.error(
@@ -150,19 +174,87 @@ class SessionRevoker:
                 type(exc).__name__,
             )
 
-    async def revoke_impersonations(self, request, user_id: int, failures: Optional[list[str]] = None) -> int:
-        """Delete the impersonation sessions a user opened or is the target of.
+    @staticmethod
+    def _acting_user(request) -> int | None:
+        """Return the authenticated request user's id, never the revocation target."""
+        if request is None:
+            return None
+        try:
+            if request["authenticated"] is not True:
+                return None
+        except (KeyError, TypeError):
+            return None
+        return _user_id_of(getattr(request, "user", None))
 
-        Never raises. The set is deleted last, so a failed run can be repeated.
+    async def revoke_impersonations(
+        self,
+        request,
+        user_id: int | None = None,
+        failures: list[str] | None = None,
+        *,
+        impersonation_id: str | None = None,
+        reason: str = "revoked",
+        ended_by: int | None = None,
+        conn: Any = None,
+        pending_ends: "list[Impersonation] | None" = None,
+    ) -> int:
+        """Require exactly one selector and revoke its impersonation sessions.
 
-        Args:
-            request: Current request; its session storage selects the database.
-            user_id: Local user id, as target or as actor.
-            failures: Receives ``"session_delete"`` when a step fails.
-
-        Returns:
-            The number of sessions deleted.
+        Records are ended before Redis cleanup. A borrowed database connection
+        requires ``pending_ends`` and never publishes its changed rows. A
+        standalone call with no request retains the legacy Redis-only behavior.
+        Store failures are reported through ``failures`` and never raised.
         """
+        if (user_id is None) == (impersonation_id is None):
+            raise ValueError("exactly one of user_id and impersonation_id is required")
+        if conn is not None and pending_ends is None:
+            raise ValueError("a borrowed connection requires pending_ends")
+
+        sink = failures if failures is not None else []
+        record = None
+        if request is not None:
+            from navigator_auth.security_state import impersonation as records
+
+            try:
+                app = request.app
+                if impersonation_id is not None:
+                    record = await records.get_impersonation(app, impersonation_id)
+                    if record is None:
+                        return 0
+                selector = {"impersonation_id": impersonation_id, "user_id": user_id}
+                if conn is not None:
+                    pending_ends.extend(
+                        await records.end_impersonations(
+                            conn,
+                            reason=reason,
+                            ended_by=ended_by,
+                            **selector,
+                        )
+                    )
+                else:
+                    async with await app["authdb"].acquire() as own:
+                        rows = await records.end_impersonations(
+                            own,
+                            reason=reason,
+                            ended_by=ended_by,
+                            **selector,
+                        )
+                    records.publish_ended(app, rows)
+            except Exception as exc:  # pylint: disable=W0703
+                if "impersonation_records" not in sink:
+                    sink.append("impersonation_records")
+                logger.warning(
+                    "SessionRevoker: failed to end impersonation records: %s",
+                    type(exc).__name__,
+                )
+                if impersonation_id is not None and record is None:
+                    return 0
+
+        if impersonation_id is not None:
+            if record is None or record.kind != "troctoken" or record.started_at is None:
+                return 0
+            return await self._drop_ticket_sessions(request, record, sink)
+
         revoked = 0
         key = f"{_IMPERSONATION_PREFIX}{user_id}"
         try:
@@ -173,14 +265,88 @@ class SessionRevoker:
                     await redis.delete(f"user:impersonation:{sid}")
                 await redis.delete(key)
         except Exception as exc:  # pylint: disable=W0703
-            self._record_delete_failure(failures if failures is not None else [], exc)
+            self._record_delete_failure(sink, exc)
         return revoked
 
-    async def _revoke_session(self, user, failures: Optional[list[str]] = None, request=None) -> int:
+    async def _drop_ticket_sessions(self, request, record: "Impersonation", failures: list[str]) -> int:
+        """Delete one ticket's sessions from both owner indexes without widening the match."""
+        revoked = 0
+        try:
+            storage = self._session_storage(request)
+            decoder = getattr(storage, "_decoder", None) or json.loads
+            async with aioredis.Redis(connection_pool=self._pool_for(request)) as redis:
+                owner_keys = []
+                for owner in (record.actor_user_id, record.target_user_id):
+                    owner_key = f"{_IMPERSONATION_PREFIX}{owner}"
+                    if owner_key not in owner_keys:
+                        owner_keys.append(owner_key)
+
+                for owner_key in owner_keys:
+                    cursor = 0
+                    while True:
+                        cursor, members = await redis.execute_command(
+                            "SSCAN",
+                            owner_key,
+                            cursor,
+                            "COUNT",
+                            100,
+                            **{NEVER_DECODE: True},
+                        )
+                        for member in members:
+                            sid = member if isinstance(member, bytes) else str(member).encode("utf-8")
+                            sid_text = sid.decode("utf-8", "replace")
+                            key = b"session:" + sid
+                            raw = await redis.execute_command("GET", key, **{NEVER_DECODE: True})
+                            expected_identity = f"impersonation:{sid_text}"
+                            row = self._decode_row(raw, decoder) if raw is not None else {}
+                            if raw is not None:
+                                if row.get("impersonation_id") != str(record.id):
+                                    continue
+                                if row.get(SESSION_KEY) != expected_identity:
+                                    continue
+                                before = failures.count("session_delete")
+                                deleted = await self._delete_session_row(redis, key, row, failures)
+                                if failures.count("session_delete") != before:
+                                    continue
+                                revoked += deleted
+                            else:
+                                binding = await redis.execute_command(
+                                    "GET",
+                                    f"user:impersonation:{sid_text}",
+                                    **{NEVER_DECODE: True},
+                                )
+                                if binding in (sid, sid_text.encode("utf-8")):
+                                    await redis.delete(f"user:impersonation:{sid_text}")
+
+                            for owner_to_prune in owner_keys:
+                                await redis.srem(owner_to_prune, sid)
+                        if cursor == 0:
+                            break
+        except Exception as exc:  # pylint: disable=W0703
+            self._record_delete_failure(failures, exc)
+        return revoked
+
+    async def _revoke_session(
+        self,
+        user,
+        failures: Optional[list[str]] = None,
+        request=None,
+        *,
+        conn: Any = None,
+        ended_by: int | None = None,
+        pending_ends: "list[Impersonation] | None" = None,
+    ) -> int:
         revoked = 0
         user_id = _user_id_of(user)
         if user_id is not None:
-            revoked += await self.revoke_impersonations(request, user_id, failures)
+            revoked += await self.revoke_impersonations(
+                request,
+                user_id,
+                failures,
+                ended_by=ended_by,
+                conn=conn,
+                pending_ends=pending_ends,
+            )
         username = _username_of(user)
         if not username:
             if failures is not None:
@@ -303,7 +469,12 @@ class SessionRevoker:
             return counts
         targets = set(counts)
         for uid in targets:
-            counts[uid]["session"] += await self.revoke_impersonations(request, uid, failures)
+            counts[uid]["session"] += await self.revoke_impersonations(
+                request,
+                uid,
+                failures,
+                ended_by=self._acting_user(request),
+            )
         # Bindings are written with json.dumps by AuthHandler, not by the session storage.
         decoders = {
             "session": getattr(self._session_storage(request), "_decoder", None) or json.loads,
@@ -363,7 +534,7 @@ class SessionRevoker:
         if identity is not None:
             try:
                 index_key = f"user:{identity}"
-                if await redis.get(index_key) == sid:
+                if await redis.get(index_key) in (sid, sid.encode("utf-8")):
                     await redis.delete(index_key)
             except Exception as exc:  # pylint: disable=W0703
                 self._record_delete_failure(failures, exc)

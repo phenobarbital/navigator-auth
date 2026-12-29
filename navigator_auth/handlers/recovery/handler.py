@@ -52,6 +52,7 @@ from navigator_auth.conf import AUTH_DB_SCHEMA, AUTH_USERS_TABLE
 from navigator_auth.mfa.events import TransitionAborted, security_transition
 from navigator_auth.mfa.exceptions import MfaStorageError, MfaUnavailable
 from navigator_auth.mfa.security import advisory_user_lock
+from navigator_auth.security_state.impersonation import publish_ended
 from navigator_auth.security_state.store import SecurityStateError, increment_generation, record_confirmation
 
 logger = logging.getLogger("navigator.recovery")
@@ -326,6 +327,7 @@ class PasswordRecoveryHandler(BaseView):
         new_hash = await run_password_work(set_basic_password, password)
         digest = _hash_token(token)
         revoker = self.session_revoker()
+        pending: list = []
 
         # Phase 2: ONE connection, ONE transaction, per-user advisory lock (MFA on or off).
         try:
@@ -355,7 +357,9 @@ class PasswordRecoveryHandler(BaseView):
                 if updated is None:
                     raise TransitionAborted("credentials_changed")
                 await increment_generation(conn, int(user_id))
-                revoked = await revoker.revoke_user(self.request, user, strict=True)
+                revoked = await revoker.revoke_user(
+                    self.request, user, strict=True, conn=conn, ended_by=int(user_id), pending_ends=pending
+                )
         except TransitionAborted as aborted:
             if aborted.reason == "credentials_changed":
                 return self.json_response(response={"error": "credentials_changed"}, status=409)
@@ -366,6 +370,7 @@ class PasswordRecoveryHandler(BaseView):
             logger.error("PasswordRecovery: completion rolled back for user_id=%s: %s", user_id, type(err).__name__)
             return self.json_response(response={"error": "temporarily_unavailable"}, status=503)
 
+        publish_ended(self.request.app, pending)
         # After commit: Redis cleanup is best effort — the committed digest is authoritative (AC32).
         try:
             await self._store.drop_pair(live.recovery_key, digest)
