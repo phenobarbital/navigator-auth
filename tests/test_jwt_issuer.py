@@ -140,7 +140,9 @@ async def test_strategy_custom_secret_skips_issuer():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("claims", [{"act": {"sub": "7"}}, {"impersonation_id": "2b715c9a-7fea-4631-8b47-c00599fc985a"}])
+@pytest.mark.parametrize(
+    "claims", [{"act": {"sub": "7"}}, {"impersonation_id": "2b715c9a-7fea-4631-8b47-c00599fc985a"}]
+)
 async def test_strategy_refuses_impersonation(claims):
     """A Navigator-signed token marked as an impersonation is refused by the standalone strategy."""
     with pytest.raises(web.HTTPForbidden):
