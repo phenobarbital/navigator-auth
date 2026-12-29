@@ -268,7 +268,7 @@
       "feature_id": "FEAT-149",
       "feature": "short-lived-tokens",
       "spec": "sdd/specs/short-lived-tokens.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -279,8 +279,9 @@
       "parallelism_notes": "Needs the imp claim and issue_impersonation(…, impersonation_id) from TASK-436 (navigator_auth/libs/troctoken.py); edits navigator_auth/auth.py after TASK-435 and events/types.py after TASK-426; removes is_stored_superuser, whose last other caller TASK-436 removed. Exclusive: its live tests write rows to the shared auth.impersonations table and session Redis.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:55:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-437-ticket-redemption-starts-record.md"
+      "completed_at": "2026-12-29T02:43:05+00:00",
+      "file": "sdd/tasks/completed/TASK-437-ticket-redemption-starts-record.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-438",
