@@ -75,7 +75,7 @@
       "feature_id": "FEAT-149",
       "feature": "short-lived-tokens",
       "spec": "sdd/specs/short-lived-tokens.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -83,8 +83,9 @@
       "parallelism_notes": "No dependencies: adds AUTH_IMPERSONATION_GROUPS / IMPERSONATION_ISSUER to conf.py and is_stored_member to security_state/active.py, which later tasks import.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:55:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-427-impersonation-issuer-groups.md"
+      "completed_at": "2026-12-29T01:01:18+00:00",
+      "file": "sdd/tasks/completed/TASK-427-impersonation-issuer-groups.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-428",
