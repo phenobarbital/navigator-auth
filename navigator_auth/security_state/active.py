@@ -46,9 +46,7 @@ async def is_stored_member(app: Any, user_id: int, groups: Collection[str]) -> b
     """
     try:
         async with await app["authdb"].acquire() as conn:
-            found = await conn.fetchval(
-                f"SELECT {_member_sql('$1', '$2')}", int(user_id), sorted(set(groups))
-            )
+            found = await conn.fetchval(f"SELECT {_member_sql('$1', '$2')}", int(user_id), sorted(set(groups)))
     except Exception as err:  # pylint: disable=W0703
         logger.error(f"Membership check failed for user_id={user_id}: {type(err).__name__}")
         raise IdentityStoreUnavailable() from err
