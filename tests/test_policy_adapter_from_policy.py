@@ -219,8 +219,11 @@ def test_from_policy_resource_policy_environment_rejected(environment):
 @pytest.mark.parametrize(
     "conditions",
     [
-        {"mfa": True}, {"auth_method": ["otp", "passkey"]},
-        {"is_manager": True}, {"level": 2}, {"level": (1, 2.5, False, "3")},
+        {"mfa": True},
+        {"auth_method": ["otp", "passkey"]},
+        {"is_manager": True},
+        {"level": 2},
+        {"level": (1, 2.5, False, "3")},
     ],
 )
 def test_from_policy_resource_policy_conditions_valid(conditions):
@@ -239,9 +242,16 @@ def test_from_policy_resource_policy_conditions_valid(conditions):
 @pytest.mark.parametrize(
     "conditions",
     [
-        {"mfa": None}, {"x": {"a": 1}}, {"x": []}, {"x": [[1]]},
-        {"x": float("nan")}, {"x": [float("inf")]}, {"is_manager": "yes"},
-        {"is_manager": 1}, {"": True}, {5: True},
+        {"mfa": None},
+        {"x": {"a": 1}},
+        {"x": []},
+        {"x": [[1]]},
+        {"x": float("nan")},
+        {"x": [float("inf")]},
+        {"is_manager": "yes"},
+        {"is_manager": 1},
+        {"": True},
+        {5: True},
     ],
 )
 def test_from_policy_resource_policy_conditions_rejected(effect, conditions):
@@ -258,10 +268,15 @@ def test_from_policy_resource_policy_conditions_rejected(effect, conditions):
 
 def test_stored_deny_keeps_no_conditions():
     """A stored DENY retained with unenforced conditions is marked for the serializer."""
-    result = PolicyAdapter.adapt({
-        "policy_type": "resource", "name": "d", "effect": "DENY",
-        "resources": ["tool:*"], "conditions": {"mfa": True},
-    })
+    result = PolicyAdapter.adapt(
+        {
+            "policy_type": "resource",
+            "name": "d",
+            "effect": "DENY",
+            "resources": ["tool:*"],
+            "conditions": {"mfa": True},
+        }
+    )
 
     assert not result.skipped
     assert result.warnings

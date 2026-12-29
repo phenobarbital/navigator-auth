@@ -630,9 +630,7 @@ class PolicyAdapter:
             return f"unsupported condition key: {key!r}"
 
         def valid_scalar(item: Any) -> bool:
-            return isinstance(item, (bool, int, str)) or (
-                isinstance(item, float) and math.isfinite(item)
-            )
+            return isinstance(item, (bool, int, str)) or (isinstance(item, float) and math.isfinite(item))
 
         if key == "is_manager":
             valid = isinstance(value, bool)
