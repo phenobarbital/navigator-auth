@@ -139,7 +139,7 @@
       "feature_id": "FEAT-149",
       "feature": "short-lived-tokens",
       "spec": "sdd/specs/short-lived-tokens.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -149,8 +149,9 @@
       "parallelism_notes": "Subscribes to ImpersonationEvent and reads ImpersonationStarted/ImpersonationEnded from TASK-426 (navigator_auth/events/types.py). Touches only events/dispatcher.py and its unit test.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:55:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-430-auth-events-attach-bus.md"
+      "completed_at": "2026-12-29T02:11:02+00:00",
+      "file": "sdd/tasks/completed/TASK-430-auth-events-attach-bus.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-431",
