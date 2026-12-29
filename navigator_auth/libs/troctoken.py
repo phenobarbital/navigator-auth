@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -28,6 +29,16 @@ _IMPERSONATION_PREFIX = "auth:impersonation:"
 _SUBJECT = re.compile(r"[1-9][0-9]{0,18}", re.ASCII)
 _MAX_USER_ID = 2**63 - 1
 _DISPLAY_CLAIMS = frozenset({"firstName", "lastName", "timestamp"})
+
+
+def _canonical_uuid(value) -> bool:
+    """True for a string that is exactly the canonical form of a UUID."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return str(UUID(value)) == value
+    except ValueError:
+        return False
 
 
 def _split(token: str) -> tuple[bytes, dict, bytes, bytes]:
@@ -64,13 +75,20 @@ class TrocTokenCodec:
         """Issue for one validated local user. Return compact ticket and exp or fail closed."""
         return self._issue(user_id, _HEADER["typ"], {})
 
-    def issue_impersonation(self, user_id: int, actor_id: int, duration: int) -> tuple[str, int]:
-        """Issue a login ticket with typ troctoken-v2-imp, act and dur. Same budget and lifetime as a login ticket."""
+    def issue_impersonation(self, user_id: int, actor_id: int, duration: int, impersonation_id: str) -> tuple[str, int]:
+        """Issue a login ticket with typ troctoken-v2-imp, act, dur and imp (the impersonation record id).
+
+        Same budget and lifetime as a login ticket.
+        """
         if type(actor_id) is not int or not 1 <= actor_id <= _MAX_USER_ID:
             raise InvalidAuth("Invalid actor")
         if type(duration) is not int or not _MIN_DURATION <= duration <= _MAX_DURATION:
             raise InvalidAuth("Invalid duration")
-        return self._issue(user_id, _IMPERSONATION_TYPE, {"act": str(actor_id), "dur": duration})
+        if not _canonical_uuid(impersonation_id):
+            raise InvalidAuth("Invalid impersonation")
+        return self._issue(
+            user_id, _IMPERSONATION_TYPE, {"act": str(actor_id), "dur": duration, "imp": impersonation_id}
+        )
 
     def _issue(self, user_id: int, typ: str, extra: dict) -> tuple[str, int]:
         """Seal one login ticket of the given header type."""
@@ -120,7 +138,7 @@ class TrocTokenCodec:
         return {**safe, **extra}
 
     def _impersonation_claims(self, claims: dict, issuer: str, purpose: str) -> dict:
-        """Return act and dur of a local impersonation ticket; ``ValueError`` on anything else."""
+        """Return act, dur and imp of a local impersonation ticket; ``ValueError`` on anything else."""
         act, dur = claims["act"], claims["dur"]
         if purpose != LOGIN or issuer != self._ring._local_issuer:
             raise ValueError("impersonation context")
@@ -128,7 +146,10 @@ class TrocTokenCodec:
             raise ValueError("actor")
         if type(dur) is not int or not _MIN_DURATION <= dur <= _MAX_DURATION:
             raise ValueError("duration")
-        return {"act": act, "dur": dur}
+        imp = claims["imp"]
+        if not _canonical_uuid(imp):
+            raise ValueError("impersonation id")
+        return {"act": act, "dur": dur, "imp": imp}
 
     def _check_claims(self, claims: dict, issuer: str, purpose: str, subjects, kid: str, now: float) -> None:
         """Raise unless the authenticated claims match the trusted record."""
