@@ -620,17 +620,32 @@ class PolicyAdapter:
 
         Args:
             key: The condition key, which must be a non-empty string.
-            value: A bool for is_manager; otherwise a scalar bool, int, finite
-                float or str, or a non-empty list or tuple of those scalars.
+            value: A bool for is_manager; otherwise a scalar bool, signed 64-bit
+                int, finite float or str, or a non-empty list or tuple of those
+                scalars. Strings and the key must be encodable as UTF-8.
 
         Returns:
             None when the engine can compare the value, otherwise a reason.
         """
-        if not isinstance(key, str) or not key:
+
+        def valid_text(item: str) -> bool:
+            # A lone surrogate makes the engine reject the whole policy JSON.
+            try:
+                item.encode("utf-8")
+            except UnicodeEncodeError:
+                return False
+            return True
+
+        if not isinstance(key, str) or not key or not valid_text(key):
             return f"unsupported condition key: {key!r}"
 
         def valid_scalar(item: Any) -> bool:
-            return isinstance(item, (bool, int, str)) or (isinstance(item, float) and math.isfinite(item))
+            if isinstance(item, str):
+                return valid_text(item)
+            # So does an integer the engine cannot hold.
+            if isinstance(item, int):
+                return -(2**63) <= item < 2**63
+            return isinstance(item, float) and math.isfinite(item)
 
         if key == "is_manager":
             valid = isinstance(value, bool)

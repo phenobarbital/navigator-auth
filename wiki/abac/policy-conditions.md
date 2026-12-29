@@ -29,7 +29,8 @@ evaluator. Policies loaded from storage (DB or YAML) do not support them. See Go
 
 **Supported values.** A condition value is one of:
 
-- a scalar: `bool`, `int`, a finite `float`, or `str`; or
+- a scalar: `bool`, an `int` that fits in signed 64 bits, a finite `float`, or a `str` that can be
+  encoded as UTF-8; or
 - a non-empty `list` (or `tuple`) of those scalars, which matches when the attribute equals any item.
 
 `PDP.add_policy` rejects any other value for both ALLOW and DENY policies and names the key in the
