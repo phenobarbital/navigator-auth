@@ -5,7 +5,8 @@ resolver = "2"
 [workspace.dependencies]
 pyo3 = { version = "0.29", features = ["extension-module"] }
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# float_roundtrip: policy values must parse to the exact f64 Python wrote.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 rayon = "1.10"
 glob-match = "0.2"
 regex = "1.10"

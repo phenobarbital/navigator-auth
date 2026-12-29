@@ -1308,6 +1308,18 @@ mod tests {
     }
 
     #[test]
+    fn test_parsed_floats_match_the_written_value() {
+        // Python writes these reprs into the policy JSON; the attribute arrives as the exact f64.
+        for (text, value) in [
+            ("0.9452706955539223", 0.9452706955539223_f64),
+            ("0.30000000000000004", 0.1 + 0.2),
+        ] {
+            let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert!(compare_json_nums(&parsed, &value.into()), "{text}");
+        }
+    }
+
+    #[test]
     fn test_context_defaults_are_empty() {
         let policy = wire_policy("allow", r#"{"groups": ["*"]}"#);
         assert!(policy.conditions.context.is_empty());
