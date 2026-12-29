@@ -608,3 +608,20 @@ async def test_jwt_on_excluded_route(monkeypatch, allowed):
         assert bool(request.get("authenticated")) is allowed
     cookie.assert_not_awaited()
     assert SESSION_OBJECT not in request and SESSION_REQUEST_KEY not in request
+
+
+@pytest.mark.asyncio
+async def test_refused_token_keeps_handler_session(monkeypatch):
+    """A refused token installs nothing, so a session the excluded handler opens is not dropped."""
+    auth = _auth(monkeypatch, backends={"BasicAuth": _mapper()}, verify_exceptions=AsyncMock(return_value=True))
+    _wire(monkeypatch, auth, record=_record(), allowed=False)
+    opened = MagicMock(is_changed=True)
+
+    async def handler(request):
+        request[SESSION_OBJECT] = request[SESSION_REQUEST_KEY] = opened
+        return web.Response()
+
+    request = _request(_dedicated())
+    await auth.auth_middleware(request, handler)
+    assert request[SESSION_OBJECT] is opened and request[SESSION_REQUEST_KEY] is opened
+    assert opened.is_changed is True

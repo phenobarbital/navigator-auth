@@ -2663,8 +2663,10 @@ class AuthHandler:
                 except Exception:
                     pass  # Best-effort: if token is invalid, proceed unauthenticated
                 if dedicated is not None:
+                    installed = False
                     try:
                         await self._impersonated_request(request, dedicated)
+                        installed = True
                     except web.HTTPServiceUnavailable:
                         raise
                     except Exception as err:  # pylint: disable=W0703
@@ -2673,7 +2675,9 @@ class AuthHandler:
                     try:
                         return await handler(request)
                     finally:
-                        self._detach_impersonation(request)
+                        # A refused token installed nothing: a session the handler opens must survive.
+                        if installed:
+                            self._detach_impersonation(request)
             return await handler(request)
         self.logger.debug(":: AUTH MIDDLEWARE ::")
         try:
