@@ -496,10 +496,7 @@ class PolicyEvaluator:
                     "exclude_groups": list(policy._subjects.exclude_groups),
                     "exclude_users": list(policy._subjects.exclude_users),
                 },
-                "conditions": {
-                    "environment": policy._env_conditions,
-                    "is_manager": _manager_only(policy)
-                },
+                "conditions": {"environment": policy._env_conditions, "is_manager": _manager_only(policy)},
                 "priority": policy.priority,
                 "enforcing": policy.enforcing,
                 # Tenant scope — 1 = global/inheritable sentinel (FEAT-092)
