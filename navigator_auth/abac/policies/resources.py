@@ -4,7 +4,7 @@ Resource.
 Evaluates a Resource Object.
 """
 
-from typing import List, Optional, Set, Pattern, Dict, Any, Mapping
+from typing import List, Optional, Set, Pattern, Any, Mapping
 import logging
 import re
 import fnmatch
@@ -130,7 +130,7 @@ class CredentialSubjectError(ValueError):
     """Report invalid credential policy configuration without echoing input."""
 
 
-_AUTH_METHODS = frozenset({"apikey", "bearer", "cookie", "django", "partner", "token"})
+_AUTH_METHODS = frozenset({"apikey", "bearer", "cookie", "django", "entra", "partner", "token"})
 _I64_MIN = -(2**63)
 _I64_MAX = 2**63 - 1
 _CREDENTIAL_SUBJECT_ERROR = "Invalid credential subject selector"

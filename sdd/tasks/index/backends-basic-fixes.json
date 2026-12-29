@@ -1,0 +1,99 @@
+{
+  "feature": "backends-basic-fixes",
+  "feature_id": "FEAT-148",
+  "spec": "sdd/specs/backends-basic-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-28T23:45:33Z",
+  "completed_at": "2026-12-28T23:57:59+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_mfa_review_fixes_gate.py",
+          "tests/test_mfa_minimum_mode.py",
+          "tests/test_mfa_basic_auth_hook.py",
+          "tests/test_mfa_review_fixes_oauth2.py",
+          "tests/test_basic_auth.py",
+          "tests/test_troctoken_impersonation.py",
+          "tests/test_login_protection_docs.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:5411729dd373c80e05f7cec5904911442ab5ead49767f9563b0315a8693aeea5"
+  },
+  "tasks": [
+    {
+      "id": "TASK-419",
+      "slug": "login-code-limits",
+      "title": "Limit the e-mail codes a password login sends",
+      "feature_id": "FEAT-148",
+      "feature": "backends-basic-fixes",
+      "spec": "sdd/specs/backends-basic-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: only navigator_auth/mfa/login.py and MFA tests.",
+      "assigned_to": null,
+      "started_at": "2026-12-28T23:47:17+00:00",
+      "completed_at": "2026-12-28T23:54:08+00:00",
+      "file": "sdd/tasks/completed/TASK-419-login-code-limits.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-420",
+      "slug": "check-credentials-live-session",
+      "title": "Answer check_credentials only from the live session",
+      "feature_id": "FEAT-148",
+      "feature": "backends-basic-fixes",
+      "spec": "sdd/specs/backends-basic-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: only navigator_auth/backends/basic.py and tests/test_basic_auth.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-28T23:47:17+00:00",
+      "completed_at": "2026-12-28T23:54:13+00:00",
+      "file": "sdd/tasks/completed/TASK-420-check-credentials-live-session.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-421",
+      "slug": "login-fixes-documentation",
+      "title": "Documentation — login-attack-protection.md, session-invalidation.md",
+      "feature_id": "FEAT-148",
+      "feature": "backends-basic-fixes",
+      "spec": "sdd/specs/backends-basic-fixes.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-419",
+        "TASK-420"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-419: documents the 429 rate_limited refusal it adds (navigator_auth/mfa/login.py). TASK-420: documents the 401 for ended sessions it adds (navigator_auth/backends/basic.py).",
+      "assigned_to": null,
+      "started_at": "2026-12-28T23:47:17+00:00",
+      "completed_at": "2026-12-28T23:57:59+00:00",
+      "file": "sdd/tasks/completed/TASK-421-login-fixes-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

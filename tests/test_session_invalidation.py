@@ -26,7 +26,7 @@ import navigator_auth.handlers.session_invalidation as session_invalidation
 from navigator_auth import AuthHandler, conf as auth_conf
 from navigator_auth.exceptions import UserNotFound
 from navigator_auth.handlers.recovery.handler import PasswordRecoveryHandler
-from navigator_auth.handlers.recovery.revoke import SessionRevoker
+from navigator_auth.handlers.recovery.revoke import RevocationError, SessionRevoker
 from navigator_auth.handlers.session_invalidation import (
     InvalidationRequest,
     SessionInvalidationHandler,
@@ -897,3 +897,106 @@ async def test_password_reset_deletes_session(live):
         await pool.disconnect()
 
     assert await conn.get(f"session:{data['session_id']}") is None
+
+
+@pytest.mark.asyncio
+async def test_revocation_kills_impersonation(live):
+    """Target and actor indexes are revoked through both SessionRevoker entry points."""
+    target_login = await _login(live, "feat127_normaluser", "NormalP@ss1234")
+    actor_login = await _login(live, "feat127_superuser", "SuperP@ss1234")
+    target = target_login["user_id"]
+    actor = actor_login["user_id"]
+    conn = await _session_redis(live)
+    revoker = SessionRevoker(conn.connection_pool)
+    request = SimpleNamespace(app=live.server.app)
+    direct = {
+        target: "impersonation-direct-target",
+        actor: "impersonation-direct-actor",
+    }
+    purged = {
+        target: "impersonation-purge-target",
+        actor: "impersonation-purge-actor",
+    }
+    untouched = "impersonation-untouched"
+    keys = [f"auth:impersonation:{uid}" for uid in (target, actor)]
+    try:
+        await conn.sadd(keys[0], direct[target], purged[target])
+        await conn.sadd(keys[1], direct[actor], purged[actor])
+        await conn.set(f"session:{direct[target]}", "target-direct")
+        await conn.set(f"session:{direct[actor]}", "actor-direct")
+        await conn.set(f"session:{purged[target]}", "target-purge")
+        await conn.set(f"session:{purged[actor]}", "actor-purge")
+        await conn.set(f"session:{untouched}", "other-user")
+        await conn.set(f"user:impersonation:{untouched}", "other-user")
+
+        target_user = SimpleNamespace(user_id=target, username=None)
+        actor_user = SimpleNamespace(user_id=actor, username=None)
+        assert await revoker.revoke_user(None, target_user) == 2
+        assert await revoker.revoke_user(None, actor_user) == 2
+
+        assert await conn.get(f"session:{direct[target]}") is None
+        assert await conn.get(f"session:{direct[actor]}") is None
+        assert await conn.get(f"session:{purged[target]}") is None
+        assert await conn.get(f"session:{purged[actor]}") is None
+        assert await conn.get(f"session:{untouched}") == "other-user"
+        assert await conn.get(f"user:impersonation:{untouched}") == "other-user"
+        assert await conn.get(f"session:{target_login['session_id']}") is not None
+        assert await conn.get(f"session:{actor_login['session_id']}") is not None
+        assert await conn.smembers(keys[0]) == set()
+        assert await conn.smembers(keys[1]) == set()
+
+        await conn.sadd(keys[0], purged[target])
+        await conn.sadd(keys[1], purged[actor])
+        await conn.set(f"session:{purged[target]}", "target-purge")
+        await conn.set(f"session:{purged[actor]}", "actor-purge")
+        failures = []
+        counts = await revoker.purge_user_sessions(request, [target, actor], failures)
+        assert failures == []
+        assert counts[target]["session"] == 2
+        assert counts[actor]["session"] == 2
+        assert await conn.get(f"session:{purged[target]}") is None
+        assert await conn.get(f"session:{purged[actor]}") is None
+        assert await conn.get(f"session:{target_login['session_id']}") is None
+        assert await conn.get(f"session:{actor_login['session_id']}") is None
+    finally:
+        await conn.delete(
+            *keys,
+            f"session:{direct[target]}",
+            f"session:{direct[actor]}",
+            f"session:{purged[target]}",
+            f"session:{purged[actor]}",
+            f"session:{untouched}",
+            f"user:impersonation:{untouched}",
+        )
+
+
+@pytest.mark.asyncio
+async def test_revoke_impersonations_failure_is_reported(live, monkeypatch):
+    """A failed index read is reported and leaves the index for retry, including strict mode."""
+    user_id = (await _login(live, "feat127_normaluser", "NormalP@ss1234"))["user_id"]
+    conn = await _session_redis(live)
+    revoker = SessionRevoker(conn.connection_pool)
+    key = f"auth:impersonation:{user_id}"
+    sid = "impersonation-failure"
+
+    async def failing_smembers(self, name):
+        if name == key:
+            raise ConnectionError("session Redis unavailable")
+        return await original_smembers(self, name)
+
+    original_smembers = aioredis.Redis.smembers
+    monkeypatch.setattr(aioredis.Redis, "smembers", failing_smembers)
+    try:
+        await conn.sadd(key, sid)
+        failures = []
+        assert await revoker.revoke_impersonations(None, user_id, failures) == 0
+        assert failures == ["session_delete"]
+        assert await original_smembers(conn, key) == {sid}
+
+        revoker._mark_refresh_epoch = AsyncMock()
+        revoker._revoke_jtis = AsyncMock(return_value=0)
+        with pytest.raises(RevocationError, match="session_delete"):
+            await revoker.revoke_user(None, SimpleNamespace(user_id=user_id, username="failure"), strict=True)
+        assert await original_smembers(conn, key) == {sid}
+    finally:
+        await conn.delete(key, f"session:{sid}")

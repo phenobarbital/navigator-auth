@@ -46,6 +46,7 @@ from navconfig import config
 import jsonpickle
 import redis.asyncio as aioredis
 
+from ...decorators import impersonator_of
 from ...identities import AuthUser
 from ...events import UserLoggedIn, publish
 from ...events.dispatcher import new_trace
@@ -1974,6 +1975,8 @@ class Oauth2Provider(BaseAuthBackend):
         scopes = requested_scope.split()
 
         # Check user session.
+        if await impersonator_of(request) is not None:
+            return self._error_response("access_denied", "Not available while impersonating.", status=403)
         session = await self.check_session(request)
         if not session:
             self._redirect_to_login(request, data)
@@ -2184,6 +2187,8 @@ class Oauth2Provider(BaseAuthBackend):
                     )
 
                 # Resolve authenticated user from session — NEVER from client.user.
+                if await impersonator_of(request) is not None:
+                    return self._error_response("access_denied", "Not available while impersonating.", status=403)
                 session_user = await self.check_session(request)
                 if not session_user:
                     return self._error_response("access_denied", "User not authenticated.", status=401)
@@ -2397,9 +2402,10 @@ class Oauth2Provider(BaseAuthBackend):
                 status = getattr(err, "status", None) or 401
                 return await self._render_login_error(request, data, "Login failed.", status=status)
             except MFARefused as err:
-                return await self._render_login_error(
-                    request, data, "Second factor is not available.", status=getattr(err, "status", 403) or 403
-                )
+                message = "Second factor is not available."
+                if err.code == "rate_limited":
+                    message = "Too many attempts. Please try again later."
+                return await self._render_login_error(request, data, message, status=getattr(err, "status", 403) or 403)
         if result.session is not None:
             if result.device:
                 response.set_cookie(
@@ -2595,7 +2601,8 @@ class Oauth2Provider(BaseAuthBackend):
                 except (FailedAuth, UserNotFound) as exc:
                     if guard is not None:
                         await guard.failure(request, username, admission, unknown_user=isinstance(exc, UserNotFound))
-                    raise web.HTTPBadRequest(reason=f"Auth: User not Found {exc}")
+                    # Same text for an unknown user and a wrong or missing password.
+                    raise web.HTTPBadRequest(reason="Auth: Invalid Credentials") from exc
                 except (ValidationError, InvalidAuth) as exc:
                     raise web.HTTPBadRequest(reason=f"Auth: User Invalid {exc}")
                 except Exception as exc:
@@ -3733,6 +3740,8 @@ class Oauth2Provider(BaseAuthBackend):
 
     async def list_grants(self, request):
         """GET /api/v1/oauth2/grants — list current user's authorized apps."""
+        if await impersonator_of(request) is not None:
+            return self._error_response("access_denied", "Not available while impersonating.", status=403)
         user_id = self._get_request_user_id(request)
         if not user_id:
             return self._error_response("unauthorized", "Not authenticated.", status=401)
@@ -3754,6 +3763,8 @@ class Oauth2Provider(BaseAuthBackend):
 
     async def revoke_grant(self, request):
         """DELETE /api/v1/oauth2/grants/{client_id} — revoke grant + cascade."""
+        if await impersonator_of(request) is not None:
+            return self._error_response("access_denied", "Not available while impersonating.", status=403)
         user_id = self._get_request_user_id(request)
         if not user_id:
             return self._error_response("unauthorized", "Not authenticated.", status=401)
@@ -4307,6 +4318,9 @@ class Oauth2Provider(BaseAuthBackend):
                 await self.device_code_storage.redis.delete(attempt_key)
             except Exception:
                 pass
+
+        if await impersonator_of(request) is not None:
+            return await device_error(403, "Not available while impersonating.", typed_code)
 
         # --- Require authenticated session ---
         session_user = await self.check_session(request)

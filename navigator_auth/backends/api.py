@@ -5,7 +5,10 @@ description: Single API Token Authentication
 """
 
 import asyncio
+import base64
+import binascii
 import hmac
+import inspect
 import re
 from aiohttp import hdrs
 from collections.abc import Callable, Awaitable
@@ -23,6 +26,8 @@ from ..conf import (
     ALLOWED_IP_TRUSTED_PROXIES,
     AUTH_API_KEY_IDENTITY_KEY,
     AUTH_MECHANISM_APIKEY,
+    AUTH_MECHANISM_ENTRA,
+    AUTH_MECHANISM_KEY,
     AUTH_USERID_ATTRIBUTE,
     AUTH_SESSION_OBJECT,
 )
@@ -41,6 +46,42 @@ BEARER_CHALLENGE_KEY: str = "_oauth2_bearer_challenge"
 
 #: Request key with what is known about the presented key: user_id, device_id, name. Read by the usage record.
 _APIKEY_ROW: str = "_apikey_row"
+
+#: FEAT-144: set only by ``AuthHandler.resource_middleware`` once a resource credential succeeded.
+RESOURCE_AUTH_DONE: str = "_navauth_resource_auth_done"
+
+
+class _ResourceIdentity(dict):
+    """The verified identity of a resource credential, shaped like a session."""
+
+    def __init__(self, userdata: dict, user: Any) -> None:
+        super().__init__(userdata)
+        self._user = user
+
+    def decode(self, key: str) -> Any:
+        """Return the verified user, or a stored value."""
+        return self._user if key == "user" else self[key]
+
+
+def resource_identity(request: web.Request) -> Optional[dict]:
+    """Return the request-scoped identity of an API-key or Entra credential, else None.
+
+    Such a credential has no session, so no check may read one for it, even beside a cookie.
+    """
+    mechanisms = (AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_ENTRA)
+    if request.get(RESOURCE_AUTH_DONE) is True and request.get(AUTH_MECHANISM_KEY) in mechanisms:
+        return _ResourceIdentity(request["userdata"], request.user)
+    return None
+
+
+def route_marked(request: web.Request, marker: str) -> bool:
+    """Tell whether the handler serving ``request``, or its view method, carries ``marker``."""
+    handler = getattr(request.match_info, "handler", None)
+    if getattr(handler, marker, False):
+        return True
+    if not inspect.isclass(handler):
+        return False
+    return bool(getattr(getattr(handler, request.method.lower(), None), marker, False))
 
 
 def _coded(err: AuthException, code: str) -> AuthException:
@@ -85,15 +126,61 @@ class APIKeyAuth(BaseAuthBackend):
     async def on_cleanup(self, app: web.Application):
         """Used to cleanup and shutdown any db connection."""
 
+    @staticmethod
+    def _basic_password(header: str) -> str | None:
+        """Extract a Basic password, returning None for malformed input."""
+        words = header.split(None, 1)
+        if len(words) != 2 or words[0].lower() != "basic":
+            return None
+        try:
+            decoded = base64.b64decode(words[1].strip(), validate=True).decode("utf-8")
+        except (binascii.Error, ValueError):
+            return None
+        _, separator, password = decoded.partition(":")
+        return password if separator else None
+
+    @staticmethod
+    def _explicit_key(request: web.Request) -> tuple[str | None, str | None]:
+        """Return (transport, key) of ``X-API-KEY``, else of ``?apikey=``; (None, None) without either."""
+        if "X-API-KEY" in request.headers:
+            return "header", request.headers.get("X-API-KEY")
+        if "apikey" in request.rel_url.query:
+            return "query", request.rel_url.query["apikey"]
+        return None, None
+
+    def resource_key(self, request: web.Request, *, basic: bool) -> tuple[str | None, str | None]:
+        """Return (transport, key) for a resource route: "header", "query" or "basic"; (None, None) when absent.
+
+        Raises:
+            web.HTTPUnauthorized: Duplicate headers, an empty explicit key, a repeated query key,
+                or a malformed Basic credential on a Basic-key route.
+        """
+        refusal = self._refusal(401, "apikey_invalid", "API Key: Invalid Token")
+        authorization = request.headers.getall(hdrs.AUTHORIZATION, [])
+        header_keys = request.headers.getall("X-API-KEY", [])
+        query_keys = request.rel_url.query.getall("apikey", [])
+        if len(authorization) > 1 or len(header_keys) > 1 or len(query_keys) > 1:
+            raise refusal
+        if any(not key.strip() for key in (*header_keys, *query_keys)):
+            raise refusal
+        transport, key = self._explicit_key(request)
+        if transport:
+            return transport, key
+        words = authorization[0].split(None, 1) if authorization else []
+        if not basic or not words or words[0].lower() != "basic":
+            return None, None
+        password = self._basic_password(authorization[0])
+        if not password:
+            raise refusal
+        return "basic", password
+
     async def get_payload(self, request):
         token = None
         mech = None
         try:
-            if "X-API-KEY" in request.headers:
-                token = request.headers.get("X-API-KEY")
-                mech = "api"
-            elif "apikey" in request.rel_url.query:
-                token = request.rel_url.query["apikey"]
+            transport, key = self._explicit_key(request)
+            if transport:
+                token = key
                 mech = "api"
             elif "Authorization" in request.headers:
                 # Bearer Token (jwt)
@@ -202,11 +289,12 @@ class APIKeyAuth(BaseAuthBackend):
             row = await conn.fetch_one(sql, payload["user_id"], payload["device_id"])
         return dict(row) if row else None
 
-    async def authorize(self, request: web.Request) -> Optional[dict]:
+    async def authorize(self, request: web.Request, *, token: Optional[str] = None) -> Optional[dict]:
         """Validate the API key of one request. Writes nothing to the session store.
 
         Args:
             request: The request that may present an API key.
+            token: The key already selected for this request; read from the request when omitted.
 
         Returns:
             None when the request carries no API key; otherwise the userdata of the key owner.
@@ -217,8 +305,11 @@ class APIKeyAuth(BaseAuthBackend):
             FailedAuth: 403 ``user_disabled`` — user missing or not active.
             web.HTTPServiceUnavailable: the key or its user could not be read.
         """
-        mech, token = await self.get_payload(request)
-        if mech != "api" or not token:
+        if token is None:
+            mech, token = await self.get_payload(request)
+            if mech != "api":
+                return None
+        if not token:
             return None
         payload = self._decode_key(token)
         if payload is None:
@@ -311,19 +402,20 @@ class APIKeyAuth(BaseAuthBackend):
         request: web.Request,
         handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
     ) -> web.StreamResponse:
+        if request.get(RESOURCE_AUTH_DONE) is True:
+            return await handler(request)
         request.user = None
         # avoid check system routes
         # avoid authorization backend on OPTION method:
         if request.method == hdrs.METH_OPTIONS:
             return await handler(request)
-        if "X-API-KEY" in request.headers or "apikey" in request.rel_url.query:
-            mech, token = await self.get_payload(request)
-            if mech == "api" and token:
-                # A key is judged even if an earlier backend authenticated: only open routes skip it.
-                earlier = request.pop("authenticated", False)
-                if not await self.verify_exceptions(request):
-                    return await self._apikey_request(request, handler, token)
-                request["authenticated"] = earlier
+        transport, token = self._explicit_key(request)
+        if token:
+            # A key is judged even if an earlier backend authenticated: only open routes skip it.
+            earlier = request.pop("authenticated", False)
+            if not await self.verify_exceptions(request):
+                return await self._apikey_request(request, handler, token, transport=transport)
+            request["authenticated"] = earlier
         if await self.verify_exceptions(request):
             return await handler(request)
         try:
@@ -355,17 +447,29 @@ class APIKeyAuth(BaseAuthBackend):
         request: web.Request,
         handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
         token: str,
+        *,
+        transport: str = "header",
     ) -> web.StreamResponse:
         """Serve one request that presents an API key: opt-in, authorization, request-scoped identity."""
         outcome, status, userdata = "invalid", 500, None
         try:
-            if not getattr(request.match_info.handler, "__allow_apikeys__", False):
+            if transport == "basic":
+                allowed = route_marked(request, "__allow_basic_apikeys__")
+            else:
+                # A method-level mark counts on resource routes only: other routes keep their behaviour.
+                resource_route = route_marked(request, "__allow_basic_apikeys__") or route_marked(
+                    request, "__allow_entra_bearer__"
+                )
+                allowed = getattr(request.match_info.handler, "__allow_apikeys__", False) or (
+                    resource_route and route_marked(request, "__allow_apikeys__")
+                )
+            if not allowed:
                 outcome = "not_allowed"
                 # Attribute the refusal to what the key claims; an open route decodes it in authorize().
                 request[_APIKEY_ROW] = {"name": None, **(self._decode_key(token) or {})}
                 raise self._refusal(403, "apikey_not_allowed", "API Key: not allowed on this resource")
             try:
-                userdata = await self.authorize(request)
+                userdata = await self.authorize(request, token=token)
                 user = await self.create_user(dict(userdata[AUTH_SESSION_OBJECT]))
             except AuthException as err:
                 outcome = {"apikey_expired": "expired", "user_disabled": "user_disabled"}.get(err.code, "invalid")
@@ -381,7 +485,7 @@ class APIKeyAuth(BaseAuthBackend):
             status = exc.status
             raise
         finally:
-            await self._record_usage(request, outcome, userdata, status)
+            await self._record_usage(request, outcome, userdata, status, transport=transport)
 
     async def _remote_host(self, client_ip: Optional[str]) -> str:
         """Reverse-DNS name of ``client_ip``, or "" on any failure, after at most 0.5 s."""
@@ -413,6 +517,8 @@ class APIKeyAuth(BaseAuthBackend):
         outcome: str,
         userdata: Optional[dict],
         status: int,
+        *,
+        transport: str = "header",
     ) -> None:
         """Write one ``apikey_usage`` audit record. Never raises.
 
@@ -433,6 +539,7 @@ class APIKeyAuth(BaseAuthBackend):
             fields = {
                 "outcome": outcome,
                 "status": status,
+                "transport": transport,
                 "user_id": row.get("user_id"),
                 "device_id": row.get("device_id"),
                 "key_name": row.get("name"),

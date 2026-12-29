@@ -102,7 +102,8 @@ class SecondFactorGate:
 
         Raises:
             FailedAuth: If the fresh account is disabled or its password hash changed.
-            MFARefused: If no factor is available or a dependency is unavailable.
+            MFARefused: If no factor is available, a dependency is unavailable, or too many
+                e-mail codes were requested (``rate_limited``, 429).
         """
         services = self._services
         uid = int(_field(user, self._uid_attr))
@@ -136,6 +137,11 @@ class SecondFactorGate:
                         )
                     code_hash = None
                     if evaluation.preferred == PROVIDER_EMAIL:
+                        # Own keys: a login must not spend the budget of verify and challenge.
+                        if not await services.user_limiter.check(f"login:{uid}") or not await services.ip_limiter.check(
+                            f"login:{_remote(request)}"
+                        ):
+                            raise MFARefused("rate_limited", "Too many login codes requested", status=429)
                         issued = await services.providers[PROVIDER_EMAIL].challenge(request, fresh)
                         code_hash = issued.get("code_hash")
                     token, _record = await services.store.issue(

@@ -85,6 +85,9 @@ struct ConditionSpec {
     environment: std::collections::HashMap<String, serde_json::Value>,
     #[serde(default)]
     is_manager: bool,
+    /// Request attributes a policy requires (key -> scalar or array of scalars).
+    #[serde(default)]
+    context: HashMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -107,6 +110,9 @@ struct UserContext {
     api_key_user_id: Option<i64>,
     #[serde(default)]
     api_key_device_id: Option<String>,
+    /// Scalar request attributes named by context conditions. Absent means none.
+    #[serde(default)]
+    attributes: HashMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -296,14 +302,24 @@ fn matches_subject(policy: &PolicyDef, user: &UserContext) -> bool {
         && spec.roles.is_empty()
 }
 
+/// Exact equality. Numbers compare by value (`1 == 1.0`) without rounding an
+/// integer through f64; a bool or a string never equals a number.
 fn compare_json_nums(v1: &serde_json::Value, v2: &serde_json::Value) -> bool {
-    if let (Some(i1), Some(i2)) = (v1.as_i64(), v2.as_i64()) {
-        return i1 == i2;
+    let integer = |v: &serde_json::Value| {
+        v.as_i64()
+            .map(i128::from)
+            .or_else(|| v.as_u64().map(i128::from))
+    };
+    let is_integer = |f: f64, i: i128| f.fract() == 0.0 && f as i128 == i;
+    match (integer(v1), integer(v2)) {
+        (Some(i1), Some(i2)) => i1 == i2,
+        (Some(i), None) => v2.as_f64().is_some_and(|f| is_integer(f, i)),
+        (None, Some(i)) => v1.as_f64().is_some_and(|f| is_integer(f, i)),
+        (None, None) => match (v1.as_f64(), v2.as_f64()) {
+            (Some(f1), Some(f2)) => f1 == f2,
+            _ => v1 == v2,
+        },
     }
-    if let (Some(f1), Some(f2)) = (v1.as_f64(), v2.as_f64()) {
-        return (f1 - f2).abs() < f64::EPSILON;
-    }
-    v1 == v2
 }
 
 /// Check environment conditions.
@@ -363,6 +379,34 @@ fn matches_hierarchy(policy: &PolicyDef, user: &UserContext, owner_reports_to: O
     false
 }
 
+/// Check context conditions. An absent attribute fails an allow policy and
+/// holds for a deny policy; a present one must equal the expected value or
+/// be in the expected array. An empty array never matches.
+fn matches_context(policy: &PolicyDef, user: &UserContext) -> bool {
+    let is_allow = policy.effect.to_lowercase() == "allow";
+    for (key, expected) in &policy.conditions.context {
+        let candidates = expected.as_array();
+        if candidates.is_some_and(Vec::is_empty) {
+            return false;
+        }
+
+        let Some(actual) = user.attributes.get(key) else {
+            if is_allow {
+                return false;
+            }
+            continue;
+        };
+        let matches = match candidates {
+            Some(items) => items.iter().any(|item| compare_json_nums(actual, item)),
+            None => compare_json_nums(actual, expected),
+        };
+        if !matches {
+            return false;
+        }
+    }
+    true
+}
+
 /// Check whether a policy's tenant scope matches the request tenant (FEAT-092).
 ///
 /// A policy is in scope when its org_id / client_id is 1 (global/inheritable)
@@ -411,6 +455,9 @@ fn evaluate_resource(
             continue;
         }
         if !matches_hierarchy(policy, user, owner_reports_to) {
+            continue;
+        }
+        if !matches_context(policy, user) {
             continue;
         }
 
@@ -512,6 +559,37 @@ fn parse_user_context(user_context: &Bound<'_, PyDict>) -> PyResult<UserContext>
         _ => (None, None),
     };
 
+    let mut attributes: HashMap<String, serde_json::Value> = HashMap::new();
+    if let Some(values) = user_context
+        .get_item("attributes")?
+        .and_then(|value| value.cast_into::<PyDict>().ok())
+        // Numeric conversion can run Python code. Iterate over a private copy.
+        .and_then(|values| values.copy().ok())
+    {
+        for (key, value) in values {
+            let Ok(key) = key.extract::<String>() else {
+                continue;
+            };
+            let parsed = if value.is_instance_of::<PyBool>() {
+                value.extract::<bool>().ok().map(serde_json::Value::Bool)
+            } else if value.is_instance_of::<pyo3::types::PyInt>() {
+                // Beyond i64 the value is left out, never rounded into a float.
+                value.extract::<i64>().ok().map(serde_json::Value::from)
+            } else if value.is_instance_of::<pyo3::types::PyFloat>() {
+                value
+                    .extract::<f64>()
+                    .ok()
+                    .and_then(serde_json::Number::from_f64)
+                    .map(serde_json::Value::Number)
+            } else {
+                value.extract::<String>().ok().map(serde_json::Value::String)
+            };
+            if let Some(parsed) = parsed {
+                attributes.insert(key, parsed);
+            }
+        }
+    }
+
     Ok(UserContext {
         username: user_context
             .get_item("username")?
@@ -534,6 +612,7 @@ fn parse_user_context(user_context: &Bound<'_, PyDict>) -> PyResult<UserContext>
             .and_then(|v| v.extract::<String>().ok()),
         api_key_user_id,
         api_key_device_id,
+        attributes,
     })
 }
 
@@ -748,6 +827,8 @@ fn rs_pep(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(evaluate_single, m)?)?;
     // Lets the Python loader refuse constrained policies on an older build.
     m.add("CREDENTIAL_SUBJECTS_V1", true)?;
+    // Lets the Python serializer refuse context conditions on an older build.
+    m.add("CONTEXT_CONDITIONS_V1", true)?;
     Ok(())
 }
 
@@ -884,6 +965,7 @@ mod tests {
             auth_mechanism: None,
             api_key_user_id: None,
             api_key_device_id: None,
+            attributes: HashMap::new(),
         };
 
         let env = EnvironmentContext {
@@ -935,6 +1017,7 @@ mod tests {
             auth_mechanism: None,
             api_key_user_id: None,
             api_key_device_id: None,
+            attributes: HashMap::new(),
         };
         let env = EnvironmentContext {
             hour: 10,
@@ -1057,6 +1140,7 @@ mod tests {
             auth_mechanism: None,
             api_key_user_id: None,
             api_key_device_id: None,
+            attributes: HashMap::new(),
         };
         let env = EnvironmentContext {
             hour: 10,
@@ -1106,6 +1190,7 @@ mod tests {
             auth_mechanism: None,
             api_key_user_id: None,
             api_key_device_id: None,
+            attributes: HashMap::new(),
         }
     }
 
@@ -1162,6 +1247,88 @@ mod tests {
                  "actions": ["uri:read"], "subjects": {subjects}}}"#
         ))
         .unwrap()
+    }
+
+    /// Build a policy from the literal wire JSON of its `conditions.context` mapping.
+    fn context_policy(effect: &str, context: &str) -> PolicyDef {
+        serde_json::from_str(&format!(
+            r#"{{"name": "p", "effect": "{effect}", "resources": ["uri:*"], "actions": ["uri:read"],
+                 "subjects": {{"groups": ["*"]}}, "conditions": {{"context": {context}}}}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn test_context_condition_contract() {
+        for effect in ["allow", "deny"] {
+            for (context, actual, matches) in [
+                (r#"{"x": true}"#, None, effect == "deny"),
+                (r#"{"x": true}"#, Some("true"), true),
+                (r#"{"x": true}"#, Some("false"), false),
+                (r#"{"x": ["otp", "passkey"]}"#, Some(r#""passkey""#), true),
+                (r#"{"x": ["otp", "passkey"]}"#, Some(r#""bearer""#), false),
+                (r#"{"x": []}"#, Some("1"), false),
+                (r#"{"x": []}"#, None, false),
+                (r#"{"x": true}"#, Some("1"), false),
+                (r#"{"x": [1]}"#, Some("true"), false),
+                (r#"{"x": 1.0}"#, Some("1"), true),
+            ] {
+                let policy = context_policy(effect, context);
+                let mut user = subject("alice", true);
+                if let Some(value) = actual {
+                    user.attributes
+                        .insert("x".into(), serde_json::from_str(value).unwrap());
+                }
+                assert_eq!(
+                    matches_context(&policy, &user),
+                    matches,
+                    "{effect}: {context}, actual {actual:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_numbers_compare_without_rounding() {
+        for (left, right, equal) in [
+            ("1", "1.0", true),
+            ("9007199254740993", "9007199254740992.0", false),
+            ("9007199254740992", "9007199254740992.0", true),
+            ("9223372036854775807", "9223372036854775808.0", false),
+            ("0.0", "1e-17", false),
+            ("1", "1.5", false),
+            ("true", "1", false),
+            (r#""1""#, "1", false),
+        ] {
+            let l = serde_json::from_str(left).unwrap();
+            let r = serde_json::from_str(right).unwrap();
+            assert_eq!(compare_json_nums(&l, &r), equal, "{left} vs {right}");
+            assert_eq!(compare_json_nums(&r, &l), equal, "{right} vs {left}");
+        }
+    }
+
+    #[test]
+    fn test_parsed_floats_match_the_written_value() {
+        // Python writes these reprs into the policy JSON; the attribute arrives as the exact f64.
+        for (text, value) in [
+            ("0.9452706955539223", 0.9452706955539223_f64),
+            ("0.30000000000000004", 0.1 + 0.2),
+        ] {
+            let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert!(compare_json_nums(&parsed, &value.into()), "{text}");
+        }
+    }
+
+    #[test]
+    fn test_context_defaults_are_empty() {
+        let policy = wire_policy("allow", r#"{"groups": ["*"]}"#);
+        assert!(policy.conditions.context.is_empty());
+        assert!(matches_context(&policy, &subject("alice", true)));
+
+        let user: UserContext =
+            serde_json::from_str(r#"{"username": "alice", "authenticated": true}"#).unwrap();
+        assert!(user.attributes.is_empty());
+        assert!(matches_context(&policy, &user));
     }
 
     fn method_request(method: &str) -> UserContext {

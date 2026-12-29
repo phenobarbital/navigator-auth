@@ -275,7 +275,7 @@ async def test_migration_runs_002_after_001():
             return FakeCtx()
 
     await migrations.ensure_identity_columns(FakePool())
-    assert len(executed_sql) == 9
+    assert len(executed_sql) == 11
     assert "provider_user_id" in executed_sql[0]
     assert "id_token" in executed_sql[1]
     assert "key_version TYPE INTEGER" in executed_sql[2]
@@ -288,6 +288,9 @@ async def test_migration_runs_002_after_001():
     assert "CREATE VIEW auth.vw_users" in executed_sql[7]
     # FEAT-138: 009 adds duration and expiration to auth.api_keys.
     assert "auth.api_keys" in executed_sql[8]
+    # FEAT-144: 010 rotation lineage, then 011 Azure tenant binding.
+    assert "rotated_from" in executed_sql[9]
+    assert "azure_tenant_id" in executed_sql[10]
 
 
 @pytest.mark.asyncio

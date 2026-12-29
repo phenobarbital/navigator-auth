@@ -30,6 +30,7 @@ from navigator_auth.backends.troc import TrocToken
 from navigator_auth.conf import REDIS_AUTH_URL
 from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth, UserNotFound
 from navigator_auth.handlers import setup_handlers
+from navigator_auth.handlers.users import session as session_module
 from navigator_auth.handlers.users.session import UserSession
 from navigator_auth.libs.cipher import Cipher
 from navigator_auth.libs.token_replay import JTI_MAX_LENGTH, JTI_TTL_MARGIN, claim_jti, get_jti
@@ -406,9 +407,17 @@ async def test_middleware_does_not_spend_token(backend):
     claim.assert_not_awaited()
 
 
+@pytest.fixture(autouse=True)
+def _no_group_superuser(monkeypatch):
+    """The issuer tests stub the identity store, so they have no membership table either."""
+    monkeypatch.setattr(session_module, "is_stored_superuser", AsyncMock(return_value=False))
+
+
 def _issuer_session(*, superuser=True) -> SessionData:
     """Build the real dict-like session object used by the issuer."""
-    return SessionData(data={SESSION_KEY: "issuer-session", AUTH_SESSION_OBJECT: {"superuser": superuser}})
+    return SessionData(
+        data={SESSION_KEY: "issuer-session", AUTH_SESSION_OBJECT: {"superuser": superuser, "user_id": 7}}
+    )
 
 
 def _issuer_handler(*, session=None, userid="42") -> UserSession:
@@ -445,25 +454,16 @@ async def test_issuer_requires_first_party_before_session_lookup(delegated, erro
 
 @pytest.mark.asyncio
 async def test_issuer_ticket_logs_in_once_without_leaking(caplog, backend):
-    """An issued local ticket has the response boundary and login replay semantics."""
+    """An issued local ticket keeps the response boundary; its login is in test_troctoken_impersonation."""
     handler = _issuer_handler()
     response = await handler.gen_token(_issuer_request(backend))
     payload = json.loads(response.body)
 
-    assert set(payload) == {"token", "expires_at"}
+    assert set(payload) == {"token", "expires_at", "duration"}
     assert isinstance(payload["expires_at"], int)
     assert "uri" not in payload
     assert response.headers["Cache-Control"] == "no-store"
     assert payload["token"] not in caplog.text
-
-    login_request = make_mocked_request(
-        "POST",
-        "/api/v1/login",
-        headers={"Authorization": f"TrocToken {payload['token']}"},
-    )
-    assert (await backend.authenticate(login_request))["token"] == "jwt"
-    with pytest.raises(InvalidAuth):
-        await backend.authenticate(login_request)
 
 
 @pytest.mark.asyncio
@@ -499,8 +499,8 @@ async def test_issuer_rejects_untrusted_subjects(backend, case, userid):
     """Every denial is a no-store 403 and never spends an issuance reservation."""
     session = _issuer_session(superuser=case != "non_superuser")
     handler = _issuer_handler(session=session, userid=userid)
-    issue = MagicMock(wraps=backend.codec.issue_troc_login)
-    backend.codec.issue_troc_login = issue
+    issue = MagicMock(wraps=backend.codec.issue_impersonation)
+    backend.codec.issue_impersonation = issue
     if case == "no_session":
         handler.session.side_effect = web.HTTPForbidden(reason="Unauthorized")
     elif case == "unknown":

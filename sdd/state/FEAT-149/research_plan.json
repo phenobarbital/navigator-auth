@@ -1,0 +1,226 @@
+{
+  "schema_version": "1.0",
+  "mode_hint": "enrichment",
+  "rationale": "Feature-shaped request that overlaps FEAT-146 (PR #736, open, all tasks closed). Research must cover dev and that branch.",
+  "queries": [
+    {
+      "id": "Q001",
+      "intent": "Orient on gen_token and TrocToken",
+      "type": "wiki_query",
+      "priority": 0,
+      "params": {
+        "question": "TrocToken gen_token login ticket session"
+      }
+    },
+    {
+      "id": "Q002",
+      "intent": "Orient on audit sinks",
+      "type": "wiki_query",
+      "priority": 0,
+      "params": {
+        "question": "AuditLog audit events"
+      }
+    },
+    {
+      "id": "Q003",
+      "intent": "Orient on bearer middleware",
+      "type": "wiki_query",
+      "priority": 0,
+      "params": {
+        "question": "get_session bearer middleware token session"
+      }
+    },
+    {
+      "id": "Q004",
+      "intent": "FEAT-146 branch: gen_token issuer, duration and actor handling",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "navigator_auth/handlers/users/session.py",
+        "ref": "origin/feat-FEAT-146-troctoken-impersonation"
+      }
+    },
+    {
+      "id": "Q005",
+      "intent": "FEAT-146 branch: redemption, isolated session, deadline",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "navigator_auth/backends/troc.py",
+        "ref": "origin/feat-FEAT-146-troctoken-impersonation"
+      }
+    },
+    {
+      "id": "Q006",
+      "intent": "How open_session picks and writes a session (verify requester claim F002)",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "navigator_auth/backends/basic.py"
+      }
+    },
+    {
+      "id": "Q007",
+      "intent": "JWT issuing, issuer verification, token index and revocation",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "navigator_auth/backends/idp/__init__.py"
+      }
+    },
+    {
+      "id": "Q008",
+      "intent": "Bearer path of the auth middleware: where an in-memory session could be built",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "navigator_auth/auth.py"
+      }
+    },
+    {
+      "id": "Q009",
+      "intent": "Every other place that decodes a bearer or loads a session and would need the new issuer",
+      "type": "grep",
+      "priority": 1,
+      "params": {
+        "pattern": "decode_token\\(|get_session\\(|_idp\\.get_payload",
+        "path": "navigator_auth"
+      }
+    },
+    {
+      "id": "Q010",
+      "intent": "get_session/new_session/save_session behaviour (verify requester claim F007)",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "../navigator-session/navigator_session/storages/redis.py"
+      }
+    },
+    {
+      "id": "Q011",
+      "intent": "Event classes and registration",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "navigator_auth/events/types.py"
+      }
+    },
+    {
+      "id": "Q012",
+      "intent": "How AuditLog consumes events and what it stores",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "navigator_auth/abac/audit.py"
+      }
+    },
+    {
+      "id": "Q013",
+      "intent": "Migration and table conventions",
+      "type": "grep",
+      "priority": 2,
+      "params": {
+        "pattern": "CREATE TABLE",
+        "path": "navigator_auth/migrations"
+      }
+    },
+    {
+      "id": "Q014",
+      "intent": "first_party_only, superuser and group checks; FEAT-146 restrictions",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "navigator_auth/decorators.py",
+        "ref": "origin/feat-FEAT-146-troctoken-impersonation"
+      }
+    },
+    {
+      "id": "Q015",
+      "intent": "Revocation of impersonation sessions",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "navigator_auth/handlers/recovery/revoke.py",
+        "ref": "origin/feat-FEAT-146-troctoken-impersonation"
+      }
+    },
+    {
+      "id": "Q016",
+      "intent": "Existing JWT issuers and urn conventions",
+      "type": "grep",
+      "priority": 2,
+      "params": {
+        "pattern": "urn:Navigator|AUTH_TOKEN_ISSUER",
+        "path": "navigator_auth"
+      }
+    },
+    {
+      "id": "Q017",
+      "intent": "Admin group definitions usable for the actor check",
+      "type": "grep",
+      "priority": 2,
+      "params": {
+        "pattern": "superuser|adminis|ADMIN_GROUP",
+        "path": "navigator_auth"
+      }
+    },
+    {
+      "id": "Q018",
+      "intent": "Commits and review fixes of FEAT-146",
+      "type": "git_log",
+      "priority": 2,
+      "params": {
+        "path": ".",
+        "range": "dev..origin/feat-FEAT-146-troctoken-impersonation"
+      }
+    },
+    {
+      "id": "Q019",
+      "intent": "Recent changes to session and token code",
+      "type": "git_log",
+      "priority": 3,
+      "params": {
+        "path": "navigator_auth/backends/troc.py",
+        "since": "60.days.ago"
+      }
+    },
+    {
+      "id": "Q020",
+      "intent": "Tests and documentation of FEAT-146",
+      "type": "read",
+      "priority": 3,
+      "params": {
+        "path": "tests/test_troctoken_impersonation.py",
+        "ref": "origin/feat-FEAT-146-troctoken-impersonation"
+      }
+    }
+  ],
+  "expected_findings": [
+    "Issuance seam for kind negotiation",
+    "Whether F002 and F007 hold",
+    "Every bearer entry point the new issuer touches",
+    "Audit and event reuse",
+    "Overlap with PR #736"
+  ],
+  "meta": {
+    "source_signals": {
+      "named_entities": [
+        "gen_token",
+        "TrocToken",
+        "AuditLog",
+        "BasicAuth.open_session"
+      ],
+      "verbs": [
+        "adds",
+        "re-use"
+      ],
+      "polarity": "positive"
+    },
+    "estimated_budget_use": {
+      "wiki_queries": 3,
+      "files_read": 11,
+      "grep_calls": 4,
+      "git_calls": 2
+    }
+  }
+}

@@ -39,6 +39,7 @@ EXPECTED_ACTIONS = {
         "apikey:read",
         "apikey:create",
         "apikey:revoke",
+        "apikey:rotate",
     },
 }
 EXPECTED_RESOURCES = {

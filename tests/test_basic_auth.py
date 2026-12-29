@@ -17,12 +17,23 @@ import base64
 import json
 import secrets
 import warnings
+from unittest.mock import ANY, AsyncMock, MagicMock
 import pytest
 import pytest_asyncio
 from aiohttp import web
-from aiohttp.test_utils import TestServer, TestClient
-from navigator_session import SESSION_KEY
-from navigator_auth.backends.basic import BasicAuth
+from aiohttp.test_utils import TestServer, TestClient, make_mocked_request
+from multidict import CIMultiDict
+from redis.exceptions import RedisError
+from navigator_session import SESSION_ID, SESSION_KEY
+from navigator_auth.backends import abstract, basic
+from navigator_auth.backends.basic import BASIC_HEADER_LOGIN, BasicAuth
+from navigator_auth.exceptions import (
+    FailedAuth,
+    IdentityStoreUnavailable,
+    InvalidAuth,
+    MFARefused,
+    TooManyAttempts,
+)
 from tests.test_credential_envelope import make_envelope
 
 # All tests share one event loop so the server stays alive across tests.
@@ -1550,6 +1561,450 @@ async def test_post_with_envelope_logs_in(secure_app: TestClient, kind):
     assert "token" not in await replay.text()
 
 
+def _basic(user: str, password: str) -> str:
+    """Return the Authorization value of a Basic pair."""
+    return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def header_client():
+    """``BasicAuth.get_payload`` alone behind a route; ``opened`` records the envelopes it opens."""
+    backend = object.__new__(BasicAuth)
+    backend.username_attribute = "login"  # a configured alias, so both names are checked
+    backend.pwd_atrribute = "password"
+    opened = []
+
+    async def _open(envelope):
+        opened.append(envelope)
+        return ["inner", "secret"]
+
+    backend._open_envelope = _open
+
+    async def _handler(request: web.Request) -> web.Response:
+        if request.path == "/":  # the login dispatcher marks the request; "/resource" is any other route
+            request[BASIC_HEADER_LOGIN] = True
+        try:
+            return web.json_response(await backend.get_payload(request))
+        except InvalidAuth as err:
+            return web.json_response({"error": err.message}, status=err.status)
+
+    app = web.Application()
+    app.router.add_route("*", "/", _handler)
+    app.router.add_route("*", "/resource", _handler)
+    async with TestClient(TestServer(app)) as client:
+        client.backend, client.opened = backend, opened
+        yield client
+
+
+@pytest.mark.parametrize(
+    "values, expected",
+    [
+        (["Basic dGVzdDoxMjM0"], "basic"),
+        (["bAsIcEnCrYpTeD x"], "basicencrypted"),
+        (["Basic"], "basic"),
+        (["BasicEncrypted"], "basicencrypted"),
+        (["Basic\tx"], "basic"),
+        (["Basic x", "Basic y"], "basic"),
+        (["Bearer x", "Basic y"], "basic"),
+        (["Basic y", "Bearer x"], "basic"),
+        (["Bearer x, Basic y"], "basic"),
+        (['Digest username="a, basic b"'], None),
+        (['Digest username="a\\", basic b"'], None),
+        (['Digest username="a", Basic y'], "basic"),
+        (['Digest username="a, Basic y'], "basic"),
+        (["BasicOther x"], None),
+        (["BasicEncryptedX x"], None),
+        (["Bearer Basic"], None),
+        (["Bearer x"], None),
+        ([""], None),
+        ([], None),
+    ],
+)
+async def test_basic_login_scheme(values, expected):
+    """Every attempt is recognized, malformed or not, without reading a credential."""
+    request = make_mocked_request("POST", "/", headers=CIMultiDict([("Authorization", v) for v in values]))
+    assert BasicAuth._basic_login_scheme(request) == expected
+
+
+async def _expect(client: TestClient, status: int, result, **kwargs):
+    """Send one request to ``header_client`` and check its status and body."""
+    method = kwargs.pop("method", "POST")
+    resp = await client.request(method, kwargs.pop("url", "/"), **kwargs)
+    body = await resp.json()
+    assert resp.status == status, f"{kwargs!r}: {resp.status}: {body!r}"
+    assert body == ({"error": result} if status != 200 else result), f"{kwargs!r}: {body!r}"
+
+
+@pytest.mark.parametrize("value", ["Basic dGVzdDoxMjM0", "BasicEncrypted v1.x"])
+async def test_basic_header_ignored_outside_login(header_client, value):
+    """A protected route never takes a password from the header (AC7)."""
+    await _expect(header_client, 200, [None, None], url="/resource", headers={"Authorization": value})
+    assert header_client.opened == []
+
+
+async def test_basic_pair_supplied_vector(header_client):
+    """The example of the spec decodes to its pair with the flag off (AC1)."""
+    await _expect(header_client, 200, ["test", "1234"], headers={"Authorization": "Basic dGVzdDoxMjM0"})
+    header_client.backend._credentials_required = True
+    await _expect(header_client, 400, "Encrypted credentials required", headers={"Authorization": "Basic dGVzdDoxMjM0"})
+    assert header_client.opened == []
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (_basic("josé", "contraseña ✓"), ["josé", "contraseña ✓"]),
+        (_basic("ana", " a:b :c "), ["ana", " a:b :c "]),
+        ("bAsIc   " + _basic("ana", "x").split()[1], ["ana", "x"]),
+    ],
+)
+async def test_basic_pair_accepted(header_client, value, expected):
+    """UTF-8 names and colons and spaces of the password survive."""
+    await _expect(header_client, 200, expected, headers={"Authorization": value})
+    assert header_client.opened == []
+
+
+def _raw_basic(raw: bytes) -> str:
+    """Return the Authorization value of arbitrary pair bytes."""
+    return "Basic " + base64.b64encode(raw).decode()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        _basic("", "secret"),
+        _basic("ana", ""),
+        _raw_basic(b"nocolon"),
+        _raw_basic(b"ana:\xff\xfe"),
+        _basic("ana", "a\x00b"),
+        _basic("a\nna", "b"),
+        _basic("ana", "a\x7fb"),
+        _basic("ana", "a\x85b"),
+        "Basic dGVzdDoxMjM0!",
+        "Basic dGVzdDox_jM0",
+        "Basic YW5hOng",  # missing padding
+        "Basic YW5hOnh=",  # noncanonical trailing bits
+        "Basic YW5hOng==",
+    ],
+)
+async def test_basic_pair_refused(header_client, value):
+    """Every malformed pair gives the one fixed message."""
+    await _expect(header_client, 400, "Invalid Basic credentials", headers={"Authorization": value})
+    assert header_client.opened == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Basic",
+        "BasicEncrypted",
+        "Basic\tdGVzdDoxMjM0",
+        "Basic dGVz dDoxMjM0",
+        "Basic dGVzdDoxMjM0,",
+        "Basic dGVzdDoxMjM0, Bearer x",
+        "Bearer x, Basic dGVzdDoxMjM0",
+    ],
+)
+async def test_basic_header_modes_framing(header_client, value):
+    """One field, one scheme, spaces, one token."""
+    for required in (False, True):
+        header_client.backend._credentials_required = required
+        await _expect(header_client, 400, "Invalid Authorization header", headers={"Authorization": value})
+    assert header_client.opened == []
+
+
+async def test_basic_header_modes_repeated_field(header_client):
+    """A repeated field is refused in both orders."""
+    for values in (["Basic dGVzdDoxMjM0", "Bearer x"], ["Bearer x", "Basic dGVzdDoxMjM0"]):
+        headers = CIMultiDict([("Authorization", v) for v in values])
+        await _expect(header_client, 400, "Invalid Authorization header", headers=headers)
+    assert header_client.opened == []
+
+
+@pytest.mark.parametrize(
+    "required, value, status, result, opened",
+    [
+        (False, _basic("Encrypted", "v1.x"), 200, ["Encrypted", "v1.x"], []),
+        (False, _basic("encrypted", "plain"), 200, ["encrypted", "plain"], []),
+        (False, _basic("encrypted", "v1.x"), 400, "Encrypted credentials are not enabled", []),
+        (False, "BasicEncrypted v1.x", 400, "Encrypted credentials are not enabled", []),
+        (True, _basic("ana", "secret"), 400, "Encrypted credentials required", []),
+        (True, _basic("Encrypted", "v1.x"), 400, "Encrypted credentials required", []),
+        (True, _basic("encrypted", "v1.x"), 200, ["inner", "secret"], ["v1.x"]),
+        (True, _basic("encrypted", "plain"), 200, ["inner", "secret"], ["plain"]),
+        (True, _raw_basic(b"encrypted"), 400, "Invalid Basic credentials", []),
+        (True, _raw_basic(b"encrypted:"), 400, "Invalid Basic credentials", []),
+        (True, "BasicEncrypted v1.a.b.c.d", 200, ["inner", "secret"], ["v1.a.b.c.d"]),
+        (True, "basicencrypted v1.x", 200, ["inner", "secret"], ["v1.x"]),
+    ],
+)
+async def test_basic_header_modes_cells(header_client, required, value, status, result, opened):
+    """Every cell of the table; the opener gets the envelope exactly once, only when applicable."""
+    header_client.backend._credentials_required = required
+    await _expect(header_client, status, result, headers={"Authorization": value})
+    assert header_client.opened == opened
+
+
+async def test_basic_header_modes_bounds(header_client):
+    """5,476/5,477 encoded characters; the 4,096/4,097 envelope bound belongs to the opener."""
+    from navigator_auth.libs.credential_envelope import CredentialHandshake, ENVELOPE_MAX_LENGTH
+
+    header_client.backend._credentials_required = True
+    longest = _basic("encrypted", "e" * ENVELOPE_MAX_LENGTH)
+    assert len(longest.split()[1]) == 5476
+    await _expect(header_client, 200, ["inner", "secret"], headers={"Authorization": longest})
+    assert header_client.opened == ["e" * ENVELOPE_MAX_LENGTH]
+    header_client.opened.clear()
+    # Canonical Base64 one size over the bound, so only the length check can refuse it.
+    oversized = _basic("encrypted", "e" * (ENVELOPE_MAX_LENGTH + 2))
+    assert len(oversized.split()[1]) == 5480
+    await _expect(header_client, 400, "Invalid Basic credentials", headers={"Authorization": oversized})
+    assert header_client.opened == []
+    # The real opener, which refuses before touching its store.
+    store = CredentialHandshake.__new__(CredentialHandshake)
+    header_client.backend._handshake = store
+    header_client.backend._open_envelope = BasicAuth._open_envelope.__get__(header_client.backend)
+    too_long = "v1." + "e" * (ENVELOPE_MAX_LENGTH - 2)
+    assert len(too_long) == 4097
+    for value in ("BasicEncrypted " + too_long, _basic("encrypted", too_long)):
+        await _expect(header_client, 400, "Invalid encrypted credentials", headers={"Authorization": value})
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"data": b"", "headers": {"Content-Type": "application/json"}},
+        {"data": b"", "headers": {"Content-Type": "text/plain"}},
+        {"json": {}},
+        {"json": {"pow": "p", "unlock_code": "u"}},
+        {"data": {"pow": "p"}},
+        {"data": {"unlock_code": "u"}},
+    ],
+)
+async def test_basic_header_sources_allowed(header_client, kwargs):
+    """An empty or proof-only body leaves the header as the single source."""
+    headers = {"Authorization": "Basic dGVzdDoxMjM0", **kwargs.get("headers", {})}
+    await _expect(header_client, 200, ["test", "1234"], **{**kwargs, "headers": headers})
+    header_client.backend._credentials_required = True
+    headers["Authorization"] = "BasicEncrypted v1.x"
+    await _expect(header_client, 200, ["inner", "secret"], **{**kwargs, "headers": headers})
+    assert header_client.opened == ["v1.x"]
+
+
+_CREDENTIAL_NAMES = ("username", "password", "credentials", "login")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        *[{"params": {name: ""}} for name in _CREDENTIAL_NAMES],
+        *[{"json": {name: "x"}} for name in _CREDENTIAL_NAMES],
+        *[{"data": {name: ""}} for name in _CREDENTIAL_NAMES],
+        {"json": {"pow": "p", "extra": 1}},
+        {"json": ["pow"]},
+        {"json": None, "data": b"null", "headers": {"Content-Type": "application/json"}},
+        {"data": b"{not json", "headers": {"Content-Type": "application/json"}},
+        {"data": b"\xff", "headers": {"Content-Type": "application/json"}},
+        {"data": b"pow=p", "headers": {"Content-Type": "text/plain"}},
+        {"data": b"pow=p", "headers": {"Content-Type": "application/x-www-form-urlencoded; charset=nope"}},
+        {"data": b"--b--\r\n", "headers": {"Content-Type": "multipart/form-data; boundary=b"}},
+    ],
+)
+async def test_basic_header_sources_refused(header_client, kwargs):
+    """Any other credential source is refused before the envelope is opened."""
+    header_client.backend._credentials_required = True
+    headers = {"Authorization": "BasicEncrypted v1.x", **kwargs.get("headers", {})}
+    await _expect(header_client, 400, "Conflicting login credentials", **{**kwargs, "headers": headers})
+    assert header_client.opened == []
+
+
+async def test_basic_header_sources_get(header_client):
+    """A GET with either scheme is refused."""
+    for value in ("Basic dGVzdDoxMjM0", "BasicEncrypted v1.x"):
+        await _expect(
+            header_client, 400, "Invalid Authorization header", method="GET", headers={"Authorization": value}
+        )
+    assert header_client.opened == []
+
+
+def _auth_headers(value: str) -> dict:
+    """Login headers carrying ``value`` as Authorization."""
+    return {**BASIC_HEADERS, "Authorization": value}
+
+
+def _envelope_header(kind: str, envelope: str) -> dict:
+    """The two header spellings of an envelope."""
+    value = f"BasicEncrypted {envelope}" if kind == "scheme" else _basic("encrypted", envelope)
+    return _auth_headers(value)
+
+
+async def test_header_login_matches_body_login(live_app: TestClient):
+    """A Basic header login returns the body-login shape, a session and a usable refresh token (AC6)."""
+    body_login = await _login(live_app)
+    resp = await live_app.post(LOGIN_URL, headers=_auth_headers(_basic(TEST_USERNAME, TEST_PASSWORD)))
+    assert resp.status == 200, await resp.text()
+    assert resp.headers["Cache-Control"] == "no-store"
+    data = await resp.json()
+    assert set(data) == set(body_login)
+    # Same token lifetime as the body login, a few seconds apart at most.
+    assert abs(data["expires_in"] - body_login["expires_in"]) <= 5
+    assert 0 <= data["expires_at"] - body_login["expires_at"] <= 60
+    assert data["username"] == TEST_USERNAME
+    assert data["auth_method"] == "basic"
+    conn = await _session_redis(live_app)
+    assert await conn.exists(f"session:{data['session_id']}")
+    resp = await _refresh(live_app, data["refresh_token"])
+    assert resp.status == 200, await resp.text()
+
+
+@pytest.mark.parametrize("kind", ["scheme", "wrapped"])
+async def test_header_envelope_logs_in_once(secure_app: TestClient, kind):
+    """Both headers log in with a fresh envelope as the enclosed account; the replay is refused (AC2)."""
+    headers = _envelope_header(kind, await _envelope(secure_app))
+    resp = await secure_app.post(LOGIN_URL, headers=headers)
+    assert resp.status == 200, await resp.text()
+    body = await resp.json()
+    assert body["username"] == SECURE_USERNAME
+    assert "refresh_token" in body and "session_id" in body
+    replay = await secure_app.post(LOGIN_URL, headers=headers)
+    assert replay.status == 400, await replay.text()
+    assert "token" not in await replay.text()
+
+
+@pytest.mark.parametrize("first, second", [("header", "body"), ("body", "header"), ("header", "get")])
+async def test_envelope_replay_across_transports(secure_app: TestClient, first, second):
+    """One envelope opens at most once whatever the transport (AC4)."""
+    envelope = await _envelope(secure_app)
+    send = {
+        "header": lambda: secure_app.post(LOGIN_URL, headers=_envelope_header("scheme", envelope)),
+        "body": lambda: secure_app.post(LOGIN_URL, json={"credentials": envelope}, headers=BASIC_HEADERS),
+        "get": lambda: secure_app.get(LOGIN_URL, params={"credentials": envelope}, headers=BASIC_HEADERS),
+    }
+    resp = await send[first]()
+    assert resp.status == 200, await resp.text()
+    resp = await send[second]()
+    assert resp.status == 400, await resp.text()
+
+
+async def test_concurrent_header_envelope_has_one_winner(secure_app: TestClient):
+    """Two concurrent posts of one envelope: one 200 and one 400 (AC4)."""
+    headers = _envelope_header("scheme", await _envelope(secure_app))
+    responses = await asyncio.gather(*[secure_app.post(LOGIN_URL, headers=headers) for _ in range(2)])
+    assert sorted(r.status for r in responses) == [200, 400]
+
+
+async def test_header_source_conflict_keeps_the_key(secure_app: TestClient, monkeypatch):
+    """A conflict opens nothing, so the envelope still logs in; a tampered tag spends the key (AC3)."""
+    calls = _guard_failures(secure_app.backend, monkeypatch)
+    envelope = await _envelope(secure_app)
+    headers = _envelope_header("scheme", envelope)
+    resp = await secure_app.post(LOGIN_URL, json={"credentials": envelope}, headers=headers)
+    assert resp.status == 400, await resp.text()
+    assert "session_id" not in await resp.text()
+    resp = await secure_app.post(LOGIN_URL, headers=headers)
+    assert resp.status == 200, await resp.text()
+
+    envelope = await _envelope(secure_app)
+    head, tail = envelope.rsplit(".", 1)
+    tampered = f"{head}.{'A' if tail[0] != 'A' else 'B'}{tail[1:]}"
+    for attempt in (tampered, envelope):
+        resp = await secure_app.post(LOGIN_URL, headers=_envelope_header("scheme", attempt))
+        assert resp.status == 400, await resp.text()
+    assert calls == []
+
+
+async def test_header_wrong_password_counts_once(live_app: TestClient, monkeypatch):
+    """A wrong password counts once; a refused header counts nothing (AC3, AC6)."""
+    calls = _guard_failures(live_app.server.app["auth"].backends["BasicAuth"], monkeypatch)
+    resp = await live_app.post(LOGIN_URL, headers=_auth_headers("Basic !!!"))
+    assert resp.status == 400, await resp.text()
+    resp = await live_app.post(LOGIN_URL, headers=_auth_headers("BasicEncrypted v1.a.b.c.d"))
+    assert resp.status == 400, await resp.text()
+    assert calls == []
+    resp = await live_app.post(LOGIN_URL, headers=_auth_headers(_basic(TEST_USERNAME, "WrongPassword!")))
+    assert resp.status == 403, await resp.text()
+    assert calls == [TEST_USERNAME]
+
+
+@pytest.mark.parametrize("kind", ["json", "data"])
+async def test_header_proof_reaches_the_guard(live_app: TestClient, monkeypatch, kind):
+    """Proof fields reach ``guard.admit``; its refusal stays 429 with Retry-After (AC6)."""
+    guard = live_app.server.app["auth"].backends["BasicAuth"]._login_guard
+    proofs = []
+
+    async def _admit(request, login, proof):
+        proofs.append((login, proof.pow, proof.unlock_code))
+        raise TooManyAttempts(retry_after=7)
+
+    monkeypatch.setattr(guard, "admit", _admit)
+    resp = await live_app.post(
+        LOGIN_URL,
+        headers=_auth_headers(_basic(TEST_USERNAME, TEST_PASSWORD)),
+        **{kind: {"pow": "work", "unlock_code": "code"}},
+    )
+    assert resp.status == 429, await resp.text()
+    assert resp.headers["Retry-After"] == "7"
+    assert proofs == [(TEST_USERNAME, "work", "code")]
+
+
+async def test_header_login_reaches_second_factor(secure_app: TestClient, monkeypatch):
+    """A second factor stays 401 with the challenge and no token (AC6)."""
+    import navigator_auth.conf as conf
+    from navigator_auth.exceptions import MFARequired
+
+    async def _challenge(request, user):
+        raise MFARequired(challenge="test-challenge", providers=["totp"], preferred="totp", expires_in=60)
+
+    envelope = await _envelope(secure_app)
+    monkeypatch.setattr(conf, "AUTH_BASIC_2FA_ENABLED", True)
+    monkeypatch.setattr(secure_app.backend, "_second_factor", _challenge)
+    resp = await secure_app.post(LOGIN_URL, headers=_envelope_header("scheme", envelope))
+    body = await resp.text()
+    assert resp.status == 401, body
+    assert "test-challenge" in body
+    assert "refresh_token" not in body
+
+
+async def test_header_store_outage_is_503(secure_app: TestClient, monkeypatch):
+    """A handshake store outage stays 503 for a header login."""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    envelope = await _envelope(secure_app)
+
+    async def _down(*args, **kwargs):
+        raise RedisConnectionError("simulated outage")
+
+    monkeypatch.setattr(secure_app.backend._handshake, "open", _down)
+    for kind in ("scheme", "wrapped"):
+        resp = await secure_app.post(LOGIN_URL, headers=_envelope_header(kind, envelope))
+        assert resp.status == 503, await resp.text()
+
+
+async def test_header_secrets_never_logged_or_echoed(live_app: TestClient, secure_app: TestClient, caplog):
+    """No record or response carries the header value, the password, the envelope or a proof (AC6)."""
+    envelope = await _envelope(secure_app)
+    plain = _basic(TEST_USERNAME, TEST_PASSWORD)
+    wrong = _basic(TEST_USERNAME, "WrongSecret!42")
+    proof = {"unlock_code": "proof-secret-9931"}
+    bodies = []
+    with caplog.at_level("DEBUG"):
+        for client, value, kwargs in (
+            (live_app, plain, {"json": proof}),
+            (live_app, wrong, {}),
+            (live_app, plain, {"json": {"password": TEST_PASSWORD}}),
+            (secure_app, plain, {}),
+            (secure_app, f"BasicEncrypted {envelope}", {}),
+            (secure_app, f"BasicEncrypted {envelope}", {}),
+        ):
+            resp = await client.post(LOGIN_URL, headers=_auth_headers(value), **kwargs)
+            bodies.append(await resp.text())
+    secrets_sent = (plain.split()[1], wrong.split()[1], envelope, TEST_PASSWORD, "WrongSecret!42", proof["unlock_code"])
+    for text in bodies + [record.getMessage() for record in caplog.records]:
+        for secret in secrets_sent:
+            assert secret not in text
+
+
 @pytest.mark.parametrize("kind", ["json", "data"])
 async def test_post_plaintext_refused_when_flag_on(secure_app: TestClient, kind):
     """With the flag on a plaintext POST is refused (AC 8)."""
@@ -1779,3 +2234,116 @@ async def test_end_session_never_deletes_another_users_session(live_app: TestCli
     finally:
         live_app.session.cookie_jar.clear()
         await conn.delete(key)
+
+
+async def _check_credentials(live_app: TestClient, token: str):
+    """Call the credential check with a bearer and without the session cookie."""
+    live_app.session.cookie_jar.clear()
+    return await live_app.get("/auth/basic/check_credentials", headers=_bearer(token))
+
+
+async def test_check_credentials_reports_the_live_session(live_app: TestClient, monkeypatch):
+    """A live session is reported, not rebuilt from the token, and it is not a new login."""
+    login = await _login(live_app)
+    publish = MagicMock()
+    monkeypatch.setattr(abstract, "publish", publish)
+    redis = await _session_redis(live_app)
+    storage = live_app.server.app["auth"].session.storage
+    key = f"session:{login[SESSION_ID]}"
+    row = storage._decoder(await redis.get(key))
+    row["renewal_expires_at"] = row["created"] + 600
+    await redis.set(key, storage._encoder(row), ex=600)
+    before = storage._decoder(await redis.get(key))
+
+    response = await _check_credentials(live_app, login["token"])
+    assert response.status == 200, await response.text()
+    data = await response.json()
+    assert data["username"] == TEST_USERNAME
+    assert data["session"][SESSION_ID] == login[SESSION_ID]
+    after = storage._decoder(await redis.get(key))
+    for field in ("created", "login_generation", "renewal_expires_at"):
+        assert after[field] == before[field], field
+    publish.assert_not_called()
+
+
+async def test_check_credentials_never_revives_an_ended_session(live_app: TestClient):
+    login = await _login(live_app)
+    redis = await _session_redis(live_app)
+    await redis.delete(f"session:{login[SESSION_ID]}")
+
+    response = await _check_credentials(live_app, login["token"])
+    assert response.status == 401
+    assert not await redis.exists(f"session:{login[SESSION_ID]}")
+
+
+async def test_check_credentials_refuses_the_session_of_another_identity(live_app: TestClient):
+    login = await _login(live_app)
+    redis = await _session_redis(live_app)
+    storage = live_app.server.app["auth"].session.storage
+    key = f"session:{login[SESSION_ID]}"
+    row = storage._decoder(await redis.get(key))
+    row[SESSION_KEY] = "somebody-else"
+    await redis.set(key, storage._encoder(row), ex=60)
+
+    assert (await _check_credentials(live_app, login["token"])).status == 401
+    await redis.delete(key)
+
+
+async def test_check_credentials_refuses_a_disabled_user(live_app: TestClient, monkeypatch):
+    login = await _login(live_app)
+    backend = live_app.server.app["auth"].backends["BasicAuth"]
+    refusal = AsyncMock(side_effect=FailedAuth("User account is disabled", status=403))
+    monkeypatch.setattr(backend, "_reject_disabled", refusal)
+    assert (await _check_credentials(live_app, login["token"])).status == 401
+    refusal.assert_awaited_once_with(ANY, {"user_id": login["user_id"]}, ANY)
+
+
+async def test_check_credentials_without_session_storage_is_503(live_app: TestClient, monkeypatch):
+    login = await _login(live_app)
+    monkeypatch.setattr(basic, "get_session", AsyncMock(side_effect=RuntimeError("down")))
+    assert (await _check_credentials(live_app, login["token"])).status == 503
+
+
+async def test_check_credentials_session_read_outage_is_503(live_app: TestClient, monkeypatch):
+    """The storage reports a failed read as no session: that is not an ended session."""
+    login = await _login(live_app)
+    conn = MagicMock(exists=AsyncMock(side_effect=RedisError("down")))
+    monkeypatch.setattr(basic, "get_session", AsyncMock(return_value=None))
+    monkeypatch.setattr(live_app.server.app["auth"], "_session_redis_client", lambda: conn)
+    assert (await _check_credentials(live_app, login["token"])).status == 503
+
+
+async def test_check_credentials_identity_store_outage_is_503(live_app: TestClient, monkeypatch):
+    login = await _login(live_app)
+    backend = live_app.server.app["auth"].backends["BasicAuth"]
+    monkeypatch.setattr(backend, "_reject_disabled", AsyncMock(side_effect=IdentityStoreUnavailable()))
+    assert (await _check_credentials(live_app, login["token"])).status == 503
+
+
+async def test_token_stays_refused_after_cookie_logout_and_new_login(live_app: TestClient, monkeypatch):
+    """A cookie logout drops the user index, so the next login gets another session id."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+
+    response = await live_app.post("/api/v1/logout", json={}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert response.status == 202, await response.text()
+    assert await conn.get(f"user:{TEST_USERNAME}") is None
+
+    again = await _login(live_app)
+    assert again["session_id"] != data["session_id"]
+    assert (await _check_credentials(live_app, data["token"])).status == 401
+    assert (await _check_credentials(live_app, again["token"])).status == 200
+
+
+async def test_login_answers_429_when_login_codes_are_limited(live_app: TestClient, monkeypatch):
+    backend = live_app.server.app["auth"].backends["BasicAuth"]
+    refusal = MFARefused("rate_limited", "Too many login codes requested", status=429)
+    monkeypatch.setattr(backend, "authenticate", AsyncMock(side_effect=refusal))
+    response = await live_app.post(
+        "/api/v1/login",
+        json={"username": TEST_USERNAME, "password": "irrelevant"},
+        headers={"X-Auth-Method": "BasicAuth"},
+    )
+    assert response.status == 429
+    assert (await response.json())["error"] == "rate_limited"

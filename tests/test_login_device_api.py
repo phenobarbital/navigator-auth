@@ -298,7 +298,7 @@ async def test_device_failure_receives_classification_and_unknown_flag(error) ->
     guard.admit.return_value = admission
     backend._login_guard = guard
 
-    with pytest.raises(type(error)):
+    with pytest.raises(FailedAuth, match="Invalid Credentials"):
         await backend.authenticate(AsyncMock())
     guard.failure.assert_awaited_once()
     failure_args = guard.failure.await_args.args

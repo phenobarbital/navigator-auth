@@ -71,6 +71,14 @@ class ProfileUpdated(UserUpdated):
     """A user changed their own row."""
 
 
+@dataclass(frozen=True, kw_only=True)
+class UserImpersonated(AuthUserEvent):
+    """A superuser opened a session as this user."""
+
+    actor_user_id: int
+    duration: int
+
+
 EVENT_TYPES: dict[str, type[AuthUserEvent]] = {
     cls.__name__: cls
     for cls in (
@@ -79,6 +87,7 @@ EVENT_TYPES: dict[str, type[AuthUserEvent]] = {
         UserLoggedIn,
         UserUpdated,
         ProfileUpdated,
+        UserImpersonated,
     )
 }
 

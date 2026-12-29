@@ -1,0 +1,534 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-149",
+  "mode": "enrichment",
+  "summary_oneline": "Add an audited JWT kind to gen_token: revocable, short-lived impersonation with no stored session",
+  "localization": [
+    {
+      "path": "navigator_auth/handlers/users/session.py",
+      "symbol": "UserSession.gen_token",
+      "role": "issuer: kind negotiation, actor check, record, response",
+      "evidence": [
+        "F001",
+        "F003"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/idp/__init__.py",
+      "symbol": "IdentityProvider.create_token",
+      "role": "mints the JWT with its own issuer",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/idp/__init__.py",
+      "symbol": "IdentityProvider.index_token",
+      "role": "indexes the jti; must accept the issuer",
+      "evidence": [
+        "F007",
+        "F016"
+      ]
+    },
+    {
+      "path": "navigator_auth/auth.py",
+      "symbol": "AuthHandler._auth_middleware",
+      "role": "new branch that checks the record and builds the in-memory session",
+      "evidence": [
+        "F001",
+        "F008"
+      ]
+    },
+    {
+      "path": "navigator_auth/auth.py",
+      "symbol": "AuthHandler.api_logout",
+      "role": "must end the impersonation instead of ignoring the token",
+      "evidence": [
+        "F010"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/troc.py",
+      "symbol": "TrocToken._impersonate",
+      "role": "TrocToken kind writes the same record and events",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "navigator_auth/events/types.py",
+      "symbol": "EVENT_TYPES",
+      "role": "ImpersonationStarted and ImpersonationEnded",
+      "evidence": [
+        "F011"
+      ]
+    },
+    {
+      "path": "navigator_auth/abac/audit.py",
+      "symbol": "AuditLog.log_login_success",
+      "role": "model for an impersonation audit method",
+      "evidence": [
+        "F012"
+      ]
+    },
+    {
+      "path": "navigator_auth/security_state/migrations.py",
+      "symbol": "_MIGRATION_FILES",
+      "role": "registers the new table",
+      "evidence": [
+        "F013"
+      ]
+    },
+    {
+      "path": "navigator_auth/handlers/recovery/revoke.py",
+      "symbol": "SessionRevoker.revoke_impersonations",
+      "role": "revocation also ends the records of target and actor",
+      "evidence": [
+        "F016"
+      ]
+    },
+    {
+      "path": "navigator_auth/decorators.py",
+      "symbol": "impersonator_of",
+      "role": "recognises the actor; unchanged if the JWT carries act",
+      "evidence": [
+        "F014"
+      ]
+    }
+  ],
+  "constraints": [
+    {
+      "statement": "FEAT-146 merged into dev as 6b5b3e7 (PR #736)",
+      "evidence": [
+        "F002",
+        "F003"
+      ],
+      "implication": "Build on its restrictions, isolation and revocation"
+    },
+    {
+      "statement": "open_session reuses and overwrites a live session row",
+      "evidence": [
+        "F005"
+      ],
+      "implication": "The JWT kind must not call it"
+    },
+    {
+      "statement": "A token without session id reaches the live session of the user through the identity index",
+      "evidence": [
+        "F006",
+        "F008"
+      ],
+      "implication": "The new branch must run before every get_session call that takes the payload"
+    },
+    {
+      "statement": "decode_token always verifies the default issuer",
+      "evidence": [
+        "F007",
+        "F009",
+        "F010"
+      ],
+      "implication": "Unaware code and old replicas refuse the token, but index_token and logout must be taught the issuer"
+    },
+    {
+      "statement": "The restrictions read the act claim",
+      "evidence": [
+        "F014"
+      ],
+      "implication": "The JWT carries act as well as impersonated_by"
+    },
+    {
+      "statement": "Event delivery is at most once",
+      "evidence": [
+        "F011",
+        "F012",
+        "F017"
+      ],
+      "implication": "The row is written first and in the request; the event is published after it and every reaction, AuditLog included, is a listener"
+    },
+    {
+      "statement": "Audit inserts use RETURNING and fail closed",
+      "evidence": [
+        "F013"
+      ],
+      "implication": "No row id means no token (503)"
+    }
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {
+        "item": "Table auth.impersonations, one row per impersonation: id, kind, actor, target, created, expires, ended, ended by, end reason. It is both the audit entry and the live server record",
+        "if_not_built": "nothing durable says who acted as whom, and a JWT cannot be ended before it expires",
+        "evidence": [
+          "F013"
+        ]
+      },
+      {
+        "item": "kind field in the gen_token body: troctoken (default) or jwt",
+        "if_not_built": "the JWT needs a separate endpoint, which the request rules out",
+        "evidence": [
+          "F003"
+        ]
+      },
+      {
+        "item": "Impersonation JWT: issuer urn:Navigator:impersonation, impersonated_by, impersonation_id, act, no session id, no refresh token",
+        "if_not_built": "support staff only have the ticket, which opens a stored session",
+        "evidence": [
+          "F007",
+          "F014"
+        ]
+      },
+      {
+        "item": "Middleware branch: verify issuer, read the record, check target and actor, build an in-memory session on each request",
+        "if_not_built": "the token would attach to the live session of the user and lose the marker",
+        "evidence": [
+          "F006",
+          "F008"
+        ]
+      },
+      {
+        "item": "ImpersonationEvent base with ImpersonationStarted and ImpersonationEnded: flat fields impersonation_id, kind, actor, subject, expires_at, end reason; no token and no session id. AuditLog is a built-in listener; applications listen in code or through AUTH_EVENT_SUBSCRIBERS",
+        "if_not_built": "applications must poll the table to notify or alert",
+        "evidence": [
+          "F011",
+          "F012",
+          "F017"
+        ]
+      },
+      {
+        "item": "A way to end one impersonation by id",
+        "if_not_built": "another administrator can only revoke every credential of the user or the actor",
+        "evidence": [
+          "F016"
+        ]
+      },
+      {
+        "item": "Setting AUTH_IMPERSONATION_GROUPS, default superuser,security_admin",
+        "if_not_built": "only the superuser flag can issue, and the requested admin groups cannot",
+        "evidence": [
+          "F003",
+          "F015"
+        ]
+      },
+      {
+        "item": "A way for the application to attach its EventBus to AuthEvents and forward the impersonation events, ids only",
+        "if_not_built": "other processes cannot listen (answer U5)",
+        "evidence": [
+          "F017"
+        ]
+      }
+    ],
+    "modified": [
+      {
+        "path": "navigator_auth/handlers/users/session.py",
+        "symbol": "UserSession.gen_token",
+        "change": "kind, record before token, response with impersonation_id, token, token_type, expires_at, actor, subject; the JWT kind works without a TrocToken key ring",
+        "evidence": [
+          "F003"
+        ]
+      },
+      {
+        "path": "navigator_auth/backends/troc.py",
+        "symbol": "TrocToken._impersonate",
+        "change": "uses the record; publishes ImpersonationStarted instead of UserImpersonated, which is not released yet; both kinds write the table and publish the events",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "path": "navigator_auth/backends/idp/__init__.py",
+        "symbol": "IdentityProvider.index_token",
+        "change": "accepts the issuer",
+        "evidence": [
+          "F007"
+        ]
+      },
+      {
+        "path": "navigator_auth/auth.py",
+        "symbol": "AuthHandler.api_logout",
+        "change": "ends the record and never the session of the user",
+        "evidence": [
+          "F010"
+        ]
+      },
+      {
+        "path": "navigator_auth/handlers/recovery/revoke.py",
+        "symbol": "SessionRevoker.revoke_impersonations",
+        "change": "ends open records of the target or actor",
+        "evidence": [
+          "F016"
+        ]
+      }
+    ],
+    "untouched": [
+      "Ordinary logins, refresh tokens and OAuth2 tokens",
+      "navigator-session",
+      "Access-purpose TrocTokens and external issuers",
+      "The set of endpoints FEAT-146 refuses while impersonating"
+    ],
+    "deferred": [
+      {
+        "item": "Separate audit table next to the live record",
+        "justification": "a retention or access rule that the single row cannot meet"
+      },
+      {
+        "item": "Cache of the record lookup",
+        "justification": "measured load from impersonated requests"
+      },
+      {
+        "item": "Endpoint or screen that lists impersonations",
+        "justification": "a consumer that cannot query the table"
+      },
+      {
+        "item": "Audit row for each impersonated request",
+        "justification": "a compliance rule that needs actions, not sessions"
+      }
+    ],
+    "patterns": [
+      {
+        "p": "Fail-closed insert as in record_invalidation",
+        "evidence": [
+          "F013"
+        ]
+      },
+      {
+        "p": "Isolated identity impersonation:{id}",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "p": "Internal event subscription as done for UserCreated",
+        "evidence": [
+          "F011"
+        ]
+      }
+    ],
+    "risks": [
+      {
+        "risk": "Applications that validate Navigator JWTs themselves refuse the new issuer",
+        "mitigation": "document it; refusal is the safe default",
+        "evidence": [
+          "F009"
+        ]
+      },
+      {
+        "risk": "FEAT-146 refuses every first_party_only endpoint, so support staff do not see those screens",
+        "mitigation": "inherited limit; relax per endpoint later if needed",
+        "evidence": [
+          "F014"
+        ]
+      },
+      {
+        "risk": "Natural expiry has no event because nothing runs at that moment",
+        "mitigation": "ImpersonationStarted carries expires_at; ImpersonationEnded is for explicit endings, pending U4",
+        "evidence": [
+          "F011"
+        ]
+      },
+      {
+        "risk": "Each impersonated request reads the database",
+        "mitigation": "low volume; the check fails closed",
+        "evidence": [
+          "F008"
+        ]
+      }
+    ],
+    "confidence": "medium"
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "gen_token can negotiate the kind in its JSON body",
+      "evidence": [
+        "F003"
+      ],
+      "confidence": "high",
+      "reasoning": "body parsing exists on PR #736"
+    },
+    {
+      "id": "C2",
+      "statement": "PR #736 already delivers the 1 hour default and the actor marker for the TrocToken kind",
+      "evidence": [
+        "F003",
+        "F004"
+      ],
+      "confidence": "high",
+      "reasoning": "read on the branch"
+    },
+    {
+      "id": "C3",
+      "statement": "open_session overwrites the live session of the user or the administrator",
+      "evidence": [
+        "F005"
+      ],
+      "confidence": "high",
+      "reasoning": "code read and storage-level probe"
+    },
+    {
+      "id": "C4",
+      "statement": "A token without session id can bind the live session and lose the marker",
+      "evidence": [
+        "F006"
+      ],
+      "confidence": "high",
+      "reasoning": "code read and storage-level probe"
+    },
+    {
+      "id": "C5",
+      "statement": "An in-memory session is served by get_session and never stored",
+      "evidence": [
+        "F006"
+      ],
+      "confidence": "medium",
+      "reasoning": "probed at storage level, not through the full application"
+    },
+    {
+      "id": "C6",
+      "statement": "The new issuer is refused everywhere until explicitly accepted",
+      "evidence": [
+        "F007",
+        "F009"
+      ],
+      "confidence": "high",
+      "reasoning": "every decoder found verifies the default issuer"
+    },
+    {
+      "id": "C7",
+      "statement": "Logout would answer 202 and leave the token alive",
+      "evidence": [
+        "F010"
+      ],
+      "confidence": "medium",
+      "reasoning": "read from the code, not executed"
+    },
+    {
+      "id": "C8",
+      "statement": "Impersonation events can be listened to with the existing AuthEvents, with AuditLog as one listener",
+      "evidence": [
+        "F011",
+        "F012",
+        "F017"
+      ],
+      "confidence": "high",
+      "reasoning": "probed with the real dispatcher"
+    },
+    {
+      "id": "C9",
+      "statement": "Adding act makes the FEAT-146 restrictions apply unchanged",
+      "evidence": [
+        "F014"
+      ],
+      "confidence": "medium",
+      "reasoning": "follows from impersonator_of; needs request userdata set by the new branch"
+    },
+    {
+      "id": "C10",
+      "statement": "No admin group exists in the code",
+      "evidence": [
+        "F015"
+      ],
+      "confidence": "high",
+      "reasoning": "search of group constants and settings"
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "Should FEAT-149 build on PR #736 after it merges?",
+      "blocks_claims": [
+        "C2",
+        "C9"
+      ],
+      "plausible_answers": [
+        "yes, build on it",
+        "no, replace it",
+        "no, stay independent"
+      ],
+      "ask_user": true,
+      "user_answer": "merged"
+    },
+    {
+      "id": "U2",
+      "question": "Who may issue, besides superusers?",
+      "blocks_claims": [
+        "C10"
+      ],
+      "plausible_answers": [
+        "superusers plus a configurable group list, empty by default",
+        "superusers only",
+        "superuser and security_admin"
+      ],
+      "ask_user": true,
+      "user_answer": "exactly, a configurable group list with superuser + security_admin by default"
+    },
+    {
+      "id": "U3",
+      "question": "How long does the JWT live?",
+      "blocks_claims": [
+        "C1"
+      ],
+      "plausible_answers": [
+        "15 minutes by default, 1 hour maximum",
+        "same as the TrocToken kind: 1 hour by default, 8 hours maximum"
+      ],
+      "ask_user": true,
+      "user_answer": "a) 15 minutes by default"
+    },
+    {
+      "id": "U4",
+      "question": "How is an impersonation ended, and does natural expiry need an event?",
+      "blocks_claims": [
+        "C7"
+      ],
+      "plausible_answers": [
+        "logout, sessions/revoke and DELETE on the gen_token path by impersonation_id; no event on expiry",
+        "logout and sessions/revoke only",
+        "as the first, plus a periodic job that publishes ImpersonationEnded on expiry"
+      ],
+      "ask_user": true,
+      "user_answer": "a)"
+    },
+    {
+      "id": "U5",
+      "question": "Must other processes receive the events now?",
+      "blocks_claims": [
+        "C8"
+      ],
+      "plausible_answers": [
+        "no: listeners inside the application only",
+        "yes: also let the application attach its EventBus and forward them as auth.Impersonation*"
+      ],
+      "ask_user": true,
+      "user_answer": "b) my idea is a follow up for using events inside of navigator-auth"
+    }
+  ],
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "Localization is verified and the five open points are user decisions, not architectural research."
+  },
+  "overall_confidence": "medium",
+  "meta": {
+    "findings_used": [
+      "F001",
+      "F002",
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F007",
+      "F008",
+      "F009",
+      "F010",
+      "F011",
+      "F012",
+      "F013",
+      "F014",
+      "F015",
+      "F016",
+      "F017"
+    ],
+    "findings_unused": [],
+    "notes": "The requester labels F002 and F007 correspond to findings F005 and F006 of this run."
+  }
+}

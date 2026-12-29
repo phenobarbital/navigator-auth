@@ -1,0 +1,379 @@
+{
+  "feature": "short-lived-tokens",
+  "feature_id": "FEAT-149",
+  "spec": "sdd/specs/short-lived-tokens.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-29T00:51:05.695Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_impersonation_tokens.py",
+          "tests/test_troctoken_impersonation.py",
+          "tests/test_troctoken_jti.py",
+          "tests/test_troctoken_claims.py",
+          "tests/test_session_invalidation.py",
+          "tests/test_jwt_issuer.py",
+          "tests/test_jti_revocation_failures.py",
+          "tests/test_csrf_middleware.py",
+          "tests/test_oauth2_userinfo_logout.py",
+          "tests/unit/test_first_party_only.py",
+          "tests/unit/events/test_dispatcher.py",
+          "tests/unit/events/test_event_types.py",
+          "tests/unit/handlers/test_protected_groups.py",
+          "tests/unit/handlers/test_group_handlers_access.py",
+          "tests/test_apikey_authenticate_bearer.py",
+          "tests/test_resource_route_oauth_token.py",
+          "tests/test_oauth2_access_gate.py",
+          "tests/test_mfa_review_fixes_revocation.py",
+          "tests/test_mfa_review_fixes_transitions.py",
+          "tests/test_password_recovery.py",
+          "tests/test_invitations.py",
+          "tests/test_disabled_user.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:18b6af353f5d8421ff84be1b1bdcff30ce91d4892472cca6e598419da63613f8"
+  },
+  "tasks": [
+    {
+      "id": "TASK-426",
+      "slug": "impersonation-event-types",
+      "title": "Impersonation event types",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: adds three dataclasses to navigator_auth/events/types.py and exports them; no other FEAT-149 task has landed a symbol it needs.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-426-impersonation-event-types.md"
+    },
+    {
+      "id": "TASK-427",
+      "slug": "impersonation-issuer-groups",
+      "title": "Issuer groups setting and stored membership",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: adds AUTH_IMPERSONATION_GROUPS / IMPERSONATION_ISSUER to conf.py and is_stored_member to security_state/active.py, which later tasks import.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-427-impersonation-issuer-groups.md"
+    },
+    {
+      "id": "TASK-428",
+      "slug": "impersonation-record-store",
+      "title": "Impersonation table, model, open and read",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-427"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Needs tests/test_impersonation_tokens.py from TASK-427 (both tasks modify that file; lower id first). Exclusive: its live tests run the security-state DDL (CREATE TABLE auth.impersonations) against the shared development database.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-428-impersonation-record-store.md"
+    },
+    {
+      "id": "TASK-429",
+      "slug": "impersonation-rule-and-transitions",
+      "title": "Impersonation rule, start and end transitions",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-426",
+        "TASK-427",
+        "TASK-428"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Publishes ImpersonationStarted/ImpersonationEnded from TASK-426 (navigator_auth/events/types.py); imports _member_sql from TASK-427 (security_state/active.py); extends security_state/impersonation.py and tests/test_impersonation_tokens.py created by TASK-428/TASK-427. Exclusive: live tests write rows to the shared auth.impersonations table and create users and groups.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-429-impersonation-rule-and-transitions.md"
+    },
+    {
+      "id": "TASK-430",
+      "slug": "auth-events-attach-bus",
+      "title": "AuthEvents.attach_bus forwards impersonation events",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-426"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Subscribes to ImpersonationEvent and reads ImpersonationStarted/ImpersonationEnded from TASK-426 (navigator_auth/events/types.py). Touches only events/dispatcher.py and its unit test.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-430-auth-events-attach-bus.md"
+    },
+    {
+      "id": "TASK-431",
+      "slug": "revoker-ends-impersonation-records",
+      "title": "SessionRevoker ends impersonation records",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-429"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Calls get_impersonation, end_impersonations and publish_ended from TASK-429 (navigator_auth/security_state/impersonation.py). Exclusive: its live tests write to the shared auth.impersonations table and the session Redis.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-431-revoker-ends-impersonation-records.md"
+    },
+    {
+      "id": "TASK-432",
+      "slug": "transitions-end-impersonations",
+      "title": "Credential transitions end impersonations in their transaction",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-431"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Passes conn/ended_by/pending_ends to SessionRevoker.revoke_user, keywords added by TASK-431 (handlers/recovery/revoke.py), and edits tests/test_password_recovery.py after it; calls publish_ended from TASK-429 transitively available through TASK-431.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-432-transitions-end-impersonations.md"
+    },
+    {
+      "id": "TASK-433",
+      "slug": "standalone-consumers-refuse-impersonation",
+      "title": "Standalone token consumers refuse impersonation",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-427"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Imports IMPERSONATION_ISSUER from TASK-427 (navigator_auth/conf.py). Touches idp, APIKeyAuth, the OAuth2 provider and JWTStrategy only; no file shared with the record or handler tasks.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-433-standalone-consumers-refuse-impersonation.md"
+    },
+    {
+      "id": "TASK-434",
+      "slug": "dedicated-jwt-requests",
+      "title": "Authenticate requests with the dedicated impersonation JWT",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-429"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Calls get_impersonation and impersonation_allowed from TASK-429 (navigator_auth/security_state/impersonation.py) and reads IMPERSONATION_ISSUER; first FEAT-149 task to modify navigator_auth/auth.py. Exclusive: its live tests insert rows into the shared auth.impersonations table.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-434-dedicated-jwt-requests.md"
+    },
+    {
+      "id": "TASK-435",
+      "slug": "impersonation-audit-listener",
+      "title": "Audit listener for impersonation events",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-426",
+        "TASK-434"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Subscribes to ImpersonationEvent from TASK-426 (navigator_auth/events/types.py); modifies navigator_auth/auth.py and tests/test_impersonation_tokens.py after TASK-434 (same files, lower id first).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-435-impersonation-audit-listener.md"
+    },
+    {
+      "id": "TASK-436",
+      "slug": "gen-token-kinds",
+      "title": "Issue endpoint: kinds, record and issuer gate",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-429",
+        "TASK-432",
+        "TASK-434"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Calls open_impersonation/start_impersonation/impersonation_allowed from TASK-429; reuses AuthHandler._impersonation_mapper and _impersonation_claims from TASK-434 (navigator_auth/auth.py); edits handlers/users/session.py after TASK-432. Exclusive: its tests write rows to the shared auth.impersonations table.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-436-gen-token-kinds.md"
+    },
+    {
+      "id": "TASK-437",
+      "slug": "ticket-redemption-starts-record",
+      "title": "Ticket redemption starts the record",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-435",
+        "TASK-436"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Needs the imp claim and issue_impersonation(…, impersonation_id) from TASK-436 (navigator_auth/libs/troctoken.py); edits navigator_auth/auth.py after TASK-435 and events/types.py after TASK-426; removes is_stored_superuser, whose last other caller TASK-436 removed. Exclusive: its live tests write rows to the shared auth.impersonations table and session Redis.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-437-ticket-redemption-starts-record.md"
+    },
+    {
+      "id": "TASK-438",
+      "slug": "end-token-and-logout",
+      "title": "End endpoint and impersonation-aware logout",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-431",
+        "TASK-437"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Calls SessionRevoker.revoke_impersonations(impersonation_id=…) from TASK-431 (handlers/recovery/revoke.py) and the issuer gate _impersonation_issuer from TASK-436; edits auth.py, handlers/users/session.py and tests/test_troctoken_impersonation.py after TASK-437. Exclusive: its live tests end rows in the shared auth.impersonations table and delete session keys in Redis.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-438-end-token-and-logout.md"
+    },
+    {
+      "id": "TASK-439",
+      "slug": "ticket-session-request-validation",
+      "title": "Validate ticket bearers and cookies against the record",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-438"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Reuses AuthHandler._impersonation_live from TASK-434 and the impersonation_id session/JWT marker written by TASK-437; edits navigator_auth/auth.py and tests/test_troctoken_impersonation.py after TASK-438 (same files, lower id first). Exclusive: its live tests change stored users, group rows and auth.impersonations rows.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-439-ticket-session-request-validation.md"
+    },
+    {
+      "id": "TASK-440",
+      "slug": "impersonation-integration-tests",
+      "title": "End-to-end tests for both impersonation kinds",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-430",
+        "TASK-433",
+        "TASK-439"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Drives the finished routes: ticket request validation from TASK-439 (navigator_auth/auth.py), the standalone refusals from TASK-433 (backends/api.py, middlewares/strategies.py) and AuthEvents.attach_bus from TASK-430 (events/dispatcher.py); edits tests/test_troctoken_impersonation.py and tests/test_impersonation_tokens.py after TASK-439 and TASK-435. Exclusive: inserts users, groups and auth.impersonations rows in the shared PostgreSQL and writes the shared session Redis.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-440-impersonation-integration-tests.md"
+    },
+    {
+      "id": "TASK-441",
+      "slug": "docs-impersonation-pages",
+      "title": "Documentation — impersonation, troctoken-v2, session-invalidation, auth-events",
+      "feature_id": "FEAT-149",
+      "feature": "short-lived-tokens",
+      "spec": "sdd/specs/short-lived-tokens.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-440"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the finished behaviour, so it follows TASK-440 (which depends on every task that creates a documented symbol: gen_token kinds, end_token, ImpersonationStarted/ImpersonationEnded, attach_bus, AUTH_IMPERSONATION_GROUPS). Touches only four files under wiki/; wiki/users/session-invalidation.md is also edited by FEAT-148 TASK-421, a different feature branch — expect a merge there.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-441-docs-impersonation-pages.md"
+    }
+  ]
+}

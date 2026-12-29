@@ -1,0 +1,132 @@
+{
+  "feature": "policies-adapter-fixes-2",
+  "feature_id": "FEAT-150",
+  "spec": "sdd/specs/policies-adapter-fixes-2.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-29T00:05:00+00:00",
+  "completed_at": "2026-12-29T00:48:47+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_context_conditions.py",
+          "tests/test_policy_adapter_from_policy.py",
+          "tests/test_pdp_add_policy.py",
+          "tests/test_abac_mixin_bearer_mfa.py",
+          "tests/test_unified_evaluation.py",
+          "tests/test_default_effect_coercion.py",
+          "tests/test_yaml_storage_double_load.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      },
+      {
+        "kind": "cargo",
+        "targets": [],
+        "settings": {
+          "crate": "rs_pep"
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:f4aaf30bd1a94785adc256c60ad895ebb5b8ecedef731a4e9385f787160f8112"
+  },
+  "tasks": [
+    {
+      "id": "TASK-422",
+      "slug": "engine-context-conditions",
+      "title": "Engine context conditions (rs_pep)",
+      "feature_id": "FEAT-150",
+      "feature": "policies-adapter-fixes-2",
+      "spec": "sdd/specs/policies-adapter-fixes-2.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "Exclusive: rebuilds the compiled navigator_auth/rs_pep*.so (setup.py build_ext --inplace) that every other task's pytest run imports.",
+      "assigned_to": null,
+      "started_at": "2026-12-29T00:07:56+00:00",
+      "completed_at": "2026-12-29T00:14:13+00:00",
+      "file": "sdd/tasks/completed/TASK-422-engine-context-conditions.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-423",
+      "slug": "adapter-condition-validation",
+      "title": "Adapter validation of ResourcePolicy conditions",
+      "feature_id": "FEAT-150",
+      "feature": "policies-adapter-fixes-2",
+      "spec": "sdd/specs/policies-adapter-fixes-2.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: touches adapter.py, resource_policy.py and tests/test_policy_adapter_from_policy.py only; no file shared with another task.",
+      "assigned_to": null,
+      "started_at": "2026-12-29T00:07:56+00:00",
+      "completed_at": "2026-12-29T00:21:50+00:00",
+      "file": "sdd/tasks/completed/TASK-423-adapter-condition-validation.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-424",
+      "slug": "evaluator-context-conditions",
+      "title": "Evaluator: serialize context conditions, send attributes, key the cache",
+      "feature_id": "FEAT-150",
+      "feature": "policies-adapter-fixes-2",
+      "spec": "sdd/specs/policies-adapter-fixes-2.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-422",
+        "TASK-423"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs rs_pep.CONTEXT_CONDITIONS_V1 and conditions.context matching from TASK-422 (navigator_auth/rs_pep/src/lib.rs, rebuilt .so); imports PolicyAdapter._condition_value_error and reads ResourcePolicy._context_conditions_enforced from TASK-423 (adapter.py, resource_policy.py).",
+      "assigned_to": null,
+      "started_at": "2026-12-29T00:07:56+00:00",
+      "completed_at": "2026-12-29T00:45:22+00:00",
+      "file": "sdd/tasks/completed/TASK-424-evaluator-context-conditions.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-425",
+      "slug": "docs-policy-conditions",
+      "title": "Documentation — wiki/abac/policy-conditions.md",
+      "feature_id": "FEAT-150",
+      "feature": "policies-adapter-fixes-2",
+      "spec": "sdd/specs/policies-adapter-fixes-2.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-424"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the behaviour TASK-424 completes (navigator_auth/abac/policies/evaluator.py: _context_conditions, _condition_attributes).",
+      "assigned_to": null,
+      "started_at": "2026-12-29T00:07:56+00:00",
+      "completed_at": "2026-12-29T00:48:47+00:00",
+      "file": "sdd/tasks/completed/TASK-425-docs-policy-conditions.md",
+      "verification": "verified"
+    }
+  ]
+}

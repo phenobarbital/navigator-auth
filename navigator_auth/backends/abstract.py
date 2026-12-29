@@ -332,7 +332,7 @@ class BaseAuthBackend(ABC):
                 forget_user(app, user_id)  # a login always reads the current state
                 enabled = await is_user_enabled(app, idp, user_id)
         if not enabled:
-            self.logger.warning("Rejected login for a disabled user")
+            self.logger.warning("Rejected a disabled user")
             raise FailedAuth("User account is disabled", status=403)
 
     async def remember(
@@ -358,7 +358,9 @@ class BaseAuthBackend(ABC):
                 except RuntimeError as ex:
                     self.logger.error(f"Error saving user in session: {ex}")
                 try:
-                    fields = self._login_fields(userdata, record)
+                    # An impersonation is not a login of that user; it publishes UserImpersonated.
+                    impersonated = userdata.get("auth_method") == "impersonation"
+                    fields = None if impersonated else self._login_fields(userdata, record)
                     if fields:
                         publish(
                             self._app,
