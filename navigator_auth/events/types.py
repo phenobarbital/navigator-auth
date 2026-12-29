@@ -72,14 +72,6 @@ class ProfileUpdated(UserUpdated):
 
 
 @dataclass(frozen=True, kw_only=True)
-class UserImpersonated(AuthUserEvent):
-    """A superuser opened a session as this user."""
-
-    actor_user_id: int
-    duration: int
-
-
-@dataclass(frozen=True, kw_only=True)
 class ImpersonationEvent(AuthUserEvent):
     """Base impersonation event; user fields describe the target."""
 
@@ -111,7 +103,6 @@ EVENT_TYPES: dict[str, type[AuthUserEvent]] = {
         UserLoggedIn,
         UserUpdated,
         ProfileUpdated,
-        UserImpersonated,
         ImpersonationEvent,
         ImpersonationStarted,
         ImpersonationEnded,

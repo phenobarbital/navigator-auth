@@ -1608,6 +1608,11 @@ class AuthHandler:
         await observe_failure(response.status)
         return response
 
+    async def _abort_impersonated_login(self, request: web.Request, userdata: dict) -> None:
+        """Remove the session and end the record of an impersonated login that could not be finalized."""
+        backend = self.get_token_backend()
+        await backend._abort_impersonation(request, userdata, request.get(SESSION_OBJECT))
+
     async def finalize_login(self, request: web.Request, userdata: Any) -> web.Response:
         """Turn an authenticated login result into the HTTP response.
 
@@ -1640,15 +1645,25 @@ class AuthHandler:
         """
         login_owner = userdata.pop(LOGIN_DEVICE_KEY, None) if isinstance(userdata, dict) else None
         device = userdata.pop(MFA_DEVICE_TOKEN_KEY, None) if isinstance(userdata, dict) else None
+        impersonated = isinstance(userdata, dict) and bool(userdata.get("impersonator"))
         # at now: create the user-session
         try:
             response = JSONResponse(userdata, status=200)
-            await self._session.storage.load_session(request, userdata, response=response)
+            loaded = await self._session.storage.load_session(request, userdata, response=response)
+            if loaded is None and impersonated:
+                # The credential is already issued: it must not leave without its session.
+                raise web.HTTPServiceUnavailable(reason="Session storage unavailable")
         except AuthException as err:
+            if impersonated:
+                await self._abort_impersonated_login(request, userdata)
             raise self.Unauthorized(reason=f"Error Creating User Session: {err.message}", exception=err) from err
         except Exception as err:
             # Not an AuthException (no ``.message``): the session store failed.
-            self.logger.error(f"Login: session could not be created: {type(err).__name__}: {err}")
+            if impersonated:
+                self.logger.error(f"Login: session could not be created: {type(err).__name__}")
+                await self._abort_impersonated_login(request, userdata)
+            else:
+                self.logger.error(f"Login: session could not be created: {type(err).__name__}: {err}")
             raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from err
         if device:
             response.set_cookie(TRUSTED_COOKIE, device["token"], **trusted_cookie_kwargs(device["max_age"]))
@@ -1658,7 +1673,6 @@ class AuthHandler:
         try:
             session = await get_session(request, new=False)
             user_id = userdata.get("user_id") if isinstance(userdata, dict) else getattr(userdata, "user_id", None)
-            impersonated = isinstance(userdata, dict) and userdata.get("impersonator")
             if session and user_id and not impersonated:
                 db_pool = request.app.get("authdb")
                 redis = request.app.get("redis")

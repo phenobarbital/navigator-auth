@@ -88,7 +88,6 @@ async def test_event_fields() -> None:
 
     for event_type in (ImpersonationEvent, ImpersonationStarted, ImpersonationEnded):
         assert EVENT_TYPES[event_type.__name__] is event_type
-    assert "UserImpersonated" in EVENT_TYPES
 
     dispatcher = AuthEvents()
     received = []

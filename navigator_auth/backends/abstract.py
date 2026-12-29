@@ -358,7 +358,7 @@ class BaseAuthBackend(ABC):
                 except RuntimeError as ex:
                     self.logger.error(f"Error saving user in session: {ex}")
                 try:
-                    # An impersonation is not a login of that user; it publishes UserImpersonated.
+                    # An impersonation is not a login of that user; its record publishes ImpersonationStarted.
                     impersonated = userdata.get("auth_method") == "impersonation"
                     fields = None if impersonated else self._login_fields(userdata, record)
                     if fields:
