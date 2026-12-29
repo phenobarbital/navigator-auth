@@ -180,7 +180,7 @@
       "feature_id": "FEAT-149",
       "feature": "short-lived-tokens",
       "spec": "sdd/specs/short-lived-tokens.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -190,8 +190,9 @@
       "parallelism_notes": "Imports IMPERSONATION_ISSUER from TASK-427 (navigator_auth/conf.py). Touches idp, APIKeyAuth, the OAuth2 provider and JWTStrategy only; no file shared with the record or handler tasks.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:55:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-433-standalone-consumers-refuse-impersonation.md"
+      "completed_at": "2026-12-29T02:11:01+00:00",
+      "file": "sdd/tasks/completed/TASK-433-standalone-consumers-refuse-impersonation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-434",
