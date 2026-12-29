@@ -25,6 +25,7 @@ from .passwd import check_password, set_basic_password
 from navigator_auth.libs.passwords import run_password_work
 from ...mfa.events import TransitionAborted, security_transition
 from ...mfa.exceptions import MfaStorageError
+from ...security_state.impersonation import publish_ended
 from ...security_state.store import SecurityStateError, increment_generation
 from ..recovery.handler import PasswordRecoveryHandler
 from ..recovery.revoke import RevocationError
@@ -316,6 +317,7 @@ class UserSession(BaseHandler):
                 mail_user = user_fields(user)
             else:
                 new_hash = await run_password_work(set_basic_password, new_password)
+            pending: list = []
             revoker = PasswordRecoveryHandler.session_revoker()
             async with security_transition(
                 request.app, user.user_id, "password_reset", actor_user_id=userinfo.get("user_id")
@@ -351,7 +353,10 @@ class UserSession(BaseHandler):
                         new_hash,
                     )
                 await increment_generation(conn, user.user_id)
-                await revoker.revoke_user(request, user, strict=True)
+                await revoker.revoke_user(
+                    request, user, strict=True, conn=conn, ended_by=userinfo.get("user_id"), pending_ends=pending
+                )
+            publish_ended(request.app, pending)
             if link_mode:
                 request.app["auth"].events.spawn(
                     mailer.send(mail_user, kind="reset", token=token),

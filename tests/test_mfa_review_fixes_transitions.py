@@ -251,9 +251,10 @@ class _Revoker:
         self.error = error
         self.calls: list[tuple[object, bool]] = []
 
-    async def revoke_user(self, request, user, *, strict: bool = False) -> int:
+    async def revoke_user(self, request, user, *, strict: bool = False, **kwargs) -> int:
         """Record the request and either succeed or raise the configured error."""
         self.calls.append((user, strict))
+        self.kwargs = kwargs
         if self.error is not None:
             raise self.error
         return 1

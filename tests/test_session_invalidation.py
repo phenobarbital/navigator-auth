@@ -1185,9 +1185,9 @@ async def test_revoke_one_impersonation(live, monkeypatch):
         assert await conn.get(f"session:{sids[1]}") is not None
         assert await conn.get(f"session:{undecodable}") is not None
         assert await conn.get(f"session:{ordinary}") is not None
-        assert await conn.sismember(owner_keys[0], sids[0]) is False
-        assert await conn.sismember(owner_keys[1], sids[0]) is False
-        assert await conn.sismember(owner_keys[0], sids[1]) is True
+        assert not await conn.sismember(owner_keys[0], sids[0])
+        assert not await conn.sismember(owner_keys[1], sids[0])
+        assert await conn.sismember(owner_keys[0], sids[1])
         assert (
             await revoker.revoke_impersonations(
                 request,

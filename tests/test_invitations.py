@@ -158,7 +158,8 @@ class _Revoker:
         self.calls: list = []
         self.fail = False
 
-    async def revoke_user(self, request, user, *, strict: bool = False) -> int:
+    async def revoke_user(self, request, user, *, strict: bool = False, **kwargs) -> int:
+        self.kwargs = kwargs
         user_id = user["user_id"] if isinstance(user, dict) else user.user_id
         self.calls.append((user_id, strict))
         if self.fail:
@@ -371,7 +372,41 @@ class TestInvitationPage:
         assert check_password(db.password, NEW_PASSWORD)
         assert db.used is True and db.generation == 1
         assert revoker.calls == [(7, True)]
+        assert revoker.kwargs["conn"] is db
+        assert revoker.kwargs["ended_by"] == 7
+        assert revoker.kwargs["pending_ends"] == []
         assert db.token not in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fail, status", [(False, 303), (True, 503)])
+    async def test_publish_ended_after_commit(self, memory_page, monkeypatch, fail, status):
+        """Publish the ended rows after commit and discard them on rollback."""
+        app, db, revoker = memory_page
+        marker = object()
+        published = []
+        revoke_user = revoker.revoke_user
+        revoker.fail = fail
+
+        async def collect(request, user, **kwargs):
+            kwargs["pending_ends"].append(marker)
+            return await revoke_user(request, user, **kwargs)
+
+        def publish_ended(event_app, rows):
+            published.append((event_app, db.used, tuple(db.events), list(rows)))
+
+        monkeypatch.setattr(revoker, "revoke_user", collect)
+        monkeypatch.setattr(handler_module, "publish_ended", publish_ended)
+        async with invitation_client(app) as client:
+            response = await client.post(f"/auth/welcome/{db.token}", data=_form(), allow_redirects=False)
+            assert response.status == status
+
+        if fail:
+            assert published == []
+        else:
+            [(event_app, used, events, rows)] = published
+            assert event_app is app
+            assert used and events[-1] == "commit"
+            assert rows == [marker]
 
     @pytest.mark.asyncio
     async def test_policy_and_rollback(self, memory_page, caplog):
@@ -595,6 +630,9 @@ class TestInvitationAdmin:
         assert db.password is None and db.generation == 1
         assert db.invitation == (7, 13, 259200, "admin-reset-token")
         assert revoker.calls == [(7, True)]
+        assert revoker.kwargs["conn"] is db
+        assert revoker.kwargs["ended_by"] == 13
+        assert revoker.kwargs["pending_ends"] == []
         assert db.events == [
             ("password_reset", 7, 13),
             "password_null",

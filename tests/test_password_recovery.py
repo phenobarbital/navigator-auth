@@ -1838,10 +1838,13 @@ class TestRecoveryTransactional:
 
         original = SessionRevoker.revoke_user
 
-        async def failing(self, request, user, *, strict=False):
+        async def failing(self, request, user, *, strict=False, **kwargs):
             if strict:
+                assert kwargs["conn"] is not None
+                assert kwargs["ended_by"] == user.user_id
+                assert kwargs["pending_ends"] == []
                 raise RevocationError("injected")
-            return await original(self, request, user, strict=strict)
+            return await original(self, request, user, strict=strict, **kwargs)
 
         with monkeypatch.context() as patch:
             patch.setattr(SessionRevoker, "revoke_user", failing)
