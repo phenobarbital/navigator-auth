@@ -21,9 +21,10 @@ from ..authorizations._client_ip import get_client_ip, parse_proxies
 from ..libs.cipher import Cipher
 from ..libs.json import json_encoder
 from ..libs.sanitize import header_safe
-from ..exceptions import AuthException, InvalidAuth, FailedAuth, AuthExpired, UserNotFound
+from ..exceptions import AuthException, InvalidAuth, InvalidIssuer, FailedAuth, AuthExpired, UserNotFound
 from ..conf import (
     ALLOWED_IP_TRUSTED_PROXIES,
+    IMPERSONATION_ISSUER,
     AUTH_API_KEY_IDENTITY_KEY,
     AUTH_MECHANISM_APIKEY,
     AUTH_MECHANISM_ENTRA,
@@ -390,6 +391,13 @@ class APIKeyAuth(BaseAuthBackend):
             return False
         try:
             await self.get_token_info(request, mech, token)
+        except InvalidIssuer as err:
+            # Only a bearer this deployment issued for an impersonation is left to the main middleware.
+            try:
+                self._idp.decode_token(token, issuer=IMPERSONATION_ISSUER)
+            except Exception:  # pylint: disable=W0703
+                raise err from None
+            return False
         except AuthException:
             raise
         except Exception as err:

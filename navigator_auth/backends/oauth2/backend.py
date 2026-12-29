@@ -3573,6 +3573,8 @@ class Oauth2Provider(BaseAuthBackend):
 
         if not payload:
             return self._error_response("invalid_token", "Invalid token.", status=401)
+        if payload.get("act") or payload.get("impersonation_id"):
+            return self._error_response("invalid_token", "Invalid token.", status=401)
 
         # TASK-027: check jti revocation.
         jti = payload.get("jti")
@@ -3895,6 +3897,8 @@ class Oauth2Provider(BaseAuthBackend):
             _, token_payload = self._idp.decode_token(token)
         except Exception:
             token_payload = None
+        if token_payload and (token_payload.get("act") or token_payload.get("impersonation_id")):
+            return JSONResponse({"active": False}, status=200)
 
         # If no JWT and no refresh hint, nothing to look up.
         if not token_payload and hint != "refresh_token":
@@ -4611,6 +4615,8 @@ class Oauth2Provider(BaseAuthBackend):
             raise InvalidAuth("Oauth2: Missing Bearer access token.", status=401)
         _, payload = self._idp.decode_token(code=token)
         if not payload:
+            raise InvalidAuth("Oauth2: Invalid access token.", status=401)
+        if payload.get("act") or payload.get("impersonation_id"):
             raise InvalidAuth("Oauth2: Invalid access token.", status=401)
 
         # Real-time revocation check (RFC 7009 marks the jti, not the JWT).
