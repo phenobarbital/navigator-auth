@@ -18,13 +18,17 @@ import time
 from datetime import datetime
 from typing import Any, Optional, Tuple, Union
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+import math
+from types import SimpleNamespace
+from uuid import UUID
 from redis.exceptions import WatchError
 import importlib
 import orjson
 from orjson import JSONDecodeError
 from aiohttp import hdrs, web
 from aiohttp.web_urldispatcher import SystemRoute, StaticResource
-from navigator_session import SESSION_KEY, SessionHandler, get_session, SESSION_ID, SESSION_OBJECT
+from navigator_session import SESSION_KEY, SessionHandler, get_session, SESSION_ID, SESSION_OBJECT, SessionData
+from navigator_session.conf import SESSION_REQUEST_KEY
 from .authorizations import (
     SubnetAuthzHandler,
     authz_allow_hosts,
@@ -59,6 +63,13 @@ from .backends.troc import extract_troc_v2
 from .backends.oauth2 import Oauth2Provider
 from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
 from .scopes import enforce_baseline
+from .security_state.impersonation import (
+    JWT_MAX_DURATION,
+    JWT_MIN_DURATION,
+    Impersonation,
+    get_impersonation,
+    impersonation_allowed,
+)
 from .security_state.store import SecurityStateError, generation_matches, generation_of
 from .exclusions import exclude_methods, is_excluded
 from .libs.expiry import expiry_fields
@@ -91,6 +102,8 @@ from .conf import (
     AUTHORIZATION_BACKENDS,
     AUTHORIZATION_MIDDLEWARES,
     AUTHZ_DEBUG,
+    AUTH_SESSION_OBJECT,
+    IMPERSONATION_ISSUER,
     USER_ATTRIBUTES,
     default_dsn,
     REDIS_AUTH_URL,
@@ -115,6 +128,7 @@ from .exceptions import (
     MFARequired,
     MFARefused,
     IdentityStoreUnavailable,
+    InvalidIssuer,
     LoginChallengeRequired,
     TooManyAttempts,
 )
@@ -1101,6 +1115,155 @@ class AuthHandler:
             self.logger.error(f"Refresh exchange storage failure: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Refresh binding storage unavailable") from err
         return self._refresh_response(token, successor, exp, scheme)
+
+    def _impersonation_mapper(self) -> Any:
+        """Return the local backend that maps a stored user (BasicAuth, else TrocToken), or answer 503."""
+        mapper = next((b for b in self.backends.values() if isinstance(b, BasicAuth)), None) or self.get_token_backend()
+        if mapper is None:
+            raise web.HTTPServiceUnavailable(reason="Impersonation is not available")
+        return mapper
+
+    @staticmethod
+    def _user_field(user: Any, name: str) -> Any:
+        """Read one field of a user record (mapping or model)."""
+        return user.get(name) if isinstance(user, Mapping) else getattr(user, name, None)
+
+    @staticmethod
+    def _impersonation_claims(mapper: Any, record: Impersonation, target: Any) -> dict:
+        """Build the dedicated JWT claims from trusted values only (the IdP adds iss, iat, exp and jti)."""
+        username = AuthHandler._user_field(target, mapper.username_attribute)
+        return {
+            mapper.user_property: record.target_user_id,
+            mapper.username_attribute: username,
+            "user_id": record.target_user_id,
+            "impersonated_by": record.actor_user_id,
+            "act": {"sub": str(record.actor_user_id)},
+            "impersonation_id": str(record.id),
+            SESSION_KEY: f"impersonation:{record.id}",
+        }
+
+    async def _impersonation_live(
+        self, request: web.Request, *, impersonation_id: Any, kind: str, actor_id: Any, target_id: Any
+    ) -> tuple[Impersonation, Any, Any, dict]:
+        """Return (record, actor, target, target userdata) of a live, still allowed impersonation.
+
+        Raises:
+            web.HTTPUnauthorized: code session_ended — unknown, ended, expired or mismatching record, lost eligibility.
+            web.HTTPServiceUnavailable: The record or a user could not be read.
+        """
+
+        def denied(reason: str) -> web.HTTPError:
+            self.logger.warning(f"Impersonation refused: id={header_safe(impersonation_id, 64)} reason={reason}")
+            return self.Unauthorized(reason="Impersonation session has ended", code="session_ended")
+
+        try:
+            record = await get_impersonation(request.app, impersonation_id)
+            if record is None or not record.live or record.kind != kind:
+                raise denied("record")
+            if type(actor_id) is not int or type(target_id) is not int:
+                raise denied("ids")
+            if (actor_id, target_id) != (record.actor_user_id, record.target_user_id):
+                raise denied("ids")
+            # Loaded fresh on every request: the cached liveness check is not proof here.
+            actor = await self._idp.user_from_id(actor_id)
+            target = await self._idp.user_from_id(target_id)
+            if not (user_is_active(actor) and user_is_active(target)):
+                raise denied("inactive_user")
+            userdata = self._impersonation_mapper().get_userdata(target)
+            allowed = await impersonation_allowed(request.app, actor_id, target_id, userdata[AUTH_SESSION_OBJECT])
+            if allowed is not True:
+                raise denied("not_allowed")
+        except UserNotFound as err:
+            raise denied("user_not_found") from err
+        except (SecurityStateError, IdentityStoreUnavailable) as err:
+            self.logger.error(
+                f"Impersonation check failed: id={header_safe(impersonation_id, 64)}: {type(err).__name__}"
+            )
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
+        return record, actor, target, userdata
+
+    @staticmethod
+    def _detach_impersonation(request: web.Request) -> None:
+        """Drop the request-local session so the session middleware has nothing to save."""
+        session = request.get(SESSION_OBJECT)
+        if session is not None:
+            session.is_changed = False
+        for key in (SESSION_OBJECT, SESSION_REQUEST_KEY):
+            request.pop(key, None)
+
+    def _impersonation_profile_ok(self, mapper: Any, tenant: Any, claims: dict) -> bool:
+        """Tell whether verified claims are exactly the dedicated impersonation profile, inside its lifetime."""
+        blank = SimpleNamespace(id=None, actor_user_id=None, target_user_id=None)
+        expected = set(self._impersonation_claims(mapper, blank, {})) | {"iss", "iat", "exp", "jti"}
+        if tenant is not None or set(claims) != expected:
+            return False
+        ids = (claims["user_id"], claims["impersonated_by"], claims[mapper.user_property])
+        if any(type(value) is not int or not 0 < value < 2**63 for value in ids):
+            return False
+        if claims[mapper.user_property] != claims["user_id"]:
+            return False
+        if claims["act"] != {"sub": str(claims["impersonated_by"])}:
+            return False
+        try:
+            if any(str(UUID(claims[key])) != claims[key] for key in ("impersonation_id", "jti")):
+                return False
+        except (AttributeError, TypeError, ValueError):
+            return False
+        if claims[SESSION_KEY] != f"impersonation:{claims['impersonation_id']}":
+            return False
+        iat, exp = claims["iat"], claims["exp"]
+        if type(iat) is not int or type(exp) not in (int, float) or not math.isfinite(exp):
+            return False
+        # No decoder leeway: the profile is valid only for iat <= now < exp.
+        return JWT_MIN_DURATION <= math.floor(exp) - iat <= JWT_MAX_DURATION and iat <= time.time() < exp
+
+    async def _impersonated_request(self, request: web.Request, token: str) -> None:
+        """Handle only the ordinary decoder's InvalidIssuer case.
+
+        Verify with decode_token(code=token, issuer=IMPERSONATION_ISSUER) and require the
+        complete dedicated profile. Reject other issuers, never fall back to cookie auth.
+        Validate the live row and fresh users before installing a request-local identity.
+        Raise 401 on denial, 503 on an unavailable store.
+        """
+        tenant, claims = self._idp.decode_token(code=token, issuer=IMPERSONATION_ISSUER)
+        mapper = self._impersonation_mapper()
+        if not self._impersonation_profile_ok(mapper, tenant, claims):
+            raise self.Unauthorized(reason="Invalid token", code="invalid_token")
+        record, actor, target, userdata = await self._impersonation_live(
+            request,
+            impersonation_id=claims["impersonation_id"],
+            kind="jwt",
+            actor_id=claims["impersonated_by"],
+            target_id=claims["user_id"],
+        )
+        username = self._user_field(target, mapper.username_attribute)
+        if username is None or claims[mapper.username_attribute] != username:
+            self.logger.warning(f"Impersonation refused: id={record.id} reason=username")
+            raise self.Unauthorized(reason="Impersonation session has ended", code="session_ended")
+        identity = claims[SESSION_KEY]
+        userdata[mapper.session_key_property] = identity
+        userdata["impersonator"] = {
+            "user_id": record.actor_user_id,
+            "username": self._user_field(actor, mapper.username_attribute),
+        }
+        userdata["impersonation_id"] = str(record.id)
+        userdata["auth_method"] = "impersonation"
+        usr = await mapper.create_user(userdata[AUTH_SESSION_OBJECT])
+        usr.id = record.target_user_id
+        usr.set(mapper.username_attribute, username)
+        usr.is_authenticated = True
+        # Request-local only: its random internal id never leaves this request and nothing stores it.
+        session = SessionData(data=userdata, new=False)
+        session["user"] = session.encode(usr)
+        session.is_changed = False
+        request[SESSION_OBJECT] = request[SESSION_REQUEST_KEY] = session
+        request[SESSION_KEY] = identity
+        request.pop(SESSION_ID, None)
+        request.user = usr
+        request["userdata"] = claims
+        request["authenticated"] = True
+        request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_BEARER
+        request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims(claims)
 
     async def _require_session_store(self) -> None:
         """Check that the session Redis answers.
@@ -2473,9 +2636,14 @@ class AuthHandler:
             # so downstream middlewares (e.g. ABAC) see authenticated=True.
             # An API-key request keeps its identity: a bearer sent along must not replace it.
             if hdrs.AUTHORIZATION in request.headers and request.get(AUTH_MECHANISM_KEY) != AUTH_MECHANISM_APIKEY:
+                dedicated = None
                 try:
                     token = await self._idp.get_payload(request)
-                    _, payload = self._idp.decode_token(code=token)
+                    try:
+                        _, payload = self._idp.decode_token(code=token)
+                    except InvalidIssuer:
+                        # Possibly an impersonation token: handled outside this best-effort block.
+                        dedicated, payload = token, None
                     if (
                         payload
                         and not await self._token_is_revoked(payload)
@@ -2494,6 +2662,18 @@ class AuthHandler:
                                 request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims(payload)
                 except Exception:
                     pass  # Best-effort: if token is invalid, proceed unauthenticated
+                if dedicated is not None:
+                    try:
+                        await self._impersonated_request(request, dedicated)
+                    except web.HTTPServiceUnavailable:
+                        raise
+                    except Exception as err:  # pylint: disable=W0703
+                        # Optional authentication: refused means unauthenticated, never another session.
+                        self.logger.debug(f"Impersonation token ignored on excluded route: {type(err).__name__}")
+                    try:
+                        return await handler(request)
+                    finally:
+                        self._detach_impersonation(request)
             return await handler(request)
         self.logger.debug(":: AUTH MIDDLEWARE ::")
         try:
@@ -2502,6 +2682,24 @@ class AuthHandler:
         except Forbidden as err:
             self.logger.error(f"Auth Middleware: Access Denied: {err}")
             raise self.Unauthorized(reason=err.message) from err
+        except InvalidIssuer as err:
+            try:
+                await self._impersonated_request(request, token)
+            except InvalidIssuer:
+                code = err.code or "invalid_token"
+                self.logger.error(f"Auth Middleware: {code}")
+                raise self.Unauthorized(reason=err.message, exception=err, code=code) from err
+            except AuthException as other:
+                code = other.code or "invalid_token"
+                self.logger.error(f"Auth Middleware: {code}: {type(other).__name__}")
+                raise self.Unauthorized(reason=other.message, exception=other, code=code) from other
+            try:
+                if resource and not self._resource_token_allowed(request["userdata"]):
+                    raise self.Unauthorized(reason="Invalid token for this resource", code="invalid_token")
+                enforce_baseline(request)
+                return await handler(request)
+            finally:
+                self._detach_impersonation(request)
         except AuthException as err:
             # Any rejected token is a 401, never a server error. The response
             # names the cause in ``code`` (token_expired, invalid_issuer, ...).
