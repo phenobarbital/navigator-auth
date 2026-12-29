@@ -1,17 +1,32 @@
 """Audited, short-lived impersonation (FEAT-149): setting, record, rule, JWT profile and listeners."""
 
+import json
+import logging
+import math
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
+import jwt
 import pytest
 import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from navigator_session import SESSION_ID, SESSION_KEY, SESSION_OBJECT
+from navigator_session.conf import SESSION_REQUEST_KEY
+
+from navigator_auth import auth as auth_module
 
 from navigator_auth import conf
+from navigator_auth.auth import AuthHandler
+from navigator_auth.backends import idp as idp_module
+from navigator_auth.backends.basic import BasicAuth
+from navigator_auth.backends.idp import IdentityProvider
 from navigator_auth.conf import AUTH_DB_SCHEMA, AUTH_GROUPS_TABLE
 from navigator_auth.mfa.migrations import render_sql
 from navigator_auth.migrations import catalog
-from navigator_auth.exceptions import IdentityStoreUnavailable
+from navigator_auth.exceptions import IdentityStoreUnavailable, UserNotFound
 from navigator_auth.security_state import active, impersonation
 from navigator_auth.security_state.migrations import (
     SQL_DIR,
@@ -367,3 +382,229 @@ async def test_events_follow_the_record(store, monkeypatch):
     assert (event.user_id, event.impersonation_id, event.actor_user_id) == (_TARGET, str(record.id), _ACTOR)
     assert (event.end_reason, event.ended_by) == ("revoked", _ACTOR)
     assert event.username is None and event.email is None
+
+
+_SECRET = "impersonation-test-secret-of-at-least-32-bytes"
+_RID = "0b6f2a54-7a1e-4c57-9a2e-4f0b2d6c1a11"
+_JTI = "5d9c1c1e-9d0f-4a57-8a2b-0f9a3c7e2b22"
+
+
+def _mapper() -> BasicAuth:
+    """A BasicAuth used for mapping only, without application wiring."""
+    mapper = BasicAuth.__new__(BasicAuth)
+    mapper.logger = logging.getLogger(__name__)
+    mapper.user_property = "user"
+    mapper.username_attribute = "username"
+    mapper._user_attributes = []
+    return mapper
+
+
+def _auth(monkeypatch, **overrides) -> AuthHandler:
+    """An AuthHandler without application wiring, as tests/test_jwt_issuer.py:91 builds it."""
+    monkeypatch.setattr(idp_module, "SECRET_KEY", _SECRET)
+    auth = AuthHandler.__new__(AuthHandler)
+    auth.logger = logging.getLogger(__name__)
+    auth._idp = IdentityProvider()
+    auth._json = json
+    auth.verify_exceptions = AsyncMock(return_value=False)
+    auth.backends = {}
+    for name, value in overrides.items():
+        setattr(auth, name, value)
+    return auth
+
+
+def _claims(**changes) -> dict:
+    """The dedicated profile for record _RID, actor 7, target 42; ``changes`` overrides or drops (None) claims."""
+    iat = int(time.time())
+    claims = {
+        "iss": conf.IMPERSONATION_ISSUER,
+        "iat": iat,
+        "exp": iat + 900.5,
+        "jti": _JTI,
+        "user": 42,
+        "username": "target",
+        "user_id": 42,
+        "impersonated_by": 7,
+        "act": {"sub": "7"},
+        "impersonation_id": _RID,
+        SESSION_KEY: f"impersonation:{_RID}",
+        **changes,
+    }
+    return {key: value for key, value in claims.items() if value is not None}
+
+
+def _dedicated(**changes) -> str:
+    """A signed token of ``_claims``."""
+    return jwt.encode(_claims(**changes), _SECRET, "HS256")
+
+
+def _request(token: str):
+    return make_mocked_request("GET", "/resource", headers={"Authorization": f"Bearer {token}"})
+
+
+_PROFILE_DEVIATIONS = {
+    "unknown_issuer": lambda: _dedicated(iss="urn:other"),
+    "wrong_signature": lambda: jwt.encode(_claims(), "x" * 40, "HS256"),
+    "aud": lambda: _dedicated(aud="user"),
+    "client_id": lambda: _dedicated(client_id="c"),
+    "scope": lambda: _dedicated(scope="read"),
+    "session_id": lambda: _dedicated(**{SESSION_ID: "abc"}),
+    "bool_user_id": lambda: _dedicated(user_id=True, user=True),
+    "bool_actor": lambda: _dedicated(impersonated_by=True, act={"sub": "True"}),
+    "alias": lambda: _dedicated(user=43),
+    "act": lambda: _dedicated(act={"sub": "8"}),
+    "upper_id": lambda: _dedicated(impersonation_id=_RID.upper(), **{SESSION_KEY: f"impersonation:{_RID.upper()}"}),
+    "upper_jti": lambda: _dedicated(jti=_JTI.upper()),
+    "session_key": lambda: _dedicated(**{SESSION_KEY: "target"}),
+    "tenant": lambda: "t:" + _dedicated(),
+    "short": lambda: _dedicated(exp=int(time.time()) + 59),
+    "long": lambda: _dedicated(exp=int(time.time()) + 3601),
+    "float_iat": lambda: _dedicated(iat=time.time() - 1),
+    "future_iat": lambda: _dedicated(iat=int(time.time()) + 10, exp=int(time.time()) + 910),
+    "nan_exp": lambda: _dedicated(exp=math.nan),
+    "inf_exp": lambda: _dedicated(exp=math.inf),
+    "expired_in_leeway": lambda: _dedicated(iat=int(time.time()) - 900, exp=time.time() - 5),
+    **{f"missing_{name}": (lambda name=name: _dedicated(**{name: None})) for name in _claims()},
+}
+
+
+@pytest.mark.parametrize("case", list(_PROFILE_DEVIATIONS))
+@pytest.mark.asyncio
+async def test_jwt_profile(monkeypatch, case):
+    """Only the complete dedicated profile is accepted; every deviation is a 401 before any record is read."""
+    live = AsyncMock()
+    auth = _auth(monkeypatch, backends={"BasicAuth": _mapper()}, _impersonation_live=live)
+    handler = AsyncMock()
+    with pytest.raises(web.HTTPUnauthorized) as err:
+        await auth.auth_middleware(_request(_PROFILE_DEVIATIONS[case]()), handler)
+    if case == "unknown_issuer":
+        assert json.loads(err.value.text)["code"] == "invalid_issuer"
+    live.assert_not_awaited()
+    handler.assert_not_awaited()
+
+
+def _record(**changes) -> impersonation.Impersonation:
+    data = {
+        "id": _RID,
+        "kind": "jwt",
+        "actor_user_id": 7,
+        "target_user_id": 42,
+        "expires_at": _deadline(900),
+        "started_at": _deadline(0),
+        "ended_at": None,
+        "ended_by": None,
+        "end_reason": None,
+        "live": True,
+        **changes,
+    }
+    return impersonation.Impersonation(**data)
+
+
+def _wire(monkeypatch, auth: AuthHandler, *, record=None, users=None, allowed=True):
+    """Double the record read, the two user loads and the rule."""
+    users = users or {
+        7: {"user_id": 7, "username": "actor", "is_active": True},
+        42: {"user_id": 42, "username": "target", "is_active": True},
+    }
+
+    async def user_from_id(uid, **kwargs):
+        value = users[uid]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    auth._idp.user_from_id = user_from_id
+    get = AsyncMock(side_effect=record) if isinstance(record, Exception) else AsyncMock(return_value=record)
+    rule = AsyncMock(side_effect=allowed) if isinstance(allowed, Exception) else AsyncMock(return_value=allowed)
+    monkeypatch.setattr(auth_module, "get_impersonation", get)
+    monkeypatch.setattr(auth_module, "impersonation_allowed", rule)
+
+
+_INACTIVE = {"user_id": 0, "username": "x", "is_active": False}
+_ACTIVE = {"user_id": 0, "username": "target", "is_active": True}
+_REFUSALS = {
+    "absent": ({"record": None}, 401),
+    "not_live": ({"record": {"live": False}}, 401),
+    "other_kind": ({"record": {"kind": "troctoken"}}, 401),
+    "other_actor": ({"record": {"actor_user_id": 8}}, 401),
+    "other_target": ({"record": {"target_user_id": 43}}, 401),
+    "inactive_actor": ({"users": {7: _INACTIVE, 42: _ACTIVE}}, 401),
+    "inactive_target": ({"users": {7: _ACTIVE, 42: _INACTIVE}}, 401),
+    "missing_user": ({"users": {7: _ACTIVE, 42: UserNotFound("gone")}}, 401),
+    "renamed_target": ({"users": {7: _ACTIVE, 42: {**_ACTIVE, "username": "other"}}}, 401),
+    "rule": ({"allowed": False}, 401),
+    "record_store": ({"record": SecurityStateError("down")}, 503),
+    "user_store": ({"users": {7: IdentityStoreUnavailable(), 42: _ACTIVE}}, 503),
+    "rule_store": ({"allowed": IdentityStoreUnavailable()}, 503),
+    "no_mapper": ({"backends": {}}, 503),
+}
+
+
+@pytest.mark.parametrize("case", list(_REFUSALS))
+@pytest.mark.asyncio
+async def test_impersonated_request_refusals(monkeypatch, case):
+    """Record and user checks: 401 session_ended on denial, 503 on an unavailable store."""
+    options, status = _REFUSALS[case]
+    options = dict(options)
+    record = options.pop("record", {})
+    if isinstance(record, dict):
+        record = _record(**record)
+    auth = _auth(monkeypatch, backends=options.pop("backends", {"BasicAuth": _mapper()}))
+    _wire(monkeypatch, auth, record=record, **options)
+    handler = AsyncMock()
+    request = _request(_dedicated())
+    with pytest.raises(web.HTTPError) as err:
+        await auth.auth_middleware(request, handler)
+    assert err.value.status == status
+    if status == 401:
+        assert json.loads(err.value.text)["code"] == "session_ended"
+    handler.assert_not_awaited()
+    assert SESSION_OBJECT not in request and not request.get("authenticated")
+
+
+@pytest.mark.asyncio
+async def test_jwt_request_is_ephemeral(monkeypatch):
+    """The identity exists during the handler only, and a dirty session is not left for the session middleware."""
+    auth = _auth(monkeypatch, backends={"BasicAuth": _mapper()})
+    _wire(monkeypatch, auth, record=_record())
+    seen = []
+
+    async def handler(request):
+        session = request[SESSION_OBJECT]
+        assert request[SESSION_REQUEST_KEY] is session
+        assert request.user.id == 42 and request.user.username == "target"
+        assert request["userdata"]["act"] == {"sub": "7"}
+        assert request[SESSION_KEY] == f"impersonation:{_RID}"
+        assert session.decode("user").username == "target"
+        assert session["impersonator"] == {"user_id": 7, "username": "actor"}
+        session["x"] = 1
+        seen.append(session)
+        raise web.HTTPFound("/next")
+
+    request = _request(_dedicated())
+    with pytest.raises(web.HTTPFound):
+        await auth.auth_middleware(request, handler)
+    assert len(seen) == 1 and seen[0].is_changed is False
+    assert SESSION_OBJECT not in request and SESSION_REQUEST_KEY not in request
+
+
+@pytest.mark.parametrize("allowed", [True, False, IdentityStoreUnavailable()], ids=["accepted", "refused", "down"])
+@pytest.mark.asyncio
+async def test_jwt_on_excluded_route(monkeypatch, allowed):
+    """Optional authentication: one handler run, no identity or cookie fallback on refusal, a 503 is kept."""
+    auth = _auth(monkeypatch, backends={"BasicAuth": _mapper()}, verify_exceptions=AsyncMock(return_value=True))
+    _wire(monkeypatch, auth, record=_record(), allowed=allowed)
+    cookie = AsyncMock()
+    monkeypatch.setattr(auth_module, "get_session", cookie)
+    handler = AsyncMock(return_value=web.Response())
+    request = _request(_dedicated())
+    if isinstance(allowed, Exception):
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await auth.auth_middleware(request, handler)
+        handler.assert_not_awaited()
+    else:
+        await auth.auth_middleware(request, handler)
+        handler.assert_awaited_once_with(request)
+        assert bool(request.get("authenticated")) is allowed
+    cookie.assert_not_awaited()
+    assert SESSION_OBJECT not in request and SESSION_REQUEST_KEY not in request
