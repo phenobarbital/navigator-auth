@@ -21,7 +21,7 @@ from ..abac.audit import AuditContext, AuditLog, _audit_context
 from ..abac.context import _resolve_tenant
 from ..abac.policies import PolicyEffect
 from ..abac.policies.abstract import PolicyResponse
-from ..conf import AUTH_PROTECTED_GROUPS, AUTH_SESSION_OBJECT
+from ..conf import AUTH_IMPERSONATION_GROUPS, AUTH_PROTECTED_GROUPS, AUTH_SESSION_OBJECT
 from ..decorators import SUPERUSER_GROUP, _check_superuser, policy_allows
 from .redaction import safe_fields
 
@@ -34,7 +34,7 @@ _GRANT_ROLE_ACTION = "users:grant_role"
 
 def protected_groups() -> frozenset[str]:
     """Return the effective protected group set."""
-    return frozenset(AUTH_PROTECTED_GROUPS) | {SUPERUSER_GROUP}
+    return frozenset(AUTH_PROTECTED_GROUPS) | frozenset(AUTH_IMPERSONATION_GROUPS) | {SUPERUSER_GROUP}
 
 
 class OwnerOrSuperuserGuard:

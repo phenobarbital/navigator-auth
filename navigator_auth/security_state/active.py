@@ -1,6 +1,7 @@
 """Reject disabled users (``is_active = false``) on already-issued credentials."""
 
 import time
+from collections.abc import Collection
 from typing import Any
 
 from navconfig.logging import logging
@@ -16,15 +17,42 @@ _MAX_ENTRIES = 10000
 logger = logging.getLogger("navigator_auth.security_state")
 
 
-_STORED_SUPERUSER = f"""
-SELECT EXISTS(
-    SELECT 1 FROM {AUTH_DB_SCHEMA}.{AUTH_USERS_TABLE} WHERE user_id = $1 AND is_superuser
-) OR EXISTS(
-    SELECT 1 FROM {AUTH_DB_SCHEMA}.user_groups ug
-      JOIN {AUTH_DB_SCHEMA}.{AUTH_GROUPS_TABLE} g ON g.group_id = ug.group_id
-     WHERE ug.user_id = $1 AND g.group_name = 'superuser' AND g.is_active IS NOT FALSE
-)
-"""
+_SUPERUSER = "superuser"
+
+
+def _member_sql(user: str, groups: str) -> str:
+    """Return a SQL predicate for an active stored user's active group membership.
+
+    ``user`` and ``groups`` are placeholders written by this package ("$1", "$2"), never input.
+    The stored superuser flag counts only when the group list names ``superuser``.
+    """
+    return f"""EXISTS(
+    SELECT 1 FROM {AUTH_DB_SCHEMA}.{AUTH_USERS_TABLE} u
+     WHERE u.user_id = {user} AND u.is_active IS NOT FALSE AND (
+        (u.is_superuser AND '{_SUPERUSER}' = ANY({groups}::text[]))
+        OR EXISTS(
+            SELECT 1 FROM {AUTH_DB_SCHEMA}.user_groups ug
+              JOIN {AUTH_DB_SCHEMA}.{AUTH_GROUPS_TABLE} g ON g.group_id = ug.group_id
+             WHERE ug.user_id = u.user_id AND g.group_name = ANY({groups}::text[]) AND g.is_active IS NOT FALSE)))"""
+
+
+async def is_stored_member(app: Any, user_id: int, groups: Collection[str]) -> bool:
+    """Tell whether the stored user belongs to one of the active groups.
+
+    Require an existing active user. Count the stored flag only for the superuser group.
+
+    Raises:
+        IdentityStoreUnavailable: The store could not be read (fail closed).
+    """
+    try:
+        async with await app["authdb"].acquire() as conn:
+            found = await conn.fetchval(f"SELECT {_member_sql('$1', '$2')}", int(user_id), sorted(set(groups)))
+    except Exception as err:  # pylint: disable=W0703
+        logger.error(f"Membership check failed for user_id={user_id}: {type(err).__name__}")
+        raise IdentityStoreUnavailable() from err
+    if not isinstance(found, bool):
+        raise IdentityStoreUnavailable()
+    return found
 
 
 async def is_stored_superuser(app: Any, user_id: int) -> bool:
@@ -40,12 +68,7 @@ async def is_stored_superuser(app: Any, user_id: int) -> bool:
     Raises:
         IdentityStoreUnavailable: The store could not be read (fail closed).
     """
-    try:
-        async with await app["authdb"].acquire() as conn:
-            return bool(await conn.fetchval(_STORED_SUPERUSER, int(user_id)))
-    except Exception as err:  # pylint: disable=W0703
-        logger.error(f"Superuser check failed for user_id={user_id}: {type(err).__name__}")
-        raise IdentityStoreUnavailable() from err
+    return await is_stored_member(app, user_id, (_SUPERUSER,))
 
 
 def setup_active_cache(app: Any) -> None:

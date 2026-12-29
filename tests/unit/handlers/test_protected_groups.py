@@ -38,11 +38,18 @@ def session(user_id=42, groups=("superuser", "security_admin")):
 class TestProtectedSet:
     def test_protected_groups_always_include_superuser(self, monkeypatch):
         monkeypatch.setattr(guards, "AUTH_PROTECTED_GROUPS", [])
+        monkeypatch.setattr(guards, "AUTH_IMPERSONATION_GROUPS", frozenset())
         assert protected_groups() == {"superuser"}
 
     def test_setting_adds_groups(self, monkeypatch):
         monkeypatch.setattr(guards, "AUTH_PROTECTED_GROUPS", ["ops"])
+        monkeypatch.setattr(guards, "AUTH_IMPERSONATION_GROUPS", frozenset())
         assert protected_groups() == {"ops", "superuser"}
+
+    def test_issuer_groups_are_protected(self, monkeypatch):
+        monkeypatch.setattr(guards, "AUTH_PROTECTED_GROUPS", [])
+        monkeypatch.setattr(guards, "AUTH_IMPERSONATION_GROUPS", frozenset({"support"}))
+        assert protected_groups() == {"support", "superuser"}
 
     def test_conf_default_parses_to_clean_names(self):
         assert guards.AUTH_PROTECTED_GROUPS == ["superuser", "security_admin"]
