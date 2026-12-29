@@ -27,6 +27,8 @@ from navigator_auth.conf import AUTH_DB_SCHEMA, AUTH_GROUPS_TABLE
 from navigator_auth.mfa.migrations import render_sql
 from navigator_auth.migrations import catalog
 from navigator_auth.exceptions import IdentityStoreUnavailable, UserNotFound
+from navigator_auth.events.dispatcher import new_trace
+from navigator_auth.events.types import ImpersonationEnded, ImpersonationStarted
 from navigator_auth.security_state import active, impersonation
 from navigator_auth.security_state.migrations import (
     SQL_DIR,
@@ -625,3 +627,51 @@ async def test_refused_token_keeps_handler_session(monkeypatch):
     await auth.auth_middleware(request, handler)
     assert request[SESSION_OBJECT] is opened and request[SESSION_REQUEST_KEY] is opened
     assert opened.is_changed is True
+
+
+@pytest.mark.asyncio
+async def test_audit_listener(monkeypatch, caplog):
+    """Both impersonation events audit the actor and redact private values on failure."""
+    auditlog = MagicMock(log=AsyncMock())
+    auth = _auth(monkeypatch, app={}, _auditlog=auditlog)
+    common = {
+        "trace_context": new_trace(),
+        "user_id": 42,
+        "username": "private-name",
+        "impersonation_id": "2b715c9a-7fea-4631-8b47-c00599fc985a",
+        "kind": "jwt",
+        "actor_user_id": 17,
+    }
+
+    await auth._audit_impersonation(ImpersonationStarted(expires_at=_deadline(900), **common))
+    await auth._audit_impersonation(ImpersonationEnded(end_reason="deleted", ended_by=17, **common))
+
+    started, ended = (entry.args for entry in auditlog.log.await_args_list)
+    assert (started[0].rule, ended[0].rule) == ("auth.impersonation.started", "auth.impersonation.ended")
+    assert (started[1], started[2].id, started[2].username) == ("ALLOW", 17, "17")
+    assert (
+        "impersonation_id=2b715c9a-7fea-4631-8b47-c00599fc985a" in started[0].response
+        and "actor=17" in started[0].response
+        and "target=42" in started[0].response
+    )
+    assert (
+        "impersonation_id=2b715c9a-7fea-4631-8b47-c00599fc985a" in ended[0].response
+        and "actor=17" in ended[0].response
+        and "target=42" in ended[0].response
+        and "end_reason=deleted" in ended[0].response
+        and "ended_by=17" in ended[0].response
+    )
+    assert "private-name" not in started[0].response and "private-name" not in ended[0].response
+
+    auditlog.log.reset_mock(side_effect=False)
+    auditlog.log.side_effect = RuntimeError("private-detail")
+    with caplog.at_level(logging.WARNING, logger="Nav.Auth"):
+        await auth._audit_impersonation(ImpersonationStarted(expires_at=_deadline(900), **common))
+    assert "RuntimeError" in caplog.text
+    assert "private-detail" not in caplog.text
+
+    for enabled in (False, True):
+        monkeypatch.setattr(auth_module, "ENABLE_AUDIT_LOG", enabled)
+        configured = AuthHandler(enable_authdb=False, backends=("navigator_auth.backends.NoAuth",), authz_backends=())
+        configured.setup(web.Application())
+        assert configured.events._registry.has_subscribers(ImpersonationStarted) is enabled
