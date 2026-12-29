@@ -186,7 +186,7 @@ fn matches_context(policy: &PolicyDef, user: &UserContext) -> bool {
 
 ## Validation Commands
 
-- `cargo test --manifest-path navigator_auth/rs_pep/Cargo.toml`
+- `cargo test -p rs_pep`
 - `pytest tests/test_default_effect_coercion.py -q`
 - `pytest tests/test_unified_evaluation.py -q`
 
