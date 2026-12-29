@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-149 — Audited, short-lived user impersonation
 **Spec**: `sdd/specs/short-lived-tokens.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -258,10 +258,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-426
+- Feature: short-lived-tokens
+- Implementation SHA: 094636874ebad7c4fbf6e4b99592f16574680a47
+- Closed at (UTC): 2026-12-29T01:01:23+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 91s · Tokens: n/a |

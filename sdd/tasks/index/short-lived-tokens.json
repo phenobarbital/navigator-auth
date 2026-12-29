@@ -57,7 +57,7 @@
       "feature_id": "FEAT-149",
       "feature": "short-lived-tokens",
       "spec": "sdd/specs/short-lived-tokens.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -65,8 +65,9 @@
       "parallelism_notes": "No dependencies: adds three dataclasses to navigator_auth/events/types.py and exports them; no other FEAT-149 task has landed a symbol it needs.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:55:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-426-impersonation-event-types.md"
+      "completed_at": "2026-12-29T01:01:23+00:00",
+      "file": "sdd/tasks/completed/TASK-426-impersonation-event-types.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-427",
