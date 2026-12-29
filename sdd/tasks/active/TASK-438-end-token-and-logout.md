@@ -368,6 +368,12 @@ When you pick up this task:
 
 ## Completion Note
 
+**Blocker (2026-12-29, orchestrator)**: not implemented. The blueprint calls
+`auth._logout_impersonation(request, None)` from `UserSession.logout` but expires the ticket cookie only when a
+response is passed, so v2 logout leaves the cookie in place, against spec Module 6. Proposed fix: build the
+redirect first, pass it to the helper and return it. Awaiting the owner's decision.
+
+
 *(Agent fills this in when done)*
 
 **Completed by**:
