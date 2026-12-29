@@ -383,6 +383,12 @@ When you pick up this task:
 
 ## Completion Note
 
+**Blocker (2026-12-29, orchestrator)**: not implemented. This task removes `UserImpersonated`, but
+`tests/unit/events/test_event_types.py:91` still asserts `"UserImpersonated" in EVENT_TYPES` and that file is
+not in this task's file list. Proposed fix: add the file as MODIFY and remove that one assertion.
+Awaiting the owner's decision.
+
+
 *(Agent fills this in when done)*
 
 **Completed by**:
