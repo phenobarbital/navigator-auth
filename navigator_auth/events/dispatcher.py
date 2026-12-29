@@ -3,7 +3,8 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
-from typing import Any, Optional
+from datetime import timezone
+from typing import TYPE_CHECKING, Any, Optional
 
 from navigator_eventbus.lifecycle import (
     EventRegistry,
@@ -12,7 +13,10 @@ from navigator_eventbus.lifecycle import (
     wire_events,
 )
 
-from .types import EVENT_TYPES, AuthUserEvent
+from .types import EVENT_TYPES, AuthUserEvent, ImpersonationEnded, ImpersonationEvent, ImpersonationStarted
+
+if TYPE_CHECKING:
+    from navigator_eventbus.evb import EventBus
 
 AUTH_EVENTS_KEY = "auth_events"
 logger = logging.getLogger("navigator.events")
@@ -25,6 +29,8 @@ class AuthEvents:
         """Create an isolated registry and its strong-reference task set."""
         self._registry = EventRegistry(forward_to_global=False)
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._bus: Any = None
+        self._bus_subscription: Optional[str] = None
 
     @property
     def events(self) -> EventRegistry:
@@ -40,6 +46,45 @@ class AuthEvents:
     ) -> str:
         """Subscribe to an event type and its subclasses."""
         return self._registry.subscribe(event_type, callback, where=where)
+
+    def attach_bus(self, bus: "EventBus") -> None:
+        """Forward impersonation events to ``bus`` as ``auth.<EventClass>``.
+
+        Subscribe once to ImpersonationEvent through AuthEvents.subscribe. The listener awaits
+        the current bus.emit inside the existing background dispatch. Reattachment replaces the
+        destination. Support attachment before or after startup. Catch failures by type only.
+        Never attach this bus to the shared registry. Its forwarding is per subscription and
+        could enable other configured events or duplicate the same notification.
+        """
+        self._bus = bus
+        if self._bus_subscription is None:
+            self._bus_subscription = self.subscribe(ImpersonationEvent, self._forward)
+
+    async def _forward(self, event: ImpersonationEvent) -> None:
+        """Emit one allow-listed payload to the attached bus; never raise."""
+        bus = self._bus
+        try:
+            payload = self._bus_payload(event)
+            if bus is None or payload is None:
+                return
+            await bus.emit(f"auth.{type(event).__name__}", payload)
+        except Exception as exc:  # pylint: disable=W0703
+            logger.error("Auth event bus forward skipped after %s", type(exc).__name__)
+
+    @staticmethod
+    def _bus_payload(event: ImpersonationEvent) -> Optional[dict]:
+        """Return the bus payload of a known impersonation event, or None for any other type."""
+        base = {
+            "impersonation_id": event.impersonation_id,
+            "kind": event.kind,
+            "actor_user_id": event.actor_user_id,
+            "user_id": event.user_id,
+        }
+        if type(event) is ImpersonationStarted:
+            return {**base, "expires_at": event.expires_at.astimezone(timezone.utc).isoformat()}
+        if type(event) is ImpersonationEnded:
+            return {**base, "end_reason": event.end_reason, "ended_by": event.ended_by}
+        return None
 
     def configure(self, block: Optional[dict]) -> None:
         """Configure subscribers without preventing application startup."""
