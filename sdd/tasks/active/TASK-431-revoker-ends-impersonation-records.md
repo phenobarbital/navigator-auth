@@ -359,10 +359,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Status: BLOCKED (2026-12-29), not completed. Nothing from this task is merged.**
 
-**Completed by**:
-**Date**:
-**Notes**:
+Execution `40be080e-e7c7-40d2-8ec9-3156606730c2`. Two attempts (gpt-5.6-luna) are held for recovery review:
+`b0d324722d3c4e0ea6d35f961bbe242a` (attempt 1) and `b8a6425b6f5e42ed82c89fd0d547751e` (attempt 2, 120 passed, 2 failed).
 
-**Deviations from spec**: none | describe if any
+1. `tests/test_password_recovery.py::TestRecoveryTransactional::test_recovery_single_connection` gets 503.
+   The revoker now acquires its own `authdb` connection to end records while the recovery handler's
+   `security_transition` holds the only one. The handler passes `conn` only after TASK-432, so this task's own
+   Validation Commands cannot pass within its file list. This is a task-split defect.
+2. `tests/test_session_invalidation.py::test_revoke_one_impersonation` fails on `assert 0 is False`:
+   `sismember` returns an int. Test bug in the delivery; the `is True` assertion beside it has the same problem.
+
+**Proposed**: deliver TASK-431 and TASK-432 as one task, starting from attempt 2, and fix the two assertions.
