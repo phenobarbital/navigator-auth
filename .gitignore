@@ -5,6 +5,7 @@ __pycache__/
 artifacts/*
 # C extensions
 *.so
+*.so.bak
 # Configuration Environment
 env/
 etc/
