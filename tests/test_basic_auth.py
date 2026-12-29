@@ -17,14 +17,23 @@ import base64
 import json
 import secrets
 import warnings
+from unittest.mock import ANY, AsyncMock, MagicMock
 import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient, make_mocked_request
 from multidict import CIMultiDict
-from navigator_session import SESSION_KEY
+from redis.exceptions import RedisError
+from navigator_session import SESSION_ID, SESSION_KEY
+from navigator_auth.backends import abstract, basic
 from navigator_auth.backends.basic import BASIC_HEADER_LOGIN, BasicAuth
-from navigator_auth.exceptions import InvalidAuth, TooManyAttempts
+from navigator_auth.exceptions import (
+    FailedAuth,
+    IdentityStoreUnavailable,
+    InvalidAuth,
+    MFARefused,
+    TooManyAttempts,
+)
 from tests.test_credential_envelope import make_envelope
 
 # All tests share one event loop so the server stays alive across tests.
@@ -2225,3 +2234,116 @@ async def test_end_session_never_deletes_another_users_session(live_app: TestCli
     finally:
         live_app.session.cookie_jar.clear()
         await conn.delete(key)
+
+
+async def _check_credentials(live_app: TestClient, token: str):
+    """Call the credential check with a bearer and without the session cookie."""
+    live_app.session.cookie_jar.clear()
+    return await live_app.get("/auth/basic/check_credentials", headers=_bearer(token))
+
+
+async def test_check_credentials_reports_the_live_session(live_app: TestClient, monkeypatch):
+    """A live session is reported, not rebuilt from the token, and it is not a new login."""
+    login = await _login(live_app)
+    publish = MagicMock()
+    monkeypatch.setattr(abstract, "publish", publish)
+    redis = await _session_redis(live_app)
+    storage = live_app.server.app["auth"].session.storage
+    key = f"session:{login[SESSION_ID]}"
+    row = storage._decoder(await redis.get(key))
+    row["renewal_expires_at"] = row["created"] + 600
+    await redis.set(key, storage._encoder(row), ex=600)
+    before = storage._decoder(await redis.get(key))
+
+    response = await _check_credentials(live_app, login["token"])
+    assert response.status == 200, await response.text()
+    data = await response.json()
+    assert data["username"] == TEST_USERNAME
+    assert data["session"][SESSION_ID] == login[SESSION_ID]
+    after = storage._decoder(await redis.get(key))
+    for field in ("created", "login_generation", "renewal_expires_at"):
+        assert after[field] == before[field], field
+    publish.assert_not_called()
+
+
+async def test_check_credentials_never_revives_an_ended_session(live_app: TestClient):
+    login = await _login(live_app)
+    redis = await _session_redis(live_app)
+    await redis.delete(f"session:{login[SESSION_ID]}")
+
+    response = await _check_credentials(live_app, login["token"])
+    assert response.status == 401
+    assert not await redis.exists(f"session:{login[SESSION_ID]}")
+
+
+async def test_check_credentials_refuses_the_session_of_another_identity(live_app: TestClient):
+    login = await _login(live_app)
+    redis = await _session_redis(live_app)
+    storage = live_app.server.app["auth"].session.storage
+    key = f"session:{login[SESSION_ID]}"
+    row = storage._decoder(await redis.get(key))
+    row[SESSION_KEY] = "somebody-else"
+    await redis.set(key, storage._encoder(row), ex=60)
+
+    assert (await _check_credentials(live_app, login["token"])).status == 401
+    await redis.delete(key)
+
+
+async def test_check_credentials_refuses_a_disabled_user(live_app: TestClient, monkeypatch):
+    login = await _login(live_app)
+    backend = live_app.server.app["auth"].backends["BasicAuth"]
+    refusal = AsyncMock(side_effect=FailedAuth("User account is disabled", status=403))
+    monkeypatch.setattr(backend, "_reject_disabled", refusal)
+    assert (await _check_credentials(live_app, login["token"])).status == 401
+    refusal.assert_awaited_once_with(ANY, {"user_id": login["user_id"]}, ANY)
+
+
+async def test_check_credentials_without_session_storage_is_503(live_app: TestClient, monkeypatch):
+    login = await _login(live_app)
+    monkeypatch.setattr(basic, "get_session", AsyncMock(side_effect=RuntimeError("down")))
+    assert (await _check_credentials(live_app, login["token"])).status == 503
+
+
+async def test_check_credentials_session_read_outage_is_503(live_app: TestClient, monkeypatch):
+    """The storage reports a failed read as no session: that is not an ended session."""
+    login = await _login(live_app)
+    conn = MagicMock(exists=AsyncMock(side_effect=RedisError("down")))
+    monkeypatch.setattr(basic, "get_session", AsyncMock(return_value=None))
+    monkeypatch.setattr(live_app.server.app["auth"], "_session_redis_client", lambda: conn)
+    assert (await _check_credentials(live_app, login["token"])).status == 503
+
+
+async def test_check_credentials_identity_store_outage_is_503(live_app: TestClient, monkeypatch):
+    login = await _login(live_app)
+    backend = live_app.server.app["auth"].backends["BasicAuth"]
+    monkeypatch.setattr(backend, "_reject_disabled", AsyncMock(side_effect=IdentityStoreUnavailable()))
+    assert (await _check_credentials(live_app, login["token"])).status == 503
+
+
+async def test_token_stays_refused_after_cookie_logout_and_new_login(live_app: TestClient, monkeypatch):
+    """A cookie logout drops the user index, so the next login gets another session id."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+
+    response = await live_app.post("/api/v1/logout", json={}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert response.status == 202, await response.text()
+    assert await conn.get(f"user:{TEST_USERNAME}") is None
+
+    again = await _login(live_app)
+    assert again["session_id"] != data["session_id"]
+    assert (await _check_credentials(live_app, data["token"])).status == 401
+    assert (await _check_credentials(live_app, again["token"])).status == 200
+
+
+async def test_login_answers_429_when_login_codes_are_limited(live_app: TestClient, monkeypatch):
+    backend = live_app.server.app["auth"].backends["BasicAuth"]
+    refusal = MFARefused("rate_limited", "Too many login codes requested", status=429)
+    monkeypatch.setattr(backend, "authenticate", AsyncMock(side_effect=refusal))
+    response = await live_app.post(
+        "/api/v1/login",
+        json={"username": TEST_USERNAME, "password": "irrelevant"},
+        headers={"X-Auth-Method": "BasicAuth"},
+    )
+    assert response.status == 429
+    assert (await response.json())["error"] == "rate_limited"

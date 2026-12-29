@@ -83,6 +83,8 @@ def _services(evaluation=None, available=True) -> MfaServices:
         backend=backend,
         available=available,
         security=SimpleNamespace(user_lock=user_lock, commit_before_session=AsyncMock()),
+        user_limiter=SimpleNamespace(check=AsyncMock(return_value=True)),
+        ip_limiter=SimpleNamespace(check=AsyncMock(return_value=True)),
     )
     services.evaluate = AsyncMock(return_value=evaluation or _evaluation())
     services.store = SimpleNamespace(issue=AsyncMock(return_value=("challenge", object())))

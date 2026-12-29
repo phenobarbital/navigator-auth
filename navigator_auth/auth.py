@@ -483,6 +483,12 @@ class AuthHandler:
                     self.logger.error(f"Logout: refresh binding could not be deleted: {type(err).__name__}")
                     raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
             try:
+                # ``forgot`` keeps the ``user:`` index: the next login would reuse this
+                # session id and bring the tokens of this session back to life.
+                if session and getattr(self._session.storage, "_redis", None) is not None:
+                    await self._end_token_session(
+                        {SESSION_ID: session.session_id, SESSION_KEY: session.get(SESSION_KEY)}
+                    )
                 await self._session.storage.forgot(request, response)
             except Exception as err:
                 self.logger.error(f"Logout: session could not be forgotten: {type(err).__name__}")

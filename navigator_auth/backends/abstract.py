@@ -332,7 +332,7 @@ class BaseAuthBackend(ABC):
                 forget_user(app, user_id)  # a login always reads the current state
                 enabled = await is_user_enabled(app, idp, user_id)
         if not enabled:
-            self.logger.warning("Rejected login for a disabled user")
+            self.logger.warning("Rejected a disabled user")
             raise FailedAuth("User account is disabled", status=403)
 
     async def remember(

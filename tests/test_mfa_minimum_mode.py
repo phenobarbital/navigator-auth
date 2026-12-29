@@ -140,6 +140,8 @@ def _gate(user: dict) -> SecondFactorGate:
         ),
         store=SimpleNamespace(issue=AsyncMock(return_value=("challenge", object()))),
         providers={"email": SimpleNamespace(challenge=AsyncMock(return_value={"code_hash": "h"}))},
+        user_limiter=SimpleNamespace(check=AsyncMock(return_value=True)),
+        ip_limiter=SimpleNamespace(check=AsyncMock(return_value=True)),
     )
     return SecondFactorGate(services)
 

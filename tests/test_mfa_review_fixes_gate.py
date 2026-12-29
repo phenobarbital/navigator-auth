@@ -431,3 +431,38 @@ async def test_promoted_lock_serializes_and_releases(
         if outcome in ("unlock_failure", "unlock_cancel"):
             assert connections[0].engine() is None
     assert LOCK_CONNECTION.get() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limiter", ["user_limiter", "ip_limiter"])
+async def test_decide_limits_login_codes(limiter):
+    """Over either limit, a right password sends no e-mail and opens no challenge."""
+    services = _services(**{limiter: SimpleNamespace(check=AsyncMock(return_value=False))})
+    services.store.issue = AsyncMock()
+    issue = AsyncMock()
+    with pytest.raises(MFARefused) as exc:
+        await SecondFactorGate(services).decide(_request(), USER, issue)
+    assert (exc.value.code, exc.value.status) == ("rate_limited", 429)
+    services.providers["email"].challenge.assert_not_awaited()
+    services.store.issue.assert_not_awaited()
+    issue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_login_codes_have_their_own_counters():
+    """Logins must not spend the budget of /auth/mfa/verify and /auth/mfa/challenge."""
+    services = _services()
+    await SecondFactorGate(services).decide(_request(), USER, AsyncMock())
+    services.user_limiter.check.assert_awaited_once_with("login:7")
+    services.ip_limiter.check.assert_awaited_once_with("login:127.0.0.1")
+
+
+@pytest.mark.asyncio
+async def test_login_without_an_email_code_is_not_limited():
+    """A TOTP login sends nothing, so it is neither counted nor refused."""
+    denied = SimpleNamespace(check=AsyncMock(return_value=False))
+    evaluation = _evaluation(state=MfaState.TOTP, providers=("totp",), preferred="totp", has_strong_factor=True)
+    services = _services(user_limiter=denied, ip_limiter=denied, evaluate=AsyncMock(return_value=evaluation))
+    result = await SecondFactorGate(services).decide(_request(), USER, AsyncMock())
+    assert result.challenge.preferred == "totp"
+    denied.check.assert_not_awaited()

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-148 — BasicAuth fixes: login code limits and ended sessions
 **Spec**: `sdd/specs/backends-basic-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -219,4 +219,15 @@ async def test_login_without_an_email_code_is_not_limited():
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-419
+- Feature: backends-basic-fixes
+- Implementation SHA: cf1e0577d091091aded95eb5dc5ebea5c7921e87
+- Closed at (UTC): 2026-12-28T23:54:08+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 117s · Tokens: n/a |

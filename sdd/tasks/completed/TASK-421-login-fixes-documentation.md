@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-148 — BasicAuth fixes: login code limits and ended sessions
 **Spec**: `sdd/specs/backends-basic-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-419, TASK-420
@@ -136,4 +136,15 @@ To end access, revoke the token (logout with the bearer) or use the invalidation
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-421
+- Feature: backends-basic-fixes
+- Implementation SHA: e765fb430749842432a89f2fb766401be9f3f652
+- Closed at (UTC): 2026-12-28T23:57:59+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 163s · Tokens: n/a |
