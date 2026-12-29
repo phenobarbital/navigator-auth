@@ -12,7 +12,11 @@ from navigator_auth.mfa.migrations import render_sql
 from navigator_auth.migrations import catalog
 from navigator_auth.exceptions import IdentityStoreUnavailable
 from navigator_auth.security_state import active, impersonation
-from navigator_auth.security_state.migrations import SQL_DIR, ensure_security_state_tables, security_state_tables_present
+from navigator_auth.security_state.migrations import (
+    SQL_DIR,
+    ensure_security_state_tables,
+    security_state_tables_present,
+)
 from navigator_auth.security_state.store import SecurityStateError
 from tests.fixtures.mfa import mfa_db  # noqa: F401
 
@@ -133,11 +137,14 @@ async def test_record_migration(store, monkeypatch):
             except Exception:
                 result = None
             assert result is None
-        assert await conn.fetchval(
-            "SELECT count(*) FROM pg_indexes WHERE schemaname = $1 "
-            "AND indexname IN ('impersonations_actor_open_idx', 'impersonations_target_open_idx')",
-            AUTH_DB_SCHEMA,
-        ) == 2
+        assert (
+            await conn.fetchval(
+                "SELECT count(*) FROM pg_indexes WHERE schemaname = $1 "
+                "AND indexname IN ('impersonations_actor_open_idx', 'impersonations_target_open_idx')",
+                AUTH_DB_SCHEMA,
+            )
+            == 2
+        )
 
         # Exercise schema substitution without leaving a schema or rows behind.
         schema = "impersonation_test_" + uuid.uuid4().hex
