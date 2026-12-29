@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-149 — Audited, short-lived user impersonation
 **Spec**: `sdd/specs/short-lived-tokens.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-429
@@ -418,10 +418,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-434
+- Feature: short-lived-tokens
+- Implementation SHA: fea6635270ecba82f6ae850a38a82104748acfd6
+- Closed at (UTC): 2026-12-29T01:52:35+00:00
+- Fix commits: 844a4f38be2a599231e5d2885b0a696cf2626c90
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 223s · Tokens: 131573 total |

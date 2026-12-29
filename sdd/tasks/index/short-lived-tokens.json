@@ -200,7 +200,7 @@
       "feature_id": "FEAT-149",
       "feature": "short-lived-tokens",
       "spec": "sdd/specs/short-lived-tokens.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -210,8 +210,9 @@
       "parallelism_notes": "Calls get_impersonation and impersonation_allowed from TASK-429 (navigator_auth/security_state/impersonation.py) and reads IMPERSONATION_ISSUER; first FEAT-149 task to modify navigator_auth/auth.py. Exclusive: its live tests insert rows into the shared auth.impersonations table.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:55:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-434-dedicated-jwt-requests.md"
+      "completed_at": "2026-12-29T01:52:35+00:00",
+      "file": "sdd/tasks/completed/TASK-434-dedicated-jwt-requests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-435",
