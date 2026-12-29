@@ -4,6 +4,12 @@
 
 - A JWKS response containing an empty key object (`{"keys": [{}]}`) is now
   rejected, so it can no longer replace the last usable cached signing keys.
+- **Conditions of a registered `ResourcePolicy` are now enforced by the primary decision (FEAT-150).**
+  Until now the primary decision ignored every condition except `is_manager`, so a policy such as
+  `conditions={"mfa": True}` granted access without MFA. An ALLOW whose condition names an attribute the
+  request does not carry no longer matches, a DENY still applies, and `PolicyAdapter.from_policy` rejects
+  unsupported condition values. Rebuild the native extension when you upgrade: an older build refuses to
+  load policies with context conditions.
 
 # 1.2.0
 
