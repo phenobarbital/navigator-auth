@@ -163,13 +163,12 @@ class IdentityProvider:
         except NoDataFound as ex:
             raise UserNotFound(f"Invalid credentials for User {search!s}") from ex
         except ValidationError as ex:
-            self.logger.error(f"Invalid User Information {search!s}: {ex}")
-            self.logger.warning(f"Error on User Model = {ex.payload!r}")
+            self.logger.error(f"IdP: invalid user record for user_id={uid}: {type(ex).__name__}")
             raise
         except AuthException:
             raise
         except Exception as err:  # pylint: disable=W0703
-            self.logger.error(f"IdP: user lookup failed for {search!s}: {err!s}")
+            self.logger.error(f"IdP: user lookup failed for user_id={uid}: {type(err).__name__}")
             raise IdentityStoreUnavailable() from err
         # if not exists, return error of missing
         if not user:
@@ -599,7 +598,6 @@ class IdentityProvider:
                 },
                 leeway=30,
             )
-            self.logger.debug(f"Decoded Token: {payload!s}")
             return [tenant, payload]
         except jwt.exceptions.ExpiredSignatureError as exc:
             raise TokenExpired(f"Token Expired: {exc!s}") from exc

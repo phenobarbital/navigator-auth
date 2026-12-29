@@ -3,6 +3,7 @@
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import jwt
@@ -12,11 +13,12 @@ from aiohttp.test_utils import make_mocked_request
 
 from navigator_auth.backends import idp as idp_module
 from navigator_auth.backends.idp import IdentityProvider
-from navigator_auth.conf import AUTH_TOKEN_ISSUER
+from navigator_auth.conf import AUTH_TOKEN_ISSUER, IMPERSONATION_ISSUER
 from navigator_auth.auth import AuthHandler
 from navigator_auth.exceptions import (
     AuthExpired,
     FailedAuth,
+    IdentityStoreUnavailable,
     InvalidAudience,
     InvalidAuth,
     InvalidIssuer,
@@ -135,3 +137,51 @@ async def test_strategy_custom_secret_skips_issuer():
     other = "another-secret-at-least-32-bytes-long!!"
     token = jwt.encode({"sub": "x"}, other, algorithm="HS256")
     assert await JWTStrategy(secret_key=other).validate(token, "Bearer", None) == {"sub": "x"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "claims", [{"act": {"sub": "7"}}, {"impersonation_id": "2b715c9a-7fea-4631-8b47-c00599fc985a"}]
+)
+async def test_strategy_refuses_impersonation(claims):
+    """A Navigator-signed token marked as an impersonation is refused by the standalone strategy."""
+    with pytest.raises(web.HTTPForbidden):
+        await JWTStrategy().validate(_token(iss=AUTH_TOKEN_ISSUER, **claims), "Bearer", None)
+
+
+@pytest.mark.asyncio
+async def test_strategy_refuses_dedicated_issuer():
+    """The dedicated issuer is refused even when configured, with no marker claim."""
+    with pytest.raises(web.HTTPForbidden):
+        await JWTStrategy(issuer=IMPERSONATION_ISSUER).validate(_token(iss=IMPERSONATION_ISSUER), "Bearer", None)
+
+
+@pytest.mark.asyncio
+async def test_strategy_custom_secret_keeps_foreign_actor_claim():
+    """``act`` is the RFC 8693 actor claim: a foreign token signed with its own key may carry it."""
+    other = "another-secret-at-least-32-bytes-long!!"
+    token = jwt.encode({"sub": "x", "act": {"sub": "y"}}, other, algorithm="HS256")
+    payload = await JWTStrategy(secret_key=other).validate(token, "Bearer", None)
+    assert payload["act"] == {"sub": "y"}
+
+
+def test_decode_token_does_not_log_claims(provider, caplog):
+    """Neither profile writes decoded claims to the log, at any level."""
+    with caplog.at_level(logging.DEBUG):
+        provider.decode_token(_token(iss=AUTH_TOKEN_ISSUER, marker="private-claim-value"))
+        provider.decode_token(
+            _token(iss=IMPERSONATION_ISSUER, marker="private-claim-value"), issuer=IMPERSONATION_ISSUER
+        )
+    assert "private-claim-value" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_user_from_id_logs_id_only(provider, caplog):
+    """A failed lookup logs the numeric id and the exception type, nothing from the exception."""
+    pool = SimpleNamespace(acquire=AsyncMock(side_effect=RuntimeError("private-detail")))
+    provider.app = {"authdb": pool}
+    with caplog.at_level(logging.DEBUG), pytest.raises(IdentityStoreUnavailable):
+        await provider.user_from_id(7)
+    assert "user_id=7" in caplog.text
+    assert "RuntimeError" in caplog.text
+    assert "private-detail" not in caplog.text

@@ -7,7 +7,7 @@ from typing import Any
 import jwt
 from aiohttp import web
 
-from navigator_auth.conf import AUTH_TOKEN_ISSUER, SECRET_KEY
+from navigator_auth.conf import AUTH_TOKEN_ISSUER, IMPERSONATION_ISSUER, SECRET_KEY
 from navigator_auth.exceptions import ConfigError, InvalidAuth
 from navigator_auth.libs.troc_keys import ACCESS
 from navigator_auth.libs.troctoken import TrocTokenCodec
@@ -240,6 +240,10 @@ class JWTStrategy(TokenStrategy):
                 issuer=self._issuer,
             )
             if not payload:
+                raise web.HTTPForbidden(reason="Invalid authorization Token")
+            own_key = self._secret == SECRET_KEY
+            marked = payload.get("act") or payload.get("impersonation_id")
+            if payload.get("iss") == IMPERSONATION_ISSUER or (own_key and marked):
                 raise web.HTTPForbidden(reason="Invalid authorization Token")
             return payload
         except jwt.DecodeError as err:
