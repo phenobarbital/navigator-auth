@@ -55,22 +55,6 @@ async def is_stored_member(app: Any, user_id: int, groups: Collection[str]) -> b
     return found
 
 
-async def is_stored_superuser(app: Any, user_id: int) -> bool:
-    """Tell whether the stored flag or group membership makes a user a superuser.
-
-    Session data carries the flag and the groups only when ``AUTH_USER_MAPPING``
-    maps them, so a check of another account has to read the store.
-
-    Args:
-        app: The aiohttp application, holding the ``authdb`` pool.
-        user_id: The user to check.
-
-    Raises:
-        IdentityStoreUnavailable: The store could not be read (fail closed).
-    """
-    return await is_stored_member(app, user_id, (_SUPERUSER,))
-
-
 def setup_active_cache(app: Any) -> None:
     """Create the cache of ``app``. Call it before the app starts: its keys are frozen then."""
     app[_CACHE_KEY] = {}

@@ -86,8 +86,7 @@ async def test_stored_member_binds_the_groups():
     sql, user_id, groups = app["conn"].fetchval.await_args.args
     assert (user_id, groups) == (7, ["a", "b"]) and "$2::text[]" in sql
 
-    assert await active.is_stored_superuser(app, 7) is True
-    app["conn"].fetchval.assert_awaited_with(sql, 7, ["superuser"])
+    assert not hasattr(active, "is_stored_superuser")
 
 
 _ACTOR, _TARGET = 2_000_000_007, 2_000_000_042
