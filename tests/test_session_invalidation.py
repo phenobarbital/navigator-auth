@@ -13,6 +13,7 @@ import pytest_asyncio
 import redis.asyncio as aioredis
 from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient, make_mocked_request
+from navigator_session import SESSION_KEY
 from pydantic import ValidationError
 
 # Filter out the InsecureKeyLengthWarning like test_basic_auth.py does
@@ -33,6 +34,7 @@ from navigator_auth.handlers.session_invalidation import (
     UserInvalidationResult,
 )
 from navigator_auth.invitations import mail
+from navigator_auth.security_state import impersonation
 from navigator_auth.security_state.invalidation import record_invalidation, revoke_api_keys
 from navigator_auth.security_state.store import SecurityStateError
 from tests.fixtures.mfa import mfa_db  # noqa: F401
@@ -1000,3 +1002,207 @@ async def test_revoke_impersonations_failure_is_reported(live, monkeypatch):
         assert await original_smembers(conn, key) == {sid}
     finally:
         await conn.delete(key, f"session:{sid}")
+
+
+@pytest.mark.asyncio
+async def test_revoke_impersonations_selectors():
+    """Selector and borrowed-connection validation happens before any store access."""
+    revoker = SessionRevoker(None)
+    request = SimpleNamespace(app={})
+    for kwargs in ({}, {"user_id": 1, "impersonation_id": "x"}, {"user_id": 1, "conn": object()}):
+        with pytest.raises(ValueError):
+            await revoker.revoke_impersonations(request, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_missing_authdb_is_a_failure(monkeypatch):
+    """A request application without authdb reports a record-store failure to strict callers."""
+    revoker = SessionRevoker(None)
+    request = SimpleNamespace(app={})
+    failures = []
+    await revoker.revoke_impersonations(request, 7, failures)
+    assert "impersonation_records" in failures
+
+    revoker._mark_refresh_epoch = AsyncMock()
+    revoker._revoke_jtis = AsyncMock(return_value=0)
+    with pytest.raises(RevocationError, match="impersonation_records"):
+        await revoker.revoke_user(request, SimpleNamespace(user_id=7, username=None), strict=True)
+
+
+@pytest.mark.asyncio
+async def test_revocation_ends_records(live, monkeypatch):
+    """User-wide revocation ends rows for both actor and target and attributes the request actor."""
+    app = live.server.app
+    actor = (await _login(live, "feat127_superuser", "SuperP@ss1234"))["user_id"]
+    target = (await _login(live, "feat127_normaluser", "NormalP@ss1234"))["user_id"]
+    created = []
+    try:
+        open_started = await impersonation.open_impersonation(
+            app, kind="troctoken", actor_id=actor, target_id=target, ttl=3600
+        )
+        open_only = await impersonation.open_impersonation(
+            app, kind="troctoken", actor_id=target, target_id=actor, ttl=3600
+        )
+        created.extend((open_started, open_only))
+        from datetime import datetime, timedelta, timezone
+
+        await impersonation.start_impersonation(
+            app,
+            open_started,
+            deadline=datetime.now(timezone.utc) + timedelta(minutes=30),
+            user={"user_id": target, "username": "feat127_normaluser"},
+        )
+
+        request = make_mocked_request("POST", "/", app=app)
+        request["authenticated"] = True
+        request.user = SimpleNamespace(user_id=actor)
+        revoker = SessionRevoker((await _session_redis(live)).connection_pool)
+        first = await revoker.revoke_user(
+            request,
+            SimpleNamespace(user_id=target, username=None),
+        )
+        assert isinstance(first, int)
+
+        ended_started = await impersonation.get_impersonation(app, str(open_started.id))
+        ended_open = await impersonation.get_impersonation(app, str(open_only.id))
+        assert ended_started.ended_at is not None
+        assert ended_started.end_reason == "revoked"
+        assert ended_started.ended_by == actor
+        assert ended_open.ended_at is not None
+        assert ended_open.end_reason == "revoked"
+
+        second = await revoker.revoke_user(
+            request,
+            SimpleNamespace(user_id=target, username=None),
+        )
+        assert isinstance(second, int)
+
+        pending = []
+        published = AsyncMock()
+        monkeypatch.setattr(impersonation, "publish_ended", published)
+        borrowed = await impersonation.open_impersonation(
+            app, kind="troctoken", actor_id=actor, target_id=target, ttl=3600
+        )
+        created.append(borrowed)
+        async with await app["authdb"].acquire() as conn:
+            await revoker.revoke_impersonations(
+                request,
+                target,
+                conn=conn,
+                pending_ends=pending,
+            )
+        assert [row.id for row in pending] == [borrowed.id]
+        published.assert_not_called()
+    finally:
+        if created:
+            ids = [str(row.id) for row in created]
+            await app["authdb"].execute("DELETE FROM auth.impersonations WHERE id = ANY($1::uuid[])", ids)
+
+
+@pytest.mark.asyncio
+async def test_revoke_one_impersonation(live, monkeypatch):
+    """The id selector removes one matching ticket session and converges after Redis failure."""
+    app = live.server.app
+    actor = (await _login(live, "feat127_superuser", "SuperP@ss1234"))["user_id"]
+    target = (await _login(live, "feat127_normaluser", "NormalP@ss1234"))["user_id"]
+    conn = await _session_redis(live)
+    rows = []
+    sids = ("impersonation-selector-one", "impersonation-selector-two")
+    undecodable = "impersonation-selector-undecodable"
+    ordinary = "impersonation-selector-ordinary"
+    owner_keys = [f"auth:impersonation:{actor}", f"auth:impersonation:{target}"]
+    try:
+        first = await impersonation.open_impersonation(
+            app, kind="troctoken", actor_id=actor, target_id=target, ttl=3600
+        )
+        second = await impersonation.open_impersonation(
+            app, kind="troctoken", actor_id=actor, target_id=target, ttl=3600
+        )
+        rows.extend((first, second))
+        from datetime import datetime, timedelta, timezone
+
+        for row in rows:
+            await impersonation.start_impersonation(
+                app,
+                row,
+                deadline=datetime.now(timezone.utc) + timedelta(minutes=30),
+                user={"user_id": target, "username": "feat127_normaluser"},
+            )
+        for owner_key in owner_keys:
+            await conn.sadd(owner_key, *sids, undecodable)
+        await conn.set(
+            f"session:{sids[0]}",
+            json.dumps({SESSION_KEY: f"impersonation:{sids[0]}", "impersonation_id": str(first.id)}),
+        )
+        await conn.set(
+            f"session:{sids[1]}",
+            json.dumps({SESSION_KEY: f"impersonation:{sids[1]}", "impersonation_id": str(second.id)}),
+        )
+        await conn.set(f"session:{undecodable}", b"not-json")
+        await conn.set(f"session:{ordinary}", b"ordinary")
+        await conn.set(f"user:impersonation:{sids[0]}", sids[0])
+        await conn.set(f"user:impersonation:{sids[1]}", sids[1])
+        for owner_key in owner_keys:
+            await conn.sadd(owner_key, ordinary)
+
+        request = make_mocked_request("DELETE", "/", app=app)
+        revoker = SessionRevoker(conn.connection_pool)
+        failing_execute = aioredis.Redis.execute_command
+        failed = True
+
+        async def fail_first_scan(redis, command, *args, **kwargs):
+            nonlocal failed
+            if failed and command == "SSCAN":
+                failed = False
+                raise ConnectionError("session Redis unavailable")
+            return await failing_execute(redis, command, *args, **kwargs)
+
+        monkeypatch.setattr(aioredis.Redis, "execute_command", fail_first_scan)
+        failures = []
+        assert (
+            await revoker.revoke_impersonations(
+                request,
+                impersonation_id=str(first.id),
+                failures=failures,
+            )
+            == 0
+        )
+        assert failures == ["session_delete"]
+        assert await conn.get(f"session:{sids[0]}") is not None
+
+        monkeypatch.setattr(aioredis.Redis, "execute_command", failing_execute)
+        failures = []
+        assert (
+            await revoker.revoke_impersonations(
+                request,
+                impersonation_id=str(first.id),
+                failures=failures,
+            )
+            == 1
+        )
+        assert failures == []
+        assert await conn.get(f"session:{sids[0]}") is None
+        assert await conn.get(f"session:{sids[1]}") is not None
+        assert await conn.get(f"session:{undecodable}") is not None
+        assert await conn.get(f"session:{ordinary}") is not None
+        assert await conn.sismember(owner_keys[0], sids[0]) is False
+        assert await conn.sismember(owner_keys[1], sids[0]) is False
+        assert await conn.sismember(owner_keys[0], sids[1]) is True
+        assert (
+            await revoker.revoke_impersonations(
+                request,
+                impersonation_id="00000000-0000-0000-0000-000000000000",
+            )
+            == 0
+        )
+    finally:
+        await conn.delete(
+            *owner_keys,
+            *(f"session:{sid}" for sid in (*sids, undecodable, ordinary)),
+            *(f"user:impersonation:{sid}" for sid in sids),
+        )
+        if rows:
+            await app["authdb"].execute(
+                "DELETE FROM auth.impersonations WHERE id = ANY($1::uuid[])",
+                [str(row.id) for row in rows],
+            )
