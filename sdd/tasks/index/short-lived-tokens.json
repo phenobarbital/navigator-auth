@@ -159,7 +159,7 @@
       "feature_id": "FEAT-149",
       "feature": "short-lived-tokens",
       "spec": "sdd/specs/short-lived-tokens.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -169,8 +169,9 @@
       "parallelism_notes": "Calls get_impersonation, end_impersonations and publish_ended from TASK-429 (navigator_auth/security_state/impersonation.py). Exclusive: its live tests write to the shared auth.impersonations table and the session Redis. Includes the transition callers merged from the retired TASK-432.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:55:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-431-revoker-ends-impersonation-records.md"
+      "completed_at": "2026-12-29T01:44:51+00:00",
+      "file": "sdd/tasks/completed/TASK-431-revoker-ends-impersonation-records.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-433",

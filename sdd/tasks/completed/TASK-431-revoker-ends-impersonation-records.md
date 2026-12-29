@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-149 — Audited, short-lived user impersonation
 **Spec**: `sdd/specs/short-lived-tokens.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-429
@@ -568,13 +568,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**History**: merged with TASK-432 on 2026-12-29 at the owner's request, after TASK-431 alone could not pass its own
-Validation Commands (execution `40be080e-e7c7-40d2-8ec9-3156606730c2`). TASK-432 is retired; its ID is not reused.
+- Task: TASK-431
+- Feature: short-lived-tokens
+- Implementation SHA: e4c8c0db284b3c7d8d5b17f27b8cbb8a8234bff7
+- Closed at (UTC): 2026-12-29T01:44:51+00:00
+- Fix commits: none
 
-**Completed by**:
-**Date**:
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna then gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 4 · Duration: 1208s · Tokens: n/a |
