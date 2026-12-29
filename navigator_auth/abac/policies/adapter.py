@@ -1,5 +1,6 @@
 import re
 import logging
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Optional, List, Tuple, Any
@@ -197,6 +198,8 @@ class PolicyAdapter:
             result.policy.name,
             error,
         )
+        # Loaded without its conditions: the evaluator must not send them to the engine.
+        result.policy._context_conditions_enforced = False  # pylint: disable=W0212
         result.warnings.append(error)
         return result
 
@@ -612,8 +615,57 @@ class PolicyAdapter:
             return None, f"cannot validate restrictions: {exc}"
 
     @staticmethod
+    def _is_condition_scalar(item: Any) -> bool:
+        """Return whether the engine can hold ``item`` as a condition or attribute value.
+
+        Args:
+            item: An expected condition value or a request attribute.
+
+        Returns:
+            True for a bool, signed 64-bit int, finite float or UTF-8 encodable str.
+            A larger int or a lone surrogate would make the engine reject the policy JSON.
+        """
+        if isinstance(item, str):
+            try:
+                item.encode("utf-8")
+            except UnicodeEncodeError:
+                return False
+            return True
+        if isinstance(item, int):
+            return -(2**63) <= item < 2**63
+        return isinstance(item, float) and math.isfinite(item)
+
+    @staticmethod
+    def _condition_value_error(key: Any, value: Any) -> Optional[str]:
+        """Return why a ResourcePolicy condition cannot be enforced, or None.
+
+        Args:
+            key: The condition key, which must be a non-empty string.
+            value: A bool for is_manager; otherwise a scalar bool, signed 64-bit
+                int, finite float or str, or a non-empty list or tuple of those
+                scalars. Strings and the key must be encodable as UTF-8.
+
+        Returns:
+            None when the engine can compare the value, otherwise a reason.
+        """
+
+        valid_scalar = PolicyAdapter._is_condition_scalar
+        if not isinstance(key, str) or not key or not valid_scalar(key):
+            return f"unsupported condition key: {key!r}"
+
+        if key == "is_manager":
+            valid = isinstance(value, bool)
+        elif isinstance(value, (list, tuple)):
+            valid = bool(value) and all(valid_scalar(item) for item in value)
+        else:
+            valid = valid_scalar(value)
+        if not valid:
+            return f"unsupported value for condition key {key!r}: {value!r}"
+        return None
+
+    @staticmethod
     def _resource_policy_error(policy: ResourcePolicy) -> Optional[str]:
-        """Validate a native ResourcePolicy's environment without reinterpreting it.
+        """Validate a native ResourcePolicy's restrictions without reinterpreting them.
 
         Unlike classic policies, no alias is normalised: the policy is passed
         through unchanged, so ``day_of_week`` is rejected rather than rewritten.
@@ -622,20 +674,26 @@ class PolicyAdapter:
             policy: The ResourcePolicy given to :meth:`from_policy`. Never mutated.
 
         Returns:
-            None when every environment key is honoured by the evaluator,
-            otherwise the rejection reason.
+            None when every restriction is honoured, otherwise the rejection reason.
         """
+        lost = [label for label, value in (("context", policy.context), ("scopes", policy.scopes)) if value]
+        lost += policy._dropped_restrictions  # pylint: disable=W0212
+        if lost:
+            return f"{', '.join(lost)} restrictions are not enforced by the policy evaluator"
         env = policy._env_conditions  # pylint: disable=W0212
-        if not env:
-            return None
-        if not isinstance(env, Mapping):
-            return f"unsupported environment shape: {type(env).__name__}"
-        unknown = sorted(str(key) for key in set(env) - PolicyAdapter.NATIVE_ENV_KEYS)
-        if unknown:
-            hint = " (use 'dow' instead of 'day_of_week')" if "day_of_week" in unknown else ""
-            return f"unsupported environment keys: {', '.join(unknown)}{hint}"
-        for key, value in env.items():
-            error = PolicyAdapter._environment_value_error(key, value)
+        if env:
+            if not isinstance(env, Mapping):
+                return f"unsupported environment shape: {type(env).__name__}"
+            unknown = sorted(str(key) for key in set(env) - PolicyAdapter.NATIVE_ENV_KEYS)
+            if unknown:
+                hint = " (use 'dow' instead of 'day_of_week')" if "day_of_week" in unknown else ""
+                return f"unsupported environment keys: {', '.join(unknown)}{hint}"
+            for key, value in env.items():
+                error = PolicyAdapter._environment_value_error(key, value)
+                if error:
+                    return error
+        for key, value in policy.conditions.items():
+            error = PolicyAdapter._condition_value_error(key, value)
             if error:
                 return error
         return None
@@ -666,7 +724,7 @@ class PolicyAdapter:
             try:
                 error = PolicyAdapter._resource_policy_error(policy)
             except Exception as exc:  # pylint: disable=W0703
-                error = f"cannot validate environment: {exc}"
+                error = f"cannot validate restrictions: {exc}"
             if error:
                 return AdapterResult(skipped=True, reason=f"Policy '{policy.name}': {error}")
             return AdapterResult(policy=policy)

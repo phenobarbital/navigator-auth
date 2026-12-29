@@ -4,6 +4,16 @@
 
 - A JWKS response containing an empty key object (`{"keys": [{}]}`) is now
   rejected, so it can no longer replace the last usable cached signing keys.
+- **Conditions of a registered `ResourcePolicy` are now enforced by the primary decision (FEAT-150).**
+  Until now the primary decision ignored every condition except `is_manager`, so a policy such as
+  `conditions={"mfa": True}` granted access without MFA. An ALLOW whose condition names an attribute the
+  request does not carry no longer matches, a DENY still applies, and `PolicyAdapter.from_policy` rejects
+  unsupported condition values. Rebuild the native extension when you upgrade: an older build refuses to
+  load policies with context conditions.
+- `PDP.add_policy` now rejects a `ResourcePolicy` with `context`, `scopes` or non-`dict` restrictions,
+  which the evaluator silently ignored, and one with `groups=`, `subject=`, `objects=`, `resource=`
+  or an unknown argument (an ALLOW written that way applied to everyone). A malformed `is_manager` no longer narrows a DENY, and
+  condition numbers compare exactly (rebuild the native extension).
 
 # 1.2.0
 

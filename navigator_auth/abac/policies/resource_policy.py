@@ -70,6 +70,23 @@ class ResourcePolicy(AbstractPolicy):
 
         # Environment conditions (optional)
         self._env_conditions = environment or {}
+        # False: loaded without its conditions (a stored DENY); the engine then gets none.
+        self._context_conditions_enforced: bool = True
+
+        # Restrictions the base class discards for not being a dict: kept by name so
+        # PolicyAdapter.from_policy can reject the policy instead of widening it.
+        self._dropped_restrictions: List[str] = [
+            f"non-dict {label}"
+            for label, value in (("conditions", conditions), ("context", kwargs.get("context")))
+            if value and not isinstance(value, dict)
+        ]
+        # Arguments only the base class accepts (groups=, subject=, objects=, resource=)
+        # or nobody does (a typo): the engine never reads them.
+        self._dropped_restrictions += [
+            f"{name}="
+            for name, value in sorted(kwargs.items())
+            if name not in ("context", "scopes") and value is not None
+        ]
 
         # Call parent constructor
         super().__init__(
@@ -160,7 +177,7 @@ class ResourcePolicy(AbstractPolicy):
             actual = getattr(ctx, key, None)
             if actual is None:
                 continue
-            if isinstance(expected, list):
+            if isinstance(expected, (list, tuple)):
                 if actual not in expected:
                     return False
             elif actual != expected:

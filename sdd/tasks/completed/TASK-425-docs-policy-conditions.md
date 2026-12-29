@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-150 — Policy adapter fixes 2 — enforce ResourcePolicy conditions in the engine
 **Spec**: `sdd/specs/policies-adapter-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-424
@@ -163,10 +163,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-425
+- Feature: policies-adapter-fixes-2
+- Implementation SHA: 7df6902c3865feb04f54b55918cc1537740b46c6
+- Closed at (UTC): 2026-12-29T00:48:46+00:00
+- Fix commits: 7df6902c3865feb04f54b55918cc1537740b46c6
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:82fa594b648b08ccc31e23eb |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: n/a · Tokens: n/a |

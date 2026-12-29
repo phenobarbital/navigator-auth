@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-150 — Policy adapter fixes 2 — enforce ResourcePolicy conditions in the engine
 **Spec**: `sdd/specs/policies-adapter-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-422, TASK-423
@@ -365,10 +365,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-424
+- Feature: policies-adapter-fixes-2
+- Implementation SHA: 44ce42a8008028ffa8ef8556e679fb41fff65d07
+- Closed at (UTC): 2026-12-29T00:45:22+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 2 (attempt 1 sonnet, held on a stale extension) · Duration: 136s · Tokens: n/a |
