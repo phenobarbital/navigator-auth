@@ -196,18 +196,23 @@ async def test_record_states(store):
     assert await impersonation.start_impersonation(store, record, deadline=_deadline(600), user={}) is None
 
     async with await store["authdb"].acquire() as conn:
-        ended, = await impersonation.end_impersonations(
+        (ended,) = await impersonation.end_impersonations(
             conn, reason="deleted", ended_by=_ACTOR, impersonation_id=str(record.id)
         )
         assert ended.id == record.id and ended.started_at == started.started_at
         assert ended.ended_at is not None and not ended.live
         assert (ended.end_reason, ended.ended_by) == ("deleted", _ACTOR)
-        assert await impersonation.end_impersonations(
-            conn, reason="revoked", ended_by=_ACTOR + 1, impersonation_id=str(record.id)
-        ) == []
+        assert (
+            await impersonation.end_impersonations(
+                conn, reason="revoked", ended_by=_ACTOR + 1, impersonation_id=str(record.id)
+            )
+            == []
+        )
     assert await impersonation.get_impersonation(store, str(record.id)) == ended
 
-    ticket = await impersonation.open_impersonation(store, kind="troctoken", actor_id=_ACTOR, target_id=_TARGET, ttl=300)
+    ticket = await impersonation.open_impersonation(
+        store, kind="troctoken", actor_id=_ACTOR, target_id=_TARGET, ttl=300
+    )
     deadline = _deadline(3600)
     started_ticket = await impersonation.start_impersonation(store, ticket, deadline=deadline, user={})
     assert started_ticket.live and started_ticket.expires_at == deadline > ticket.expires_at
@@ -259,18 +264,26 @@ async def test_rule_matrix(store, mfa_user_factory, monkeypatch):  # noqa: F811
     try:
         async with await store["authdb"].acquire() as conn:
             for member in (custom_actor, custom_target):
-                assert await conn.fetchval(
-                    f"INSERT INTO {memberships} (user_id, group_id) VALUES ($1, $2) RETURNING user_id", member, group_id
-                ) == member
+                assert (
+                    await conn.fetchval(
+                        f"INSERT INTO {memberships} (user_id, group_id) VALUES ($1, $2) RETURNING user_id",
+                        member,
+                        group_id,
+                    )
+                    == member
+                )
         monkeypatch.setattr(conf, "AUTH_IMPERSONATION_GROUPS", frozenset({group_name}))
         assert await allowed(store, custom_actor, target, {}) is True
         assert await allowed(store, actor, target, {}) is False
         assert await allowed(store, custom_actor, actor, {}) is False
         assert await allowed(store, custom_actor, custom_target, {}) is False
         async with await store["authdb"].acquire() as conn:
-            assert await conn.fetchval(
-                f"UPDATE {groups} SET is_active = false WHERE group_id = $1 RETURNING group_id", group_id
-            ) == group_id
+            assert (
+                await conn.fetchval(
+                    f"UPDATE {groups} SET is_active = false WHERE group_id = $1 RETURNING group_id", group_id
+                )
+                == group_id
+            )
         assert await allowed(store, custom_actor, target, {}) is False
     finally:
         async with await store["authdb"].acquire() as conn:
@@ -293,12 +306,15 @@ async def test_events_follow_the_record(store, monkeypatch):
     )
     expired = await impersonation.open_impersonation(store, kind="jwt", actor_id=_ACTOR, target_id=_TARGET, ttl=900)
     async with await store["authdb"].acquire() as conn:
-        assert await conn.fetchval(
-            f"UPDATE {AUTH_DB_SCHEMA}.impersonations SET created_at = now() - interval '3 minutes', "
-            "started_at = now() - interval '2 minutes', expires_at = now() - interval '1 minute' "
-            "WHERE id = $1 RETURNING id",
-            expired.id,
-        ) == expired.id
+        assert (
+            await conn.fetchval(
+                f"UPDATE {AUTH_DB_SCHEMA}.impersonations SET created_at = now() - interval '3 minutes', "
+                "started_at = now() - interval '2 minutes', expires_at = now() - interval '1 minute' "
+                "WHERE id = $1 RETURNING id",
+                expired.id,
+            )
+            == expired.id
+        )
     user = {"user_id": _TARGET, "username": "target", "email": "target@example.com", "session_id": "unused"}
     deadline = _deadline(600)
     started = await impersonation.start_impersonation(store, record, deadline=deadline, user=user)
@@ -315,7 +331,9 @@ async def test_events_follow_the_record(store, monkeypatch):
     async with await store["authdb"].acquire() as conn:
         await conn.transaction()
         try:
-            rolled_back = await impersonation.end_impersonations(conn, reason="logout", ended_by=_ACTOR, user_id=_TARGET)
+            rolled_back = await impersonation.end_impersonations(
+                conn, reason="logout", ended_by=_ACTOR, user_id=_TARGET
+            )
             assert {row.id for row in rolled_back} == {record.id, unstarted.id}
         finally:
             await conn.rollback()
