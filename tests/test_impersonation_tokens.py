@@ -255,12 +255,21 @@ async def test_rule_matrix(store, mfa_user_factory, monkeypatch):  # noqa: F811
 
     groups = f"{AUTH_DB_SCHEMA}.{AUTH_GROUPS_TABLE}"
     memberships = f"{AUTH_DB_SCHEMA}.user_groups"
-    group_name = "imp_" + uuid.uuid4().hex[:12]
     async with await store["authdb"].acquire() as conn:
-        group_id = await conn.fetchval(
-            f"INSERT INTO {groups} (group_name, is_active) VALUES ($1, true) RETURNING group_id", group_name
-        )
-    assert group_id is not None
+        # Seeded groups can occupy IDs still ahead of the shared sequence.
+        for _ in range(3):
+            nonce = uuid.uuid4()
+            group_name = "imp_" + nonce.hex[:12]
+            group_id = await conn.fetchval(
+                f"INSERT INTO {groups} (group_id, group_name, is_active) OVERRIDING SYSTEM VALUE "
+                "VALUES ($1, $2, true) ON CONFLICT (group_id) DO NOTHING RETURNING group_id",
+                1_000_000_000 + nonce.int % 1_000_000_000,
+                group_name,
+            )
+            if group_id is not None:
+                break
+        else:
+            pytest.fail("Could not allocate an ID for the temporary impersonation group")
     try:
         async with await store["authdb"].acquire() as conn:
             for member in (custom_actor, custom_target):
