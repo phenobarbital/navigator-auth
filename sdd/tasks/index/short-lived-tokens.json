@@ -242,7 +242,7 @@
       "feature_id": "FEAT-149",
       "feature": "short-lived-tokens",
       "spec": "sdd/specs/short-lived-tokens.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -254,8 +254,9 @@
       "parallelism_notes": "Calls open_impersonation/start_impersonation/impersonation_allowed from TASK-429; reuses AuthHandler._impersonation_mapper and _impersonation_claims from TASK-434 (navigator_auth/auth.py); edits handlers/users/session.py after TASK-431. Exclusive: its tests write rows to the shared auth.impersonations table.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:55:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-436-gen-token-kinds.md"
+      "completed_at": "2026-12-29T02:03:53+00:00",
+      "file": "sdd/tasks/completed/TASK-436-gen-token-kinds.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-437",
