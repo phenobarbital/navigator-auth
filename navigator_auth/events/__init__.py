@@ -3,6 +3,9 @@
 from .dispatcher import AuthEvents, publish
 from .types import (
     ExternalUserCreated,
+    ImpersonationEnded,
+    ImpersonationEvent,
+    ImpersonationStarted,
     ProfileUpdated,
     UserCreated,
     UserLoggedIn,
@@ -17,4 +20,7 @@ __all__ = [
     "UserLoggedIn",
     "UserUpdated",
     "ProfileUpdated",
+    "ImpersonationEvent",
+    "ImpersonationStarted",
+    "ImpersonationEnded",
 ]

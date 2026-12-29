@@ -8,9 +8,13 @@ from types import SimpleNamespace
 import pytest
 from navigator_eventbus.lifecycle import TraceContext
 
-from navigator_auth.events.dispatcher import new_trace
+from navigator_auth.events.dispatcher import AuthEvents, new_trace
 from navigator_auth.events.types import (
+    EVENT_TYPES,
     ExternalUserCreated,
+    ImpersonationEnded,
+    ImpersonationEvent,
+    ImpersonationStarted,
     ProfileUpdated,
     UserCreated,
     UserLoggedIn,
@@ -50,6 +54,53 @@ def test_event_inheritance_and_serialization() -> None:
         events[0].user_id = 9
     with pytest.raises(TypeError):
         UserCreated(trace, 6)
+
+
+@pytest.mark.asyncio
+async def test_event_fields() -> None:
+    """Impersonation events are immutable, registered, and dispatched by base type."""
+    trace = TraceContext.new_root()
+    expires_at = datetime.now(timezone.utc)
+    started = ImpersonationStarted(
+        trace_context=trace,
+        user_id=42,
+        impersonation_id="2b715c9a-7fea-4631-8b47-c00599fc985a",
+        kind="jwt",
+        actor_user_id=17,
+        expires_at=expires_at,
+    )
+    ended = ImpersonationEnded(
+        trace_context=trace,
+        user_id=42,
+        impersonation_id=started.impersonation_id,
+        kind="jwt",
+        actor_user_id=17,
+        end_reason="deleted",
+        ended_by=17,
+    )
+    for event in (started, ended):
+        assert isinstance(event, ImpersonationEvent)
+        payload = event.to_dict()
+        assert json.dumps(payload)
+        assert not {"token", "session_id", "jti"} & payload.keys()
+        with pytest.raises(FrozenInstanceError):
+            event.user_id = 9
+
+    for event_type in (ImpersonationEvent, ImpersonationStarted, ImpersonationEnded):
+        assert EVENT_TYPES[event_type.__name__] is event_type
+    assert "UserImpersonated" in EVENT_TYPES
+
+    dispatcher = AuthEvents()
+    received = []
+
+    async def on_event(event: ImpersonationEvent) -> None:
+        received.append(event)
+
+    dispatcher.subscribe(ImpersonationEvent, on_event)
+    dispatcher.publish(started)
+    dispatcher.publish(ended)
+    await dispatcher.drain()
+    assert received == [started, ended]
 
 
 def test_snapshot_allowlist_and_anonymous() -> None:

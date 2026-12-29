@@ -79,6 +79,30 @@ class UserImpersonated(AuthUserEvent):
     duration: int
 
 
+@dataclass(frozen=True, kw_only=True)
+class ImpersonationEvent(AuthUserEvent):
+    """Base impersonation event; user fields describe the target."""
+
+    impersonation_id: str
+    kind: str
+    actor_user_id: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class ImpersonationStarted(ImpersonationEvent):
+    """An impersonation became usable; natural expiry emits no event."""
+
+    expires_at: datetime
+
+
+@dataclass(frozen=True, kw_only=True)
+class ImpersonationEnded(ImpersonationEvent):
+    """A started impersonation was ended before its expiry."""
+
+    end_reason: str
+    ended_by: Optional[int] = None
+
+
 EVENT_TYPES: dict[str, type[AuthUserEvent]] = {
     cls.__name__: cls
     for cls in (
@@ -88,6 +112,9 @@ EVENT_TYPES: dict[str, type[AuthUserEvent]] = {
         UserUpdated,
         ProfileUpdated,
         UserImpersonated,
+        ImpersonationEvent,
+        ImpersonationStarted,
+        ImpersonationEnded,
     )
 }
 
