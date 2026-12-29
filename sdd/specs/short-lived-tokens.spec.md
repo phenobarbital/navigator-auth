@@ -13,7 +13,7 @@ docs:
 **Feature ID**: FEAT-149
 **Date**: 2026-12-29
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor
 
 ---
@@ -82,7 +82,7 @@ The `jwt` kind requires neither TrocToken nor its key ring.
 
 **Who may impersonate whom.** Require a first-party user session for POST and DELETE. Check the actor's current
 membership in `AUTH_IMPERSONATION_GROUPS` before parsing the body or looking up an id. Only an active, existing
-actor may act for a distinct active, existing target. Reject targets in the issuer groups or `superuser` (provisional
+actor may act for a distinct active, existing target. Reject targets in the issuer groups or `superuser` (decided in
 §8 Q1). Count stored `is_superuser` as membership only for `superuser`. Preserve FEAT-146's additional veto
 when `_check_superuser` sees elevated privileges in the fresh target mapping, even if the stored flag is false.
 Session claims alone can never grant issuer privileges.
@@ -910,7 +910,7 @@ login, issuer, group grant and revocation assertions.
 
 ## 8. Open Questions
 
-- [ ] **Q1. Can a `security_admin` impersonate another member of the issuer groups?** — *Owner: Jesus Lara*. The draft denies this at every check (option a, recommended). Option b protects superusers only. A policy change requires revisiting the rule, AC3 and its tests.
+- [x] **Q1. Can a `security_admin` impersonate another member of the issuer groups?** — *Resolved by Jesus Lara, 2026-12-29*: a) no. Superusers and every member of an issuer group are protected targets, at every check
 - [x] Should FEAT-149 build on PR #736 after it merges? — *Resolved in proposal*: merged
 - [x] Who may issue, besides superusers? — *Resolved in proposal*: exactly, a configurable group list with superuser + security_admin by default
 - [x] How long does the JWT live? — *Resolved in proposal*: a) 15 minutes by default (option a also sets the 1 hour maximum)
@@ -956,3 +956,4 @@ login, issuer, group grant and revocation assertions.
 |---|---|---|---|
 | 0.1 | 2026-12-29 | Jesus Lara | Initial draft from the FEAT-149 proposal |
 | 0.2 | 2026-12-29 | Codex | Reviewed reuse, credential binding, revocation, transactional events, privacy and validation coverage |
+| 0.3 | 2026-12-29 | Jesus Lara | Approved. Q1 resolved: issuer group members are protected targets |
