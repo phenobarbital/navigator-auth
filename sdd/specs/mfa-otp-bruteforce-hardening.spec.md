@@ -45,12 +45,14 @@ the OTP step must resist guessing by itself. A review of the MFA flow at `f4a3ff
   its provider.
 - **G2** — The per-user and per-IP OTP limits always apply: an empty or unparseable setting uses the default
   declared in `conf.py`.
-- **G3** — Fewer guesses: 3 failed codes per challenge and 5 MFA operations per user per hour by default.
+- **G3** — Default to three failed codes per challenge and five operations per user per fixed hour **in each**
+  of two independent budgets. Login e-mail issuance has its own budget. Verification and resend share the other.
 - **G4** — Exceeding the per-user limit locks the account. A locked account cannot complete a password login
   until an administrator unlocks it. Exceeding the per-IP limit keeps answering `429` and locks nobody.
-- **G5** — A completed second factor gives its limiter units back, so a user who logs in normally is never locked.
+- **G5** — Refund the completed verification and its initial e-mail issuance. Repeated first-try successes
+  should leave no user charges in healthy storage. Failures, abandoned logins and resends still count.
 - **G6** — An administrator (ABAC `mfa:unlock`, or a superuser) can unlock an account; lock and unlock are
-  audited and notified.
+  audited, with best-effort security notices after commit.
 - **G7** — The OAuth2 form returns the user to the login page as soon as a challenge is closed or the account is
   locked, and the JSON contract for the same cases is documented.
 
@@ -89,44 +91,47 @@ All changes stay inside the existing MFA components; no new component is added.
   BasicAuth handshake limiter passes no default and keeps its "empty disables" behaviour. The limiter gains
   `hit()` (three outcomes: allowed, exceeded, storage unavailable), `refund()` and `reset()`; `check()` keeps
   its signature and result.
-- **Single live challenge (G1).** `MfaChallengeStore.issue` keeps one pointer per user
-  (`auth:mfa:challenge:user:<user_id>` → token hash). Before storing a new challenge it deletes the challenge
-  and attempt counter the pointer names. `issue` is only called under the per-user advisory lock
-  (`navigator_auth/mfa/login.py:147`), which serializes it per user. `revoke_live(user_id)` deletes the
-  user's live challenge and is used by the lock.
+- **Single live challenge (G1).** The per-user pointer
+  (`auth:mfa:challenge:user:<user_id>` → token hash) is authoritative. A signed record is usable only
+  while the pointer matches. Issue and revoke under the user's advisory lock. Recheck ownership on use,
+  including after a rollout from a version that issued records without pointers.
 - **Account lock (G4, G6).** Two nullable columns on `auth.user_mfa_security`: `locked_at` and
   `lock_reason`. `MfaSecurity` reads and writes them on the caller's lock connection. `is_active` is not
   touched.
-- **Trigger (G4).** The three sessionless call sites that spend the per-user budget — the login e-mail code
-  (`login.py:141`), verify (`login.py:196`) and resend (`handlers/mfa.py:244`) — call
-  `user_limiter.hit()`. *Exceeded* locks the account and answers `403 account_locked`. *Unavailable* and an
-  IP refusal keep answering `429 rate_limited`.
-- **Enforcement (G4).** `SecondFactorGate.decide` refuses a locked account right after the fresh password
-  comparison, before any session, trusted-device shortcut or challenge. `SecondFactorGate._revalidate` — shared
-  by verify and resend — discards the challenge of a locked account.
+- **Trigger (G4).** Check the appropriate IP budget before debiting the user on login e-mail issuance,
+  verification and resend. IP refusal or limiter unavailability returns `429 rate_limited`. Decide user
+  excess under the advisory lock after checking the fresh password or live challenge. Only a committed
+  lock produces a new `403 account_locked` refusal and a post-commit notice attempt.
+- **Enforcement (G4).** `SecondFactorGate.decide` checks lock state after the fresh password comparison,
+  before issuing a session, rotating a trusted device or issuing a challenge. Verify and resend reject
+  absent or superseded tokens with `401 invalid_challenge` before consulting account state. A still-live
+  challenge for a locked account is discarded with `403 account_locked`.
 - **Unlock (G6).** `DELETE /auth/mfa/{user_id}/lock`, beside the existing admin disenrol route.
 - **OAuth2 form (G7).** `invalid_code` with `attempts_remaining == 0` and `account_locked` render the login
   page with a message instead of the code form.
 
-Locking in numbers, with the new defaults: an attacker who holds the password gets at most 5 code guesses
-against an account (3 on the first challenge, 2 on the next) before the sixth operation locks it for good.
+With the defaults, three failures close the first challenge. Two failures on a second challenge in the
+same verification window bring the count to five. A sixth IP-admitted verification or resend on a live
+challenge in that window triggers the lock before any code check. Expiry restores that budget if no
+excess occurred. Separate login e-mail charges do not advance the verification counter. There is no
+lifetime cap on guesses across windows. A committed account lock survives both windows.
 
 ### Component Diagram
 ```
-password login ──→ SecondFactorGate.decide ──→ MfaSecurity.is_locked ──→ 403 account_locked
-                        │
-                        ├──→ user_limiter.hit("login:<uid>")  ── exceeded ──→ lock_account ──→ 403
-                        └──→ MfaChallengeStore.issue ──→ revokes the user's previous challenge
+password + fresh credentials → locked? → 403
+    └─ e-mail issuance → login IP check → hit("login:<uid>") → issue and replace pointer
 
-/auth/mfa/verify ──→ user_limiter.hit("<uid>") ── exceeded ──→ lock_account ──→ 403
-        │                    └── unavailable / ip refusal ──→ 429 rate_limited
-        └──→ _revalidate ──→ is_locked ──→ discard ──→ 403
-        └──→ code ok ──→ store.consume ──→ user_limiter.refund ──→ session
+verify / resend → authenticated preview → user lock → live token and account revalidation
+    └─ IP check → hit("<uid>") → allowed → verify or resend
+                                    └─ successful consume → refund eligible units → session
 
-lock_account ──→ MfaSecurity.lock_account + bump_version + write_audit
-             ──→ MfaChallengeStore.revoke_live ──→ notify_security_event("account_locked")
+either path → IP refusal or limiter unavailable → 429
+            → user excess under lock → lock + version + audit → revoke live → commit
+                └─ after commit → best-effort notice → 403
+            → transition or commit failure → 503
 
-DELETE /auth/mfa/{user_id}/lock ──→ limiter.reset ──→ MfaSecurity.unlock_account + write_audit ──→ notify
+admin unlock → authorize → user lock → check locked → reset both user keys → unlock + audit
+    └─ after commit → best-effort notice → 200
 ```
 
 ### Integration Points
@@ -134,12 +139,12 @@ DELETE /auth/mfa/{user_id}/lock ──→ limiter.reset ──→ MfaSecurity.un
 | Existing Component | Integration Type | Notes |
 |---|---|---|
 | `StrictRateLimiter` | extends | `default` argument, `hit`, `refund`, `reset`; `check` unchanged |
-| `MfaChallengeStore` | extends | per-user pointer in `issue`; new `revoke_live` |
+| `MfaChallengeStore` | extends | pointer in `issue`, ownership checks in `peek` and `consume`, new `revoke_live` |
 | `MfaSecurity` | extends | `is_locked`, `lock_account`, `unlock_account` |
 | `SecondFactorGate` | modifies | lock check, lock trigger, refund on success |
 | `MfaHandler` | extends | resend trigger; `admin_unlock` route |
 | `mfa_admin_access` ABAC policy | modifies | adds action `mfa:unlock` |
-| `Oauth2Provider.auth_login_mfa` / `_oauth2_second_factor` | modifies | two more refusal branches |
+| `Oauth2Provider.auth_login_mfa` / `_oauth2_second_factor` | modifies | three refusal branches |
 | `navauth self upgrade` | uses | applies `003_mfa_account_lock.sql` (file discovery, `migrations/catalog.py:57`) |
 
 ### Data Models
@@ -181,9 +186,11 @@ Changed answers on existing routes:
 | Route | Case | Answer |
 |---|---|---|
 | `POST /api/v1/login` (BasicAuth, 2FA on) | account locked, or this login exceeded the per-user limit | `403 {"error": "account_locked", "message": ...}` |
-| `POST /auth/mfa/verify`, `POST /auth/mfa/challenge` | account locked, or this request exceeded the per-user limit | `403 {"error": "account_locked"}` |
+| `POST /auth/mfa/verify`, `POST /auth/mfa/challenge` | request triggers the lock, or a live authenticated challenge identifies a locked account | `403 {"error": "account_locked"}` |
+| Same token endpoints | absent, expired, revoked or superseded token, including retries after lock | `401 {"error": "invalid_challenge"}` regardless of account state |
 | `POST /auth/mfa/verify` | third failed code | `401 {"error": "invalid_code", "attempts_remaining": 0}` (unchanged shape; the challenge is closed) |
-| OAuth2 login form | closed challenge or locked account | login page with a message, never the code form |
+| OAuth2 login form | exhausted, revoked or expired challenge | login page with status 401 |
+| OAuth2 login form | password or live challenge yields `account_locked` | login page with status 403 |
 
 Python signatures are in the §3 Interface Skeletons.
 
@@ -196,14 +203,14 @@ Python signatures are in the §3 Interface Skeletons.
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
 | M1: Limits and limiter outcomes | R7 | `StrictRateLimiter.check` — verified: `navigator_auth/mfa/limiter.py:34`; `parse_rate_limit` — verified: `navigator_auth/backends/oauth2/dcr.py:104`. Nothing reports an exceeded limit apart from a storage error, gives a unit back or clears a key: Does NOT Exist `StrictRateLimiter.hit/refund/reset` (query: `grep -nE "def " navigator_auth/mfa/limiter.py navigator_auth/handlers/recovery/limiter.py`) | G2, G3, G5, AC1–AC4 | 1 enum, 3 methods, 1 argument, 3 conf lines | ~55 |
-| M2: Single live challenge | R7 | `MfaChallengeStore.issue` — verified: `navigator_auth/mfa/store.py:131`; `discard` — verified: `navigator_auth/mfa/store.py:193`. No per-user index of challenges: Does NOT Exist `auth:mfa:challenge:user:` key and `MfaChallengeStore.revoke_live` (query: `grep -n "PREFIX\|def " navigator_auth/mfa/store.py`) | G1, AC5, AC6 | 1 key prefix, 1 method, pointer handling in `issue` | ~40 |
+| M2: Single live challenge | R7 | `MfaChallengeStore.issue` — verified: `navigator_auth/mfa/store.py:131`; `discard` — verified: `navigator_auth/mfa/store.py:193`. No per-user index of challenges: Does NOT Exist `auth:mfa:challenge:user:` key and `MfaChallengeStore.revoke_live` (query: `grep -n "PREFIX\|def " navigator_auth/mfa/store.py`) | G1, AC5, AC6 | 1 key prefix, 1 method, pointer checks and publication | ~65 |
 | M3: Account lock state | R7 | `MfaSecurity.bump_version` — verified: `navigator_auth/mfa/security.py:258`; migration discovery — verified: `navigator_auth/migrations/catalog.py:57`. No lock state on a user: Does NOT Exist `user_mfa_security.locked_at` and `MfaSecurity.is_locked/lock_account/unlock_account` (query: `grep -rn "locked_at\|account_lock" navigator_auth`) | G4, G6, AC7, AC8 | 1 SQL file, 3 methods, 1 column list | ~50 |
-| M4: Lock trigger and enforcement in the gate | R7 | `SecondFactorGate.decide` / `verify` / `_revalidate` — verified: `navigator_auth/mfa/login.py:100`, `:173`, `:238`; `notify_security_event` — verified: `navigator_auth/mfa/notify.py:40`. Nothing locks an account: Does NOT Exist `SecondFactorGate.lock_account` (query: `grep -rn "account_locked\|lock_account" navigator_auth`) | G4, G5, AC9–AC15 | 1 method, 4 branches, 1 handler branch | ~75 |
-| M5: Admin unlock route | R7 | `MfaHandler.admin_disenroll` — verified: `navigator_auth/handlers/mfa.py:524`; `policy_allows` — verified: `navigator_auth/decorators.py:1539`. No unlock route or action: Does NOT Exist `MfaHandler.admin_unlock` and ABAC action `mfa:unlock` (query: `grep -rn "mfa:unlock\|admin_unlock" navigator_auth`) | G6, AC16–AC20 | 1 handler, 1 route, 1 policy action, 1 argument | ~80 |
-| M6: OAuth2 form — closed challenge and locked account | R6 | `_render_login_error` — verified: `navigator_auth/backends/oauth2/backend.py:2434` | G7, AC21, AC22 | 2 branches at existing sites | ~15 |
+| M4: Lock trigger and enforcement in the gate | R7 | `SecondFactorGate.decide` / `verify` / `_revalidate` — verified: `navigator_auth/mfa/login.py:100`, `:173`, `:238`; `notify_security_event` — verified: `navigator_auth/mfa/notify.py:40`. No lock transition or handoff. Does NOT Exist `SecondFactorGate.lock_account` or `SecondFactorGate.notify_lock` (query: `grep -rn "account_locked\|lock_account\|notify_lock" navigator_auth`) | G4, G5, AC9–AC15 | 2 methods, serialized admission and post-commit handoff | ~130 |
+| M5: Admin unlock route | R7 | `MfaHandler.admin_disenroll` — verified: `navigator_auth/handlers/mfa.py:524`; `policy_allows` — verified: `navigator_auth/decorators.py:1539`. No unlock route or action: Does NOT Exist `MfaHandler.admin_unlock` and ABAC action `mfa:unlock` (query: `grep -rn "mfa:unlock\|admin_unlock" navigator_auth`) | G6, AC16–AC20 | 1 handler, 1 route, 1 policy action, 1 argument | ~90 |
+| M6: OAuth2 form — closed challenge and locked account | R6 | `_render_login_error` — verified: `navigator_auth/backends/oauth2/backend.py:2434` | G7, AC21, AC22 | 3 branches at existing sites | ~15 |
 | M7: Documentation | R7 | `docs/two_factor_auth.rst`, `docs/totp_2fa_setup_and_frontend.md`, `wiki/users/login-attack-protection.md` are updated in place. No page describes the lock: Does NOT Exist `wiki/users/mfa-account-lock.md` (query: `ls wiki/users/`) | G7, AC23 | 1 wiki page, edits to 3 documents | ~0 |
 
-Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 6 · deferred 3 · est. new LOC 315
+Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 6 · deferred 3 · est. new LOC 405
 
 - M6 stays R6 (branches at existing sites, no new symbol) and still has two §4 rows: the branches decide what a
   locked or closed-out user sees, so the ladder warning `test-for-reused-code: M6` is accepted.
@@ -226,7 +233,8 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | M7: Documentation | yes | page outline fixed in §10 | — |
 
 ### Module 1: Limits and limiter outcomes
-- **Path**: `navigator_auth/conf.py`, `navigator_auth/mfa/limiter.py`, `navigator_auth/mfa/services.py`
+- **Path**: `navigator_auth/conf.py`, `navigator_auth/mfa/limiter.py`, `navigator_auth/mfa/services.py`,
+  `tests/test_mfa_account_lock.py` (new)
 - **Responsibility**: declare the defaults; make the OTP limiters impossible to disable by configuration; expose
   the three outcomes, the refund and the reset the other modules need.
 - **Depends on**: nothing in this spec.
@@ -238,10 +246,12 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
     and logs one warning naming the prefix (never the value of a secret; a rate spec is not one). Without
     `default` the constructor behaves exactly as today.
   - `build_mfa_services` passes the two conf defaults.
-  - `hit` is today's `check` body returning `RateResult`; `check` becomes
-    `return await self.hit(key) is RateResult.ALLOWED`. A disabled limiter (count ≤ 0) returns `ALLOWED`.
-  - `refund` decrements the key only while it is above zero, keeps its expiry, and never raises: a Redis
-    error is logged (type only) and ignored.
+  - `hit` keeps the increment and limit comparison of `check`, returning `RateResult`. Set the expiry on
+    key creation only. A refund to zero leaves the key in place, so `INCR == 1` alone no longer identifies
+    creation. Check existence and increment in the same Redis script. Keep the existing expiry on reuse.
+    `check` delegates to `hit` and returns whether it was `ALLOWED`. Disabled limiters return `ALLOWED`.
+  - `refund` atomically decrements a positive value, preserving expiry and leaving absent or zero keys
+    untouched. Log Redis errors by type and continue. Never create a key during refund.
   - `reset` deletes the key and raises `MfaStorageError` on a Redis error.
 - **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
   ```python
@@ -276,21 +286,29 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ```
 
 ### Module 2: Single live challenge
-- **Path**: `navigator_auth/mfa/store.py`
+- **Path**: `navigator_auth/mfa/store.py`, `tests/test_mfa_account_lock.py`
 - **Responsibility**: keep one live challenge per user.
 - **Depends on**: nothing in this spec.
 - **Rules**:
   - New constant `USER_CHALLENGE_PREFIX = "auth:mfa:challenge:user:"`; the key is the prefix plus the integer
     user id, the value is `_hash_token(token)`, the expiry is the challenge TTL.
-  - `issue`: read the pointer; delete `CHALLENGE_KEY_PREFIX + old` and `ATTEMPTS_KEY_PREFIX + old` when it
-    names one; store the new challenge (`nx=True, ex=ttl`, as today); write the pointer. Every key is passed
-    explicitly (no key built inside a Lua script). A Redis error raises `MfaStorageError` as today, so the
-    login fails closed.
-  - The signature and return value of `issue` do not change. Its docstring states that the caller holds the
-    user's advisory lock.
-  - `revoke_live` deletes the pointed challenge, its attempt counter and the pointer.
-  - `consume`, `discard` and `register_failure` are not changed: a pointer to a missing challenge is
-    harmless and expires with the TTL.
+  - `issue` runs under the advisory lock. Read the old pointer, remove its record and attempts, then
+    store the new signed record (`nx=True, ex=ttl`) and publish the new pointer with the same TTL. Pass
+    keys explicitly to Redis scripts. Return the token only after both writes succeed. A collision or
+    Redis failure raises `MfaStorageError`. An unpublished record is unusable and expires automatically.
+  - `peek` authenticates the signed record first. Use its user id to read the pointer and require an
+    exact match with the presented token's hash. Missing record, missing pointer or mismatch returns
+    `None`. A Redis read error raises `MfaStorageError`. Never reconstruct a pointer from a presented token.
+  - `consume` uses the authenticated record's user id and atomically checks the pointer against the hash
+    before deleting the challenge and attempts. Return `None` on absence or mismatch. Keep the shared
+    enrollment consumption path unchanged. Recheck the live record under the user lock before any
+    verification or resend decision. `replace_email_code` keeps the original expiry, attempts and pointer.
+  - `revoke_live` runs under the same lock and deletes the pointed challenge, attempts and pointer.
+    `discard` and `register_failure` remain token-specific. A dangling pointer cannot authorize a missing
+    record and expires with its TTL.
+  - Upgrade schema first, then drain old issuers and verifiers before activating the new gate. Pre-upgrade
+    tokens have no pointer and return `401 invalid_challenge`. Clients restart password login. Never run
+    old verifiers alongside the new policy.
 - **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
   ```python
   # navigator_auth/mfa/store.py  (modifies navigator_auth/mfa/store.py:131)
@@ -313,6 +331,12 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
               MfaStorageError: Redis failed or the new key collided.
           """
 
+      async def peek(self, token: str) -> Optional[MfaChallenge]:  # verified: navigator_auth/mfa/store.py:168
+          """Return only an authenticated, current challenge. Raise MfaStorageError on Redis errors."""
+
+      async def consume(self, token: str) -> Optional[MfaChallenge]:  # verified: navigator_auth/mfa/store.py:177
+          """Consume only the pointed record atomically. Raise MfaStorageError on Redis errors."""
+
       async def revoke_live(self, user_id: int) -> None:
           """Delete the user's live challenge, its attempt counter and the pointer.
 
@@ -323,7 +347,8 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 ### Module 3: Account lock state
 - **Path**: `navigator_auth/migrations/sql/mfa/003_mfa_account_lock.sql` (new),
-  `navigator_auth/mfa/migrations.py`, `navigator_auth/mfa/security.py`
+  `navigator_auth/mfa/migrations.py`, `navigator_auth/mfa/security.py`,
+  `tests/unit/migrations/test_catalog.py`, `tests/test_mfa_account_lock.py`
 - **Responsibility**: durable lock state per user.
 - **Depends on**: nothing in this spec.
 - **Rules**:
@@ -331,8 +356,8 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   - `MFA_COLUMNS["user_mfa_security"]` becomes `"user_id version updated_at locked_at lock_reason"`. A
     database without the columns therefore reports MFA unavailable until `navauth self upgrade` runs — the
     existing contract for every MFA migration.
-  - All three methods run on the caller's connection, use `fetchval` with `RETURNING` (asyncdb's
-    `execute` does not raise), and wrap any error in `MfaStorageError` naming only the error type.
+  - All three methods use `fetchval` on the caller's connection. Writes use `RETURNING` because asyncdb's
+    `execute` can return an error. Wrap failures in `MfaStorageError` naming only the error type.
   - `is_locked`: `SELECT locked_at IS NOT NULL ...`; a missing row is `False`.
   - `lock_account`: upsert that sets `locked_at = now()`, `lock_reason` only when `locked_at IS NULL`;
     returns `True` when this call locked the account, `False` when it was already locked. `reason` is
@@ -354,62 +379,89 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ```
 
 ### Module 4: Lock trigger and enforcement in the gate
-- **Path**: `navigator_auth/mfa/login.py`, `navigator_auth/handlers/mfa.py` (the resend limiter branch only),
-  `tests/test_mfa_account_lock.py` (new)
+- **Path**: `navigator_auth/mfa/login.py`, `navigator_auth/handlers/mfa.py` (resend),
+  `tests/test_mfa_account_lock.py`, `tests/test_mfa_verify.py`, `tests/test_mfa_review_fixes_gate.py`,
+  `tests/test_mfa_basic_auth_hook.py`, `tests/test_mfa_minimum_mode.py`
 - **Responsibility**: lock on a per-user limit breach, refuse a locked account, refund a completed factor.
 - **Depends on**: Module 1 (`hit`, `refund`, `RateResult`), Module 2 (`revoke_live`), Module 3
   (`is_locked`, `lock_account`).
 - **Rules**:
-  - **`SecondFactorGate.lock_account(user_id, reason, *, conn=None)`**. With `conn` it works on that lock
-    connection; without it, it opens `services.security.user_lock(user_id)` itself. In the transaction:
-    `security.lock_account`; when it returns `True`: `security.bump_version` and
-    `security.write_audit(MfaAuditEntry(actor_user_id=None, target_user_id=user_id, org_id=None,
-    action="account_lock", method="rate_limit", outcome="success", detail={"reason": reason}))`. Then, still
-    only when newly locked: `store.revoke_live(user_id)` and one `notify_security_event` with
-    `event="account_locked"`, bounded by `asyncio.wait_for(..., AUTH_MFA_LOCK_TIMEOUT)` exactly as the e-mail
-    code hand-off is (`navigator_auth/mfa/email_otp.py:103`); a timeout is logged and ignored. The user record
-    for the notice comes from `services.backend._idp.user_from_id`; when that read fails the notice is skipped.
-    The method logs one warning with the user id and the reason, never a code or token.
-  - **`decide`** (inside the user lock): after the password comparison and before
-    `services.evaluate` (`login.py:124`), a locked account raises
-    `MFARefused("account_locked", "Account locked. Contact an administrator.", status=403)`. The login e-mail
-    code branch (`login.py:141`) calls `user_limiter.hit(f"login:{uid}")`: `EXCEEDED` →
-    `lock_account(uid, "login_code_rate", conn=conn)` then the same `MFARefused("account_locked", ...)`;
-    `UNAVAILABLE`, or an `ip_limiter.check` refusal → today's `MFARefused("rate_limited", ..., status=429)`.
-    Both refusals are raised inside the lock scope, where `decide` already defers them until the transaction
-    has committed (`login.py:156`).
-  - **`verify`** (`login.py:196`, before the user lock): `user_limiter.hit(str(preview.user_id))`:
-    `EXCEEDED` → `lock_account(preview.user_id, "verify_rate")` then `VerifyRefused("account_locked", 403)`;
-    `UNAVAILABLE` or an IP refusal → `VerifyRefused("rate_limited", 429)`. The user limiter is evaluated
-    first, as today.
-  - **`_revalidate`** (`login.py:238`): after the fresh user read and before `evaluate`, a locked account
-    discards the challenge and raises `VerifyRefused("account_locked", 403)`.
-  - **Refund**: in `verify`, right after `store.consume` returned the expected record (`login.py:222`):
-    `user_limiter.refund(str(user_id))`, and `user_limiter.refund(f"login:{user_id}")` when the consumed
-    record has an `email_code_hash`.
-  - **Resend** (`handlers/mfa.py:244`, inside the user lock): same three outcomes with reason `resend_rate`,
-    through `SecondFactorGate(services).lock_account(record.user_id, "resend_rate", conn=conn)`; answers
-    `_error("account_locked", 403)` or `_error("rate_limited", 429)`.
-  - A dependency failure inside `lock_account` keeps the existing fail-closed answers
-    (`mfa_unavailable`, 503): the request is refused either way.
+  - **Shared order.** Under `services.security.user_lock(uid)`, validate the current password or challenge
+    and check for an existing lock as below. Then call `ip_limiter.check` first. A refusal, including a
+    storage error, returns `429 rate_limited` without calling `user_limiter.hit`. When the IP check passes,
+    call `hit` once for the selected user key. `UNAVAILABLE` returns the same 429 without locking.
+    `ALLOWED` continues. `EXCEEDED` stops processing before sending a code, checking a proof or creating a
+    session. Apply the transition below on the **same connection**, without releasing the lock.
+
+    | Operation | IP key | User key | Lock reason |
+    |---|---|---|---|
+    | Initial e-mail | `login:<remote>` | `login:<uid>` | `login_code_rate` |
+    | Verify | `<remote>` | `<uid>` | `verify_rate` |
+    | Resend | `<remote>` | `<uid>` | `resend_rate` |
+
+  - **Transition.** `SecondFactorGate.lock_account(uid, reason, conn=conn)` calls `security.lock_account`.
+    If unchanged, return `False` without further effects. On a new lock call `security.bump_version`,
+    `security.write_audit` and `store.revoke_live` in order, then return `True`. The audit entry has
+    `actor_user_id=None`, `target_user_id=uid`, `org_id=None`, `action="account_lock"`,
+    `method="rate_limit"`, `outcome="success"` and `detail={"reason": reason}`. No nested lock, second
+    database connection or notification inside this method. A `False` result still refuses the request
+    with 403 after the scope exits, without a new notice.
+  - **Commit and failure.** On all three paths, retain the transition result and exit the scope normally
+    before emitting the lock refusal. Storage exceptions must escape the scope to roll back SQL. In
+    `decide`, narrow the catch-all at `login.py:155` to intentional policy refusals that need a commit,
+    preserving the existing trusted-device replay revocation. A failed write, Redis revocation or commit
+    returns `503 mfa_unavailable` without a notice or session. A confirmed rollback leaves no new lock,
+    version or audit row. Redis cannot roll back with PostgreSQL. A deleted challenge stays invalid on
+    commit failure, and a spent limiter unit remains spent. After an uncertain commit, read durable
+    state on the next request.
+  - **After commit.** Only for a newly committed lock, call `notify_lock` once using the already fresh
+    user record, `usable_email` and `MfaSecurityNotice(event="account_locked", ...)`. Log the user id and
+    reason once. Bound `notify_security_event` with `asyncio.wait_for` and `AUTH_MFA_LOCK_TIMEOUT`. Missing
+    callback, timeout or delivery failure cannot change the response or retry the transition. Emit the
+    403 through `MFARefused("account_locked", "Account locked. Contact an administrator.", status=403)`
+    for password login, `VerifyRefused("account_locked", 403)` for verify or `_error("account_locked", 403)`
+    for resend. Use the same adapters for 429 and 503, retaining existing response shapes.
+  - **Password login.** In `decide`, check `security.is_locked` after the active-user and fresh password
+    checks, before `services.evaluate` or any trusted-device shortcut. A locked user gets the 403 above.
+    Only the initial e-mail branch runs the limiter sequence. Preserve the existing TOTP login path.
+  - **Verify and resend.** An authenticated `peek` identifies the user for locking only. Missing tokens
+    immediately return `401 invalid_challenge`. Inside the lock, re-read the same token, require the same
+    user and a matching live pointer, then call `_revalidate` before charging either budget. A replacement,
+    expiry or revocation while waiting returns 401 without charging, locking or revoking a newer challenge.
+    In `_revalidate`, after the fresh user read and before `evaluate`, discard a live token of a locked
+    account and raise `VerifyRefused("account_locked", 403)`. Preserve context and version checks. Never
+    carry an excess decision from a preview into a later transaction.
+  - **Proof handling.** Keep ordinary verification and resend in this scope. Check provider eligibility
+    after charging and count invalid selections as failures. Preserve D16 for backup codes. After a
+    successful budget check for a backup provider in the live record and service registry, exit the
+    admission scope. Consume the backup code on its own connection with `LOCK_CONNECTION` clear.
+    Reacquire the user lock and repeat the
+    live-token and context checks without charging again. Reject a stale token before issuing a session.
+    Count an invalid proof against the still-live token. Allow the last successfully consumed backup code
+    even when it disappears from the fresh provider list. Never restore a consumed backup code.
+  - **Refund.** After `store.consume` returns the expected record, refund `str(user_id)` once. Also refund
+    `f"login:{user_id}"` once for an initially e-mailed challenge (`record.preferred == PROVIDER_EMAIL`
+    and `record.email_code_hash` present). Never refund IP, failed attempts or resend charges. Preserve
+    `commit_before_session` and the lock through session issuance.
 - **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
   ```python
   # navigator_auth/mfa/login.py  (modifies navigator_auth/mfa/login.py:89)
   class SecondFactorGate:  # verified: navigator_auth/mfa/login.py:89
-      async def lock_account(self, user_id: int, reason: str, *, conn: Any = None) -> None:
-          """Lock the account for a per-user limit breach: state, version bump, audit, revoke, notice.
+      async def lock_account(self, user_id: int, reason: str, *, conn: Any) -> bool:
+          """Write the transition under the caller's lock. True only for a new lock.
 
-          Idempotent: an already locked account is left as it is, with no second audit row or notice.
-
-          Raises:
-              MfaStorageError: The lock could not be written.
+          Propagate MfaStorageError for rollback. The caller owns commit and notification.
           """
+
+      async def notify_lock(self, user: Any, reason: str) -> None:
+          """Attempt one bounded notice after commit. Delivery failures leave the refusal unchanged."""
   ```
 
 ### Module 5: Admin unlock route
-- **Path**: `navigator_auth/handlers/mfa.py`, `navigator_auth/abac/default_policies/mfa_admin_access.yaml`
+- **Path**: `navigator_auth/handlers/mfa.py`, `navigator_auth/abac/default_policies/mfa_admin_access.yaml`,
+  `tests/test_mfa_policy_pack.py`, `tests/test_mfa_account_lock.py`
 - **Responsibility**: let an administrator remove a lock.
-- **Depends on**: Module 1 (`reset`), Module 3 (`unlock_account`).
+- **Depends on**: Module 1 (`reset`), Module 3 (`is_locked`, `unlock_account`).
 - **Rules**:
   - Route: `router.add_delete(rf"{MFA_PREFIX}/{{user_id:\d+}}/lock", management(handler.admin_unlock),
     name="mfa_admin_unlock")`, registered next to `mfa_admin_disenroll` (`handlers/mfa.py:114`), plus
@@ -425,12 +477,19 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
     (`abac: <reason>` or `foreign_tenant`) and answers `403 forbidden`.
   - `_audit_denied` gains a keyword argument `action: str = "admin_disenroll"`; the unlock route passes
     `"admin_unlock"`.
-  - Unlock: first `user_limiter.reset(str(target_id))` and `user_limiter.reset(f"login:{target_id}")`; then,
-    under `services.security.user_lock(target_id)`: `security.unlock_account`; `False` → `404 not_locked`
-    with no audit row; `True` → `write_audit(action="admin_unlock", method="admin", outcome="success",
-    actor_user_id=actor_id, target_user_id=target_id, org_id=min(target_orgs) if target_orgs else None)`.
-    `MfaStorageError` anywhere → `503 mfa_unavailable`. After the lock scope:
-    `notify_security_event` with `event="account_unlocked"` and the actor's username.
+  - Under `services.security.user_lock(target_id)`, check `security.is_locked` first. If false, return
+    `404 not_locked` without touching either counter or its TTL, changing SQL, auditing or notifying.
+    For a locked target only, reset `str(target_id)` and `f"login:{target_id}"` on the user limiter before
+    calling `security.unlock_account` on this connection. Leave IP and management counters alone. An
+    unexpected false update after the positive check is a transition failure. Write the success audit
+    with `action="admin_unlock"`, `method="admin"`, `outcome="success"`, `actor_user_id=actor_id`,
+    `target_user_id=target_id`, `org_id=min(target_orgs) if target_orgs else None`. Use an empty set
+    for the superuser path if tenant checks were skipped.
+  - Propagate reset, SQL and audit failures through the lock scope. Return `503 mfa_unavailable` on
+    storage or commit failure, with no notice. A rolled-back unlock stays locked even if Redis already
+    cleared a key. Both resets are idempotent on retry. Only after successful commit, attempt one bounded
+    `notify_security_event` with `event="account_unlocked"` and the actor's username, using the same
+    timeout and best-effort delivery rules as M4. Return 200 even if delivery fails.
   - The security version is not bumped on unlock, and trusted devices are not touched.
   - Policy file: `actions: ["mfa:disenroll", "mfa:unlock"]`; the description gains one sentence. The
     superuser path does not depend on the policy file.
@@ -453,7 +512,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ```
 
 ### Module 6: OAuth2 form — closed challenge and locked account
-- **Path**: `navigator_auth/backends/oauth2/backend.py`
+- **Path**: `navigator_auth/backends/oauth2/backend.py`, `tests/test_mfa_review_fixes_oauth2.py`
 - **Responsibility**: never show the code form for a challenge that can no longer be used.
 - **Depends on**: nothing at import level; it matches the codes Module 4 emits.
 - **Rules**:
@@ -465,12 +524,14 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
     "Your account is locked. Contact an administrator.", status=403)`.
   - `_oauth2_second_factor` (`backend.py:2404`): `err.code == "account_locked"` → the same message, status
     403.
-  - No template change: `oauth/login.html` already renders `error`.
+  - Preserve the existing 401 login page for `invalid_challenge` and `stale_challenge`, including a
+    retry with a token already revoked by a lock. Never reveal account state from a missing token.
+  - No template change. `oauth/login.html` already renders `error`.
 - **Interface Skeleton**: no new symbol; three branches at the sites above.
 
 ### Module 7: Documentation
 - **Path**: `wiki/users/mfa-account-lock.md` (new), `wiki/users/login-attack-protection.md`,
-  `docs/two_factor_auth.rst`, `docs/totp_2fa_setup_and_frontend.md`
+  `docs/two_factor_auth.rst`, `docs/totp_2fa_setup_and_frontend.md`, `tests/test_mfa_review_fixes_docs.py`
 - **Responsibility**: document the new defaults, the lock, the unlock route and the client contract.
 - **Depends on**: nothing at import level.
 - **Rules**:
@@ -479,8 +540,10 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   - `docs/totp_2fa_setup_and_frontend.md:350` (error table): add `401 invalid_code` with
     `attempts_remaining: 0` → go back to the login; `403 account_locked` → show "contact an administrator",
     go back to the login, do not retry.
-  - `wiki/users/login-attack-protection.md:192-199`: the per-user breach now locks; link to the new page.
-  - New page outline in §10.
+  - Document `401 invalid_challenge` for retries after revocation, including during rollout. Explain the
+    separate fixed windows, the IP-first rule and the precise lock trigger in both guides.
+  - Update `wiki/users/login-attack-protection.md:192-199` with the login e-mail budget and link to
+    the new page. Follow §10 for rollout, notices, unlock and recovery.
 
 ---
 
@@ -491,40 +554,53 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 |---|---|---|
 | `test_limiter_default_replaces_empty_and_invalid_spec` | M1 | `""` and `"abc"` with `default="2/hour"` limit at 2; without `default` they still disable |
 | `test_limiter_hit_outcomes` | M1 | allowed up to the count, then exceeded; a Redis error is unavailable; `check` agrees |
-| `test_limiter_refund_and_reset` | M1 | refund gives one unit back, never below zero, keeps the expiry, swallows Redis errors; reset clears and raises on Redis errors |
+| `test_limiter_refund_and_reset` | M1 | atomic refund floors at zero, preserves expiry even on the next hit, skips missing keys, tolerates Redis errors. Reset clears or raises on Redis error |
+| `test_budget_windows_are_independent` | M1 | mix login and verify/resend charges, reach the limit without locking, expire one key and verify the other retains its count and TTL |
 | `test_conf_otp_defaults` | M1 | `AUTH_OTP_MAX_ATTEMPTS == 3`, `AUTH_OTP_RATE_USER_DEFAULT == "5/hour"`, `AUTH_OTP_RATE_IP_DEFAULT == "30/hour"` when the settings are unset |
 | `test_services_limiters_cannot_be_disabled` | M1 | `build_mfa_services` with empty rate settings builds limiters that still limit |
 | `test_issue_revokes_previous_challenge` | M2 | second `issue` for the user makes the first token `peek` as `None` and removes its attempt counter; another user's challenge survives |
 | `test_revoke_live_deletes_challenge_and_pointer` | M2 | after `revoke_live` the token is gone; calling it with no live challenge is a no-op |
 | `test_issue_after_consumed_challenge` | M2 | a dangling pointer does not break the next `issue` |
+| `test_unindexed_challenges_are_rejected` | M2 | legacy record, lost or mismatched pointer and failed pointer publication cannot pass peek or consume. A stale consume leaves the current token intact. Redis read failure raises |
 | `test_lock_state_roundtrip` | M3 | `is_locked` false without a row; `lock_account` true then false; `unlock_account` true then false |
 | `test_schema_readiness_requires_lock_columns` | M3 | `mfa_tables_present` is false without `locked_at` / `lock_reason` |
 | `test_decide_refuses_locked_account` | M4 | locked user: `MFARefused("account_locked", 403)`, no session, no challenge, trusted-device cookie ignored |
 | `test_decide_locks_on_login_code_breach` | M4 | user limiter exceeded: account locked with reason `login_code_rate`, the lock is committed, no e-mail sent |
 | `test_verify_locks_on_user_breach` | M4 | exceeded: lock, audit row, live challenge revoked, one notice, `403 account_locked` |
-| `test_ip_breach_and_storage_error_do_not_lock` | M4 | IP refusal and `UNAVAILABLE` answer `429 rate_limited` and leave the account unlocked |
-| `test_revalidate_discards_challenge_of_locked_account` | M4 | verify and resend answer `403 account_locked` and the challenge is gone |
-| `test_success_refunds_limiter_units` | M4 | a completed verify refunds the verify key, and the login key only for an e-mail challenge |
+| `test_ip_breach_and_storage_error_do_not_lock` | M4 | parameterize login, verify and resend. With user budget nearly or fully spent, repeat IP denials and IP errors. Every response is 429, no user hit, unchanged user count and expiry, no lock. User UNAVAILABLE after IP admission also returns 429 |
+| `test_revalidate_discards_challenge_of_locked_account` | M4 | a still-live token for a locked account gives 403 and is discarded. The next verify or resend with that token gives 401 without consulting account state |
+| `test_success_refunds_limiter_units` | M4 | refund verify once and initial e-mail only if charged. Retain resend, failed proof and IP units |
+| `test_lock_transition_failure` | M4 | inject audit, revoke and commit failures on all three paths. Assert 503, no notice, no session and SQL rollback on confirmed failure. Redis deletion survives rollback |
+| `test_lock_notification_after_commit` | M4 | observe durable state before the callback. Missing callback, failure and timeout preserve 403 and never duplicate an audit or handoff |
+| `test_backup_admission_revalidation` | M4 | no consume on denied admission, single charge, consume outside both lock scopes, final recheck, last code accepted and stale completion refused |
 | `test_lock_account_is_idempotent` | M4 | second call: no version bump, no audit row, no notice |
 | `test_resend_locks_on_user_breach` | M4 | resend over the limit locks with reason `resend_rate` |
 | `test_admin_unlock_by_policy_and_by_superuser` | M5 | both paths unlock, reset both limiter keys, audit and notify |
-| `test_admin_unlock_refusals` | M5 | self target, no policy, foreign tenant → 403 with a denied audit row; unknown user → 404; not locked → `404 not_locked` |
-| `test_admin_unlock_fails_closed` | M5 | a limiter reset error answers 503 and the account stays locked |
+| `test_admin_unlock_refusals` | M5 | self target, no policy, foreign tenant → 403 with a denied audit row. Unknown user on authorized lookup → 404 |
+| `test_unlock_not_locked_preserves_budgets` | M5 | seed both counters on an unlocked account. 404 leaves values and expiry deadlines intact, with no reset, write, audit or notice |
+| `test_admin_unlock_fails_closed` | M5 | inject first or second reset failure and SQL rollback. 503 leaves account locked, no notice. Retry succeeds, callback timeout after commit preserves 200 |
 | `test_oauth2_closed_challenge_returns_login_page` | M6 | `attempts_remaining == 0` renders `oauth/login.html` with status 401 |
-| `test_oauth2_locked_account_pages` | M6 | `account_locked` from decide and from verify renders the login page with status 403 |
-| `test_docs_state_lock_and_new_defaults` | M7 | the two `docs/` files and the wiki page name the defaults (3, `5/hour`), `account_locked` and the unlock route |
+| `test_oauth2_locked_account_pages` | M6 | `account_locked` from decide and verify renders the login page with 403. Replay of a revoked token renders it with 401 |
+| `test_docs_state_lock_and_new_defaults` | M7 | both guides and the wiki page cover defaults, independent windows, lock trigger, revoked-token 401, unlock route and rollout |
 
 ### Integration Tests
 | Test | Description |
 |---|---|
-| `test_bruteforce_ends_in_lock_and_admin_unlock` | Real Redis and PostgreSQL: with the defaults, wrong codes over two logins lock the account at the sixth operation; a correct code and a correct password are then refused; after `DELETE /auth/mfa/{user_id}/lock` the user logs in with a correct code |
-| `test_normal_logins_never_lock` | Ten successful e-mail-code logins in one window leave the account unlocked |
+| `test_bruteforce_ends_in_lock_and_admin_unlock` | Real Redis and PostgreSQL. Three failures close challenge one. Two more on challenge two reach five. The sixth verification in that window locks with 403. Replaying the token gives 401, password login gives 403, then admin unlock permits fresh login |
+| `test_normal_logins_never_lock` | Ten successful first-try e-mail logins in one window with healthy storage leave both user counters zero and the account unlocked |
+| `test_verify_waiting_for_lock_rechecks_challenge` | Pause verification after preview with a full budget. Complete a replacement or a lock followed by admin unlock, then resume. Assert 401, no new lock, no debit and no effect on a newer token |
+| `test_lock_and_unlock_commit_order` | Observe via a second connection after commit, exercise rollback on revocation failure, and race two unlocks. Only one unlock resets counters, audits and attempts notification |
+| `test_window_rollover_without_excess` | Reach five admitted operations, expire that key before another request, and verify a fresh window without a persistent lock. Check the independent counter separately |
 
 ### Validation Contract
 
 tests:
 - tests/test_mfa_account_lock.py
 - tests/test_mfa_challenge_store.py
+- tests/unit/migrations/test_catalog.py
+- tests/test_mfa_policy_pack.py
+- tests/test_mfa_basic_auth_hook.py
+- tests/test_mfa_minimum_mode.py
 - tests/test_mfa_verify.py
 - tests/test_mfa_review_fixes_gate.py
 - tests/test_mfa_review_fixes_services.py
@@ -542,15 +618,20 @@ markers: none
 
 ### Test Data / Fixtures
 
-- New tests live in `tests/test_mfa_account_lock.py` (lock, trigger, unlock, integration) and in the existing
-  files of the component they exercise.
-- `FakeStore` in `tests/test_mfa_verify.py:59` starts with `remaining = 5`; tests that assert the budget read
-  it from the fake, so only add `revoke_live`.
-- The fake limiters in `tests/test_mfa_verify.py:139` expose only `check`; they need `hit`, `refund` and
-  `reset`.
-- The fake security object (`tests/test_mfa_verify.py:104`) needs `is_locked` returning `False`.
-- Real-store tests reuse the `mfa_db` and `mfa_redis_pool` fixtures of
-  `tests/test_mfa_enrollment_security.py`.
+- Put new M1–M5 tests in `tests/test_mfa_account_lock.py`, M6 cases in
+  `tests/test_mfa_review_fixes_oauth2.py`, and the M7 check in `tests/test_mfa_review_fixes_docs.py`.
+- M3 extends the exact `MFA` checksum manifest in `tests/unit/migrations/test_catalog.py:49` with the
+  new file's raw-byte checksum. Keep both existing checksums. M5 updates both exact action assertions in
+  `tests/test_mfa_policy_pack.py:40,63` to allow exactly disenroll and unlock, retaining group restrictions.
+- M4 updates the independent doubles in `tests/test_mfa_verify.py:104,139`,
+  `tests/test_mfa_review_fixes_gate.py:97,128`, `tests/test_mfa_basic_auth_hook.py:85` and
+  `tests/test_mfa_minimum_mode.py:124,143`. Supply `is_locked`, `hit`, `refund` and the transition methods
+  used by each test. Keep explicit fake budgets distinct from default-setting tests. Assert IP-first
+  order, `hit("login:7")`, 403 on user excess, 429 on IP refusal or unavailability, and no charge on
+  TOTP issuance in `tests/test_mfa_review_fixes_gate.py:308,437–468`. Preserve D16 assertions at line 267.
+- Import `mfa_db` and `mfa_redis_pool` directly from `tests/fixtures/mfa.py:61,38`. Use isolated test
+  services. The Redis fixture purges `auth:mfa:*`. Run these tests serially and coordinate races with
+  events rather than sleeps. Assert absolute expiry deadlines with tolerance for elapsed time.
 
 ---
 
@@ -562,24 +643,28 @@ markers: none
 - [ ] **AC3** — `StrictRateLimiter` without `default` behaves as before (the BasicAuth handshake limiter with an
       empty setting is still disabled); `check()` returns the same values as before for every input.
 - [ ] **AC4** — `hit()` distinguishes an exceeded budget from a storage error.
-- [ ] **AC5** — After a second password login, the first login's challenge token answers `401 invalid_challenge`,
-      for e-mail, TOTP and backup-code challenges alike.
+- [ ] **AC5** — Issuing a replacement invalidates the first token for every provider. Legacy, unindexed and
+      mismatched tokens cannot be consumed and return `401 invalid_challenge` without changing the new token.
 - [ ] **AC6** — A resend (`POST /auth/mfa/challenge`) still replaces the code inside the same challenge without
       resetting its expiry or attempts.
 - [ ] **AC7** — `003_mfa_account_lock.sql` is additive and idempotent, and `navauth self upgrade` applies it.
 - [ ] **AC8** — Without the new columns MFA reports unavailable (logins refused with 503), as for any missing MFA
       migration.
-- [ ] **AC9** — The request that exceeds the per-user limit on login-code issue, verify or resend locks the
-      account and answers `403 account_locked`.
-- [ ] **AC10** — Exceeding the per-IP limit, or a Redis error in a limiter, answers `429 rate_limited` and locks
-      nobody.
+- [ ] **AC9** — After IP admission and fresh validation under the user lock, exceeding either user budget
+      locks the account before proof checking or e-mail delivery. Return 403 only after commit. A stale
+      preview cannot relock an unlocked account or revoke a replacement challenge. Enforce each fixed
+      window independently. Reaching the limit alone or allowing the window to expire creates no lock.
+- [ ] **AC10** — IP refusal or limiter storage error returns `429 rate_limited` without locking. IP refusal
+      or IP error never debits the user, even if the user budget is already exhausted.
 - [ ] **AC11** — A locked account cannot complete a password login through BasicAuth or the OAuth2 password
       form: a correct password answers `403 account_locked`, with no session, no challenge, no e-mail, and a
       trusted-device cookie is not honoured.
-- [ ] **AC12** — Locking revokes the user's live challenge and bumps the security version.
-- [ ] **AC13** — Locking writes one `account_lock` audit row and sends one `account_locked` notice; repeating
-      the breach adds neither.
-- [ ] **AC14** — A completed second factor refunds its units: repeated successful logins never lock an account.
+- [ ] **AC12** — Locking revokes the live challenge and bumps the security version. Transition failures
+      return 503 without a session or notice. Confirmed rollback leaves no new SQL lock, bump or audit.
+- [ ] **AC13** — A new lock writes one `account_lock` row and attempts one bounded `account_locked` handoff
+      after commit. Repeats add neither. Delivery failure does not alter the committed outcome.
+- [ ] **AC14** — With healthy storage, successful verification refunds its unit and the initial e-mail charge
+      when applicable. First-try successes alone do not exhaust user budgets. Failures and resends count.
 - [ ] **AC15** — The lock state is only visible after a correct password or with a valid challenge token; a wrong
       password answers exactly as before.
 - [ ] **AC16** — `DELETE /auth/mfa/{user_id}/lock` unlocks for a superuser and for ABAC `mfa:unlock` within the
@@ -587,13 +672,15 @@ markers: none
 - [ ] **AC17** — A user cannot unlock their own account.
 - [ ] **AC18** — Unlock clears the user's OTP limiter counters: the next verification is not refused by the old
       window.
-- [ ] **AC19** — Unlock writes one `admin_unlock` audit row naming the actor and sends one `account_unlocked`
-      notice.
-- [ ] **AC20** — Unlock of an account that is not locked answers `404 not_locked` and changes nothing.
-- [ ] **AC21** — In the OAuth2 form, the failed code that closes the challenge renders the login page (401),
-      never the code form.
-- [ ] **AC22** — In the OAuth2 form, a locked account renders the login page (403) from both the password step
-      and the code step.
+- [ ] **AC19** — A successful unlock writes one `admin_unlock` row naming the actor and attempts one bounded
+      `account_unlocked` handoff after commit. Delivery failure cannot undo the unlock.
+- [ ] **AC20** — Unlock of an unlocked target returns `404 not_locked` without counter, expiry, SQL, audit
+      or notice changes. Concurrent unlocks serialize and only the successful transition resets counters.
+- [ ] **AC21** — A final failed code or a missing, expired or revoked challenge renders the OAuth2 login
+      page with 401, never the code form.
+- [ ] **AC22** — The OAuth2 login page returns 403 when a password or still-live challenge identifies a
+      locked account or triggers a lock. JSON verify and resend return `403 account_locked` in those cases
+      and `401 invalid_challenge` on subsequent use of the revoked token.
 - [ ] **AC23** — Documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`) and the
       two `docs/` files state the new defaults and client contract.
 - [ ] **AC24** — Codes, challenge tokens and device tokens are still never logged.
@@ -635,7 +722,7 @@ from redis.exceptions import RedisError                           # verified: na
 ```python
 # navigator_auth/mfa/limiter.py
 RATE_KEY_PREFIX = "auth:mfa:rate:"                                  # line 12
-_INCR_WINDOW_LUA                                                    # line 13 (INCR, EXPIRE on first hit)
+_INCR_WINDOW_LUA                                                    # line 13 (currently EXPIRE when INCR returns 1)
 def _hash_key(value: str) -> str:                                   # line 20
 class StrictRateLimiter:                                            # line 25
     def __init__(self, pool: aioredis.ConnectionPool, spec: str, prefix: str):  # line 28
@@ -671,6 +758,10 @@ class MfaSecurity:                                                  # line 202
     async def current_version(self, conn: Any, user_id: int) -> int:  # line 242
     async def bump_version(self, conn: Any, user_id: int) -> int:   # line 258
     async def write_audit(self, conn: Any, entry: MfaAuditEntry) -> None:  # line 274
+LOCK_CONNECTION                                                     # line 52, cleared before backup consumption
+# navigator_auth/mfa/backup_codes.py
+class BackupCodeStore:                                              # line 54
+    async def consume(self, user_id: int, code: str) -> bool:         # line 132, own connection outside user_lock
 
 # navigator_auth/mfa/login.py
 class VerifyRefused(Exception):                                     # line 61; (code: str, status: int, **extra)
@@ -749,9 +840,10 @@ CREATE TABLE IF NOT EXISTS {schema}.user_mfa_security (
 | `MfaChallengeStore.issue` pointer | `SecondFactorGate.decide` | existing call, under `user_lock` | `navigator_auth/mfa/login.py:147` |
 | `MfaSecurity.is_locked` | `SecondFactorGate.decide` | call before `services.evaluate` | `navigator_auth/mfa/login.py:124` |
 | `MfaSecurity.is_locked` | `SecondFactorGate._revalidate` | call after the user read | `navigator_auth/mfa/login.py:241` |
-| `SecondFactorGate.lock_account` | login-code limiter | replaces the `check` pair | `navigator_auth/mfa/login.py:141` |
-| `SecondFactorGate.lock_account` | verify limiter | replaces the `check` pair | `navigator_auth/mfa/login.py:196` |
-| `SecondFactorGate.lock_account` | resend limiter | replaces the `check` pair | `navigator_auth/handlers/mfa.py:244` |
+| `SecondFactorGate.lock_account` | initial e-mail excess | after IP admission under the existing lock | `navigator_auth/mfa/login.py:141` |
+| `SecondFactorGate.lock_account` | verification excess | move the budget check inside the lock after live revalidation | `navigator_auth/mfa/login.py:196,207–211` |
+| `SecondFactorGate.lock_account` | resend excess | after revalidation and IP admission | `navigator_auth/handlers/mfa.py:244` |
+| `SecondFactorGate.notify_lock` | all new locks | post-commit handoff via `notify_security_event` | `navigator_auth/mfa/notify.py:40` |
 | `StrictRateLimiter.refund` | `SecondFactorGate.verify` | call after `store.consume` | `navigator_auth/mfa/login.py:222` |
 | `MfaHandler.admin_unlock` | `setup_mfa_routes` | `router.add_delete` | `navigator_auth/handlers/mfa.py:114` |
 | `account_locked` page | `auth_login_mfa` refusal chain | new branch | `navigator_auth/backends/oauth2/backend.py:2521` |
@@ -766,7 +858,7 @@ CREATE TABLE IF NOT EXISTS {schema}.user_mfa_security (
   (`navigator_auth/handlers/recovery/revoke.py:77`) revokes sessions, not challenges; do not call it here.
 - ~~`user_mfa_security.locked_at`~~, ~~`lock_reason`~~, ~~`MfaSecurity.is_locked`~~,
   ~~`MfaSecurity.lock_account`~~, ~~`MfaSecurity.unlock_account`~~ — do not exist.
-- ~~`SecondFactorGate.lock_account`~~, error code ~~`account_locked`~~ — do not exist.
+- ~~`SecondFactorGate.lock_account`~~, ~~`SecondFactorGate.notify_lock`~~ and error code ~~`account_locked`~~ do not exist.
 - ~~`MfaHandler.admin_unlock`~~, route ~~`mfa_admin_unlock`~~, ABAC action ~~`mfa:unlock`~~ — do not exist.
 - ~~`MFARefused.ACCOUNT_LOCKED`~~ — no such constant; pass the code as a string, as `"rate_limited"` is.
 - ~~`conn.execute` raising on a database error~~ — asyncdb's `execute` returns the error; use `fetchval`
@@ -804,50 +896,67 @@ Verified against: `f4a3ff2`
 | `navigator_auth/backends/oauth2/backend.py` | MODIFY | `                if err.code == "rate_limited":` | `backend.py:2406` | 1 |
 | `navigator_auth/backends/oauth2/backend.py` | MODIFY | `                if code == "invalid_code":` | `backend.py:2521` | 1 |
 | `docs/two_factor_auth.rst` | MODIFY | starts with ```AUTH_OTP_MAX_ATTEMPTS``` | `two_factor_auth.rst:40` | 1 |
-| `docs/totp_2fa_setup_and_frontend.md` | MODIFY | starts with `| `AUTH_OTP_MAX_ATTEMPTS`` | `totp_2fa_setup_and_frontend.md:28` | 1 |
-| `docs/totp_2fa_setup_and_frontend.md` | MODIFY | starts with `| `401 invalid_challenge`` | `totp_2fa_setup_and_frontend.md:350` | 1 |
+| `docs/totp_2fa_setup_and_frontend.md` | MODIFY | starts with ``\| `AUTH_OTP_MAX_ATTEMPTS` `` | `totp_2fa_setup_and_frontend.md:28` | 1 |
+| `docs/totp_2fa_setup_and_frontend.md` | MODIFY | starts with ``\| `401 invalid_challenge` `` | `totp_2fa_setup_and_frontend.md:350` | 1 |
 | `wiki/users/login-attack-protection.md` | MODIFY | `### E-mail codes sent by a login` | `login-attack-protection.md:190` | 1 |
 | `wiki/users/mfa-account-lock.md` | CREATE | — | — | — |
 | `tests/test_mfa_account_lock.py` | CREATE | — | — | — |
+| `navigator_auth/mfa/limiter.py` | MODIFY | `_INCR_WINDOW_LUA = """` | `limiter.py:13` | 1 |
+| `navigator_auth/mfa/store.py` | MODIFY | `    async def consume(self, token: str) -> Optional[MfaChallenge]:` | `store.py:177` | 1 |
+| `navigator_auth/mfa/login.py` | MODIFY | `                except Exception as err:  # pylint: disable=W0718 -- re-raised after the lock commits.` | `login.py:155` | 1 |
+| `navigator_auth/mfa/login.py` | MODIFY | `            if provider == PROVIDER_BACKUP and not await services.backup_codes.consume(preview.user_id, code):` | `login.py:205` | 1 |
+| `navigator_auth/mfa/login.py` | MODIFY | `            async with services.security.user_lock(preview.user_id) as conn:` | `login.py:207` | 1 |
+| `navigator_auth/handlers/mfa.py` | MODIFY | `                record = await services.store.peek(token)` | `mfa.py:237` | 1 |
+| `tests/test_mfa_review_fixes_gate.py` | MODIFY | `class FakeLock:` | `test_mfa_review_fixes_gate.py:97` | 1 |
+| `tests/test_mfa_review_fixes_gate.py` | MODIFY | `async def test_decide_limits_login_codes(limiter):` | `test_mfa_review_fixes_gate.py:438` | 1 |
+| `tests/test_mfa_verify.py` | MODIFY | `class FakeSecurity:` | `test_mfa_verify.py:104` | 1 |
+| `tests/test_mfa_basic_auth_hook.py` | MODIFY | `        security=SimpleNamespace(user_lock=user_lock, commit_before_session=AsyncMock()),` | `test_mfa_basic_auth_hook.py:85` | 1 |
+| `tests/test_mfa_minimum_mode.py` | MODIFY | `    security = SimpleNamespace(` | `test_mfa_minimum_mode.py:124` | 1 |
+| `tests/test_mfa_policy_pack.py` | MODIFY | `    assert policy["actions"] == [ACTION]` | `test_mfa_policy_pack.py:40` | 1 |
+| `tests/test_mfa_policy_pack.py` | MODIFY | `    assert set(actions) == {ACTION}` | `test_mfa_policy_pack.py:63` | 1 |
+| `tests/unit/migrations/test_catalog.py` | MODIFY | `MFA = {` | `test_catalog.py:49` | 1 |
+| `tests/test_mfa_review_fixes_oauth2.py` | MODIFY | `async def test_oauth2_login_mfa_invalid_and_stale(provider, gate, monkeypatch):` | `test_mfa_review_fixes_oauth2.py:187` | 1 |
+| `tests/test_mfa_review_fixes_docs.py` | MODIFY | `def test_guide_documents_every_review_fix():` | `test_mfa_review_fixes_docs.py:52` | 1 |
 
 - The new `admin_unlock` method is inserted before `class _EnrollmentFailed`, that is, at the end of
   `MfaHandler`.
-- New store and security methods are inserted before the anchored method of their row.
+- Insert security methods before `write_audit`. Preserve the existing store signatures and the
+  enrollment scripts. The new pointer checks apply only to login challenges.
 
 ---
 
 ## 7. Implementation Notes & Constraints
 
 ### Patterns to Follow
-- Every security write runs on the per-user advisory-lock connection (`MfaSecurity.user_lock`) and uses
-  `fetchval ... RETURNING`.
-- Security dependencies fail closed: a storage error refuses the request (`mfa_unavailable`, 503); it never
-  lets a login through and never locks an account.
-- A refusal raised inside `decide`'s lock scope is deferred until the transaction has committed
-  (`login.py:104-157`); keep the lock write inside that scope so it is committed with it.
+- All SQL writes for lock and unlock use the caller's advisory-lock connection and `fetchval ... RETURNING`.
+  Preserve the independent backup consumption at `navigator_auth/mfa/backup_codes.py:132`.
+- Check IP before user charges. Limiter errors on admission give 429. Lock, unlock and challenge storage
+  failures give 503. Refund and notification failures are best effort.
+- In `decide`, `verify` and resend, emit a new lock refusal only on normal exit from the transaction.
+  Let storage exceptions reach the rollback handler at `navigator_auth/mfa/security.py:119–132`. Never
+  start the notification before the lock scope has committed and released its connection.
 - Admin routes follow `admin_disenroll`: `management(...)` wrapper, `_session_user`, audit on denial, notice
   after the lock scope.
-- Logs carry error types and user ids only — never a code, a challenge token, a device token or an e-mail code
-  hash.
+- Log only error types, user ids and enumerated lock reasons for these transitions. Never log codes,
+  challenge tokens, device tokens or e-mail code hashes.
 - Google-style docstrings and type hints on every new function; Pydantic for structured data.
 
 ### Known Risks / Gotchas
-- **Denial of service by lock.** Anyone holding the password can lock the account on purpose with six MFA
-  operations. That needs the password, which is exactly the case in which the account should be closed. A wrong
-  password never reaches these counters, so a username alone locks nobody.
-- **Abandoned logins count.** Only a completed factor refunds. A user who asks for six e-mail codes in an hour
-  without completing any, or who mixes failures and resends up to six operations, is locked. This is intended
-  and must be in the docs.
-- **Resend units are not refunded** on success: one login with two resends leaves two units used for the window.
-- **Fixed window.** The per-user window starts at the first operation and lasts the configured period; it is not
-  a sliding window.
-- **Upgrade order.** New code against a database without `003_mfa_account_lock.sql` reports MFA unavailable
-  and BasicAuth logins answer 503 until `navauth self upgrade` runs. Release notes must say so.
+- **Deliberate and accidental locks.** A wrong password never reaches the MFA counters. Six IP-admitted
+  requests in the same budget and window without refunds can lock a user, including six abandoned initial
+  e-mail requests. One completed login with two resends leaves two verification/resend units spent.
+- **Window boundaries.** The first admitted charge starts each fixed window. The two budgets expire
+  independently. A later window restores capacity unless the account is already locked. Apply the same
+  distinction to documentation, acceptance tests and operator messaging.
+- **Upgrade order.** Apply `003_mfa_account_lock.sql` via `navauth self upgrade` before switching all
+  workers together. Missing columns cause 503. Announce that outstanding challenges without pointers
+  require a fresh password login. Cover this in the deployment notes in §10.
 - **Deployments that copy the policy file.** A deployment with its own `mfa_admin_access.yaml` must add
   `mfa:unlock`; until then only superusers can unlock.
-- **Superusers.** A locked superuser needs another superuser or a `security_admin`; a deployment with one
-  superuser and no `security_admin` group must clear `locked_at` in the database. Document the SQL.
-- **Second login from another device.** With one live challenge per user, starting a login on a second device
+- **Superusers.** Recovery requires another authorized administrator. If none exists, document emergency
+  database recovery clearing both lock fields and the need to wait for both old user budgets to expire
+  before retrying. This fallback does not run the endpoint's audit and notice sequence.
+- **Second login from another device.** A new challenge on a second device
   closes the code prompt of the first. Its next submit answers `401 invalid_challenge` and the client returns
   to the login, as it already does for an expired challenge.
 - **Login-guard marker.** `LoginAttemptGuard.second_factor_owed` (`navigator_auth/libs/login_attempts.py:805`)
@@ -855,8 +964,8 @@ Verified against: `f4a3ff2`
   the unlock code of that earlier login stays valid until its own expiry. No change is made there.
 - **Refund races.** A refund after the window expired must not create a negative or immortal key: decrement only
   while the value is above zero and never set an expiry in `refund`.
-- **Existing tests assume 5 attempts or 10/hour** only through the store's own value or through explicit
-  limiter specs; `tests/test_mfa_review_fixes_docs.py` checks the docs text and may need the new numbers.
+- **Validation.** Preserve explicit fixture budgets. The exact action and migration checks and the gate
+  doubles listed in §4 must change with the associated modules.
 - **Test runs.** Run the MFA test files one per process; the one-process full suite hangs in this repository.
 
 ### External Dependencies
@@ -909,13 +1018,13 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 
 - **Policy**: `required`
 - **Pages**:
-  - `wiki/users/mfa-account-lock.md` — create: what locks an account (per-user limit on login codes, verify
-    and resend; the numbers with the defaults), what does not (IP limit, Redis errors, wrong passwords,
-    completed logins), what a locked user sees (`403 account_locked` on BasicAuth and `/auth/mfa/*`, the
-    login page on the OAuth2 form), the unlock route with its authorization and answers, the audit rows and
-    notice events, the settings and their defaults, the upgrade step, and the SQL to clear a lock by hand.
-  - `wiki/users/login-attack-protection.md` — update: the "E-mail codes sent by a login" section (new default,
-    the breach locks, link to the new page).
+  - `wiki/users/mfa-account-lock.md` — explain both fixed windows, defaults, refunds, abandoned requests,
+    and why IP refusals, limiter errors and wrong passwords do not trigger account locks. Document 403 for
+    correct-password lock refusals, triggering requests and still-identifiable locked challenges. Show 401
+    after revocation, including the OAuth2 page behavior. Include unlock authorization, responses, audit
+    rows, best-effort notices, settings, emergency recovery SQL and the schema-first coordinated rollout.
+  - `wiki/users/login-attack-protection.md` — update the login e-mail budget, lock trigger and link to
+    the new page. Explain that verification and resend share a separate budget.
 - **API modules** (informational — docstring completeness expectation):
   - `navigator_auth.mfa.limiter`
   - `navigator_auth.mfa.store`
@@ -934,13 +1043,12 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
   - M4 → M2: calls `MfaChallengeStore.revoke_live`.
   - M4 → M3: calls `MfaSecurity.is_locked` and `lock_account`.
   - M5 → M1: calls `StrictRateLimiter.reset`.
-  - M5 → M3: calls `MfaSecurity.unlock_account`.
-  - M1, M2, M3, M6 and M7 have no edge between them and are expected to run concurrently. M6 matches the string
-    codes of M4 and imports nothing from it.
-- **Shared files**: `navigator_auth/handlers/mfa.py` (M4 resend branch, M5 route and handler);
-  `tests/test_mfa_account_lock.py` (M3, M4, M5); `tests/test_mfa_verify.py` fakes (M2, M4).
-- **Exclusive resources**: M3 applies DDL to the shared local test database (`ensure_mfa_tables`); its task is
-  `parallel: false`.
+  - M5 → M3 uses `MfaSecurity.is_locked` and `unlock_account`.
+  - M6 and M7 can proceed independently against the declared contracts.
+- **Shared files and resources**. Serialize M1 through M5 in that order. M1 creates
+  `tests/test_mfa_account_lock.py` and M2–M5 extend it. M4 and M5 both edit `navigator_auth/handlers/mfa.py`.
+  M3 applies DDL via `ensure_mfa_tables`. Run all database and Redis validation serially on isolated
+  services. Mark tasks sharing these resources `parallel: false`.
 - **Cross-feature dependencies**: none. FEAT-140 (login brute-force protection) and FEAT-106 (2FA) are merged.
 
 ---
@@ -950,3 +1058,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-29 | Jesus Lara | Initial draft |
+| 0.2 | 2026-12-29 | Codex | Resolve eight review findings covering budgets, transaction ordering, concurrent verification, challenge ownership, unlock, HTTP responses and validation. |
