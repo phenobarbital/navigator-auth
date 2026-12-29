@@ -697,7 +697,7 @@ class BasicAuth(BaseAuthBackend):
             session[MFA_DEVICE_TOKEN_KEY] = result.device
         return session
 
-    async def check_credentials(self, request):
+    async def check_credentials(self, request: web.Request) -> web.Response:
         """Report the user and the live session of a bearer token.
 
         A session that ended is never created again, and a live one is not rebuilt from the token.
@@ -705,7 +705,7 @@ class BasicAuth(BaseAuthBackend):
         Raises:
             web.HTTPUnauthorized: The token is invalid, revoked or an impersonation, its user is
                 unknown or disabled, or its session has ended.
-            web.HTTPServiceUnavailable: The session storage is not available.
+            web.HTTPServiceUnavailable: The session storage or the identity store is not available.
         """
         try:
             token = await self._idp.get_payload(request)
@@ -724,6 +724,9 @@ class BasicAuth(BaseAuthBackend):
         except UserNotFound as err:
             self.logger.error(f"User Not Found: {err}")
             raise self.Unauthorized(reason="User Not Found") from err
+        except IdentityStoreUnavailable as err:
+            self.logger.error(f"BasicAuth: identity store unavailable: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
         except web.HTTPException:
             raise
         except Exception as err:
@@ -754,12 +757,20 @@ class BasicAuth(BaseAuthBackend):
     async def _live_session(self, request: web.Request, claims: dict) -> Optional[SessionData]:
         """Return the stored session a token names, or None when it ended or is not that token's.
 
+        Args:
+            request: The credential check request.
+            claims: The verified claims of its bearer token.
+
         Raises:
             web.HTTPServiceUnavailable: The session storage is not available.
         """
         try:
             session = await get_session(request, claims, new=False)
-        except RuntimeError as err:
+            auth = request.app.get("auth")
+            if not session and getattr(auth.session.storage, "_redis", None) is not None:
+                # The storage swallows read errors: tell an outage from an ended session.
+                await auth._session_redis_client().exists(f"session:{claims.get(SESSION_ID)}")
+        except (RuntimeError, RedisError) as err:
             self.logger.error(f"BasicAuth: session storage unavailable: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable") from err
         if not session:

@@ -2402,9 +2402,10 @@ class Oauth2Provider(BaseAuthBackend):
                 status = getattr(err, "status", None) or 401
                 return await self._render_login_error(request, data, "Login failed.", status=status)
             except MFARefused as err:
-                return await self._render_login_error(
-                    request, data, "Second factor is not available.", status=getattr(err, "status", 403) or 403
-                )
+                message = "Second factor is not available."
+                if err.code == "rate_limited":
+                    message = "Too many attempts. Please try again later."
+                return await self._render_login_error(request, data, message, status=getattr(err, "status", 403) or 403)
         if result.session is not None:
             if result.device:
                 response.set_cookie(

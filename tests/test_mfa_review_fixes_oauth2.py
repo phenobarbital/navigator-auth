@@ -267,6 +267,10 @@ async def test_oauth2_login_gate_refusals_create_no_session(provider, gate, monk
     monkeypatch.setattr(_FakeGate, "decide_error", MFARefused("mfa_unavailable", "down", status=503))
     response = await provider.auth_login(_request(_app()))
     assert response.status == 503
+    monkeypatch.setattr(_FakeGate, "decide_error", MFARefused("rate_limited", "slow down", status=429))
+    response = await provider.auth_login(_request(_app()))
+    assert response.status == 429
+    assert "Too many attempts" in str(provider._parser.view.await_args)
     provider._create_user_session.assert_not_awaited()
 
 
