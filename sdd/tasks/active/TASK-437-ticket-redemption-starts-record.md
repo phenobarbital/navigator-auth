@@ -45,6 +45,7 @@ are removed.
 | `navigator_auth/security_state/active.py` | MODIFY | remove `is_stored_superuser` |
 | `tests/test_troctoken_impersonation.py` | MODIFY | redemption tests |
 | `tests/test_impersonation_tokens.py` | MODIFY | drop the delegation assertion |
+| `tests/unit/events/test_event_types.py` | MODIFY | delete the `"UserImpersonated" in EVENT_TYPES` assertion only |
 
 ---
 
@@ -131,6 +132,10 @@ def publish_ended(app, rows) -> None
     },
     {
       "path": "tests/test_impersonation_tokens.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/unit/events/test_event_types.py",
       "action": "MODIFY"
     }
   ],
@@ -386,7 +391,7 @@ When you pick up this task:
 **Blocker (2026-12-29, orchestrator)**: not implemented. This task removes `UserImpersonated`, but
 `tests/unit/events/test_event_types.py:91` still asserts `"UserImpersonated" in EVENT_TYPES` and that file is
 not in this task's file list. Proposed fix: add the file as MODIFY and remove that one assertion.
-Awaiting the owner's decision.
+Resolved: the owner approved adding the file (2026-12-29).
 
 
 *(Agent fills this in when done)*
