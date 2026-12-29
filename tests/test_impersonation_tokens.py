@@ -464,10 +464,7 @@ _PROFILE_DEVIATIONS = {
     "nan_exp": lambda: _dedicated(exp=math.nan),
     "inf_exp": lambda: _dedicated(exp=math.inf),
     "expired_in_leeway": lambda: _dedicated(iat=int(time.time()) - 900, exp=time.time() - 5),
-    **{
-        f"missing_{name}": (lambda name=name: _dedicated(**{name: None}))
-        for name in _claims()
-    },
+    **{f"missing_{name}": (lambda name=name: _dedicated(**{name: None})) for name in _claims()},
 }
 
 
