@@ -214,3 +214,71 @@ def test_from_policy_resource_policy_environment_rejected(environment):
     assert result.policy is None and result.additional_policies == []
     if environment == {"day_of_week": 1}:
         assert "'dow'" in result.reason
+
+
+@pytest.mark.parametrize(
+    "conditions",
+    [
+        {"mfa": True},
+        {"auth_method": ["otp", "passkey"]},
+        {"is_manager": True},
+        {"level": 2},
+        {"level": (1, 2.5, False, "3")},
+    ],
+)
+def test_from_policy_resource_policy_conditions_valid(conditions):
+    """Supported conditions pass through as the same, unmodified object."""
+    resource_policy = ResourcePolicy(name="rp", resources=["tool:*"], conditions=conditions)
+    before = copy.deepcopy(resource_policy.conditions)
+
+    result = PolicyAdapter.from_policy(resource_policy)
+
+    assert not result.skipped
+    assert result.policy is resource_policy
+    assert resource_policy.conditions == before
+
+
+@pytest.mark.parametrize("effect", [PolicyEffect.ALLOW, PolicyEffect.DENY])
+@pytest.mark.parametrize(
+    "conditions",
+    [
+        {"mfa": None},
+        {"x": {"a": 1}},
+        {"x": []},
+        {"x": [[1]]},
+        {"x": float("nan")},
+        {"x": [float("inf")]},
+        {"is_manager": "yes"},
+        {"is_manager": 1},
+        {"": True},
+        {5: True},
+    ],
+)
+def test_from_policy_resource_policy_conditions_rejected(effect, conditions):
+    """A condition the engine cannot enforce rejects a native ResourcePolicy."""
+    result = PolicyAdapter.from_policy(
+        ResourcePolicy(name="rp", resources=["tool:*"], effect=effect, conditions=conditions)
+    )
+
+    assert result.skipped
+    assert "condition" in result.reason
+    assert repr(next(iter(conditions))) in result.reason
+    assert result.policy is None and result.additional_policies == []
+
+
+def test_stored_deny_keeps_no_conditions():
+    """A stored DENY retained with unenforced conditions is marked for the serializer."""
+    result = PolicyAdapter.adapt(
+        {
+            "policy_type": "resource",
+            "name": "d",
+            "effect": "DENY",
+            "resources": ["tool:*"],
+            "conditions": {"mfa": True},
+        }
+    )
+
+    assert not result.skipped
+    assert result.warnings
+    assert result.policy._context_conditions_enforced is False
+    assert ResourcePolicy(name="fresh")._context_conditions_enforced is True
