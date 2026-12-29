@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-150 — Policy adapter fixes 2 — enforce ResourcePolicy conditions in the engine
 **Spec**: `sdd/specs/policies-adapter-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -242,10 +242,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-422
+- Feature: policies-adapter-fixes-2
+- Implementation SHA: 611404aaf05876e80ab149579343d7a25e9dbcad
+- Closed at (UTC): 2026-12-29T00:14:12+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | AC2 CONTEXT_CONDITIONS_V1 on rebuilt rs_pep :: command=uv run --no-sync --with 'setuptools-rust>=1.10.2' python setup.py build_ext --inplace :: prerequisite=setuptools-rust |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 272s · Tokens: n/a |

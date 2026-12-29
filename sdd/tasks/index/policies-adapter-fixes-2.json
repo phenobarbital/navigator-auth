@@ -54,7 +54,7 @@
       "feature_id": "FEAT-150",
       "feature": "policies-adapter-fixes-2",
       "spec": "sdd/specs/policies-adapter-fixes-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -62,8 +62,9 @@
       "parallelism_notes": "Exclusive: rebuilds the compiled navigator_auth/rs_pep*.so (setup.py build_ext --inplace) that every other task's pytest run imports.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:07:56+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-422-engine-context-conditions.md"
+      "completed_at": "2026-12-29T00:14:13+00:00",
+      "file": "sdd/tasks/completed/TASK-422-engine-context-conditions.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-423",
