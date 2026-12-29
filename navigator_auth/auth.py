@@ -144,7 +144,7 @@ from .mfa.types import MFA_DEVICE_TOKEN_KEY, TRUSTED_COOKIE, trusted_cookie_kwar
 from .storages.postgres import PostgresStorage
 from .storages.redis import RedisStorage
 from .templates import TEMPLATES_DIR, TemplateParser
-from .events import AuthEvents, UserCreated
+from .events import AuthEvents, ImpersonationEvent, ImpersonationStarted, UserCreated
 from .invitations.mail import InvitationMailer, valid_url_template
 from .middlewares.security import security_middleware
 from .middlewares.csrf import csrf_middleware
@@ -295,7 +295,7 @@ class AuthHandler:
             AUDIT_LOGIN_FAILURES,
             AUDIT_LOGIN_SUCCESSES,
         )
-        if login_failures or login_successes:
+        if login_failures or login_successes or ENABLE_AUDIT_LOG:
             auditlog = getattr(app.get("abac"), "_auditlog", None)
             if auditlog is None:
                 auditlog = AuditLog()
@@ -1896,6 +1896,8 @@ class AuthHandler:
         # session from an expired access token on this path.
         self.app[AUTH_EXCLUDE_LIST_KEY].append("/api/v1/auth/token")
         self.events.configure(AUTH_EVENT_SUBSCRIBERS)
+        if ENABLE_AUDIT_LOG:
+            self.events.subscribe(ImpersonationEvent, self._audit_impersonation)
         self.invitations: Optional[InvitationMailer] = None
         missing_invitation_config = [
             key
@@ -2559,6 +2561,35 @@ class AuthHandler:
         else:
             value = getattr(user, attribute, getattr(user, "user_id", None))
         return str(value) == str(user_id)
+
+    async def _audit_impersonation(self, event: ImpersonationEvent) -> None:
+        """Write a secret-free audit record for an impersonation transition."""
+        try:
+            from .abac.policies import PolicyEffect
+            from .abac.policies.abstract import PolicyResponse
+
+            started = isinstance(event, ImpersonationStarted)
+            fields = {
+                "impersonation_id": event.impersonation_id,
+                "kind": event.kind,
+                "actor": event.actor_user_id,
+                "target": event.user_id,
+            }
+            if not started:
+                fields.update(end_reason=event.end_reason, ended_by=event.ended_by)
+            rule = "auth.impersonation.started" if started else "auth.impersonation.ended"
+            answer = PolicyResponse(
+                effect=PolicyEffect.ALLOW,
+                response=rule + " " + " ".join(f"{key}={value}" for key, value in fields.items()),
+                rule=rule,
+                actions=["auth:impersonate"],
+            )
+            pdp = self.app.get("abac") or getattr(self.app.get("security"), "pdp", None)
+            auditlog = getattr(pdp, "_auditlog", None) or self._auditlog
+            actor = SimpleNamespace(id=event.actor_user_id, username=str(event.actor_user_id))
+            await auditlog.log(answer, "ALLOW", actor)
+        except Exception as error:  # pylint: disable=W0703  # audit must never break a request
+            self.logger.warning("Impersonation audit failed: %s", type(error).__name__)
 
     async def _audit_entra_resource(self, request: web.Request, outcome: str, status: int) -> None:
         """Write one secret-free audit record for a selected Entra credential."""
