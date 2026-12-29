@@ -1491,3 +1491,78 @@ async def test_influx_threads_are_shared_between_instances(monkeypatch) -> None:
     (executor,) = audit_module._EXECUTORS.values()
     assert len(executor._threads) <= audit_module._DRIVERS
     executor.shutdown()
+
+
+def test_unreachable_collector_fails_fast_and_warns_once(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+    """Skip the network while the collector is down, report the outage once and recover."""
+    from requests.exceptions import ConnectionError as ConnectFailure
+
+    sink = _otlp_sink(monkeypatch)
+    outcomes = [ConnectFailure("refused"), ConnectFailure("refused")]
+    attempts = []
+
+    class FakeSession:
+        trust_env = True
+
+        def send(self, request, **_kwargs):
+            attempts.append(request)
+            if outcomes:
+                raise outcomes.pop(0)
+            return SimpleNamespace(status_code=200, reason="OK")
+
+    sink._Session = FakeSession
+    session = sink._make_session()
+    request = SimpleNamespace(url="http://127.0.0.1:4318/v1/logs", headers={})
+    caplog.set_level("INFO", logger="navigator_auth.abac.otel")
+
+    for _ in range(3):
+        with pytest.raises(otel_module._CollectorUnreachable):
+            session.send(request)
+    # One attempt plus the stale-connection retry; the next two calls never reach the network.
+    assert len(attempts) == 2
+    assert caplog.text.count("collector unreachable") == 1
+
+    sink._retry_at = 0.0  # the retry window elapsed
+    outcomes.extend([ConnectFailure("refused"), ConnectFailure("refused")])
+    with pytest.raises(otel_module._CollectorUnreachable):
+        session.send(request)
+    assert len(attempts) == 4
+    assert caplog.text.count("collector unreachable") == 1
+
+    sink._retry_at = 0.0
+    assert session.send(request).status_code == 200
+    assert "reachable again" in caplog.text
+    outcomes.extend([ConnectFailure("refused"), ConnectFailure("refused")])
+    with pytest.raises(otel_module._CollectorUnreachable):
+        session.send(request)
+    assert caplog.text.count("collector unreachable") == 2
+
+
+@pytest.mark.asyncio
+async def test_down_collector_does_not_delay_or_spam(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+    """Drive the real exporter at a closed port: quick drain, one warning, no SDK retry noise."""
+    import socket
+
+    from navigator_auth import conf
+    from navigator_auth.abac.otel import _OtelAuditSink
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    _clear_otlp_environment(monkeypatch)
+    monkeypatch.setenv("NAVAUTH_OTEL_EXPORTER_OTLP_ENDPOINT", f"http://127.0.0.1:{port}")
+    monkeypatch.setattr(conf, "AUDIT_OTEL_TARGET", "otlp")
+    monkeypatch.setattr(otel_module, "_FLUSH_SECONDS", 0.05)  # batching window, unrelated to the outage
+    sink = _OtelAuditSink()
+    caplog.set_level("DEBUG")
+
+    before = time.monotonic()
+    for number in range(3):
+        sink.offer("Access denied", 13, {"event.name": "auth.access.decision", "number": number})
+        await _wait_until(lambda: sink.stats()["failed_batches"] == number + 1, timeout=5.0)
+    await asyncio.to_thread(sink.close)
+    assert time.monotonic() - before < 1.0
+    assert not sink._thread.is_alive()
+    assert caplog.text.count("collector unreachable") == 1
+    assert "export_failed" not in caplog.text
+    assert not [record for record in caplog.records if record.name.startswith("opentelemetry.exporter")]

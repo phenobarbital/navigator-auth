@@ -15,6 +15,8 @@ from navigator_auth.exceptions import ConfigError
 _CAPACITY = 2048
 _BATCH_SIZE = 256
 _FLUSH_SECONDS = 1.0
+_RETRY_SECONDS = 30.0
+_THREAD_NAME = "navigator-auth-otlp-audit"
 _COUNTER_NAMES = (
     "enqueued",
     "rejected",
@@ -23,6 +25,25 @@ _COUNTER_NAMES = (
     "shutdown_timeouts",
 )
 _SEVERITIES = {9: "INFO", 13: "WARN", 17: "ERROR"}
+
+
+class _CollectorUnreachable(Exception):
+    """Fail one export at once: the SDK retries only the transport's own connection errors."""
+
+
+class _WorkerLogFilter(logging.Filter):
+    """Drop the SDK's per-attempt export diagnostics for the audit worker thread only.
+
+    The sink reports its own bounded warnings; the host's exporters, which log
+    from other threads, keep theirs.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Return False for records emitted by the audit worker thread."""
+        return record.threadName != _THREAD_NAME
+
+
+_SDK_LOG_FILTER = _WorkerLogFilter()
 
 
 def _sdk_imports():
@@ -99,6 +120,9 @@ def _headers(value: str | None, name: str) -> dict[str, str]:
 class _OtelAuditSink:
     """Own one bounded queue and exporter. Never install global telemetry state."""
 
+    _retry_at = 0.0
+    _down = False
+
     def __init__(self) -> None:
         """Validate local settings and imports. Raise sanitized ConfigError on invalid setup."""
         try:
@@ -118,6 +142,8 @@ class _OtelAuditSink:
             raise ConfigError("OTLP audit extra is required.") from None
 
         self.logger = logging.getLogger(__name__)
+        # addFilter is idempotent for the same filter object.
+        logging.getLogger(self._Exporter.__module__).addFilter(_SDK_LOG_FILTER)
         self._target = conf.AUDIT_OTEL_TARGET
         self._timeout = self._timeout_setting()
         self._ca_file = _setting(
@@ -221,6 +247,9 @@ class _OtelAuditSink:
         self._sentinel = object()
         self._counters = {name: 0 for name in _COUNTER_NAMES}
         self._warnings: dict[str, float] = {}
+        # Worker-thread state: when the next connection attempt is allowed, and whether an outage was reported.
+        self._retry_at = 0.0
+        self._down = False
 
     def _ensure_process(self) -> None:
         """Discard parent process state before touching inherited locks."""
@@ -319,7 +348,7 @@ class _OtelAuditSink:
             if not full and (self._thread is None or not self._thread.is_alive()):
                 self._thread = threading.Thread(
                     target=self._run,
-                    name="navigator-auth-otlp-audit",
+                    name=_THREAD_NAME,
                     daemon=True,
                 )
                 self._thread.start()
@@ -362,7 +391,14 @@ class _OtelAuditSink:
                 self._warn("shutdown_timeout")
 
     def _make_session(self):
-        """Create a per-worker session that honors proxy settings but never reads netrc."""
+        """Create a per-worker session that honors proxy settings but never reads netrc.
+
+        An unreachable collector fails at once, is reported once per outage and is
+        tried again every ``_RETRY_SECONDS``; batches offered in between are dropped
+        without touching the network.
+        """
+        from requests.exceptions import ConnectionError as ConnectFailure
+        from requests.exceptions import SSLError, Timeout
         from requests.utils import get_environ_proxies
 
         session = self._Session()
@@ -378,7 +414,31 @@ class _OtelAuditSink:
             kwargs["cert"] = None
             _restrict(request)
             kwargs["allow_redirects"] = False
-            response = original_send(request, **kwargs)
+            if time.monotonic() < self._retry_at:
+                raise _CollectorUnreachable()
+            try:
+                try:
+                    response = original_send(request, **kwargs)
+                except ConnectFailure as exc:
+                    if isinstance(exc, (Timeout, SSLError)):
+                        raise
+                    # A stale pooled connection fails the same way: one immediate retry reopens it.
+                    response = original_send(request, **kwargs)
+            except (ConnectFailure, Timeout) as exc:
+                self._retry_at = time.monotonic() + _RETRY_SECONDS
+                if not self._down:
+                    self._down = True
+                    self.logger.warning(
+                        "OTLP audit collector unreachable (%s): audit telemetry is dropped until it answers, "
+                        "next attempt every %ds",
+                        type(exc).__name__,
+                        _RETRY_SECONDS,
+                    )
+                raise _CollectorUnreachable() from None
+            self._retry_at = 0.0
+            if self._down:
+                self._down = False
+                self.logger.info("OTLP audit collector reachable again")
             # The SDK counts any status below 400 as delivered; a redirect delivers nothing.
             if 300 <= response.status_code < 400:
                 response.status_code = 400
@@ -405,7 +465,8 @@ class _OtelAuditSink:
     def _record_failed_batch(self, exception: BaseException | None = None) -> None:
         with self._lock:
             self._increment("failed_batches")
-        self._warn("export_failed", exception=exception)
+        if not self._down:  # an outage was already reported, once
+            self._warn("export_failed", exception=exception)
 
     def _run(self) -> None:
         """Create, use and close the dedicated exporter on its worker thread."""
