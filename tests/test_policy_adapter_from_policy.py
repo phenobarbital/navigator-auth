@@ -280,6 +280,13 @@ def test_from_policy_resource_policy_conditions_rejected(effect, conditions):
         ({"scopes": ["admin"]}, "scopes"),
         ({"conditions": MappingProxyType({"mfa": True})}, "non-dict conditions"),
         ({"context": MappingProxyType({"mfa": True})}, "non-dict context"),
+        ({"groups": ["admins"]}, "groups="),
+        ({"groups": []}, "groups="),
+        ({"subject": ["bob"]}, "subject="),
+        ({"subject": ("bob",)}, "subject="),
+        ({"objects": {"uri": "/x"}}, "objects="),
+        ({"resource": "tool:other"}, "resource="),
+        ({"users": ["bob"]}, "users="),
     ],
 )
 def test_from_policy_resource_policy_dropped_restrictions_rejected(effect, restriction, label):

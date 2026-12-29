@@ -80,6 +80,13 @@ class ResourcePolicy(AbstractPolicy):
             for label, value in (("conditions", conditions), ("context", kwargs.get("context")))
             if value and not isinstance(value, dict)
         ]
+        # Arguments only the base class accepts (groups=, subject=, objects=, resource=)
+        # or nobody does (a typo): the engine never reads them.
+        self._dropped_restrictions += [
+            f"{name}="
+            for name, value in sorted(kwargs.items())
+            if name not in ("context", "scopes") and value is not None
+        ]
 
         # Call parent constructor
         super().__init__(

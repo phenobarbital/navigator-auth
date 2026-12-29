@@ -102,6 +102,9 @@ request's evaluation context. The context sets `mfa` to `False` when the token d
 - **Other restrictions are rejected.** `PDP.add_policy` rejects a `ResourcePolicy` that has
   `context` or `scopes`, or a `conditions` or `context` value that is not a `dict`, because the
   evaluator would ignore it.
+- **Unknown arguments are rejected.** Name who a policy applies to with `subjects=`, and what it
+  covers with `resources=`. `groups=`, `subject=`, `objects=`, `resource=` and any other argument
+  reject the policy.
 - **`is_manager` on stored policies.** A value other than `True` never narrows a DENY to managers.
 - **Absent attributes.** An ALLOW whose condition names an attribute the context does not carry never
   grants. For a dict `userinfo`, the context always sets `mfa` (default `False`). It sets
