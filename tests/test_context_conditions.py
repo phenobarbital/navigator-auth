@@ -223,7 +223,5 @@ def test_tenant_evaluator_enforces_conditions(monkeypatch):
 
     assert tenant is not pdp.evaluator
     for mfa in (False, True):
-        result = tenant.check_access(
-            _ctx(mfa=mfa), ResourceType.URI, "/secure", "item:read", org_id=9, client_id=3
-        )
+        result = tenant.check_access(_ctx(mfa=mfa), ResourceType.URI, "/secure", "item:read", org_id=9, client_id=3)
         assert result.allowed is mfa
