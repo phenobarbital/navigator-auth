@@ -5,7 +5,7 @@
 **Status**: pending
 **Priority**: high
 **Estimated effort**: L (4-8h)
-**Depends-on**: TASK-429, TASK-432, TASK-434
+**Depends-on**: TASK-429, TASK-431, TASK-434
 **Assigned-to**: unassigned
 
 ---

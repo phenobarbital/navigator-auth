@@ -155,7 +155,7 @@
     {
       "id": "TASK-431",
       "slug": "revoker-ends-impersonation-records",
-      "title": "SessionRevoker ends impersonation records",
+      "title": "SessionRevoker and credential transitions end impersonation records",
       "feature_id": "FEAT-149",
       "feature": "short-lived-tokens",
       "spec": "sdd/specs/short-lived-tokens.spec.md",
@@ -166,31 +166,11 @@
         "TASK-429"
       ],
       "parallel": false,
-      "parallelism_notes": "Calls get_impersonation, end_impersonations and publish_ended from TASK-429 (navigator_auth/security_state/impersonation.py). Exclusive: its live tests write to the shared auth.impersonations table and the session Redis.",
+      "parallelism_notes": "Calls get_impersonation, end_impersonations and publish_ended from TASK-429 (navigator_auth/security_state/impersonation.py). Exclusive: its live tests write to the shared auth.impersonations table and the session Redis. Includes the transition callers merged from the retired TASK-432.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:55:44+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-431-revoker-ends-impersonation-records.md"
-    },
-    {
-      "id": "TASK-432",
-      "slug": "transitions-end-impersonations",
-      "title": "Credential transitions end impersonations in their transaction",
-      "feature_id": "FEAT-149",
-      "feature": "short-lived-tokens",
-      "spec": "sdd/specs/short-lived-tokens.spec.md",
-      "status": "in-progress",
-      "priority": "high",
-      "effort": "M",
-      "depends_on": [
-        "TASK-431"
-      ],
-      "parallel": true,
-      "parallelism_notes": "Passes conn/ended_by/pending_ends to SessionRevoker.revoke_user, keywords added by TASK-431 (handlers/recovery/revoke.py), and edits tests/test_password_recovery.py after it; calls publish_ended from TASK-429 transitively available through TASK-431.",
-      "assigned_to": null,
-      "started_at": "2026-12-29T00:55:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-432-transitions-end-impersonations.md"
     },
     {
       "id": "TASK-433",
@@ -265,11 +245,11 @@
       "effort": "L",
       "depends_on": [
         "TASK-429",
-        "TASK-432",
+        "TASK-431",
         "TASK-434"
       ],
       "parallel": false,
-      "parallelism_notes": "Calls open_impersonation/start_impersonation/impersonation_allowed from TASK-429; reuses AuthHandler._impersonation_mapper and _impersonation_claims from TASK-434 (navigator_auth/auth.py); edits handlers/users/session.py after TASK-432. Exclusive: its tests write rows to the shared auth.impersonations table.",
+      "parallelism_notes": "Calls open_impersonation/start_impersonation/impersonation_allowed from TASK-429; reuses AuthHandler._impersonation_mapper and _impersonation_claims from TASK-434 (navigator_auth/auth.py); edits handlers/users/session.py after TASK-431. Exclusive: its tests write rows to the shared auth.impersonations table.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:55:44+00:00",
       "completed_at": null,
