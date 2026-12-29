@@ -11,8 +11,8 @@ from .store import SecurityStateError
 logger = logging.getLogger("navigator.auth.security_state")
 
 SQL_DIR = Path(__file__).parent / "sql"
-_MIGRATION_FILES = ("001_security_state.sql", "002_session_invalidation_audit.sql")
-SECURITY_STATE_TABLES = ("recovery_confirm_consumptions", "oauth_user_generation")
+_MIGRATION_FILES = ("001_security_state.sql", "002_session_invalidation_audit.sql", "003_impersonations.sql")
+SECURITY_STATE_TABLES = ("recovery_confirm_consumptions", "oauth_user_generation", "impersonations")
 
 
 async def ensure_security_state_tables(db_pool: Any) -> None:
