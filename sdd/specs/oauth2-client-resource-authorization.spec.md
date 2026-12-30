@@ -13,8 +13,8 @@ docs:
 
 **Feature ID**: FEAT-152
 **Date**: 2026-12-30
-**Author**: Codex
-**Status**: draft
+**Author**: Jesus Lara
+**Status**: approved
 **Target version**: 1.2.0
 
 ## 1. Motivation & Business Requirements
