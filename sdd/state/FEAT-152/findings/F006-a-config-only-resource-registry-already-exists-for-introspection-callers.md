@@ -32,6 +32,16 @@ depth: 0
   symbol: `OAUTH_INTROSPECTION_RESOURCES`
   excerpt: |
     operator-only registry of confidential resource servers that may introspect a foreign user access token
+- path: `navigator_auth/backends/oauth2/metadata.py`
+  lines: 159-179
+  symbol: `build_protected_resource_metadata`
+  excerpt: |
+    "resource": resource.rstrip("/"),
+- path: `navigator_auth/backends/oauth2/backend.py`
+  lines: 3846-3858
+  symbol: `Oauth2Provider.introspect`
+  excerpt: |
+    async def introspect(self, request: web.Request):
 
 ## Notes
 

@@ -13,7 +13,7 @@ depth: 0
 
 ## Summary
 
-External backends build the session user from provider userinfo, so `Identity.id` is the provider account id; `validate_user_info` adds the local `auth.users.user_id` as `user_id` and the provider id as `external_provider_user_id`. Each backend names its provider id differently (`id`, `login`, `upn`, `sub`, `userid`). BasicAuth, token and Troc backends publish the local id under `user_id`.
+External backends build the session user from provider userinfo, so `Identity.id` is the provider account id; `validate_user_info` uses the local `auth.users.user_id` when present but can fall back to the provider identifier and the provider id as `external_provider_user_id`. Each backend names its provider id differently (`id`, `login`, `upn`, `sub`, `userid`). BasicAuth, token and Troc backends publish the local id under `user_id`.
 
 ## Citations
 
@@ -42,7 +42,17 @@ External backends build the session user from provider userinfo, so `Identity.id
   symbol: `BasicAuth`
   excerpt: |
     uid = user[self.userid_attribute] ... "user_id": uid
+- path: `navigator_auth/backends/saml/sp.py`
+  lines: 311-318
+  symbol: `AbstractSAMLBackend.auth_callback`
+  excerpt: |
+    data = await self.validate_user_info(request, uid, userdata, token=result.name_id)
+- path: `navigator_auth/backends/noauth.py`
+  lines: 55-65
+  symbol: `NoAuth.authenticate`
+  excerpt: |
+    user.add_group(Guest)
 
 ## Notes
 
-SAML (`backends/saml/sp.py`) and NoAuth were not read; whether they publish a local `user_id` is unverified.
+SAML delegates to external resolution. NoAuth synthesizes a guest UUID without a local account.

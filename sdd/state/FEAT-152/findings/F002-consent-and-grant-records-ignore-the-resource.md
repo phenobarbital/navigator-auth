@@ -32,6 +32,21 @@ The consent-skip compares only scopes against the stored grant for (user, client
   symbol: `consent.html`
   excerpt: |
     <input type="hidden" name="resource" value="{{ resource }}">
+- path: `navigator_auth/backends/oauth2/code_backend.py`
+  lines: 432-441
+  symbol: `GrantStorage.save_grant`
+  excerpt: |
+    await self.redis.set(key, data)
+- path: `navigator_auth/backends/oauth2/backend.py`
+  lines: 2228-2234
+  symbol: `Oauth2Provider.consent`
+  excerpt: |
+    await self.grant_storage.save_grant(grant)
+- path: `navigator_auth/backends/oauth2/backend.py`
+  lines: 3764-3787
+  symbol: `Oauth2Provider.revoke_grant`
+  excerpt: |
+    await self.grant_storage.revoke_grant(user_id, client_id)
 
 ## Notes
 

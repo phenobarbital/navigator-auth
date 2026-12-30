@@ -53,6 +53,17 @@
       "completed_at": "2026-12-30T02:45:00Z",
       "synthesis_path": "sdd/state/FEAT-152/synthesis.json",
       "thinking_path": null
+    },
+    "qa": {
+      "status": "completed",
+      "questions_total": 8,
+      "questions_answered": 8
+    },
+    "output": {
+      "status": "completed",
+      "proposal_path": "sdd/proposals/oauth2-client-resource-authorization.proposal.md",
+      "next_command_recommended": "sdd-spec",
+      "next_command_rationale": "Review decisions resolved and mapped to AC1–AC7."
     }
   },
   "budget": {

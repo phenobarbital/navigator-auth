@@ -13,12 +13,12 @@ depth: 0
 
 ## Summary
 
-`validate_resource_uri` checks that the value is an absolute URI without a fragment. `authorize`, the code exchange, the refresh grant and `client_credentials` accept any such URI from any client and bind it into `aud`. No lookup relates the client to the resource.
+`validate_resource_uri` requires a scheme and network location and rejects nonempty fragments. Userinfo and query parameters can pass. Code exchange checks equality only for an existing target. Refresh uses its stored target and client credentials use the requested target. None consult a client-to-resource registry.
 
 ## Citations
 
 - path: `navigator_auth/backends/oauth2/backend.py`
-  lines: 287-300
+  lines: 287-302
   symbol: `validate_resource_uri`
   excerpt: |
     RFC 8707 §2: a resource indicator is an absolute URI with no fragment ... enforcing that a token is used only at its audience is the resource server's responsibility.
@@ -36,14 +36,14 @@ depth: 0
   lines: 2826-2845
   symbol: `Oauth2Provider._handle_authorization_code`
   excerpt: |
-    requested_resource must equal the code's resource; otherwise the code's resource is used
+    if code_resource and requested_resource != code_resource:
 - path: `navigator_auth/backends/oauth2/backend.py`
-  lines: 3181-3194
+  lines: 3172-3195
   symbol: `Oauth2Provider._handle_client_credentials`
   excerpt: |
     cc_resource = payload.get("resource") ... audience=self._resource_audience("app", cc_resource)
 - path: `navigator_auth/backends/oauth2/backend.py`
-  lines: 3348-3384
+  lines: 3327-3384
   symbol: `Oauth2Provider._handle_refresh_token`
   excerpt: |
     audience=self._resource_audience("user", rt.resource)

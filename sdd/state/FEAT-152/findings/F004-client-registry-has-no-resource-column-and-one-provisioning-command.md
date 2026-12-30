@@ -42,6 +42,11 @@ depth: 0
   symbol: `ClientManager`
   excerpt: |
     Tenant clients: public collection reads, superuser writes, no deletion (FEAT-133).
+- path: `navigator_auth/backends/oauth2/provisioning.py`
+  lines: 111-158
+  symbol: `insert_oauth_client`
+  excerpt: |
+    async def insert_oauth_client(conn: Any, client: OAuthClient) -> int:
 
 ## Notes
 

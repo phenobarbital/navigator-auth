@@ -13,7 +13,7 @@ depth: 0
 
 ## Summary
 
-`register` is anonymous, rate limited, and open unless `OAUTH_DCR_POLICY` is `disabled`. It validates redirect URIs and scopes against deployment ceilings, assigns the default tenant and gates new clients. The only trace of a registration is one `logger.info` line.
+`register` is anonymous, rate limited, and open unless `OAUTH_DCR_POLICY` is `disabled`. It validates scopes and redirect URIs, applies a redirect allowlist only when configured, assigns the default tenant and optionally gates new clients. Redirect URIs can contain sensitive data. The PostgreSQL reaper returns a count only. The only trace of a registration is one `logger.info` line.
 
 ## Citations
 
@@ -32,6 +32,21 @@ depth: 0
   symbol: `validate_registration`
   excerpt: |
     def validate_registration( ... ) / def to_oauth_client(
+- path: `navigator_auth/backends/oauth2/dcr.py`
+  lines: 139-172
+  symbol: `validate_redirect_uri`
+  excerpt: |
+    if parsed.scheme == "https":
+- path: `navigator_auth/backends/oauth2/backend.py`
+  lines: 1436-1445
+  symbol: `Oauth2Provider._gate_applies`
+  excerpt: |
+    return bool(getattr(client, "enforce_access_gate", False))
+- path: `navigator_auth/backends/oauth2/client_backend.py`
+  lines: 337-384
+  symbol: `PostgresClientStorage.reap_unused_dcr_clients`
+  excerpt: |
+    return int(str(result).split()[-1])
 
 ## Notes
 

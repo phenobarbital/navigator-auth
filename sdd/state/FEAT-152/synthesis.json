@@ -7,8 +7,8 @@
     {
       "path": "navigator_auth/backends/oauth2/backend.py",
       "symbol": "validate_resource_uri",
-      "lines": "287-300",
-      "role": "The only check on a resource indicator: URI format",
+      "lines": "287-302",
+      "role": "Checks URI structure and permits userinfo and queries",
       "evidence": [
         "F001"
       ]
@@ -27,7 +27,7 @@
       "path": "navigator_auth/backends/oauth2/backend.py",
       "symbol": "Oauth2Provider._handle_authorization_code",
       "lines": "2826-2845",
-      "role": "Matches the token request's resource to the code's",
+      "role": "Compares targets only when the code already has one",
       "evidence": [
         "F001"
       ]
@@ -35,8 +35,8 @@
     {
       "path": "navigator_auth/backends/oauth2/backend.py",
       "symbol": "Oauth2Provider._handle_client_credentials",
-      "lines": "3181-3194",
-      "role": "Takes the resource straight off the request",
+      "lines": "3172-3195",
+      "role": "Builds machine claims and mints for the requested resource",
       "evidence": [
         "F001"
       ]
@@ -44,8 +44,8 @@
     {
       "path": "navigator_auth/backends/oauth2/backend.py",
       "symbol": "Oauth2Provider._handle_refresh_token",
-      "lines": "3348-3384",
-      "role": "Re-mints with the stored resource, no re-check",
+      "lines": "3327-3384",
+      "role": "Builds fresh user claims and reuses the stored target without checking permission",
       "evidence": [
         "F001"
       ]
@@ -155,7 +155,7 @@
       "path": "navigator_auth/backends/external.py",
       "symbol": "ExternalAuth.validate_user_info",
       "lines": "1403-1423",
-      "role": "Publishes the local id as `user_id`; `id` stays the provider's",
+      "role": "May fall back to a provider ID when the local field is missing",
       "evidence": [
         "F009"
       ]
@@ -168,12 +168,233 @@
       "evidence": [
         "F002"
       ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/code_backend.py",
+      "symbol": "GrantStorage.save_grant",
+      "lines": "432-441",
+      "role": "Overwrites one consent per user and client",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "symbol": "Oauth2Provider._issue_code_tokens",
+      "lines": "2955-3045",
+      "role": "Mints code and device tokens and records their JTIs",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/models.py",
+      "symbol": "OauthAccessTokenRecord",
+      "lines": "381-398",
+      "role": "Stores a JTI without its target",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "symbol": "Oauth2Provider._revoke_client_jtis",
+      "lines": "1566-1596",
+      "role": "Filters on client and user only",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/dcr.py",
+      "symbol": "validate_redirect_uri",
+      "lines": "139-172",
+      "role": "Admits query parameters and userinfo",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "symbol": "Oauth2Provider._gate_applies",
+      "lines": "1436-1445",
+      "role": "Gate depends on global and client flags",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/saml/sp.py",
+      "symbol": "AbstractSAMLBackend.auth_callback",
+      "lines": "311-318",
+      "role": "Delegates identity resolution to ExternalAuth",
+      "evidence": [
+        "F009"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/noauth.py",
+      "symbol": "NoAuth.authenticate",
+      "lines": "55-65",
+      "role": "Creates a guest with a random identifier",
+      "evidence": [
+        "F009"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/client_backend.py",
+      "symbol": "PostgresClientStorage.reap_unused_dcr_clients",
+      "lines": "337-384",
+      "role": "Returns a count without identifiers for audit",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/models.py",
+      "symbol": "OauthRefreshToken",
+      "lines": "309-342",
+      "role": "Stores resource and public-device status",
+      "evidence": [
+        "F003"
+      ]
     }
   ],
-  "constraints": [],
+  "constraints": [
+    {
+      "statement": "A target can be introduced on a code with no resource.",
+      "evidence": [
+        "F001",
+        "F003"
+      ],
+      "implication": "Pin the target including absence. Require fresh approval for legacy targeted grants without provenance."
+    },
+    {
+      "statement": "The grant store overwrites a single record per user and client.",
+      "evidence": [
+        "F002",
+        "F003"
+      ],
+      "implication": "Persist scopes by target for browser and device approvals and revoke all buckets on client-wide withdrawal."
+    },
+    {
+      "statement": "Code, machine and refresh paths construct claims separately.",
+      "evidence": [
+        "F001",
+        "F008"
+      ],
+      "implication": "Build signed tenant and target evidence at all three mint sites only for enforce-mode approvals. Support optional live verification."
+    },
+    {
+      "statement": "DCR inherits the server tenant and configurable access gate.",
+      "evidence": [
+        "F004",
+        "F005",
+        "F006"
+      ],
+      "implication": "Check active same-tenant resources, current tenant/URI ceiling, explicit denial and gate approval on every targeted DCR issuance under enforcement."
+    },
+    {
+      "statement": "Redirects and requested targets can contain sensitive data.",
+      "evidence": [
+        "F001",
+        "F005",
+        "F007"
+      ],
+      "implication": "Project redacted events before dispatch. Enable lifecycle and refusal events including audit-mode denials. Make successful issuance opt-in."
+    },
+    {
+      "statement": "External IDs and guest IDs need not identify local users.",
+      "evidence": [
+        "F009"
+      ],
+      "implication": "Return a verified local integer or None and preserve Identity.id."
+    },
+    {
+      "statement": "Current access-token records lack the target.",
+      "evidence": [
+        "F008",
+        "F011"
+      ],
+      "implication": "Index and revoke access and refresh credentials per tenant, client and target, including machine tokens. Document offline expiry."
+    }
+  ],
   "investigation": null,
   "enrichment": {
-    "see": "sdd/proposals/oauth2-client-resource-authorization.proposal.md \u00a73"
+    "see": "sdd/proposals/oauth2-client-resource-authorization.proposal.md §3",
+    "new": [
+      {
+        "description": "Pin the target including absence. Require fresh approval for legacy targeted grants without provenance.",
+        "evidence": [
+          "F001",
+          "F003"
+        ],
+        "if_not_built": "A client could add a target after consent.",
+        "acceptance_criterion": "AC1",
+        "issue": "issue:71b0abdbf12e"
+      },
+      {
+        "description": "Persist scopes by target for browser and device approvals and revoke all buckets on client-wide withdrawal.",
+        "evidence": [
+          "F002",
+          "F003"
+        ],
+        "if_not_built": "A scope approved for one resource could be reused on another.",
+        "acceptance_criterion": "AC2",
+        "issue": "issue:32d7f836e020"
+      },
+      {
+        "description": "Build signed tenant and target evidence at all three mint sites only for enforce-mode approvals. Support optional live verification.",
+        "evidence": [
+          "F001",
+          "F008"
+        ],
+        "if_not_built": "Renewal could lose proof of authorization.",
+        "acceptance_criterion": "AC3",
+        "issue": "issue:d630ec948cdc"
+      },
+      {
+        "description": "Check active same-tenant resources, current tenant/URI ceiling, explicit denial and gate approval on every targeted DCR issuance under enforcement.",
+        "evidence": [
+          "F004",
+          "F005",
+          "F006"
+        ],
+        "if_not_built": "Removed permissions could survive a policy change.",
+        "acceptance_criterion": "AC4",
+        "issue": "issue:f69b04f269ef"
+      },
+      {
+        "description": "Project redacted events before dispatch. Enable lifecycle and refusal events including audit-mode denials. Make successful issuance opt-in.",
+        "evidence": [
+          "F001",
+          "F005",
+          "F007"
+        ],
+        "if_not_built": "Audit data could expose credentials or fail to support rollout.",
+        "acceptance_criterion": "AC5",
+        "issue": "issue:bfb76f9a8b1b"
+      },
+      {
+        "description": "Return a verified local integer or None and preserve Identity.id.",
+        "evidence": [
+          "F009"
+        ],
+        "if_not_built": "Consumers could use a provider ID as a local account ID.",
+        "acceptance_criterion": "AC6",
+        "issue": "issue:02cab07fc508"
+      },
+      {
+        "description": "Index and revoke access and refresh credentials per tenant, client and target, including machine tokens. Document offline expiry.",
+        "evidence": [
+          "F008",
+          "F011"
+        ],
+        "if_not_built": "A resource-specific revocation could leave live tokens or disrupt other resources.",
+        "acceptance_criterion": "AC7",
+        "issue": "issue:8d00523c39a1"
+      }
+    ]
   },
   "confidence_map": [
     {
@@ -187,7 +408,7 @@
     },
     {
       "id": "C2",
-      "statement": "Consent, grant records and the consent page ignore the resource",
+      "statement": "Consent does not display the resource or scope permissions by target",
       "evidence": [
         "F002"
       ],
@@ -241,16 +462,16 @@
     },
     {
       "id": "C8",
-      "statement": "Guaranteeing `user_id` on every backend is non-breaking",
+      "statement": "SAML delegates to external resolution and NoAuth creates a guest",
       "evidence": [
         "F009"
       ],
-      "confidence": "medium",
-      "reasoning": "True for the backends read; SAML and NoAuth unread"
+      "confidence": "high",
+      "reasoning": "Both backend paths verified. A guest has no local account."
     },
     {
       "id": "C9",
-      "statement": "A deployment ceiling is enough for self-registered MCP clients",
+      "statement": "A tenant-scoped ceiling with gate approval supports self-registered MCP clients",
       "evidence": [
         "F005"
       ],
@@ -274,7 +495,7 @@
       "blocks_claims": [
         "C4"
       ],
-      "ask_user": true,
+      "ask_user": false,
       "user_answer": "Resource registry tables"
     },
     {
@@ -283,7 +504,7 @@
       "blocks_claims": [
         "C9"
       ],
-      "ask_user": true,
+      "ask_user": false,
       "user_answer": "Deployment ceiling"
     },
     {
@@ -292,7 +513,7 @@
       "blocks_claims": [
         "C1"
       ],
-      "ask_user": true,
+      "ask_user": false,
       "user_answer": "Mode setting off | audit | enforce"
     },
     {
@@ -301,7 +522,8 @@
       "blocks_claims": [
         "C6"
       ],
-      "ask_user": false
+      "ask_user": false,
+      "user_answer": "Signed evidence at mint and an optional current authorization and revocation check."
     },
     {
       "id": "U5",
@@ -309,12 +531,13 @@
       "blocks_claims": [
         "C2"
       ],
-      "ask_user": false
+      "ask_user": false,
+      "user_answer": "No targeted resource. Require fresh consent for each client and resource."
     }
   ],
   "recommended_next_command": {
     "command": "sdd-spec",
-    "rationale": "Gaps confirmed in code; structural decisions made; open questions are choices between named alternatives."
+    "rationale": "All five review decisions are resolved. Carry AC1–AC7 and the rollout sequence into the specification."
   },
   "overall_confidence": "medium",
   "meta": {
@@ -330,6 +553,7 @@
       "F009",
       "F010",
       "F011"
-    ]
+    ],
+    "notes": "Review against 1caa4a5. Section 5 records the original owner answers and five subsequent decisions. The proposal is ready for review, with implementation tests pending."
   }
 }

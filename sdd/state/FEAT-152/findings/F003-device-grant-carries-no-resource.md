@@ -15,6 +15,8 @@ depth: 0
 
 `device_authorization` reads `client_id`, `scope` and PKCE only. `OauthDeviceCode` and the carrier code built by `_approve_device_code` have no resource, so device tokens get `aud="user"`. A `resource` sent on the device token request is refused, because it must equal the carrier's (always empty) resource.
 
+The refresh record distinguishes public device grants but does not store a general device-origin flag. Device approval also writes the shared consent record.
+
 ## Citations
 
 - path: `navigator_auth/backends/oauth2/backend.py`
@@ -37,6 +39,16 @@ depth: 0
   symbol: `OauthDeviceCode`
   excerpt: |
     device_code, user_code, client_id, client_pk, scopes, status, code_challenge, user_id, granted_scopes, auth_code, interval, ...
+- path: `navigator_auth/backends/oauth2/models.py`
+  lines: 309-342
+  symbol: `OauthRefreshToken`
+  excerpt: |
+    public_device: bool = False
+- path: `navigator_auth/backends/oauth2/backend.py`
+  lines: 4532-4539
+  symbol: `Oauth2Provider._approve_device_code`
+  excerpt: |
+    OauthGrant(user_id=user_obj.user_id, client_id=client.client_id, scopes=scopes)
 
 ## Notes
 
