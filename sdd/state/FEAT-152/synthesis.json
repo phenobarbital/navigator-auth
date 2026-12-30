@@ -1,0 +1,335 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-152",
+  "mode": "enrichment",
+  "summary_oneline": "Bind OAuth2 clients to registered resources, carry resource in the device grant, audit client lifecycle and issuance",
+  "localization": [
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "symbol": "validate_resource_uri",
+      "lines": "287-300",
+      "role": "The only check on a resource indicator: URI format",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "symbol": "Oauth2Provider.authorize",
+      "lines": "1966-1968, 2015-2035",
+      "role": "Accepts the resource; skips consent on scopes alone",
+      "evidence": [
+        "F001",
+        "F002"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "symbol": "Oauth2Provider._handle_authorization_code",
+      "lines": "2826-2845",
+      "role": "Matches the token request's resource to the code's",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "symbol": "Oauth2Provider._handle_client_credentials",
+      "lines": "3181-3194",
+      "role": "Takes the resource straight off the request",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "symbol": "Oauth2Provider._handle_refresh_token",
+      "lines": "3348-3384",
+      "role": "Re-mints with the stored resource, no re-check",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "symbol": "Oauth2Provider.device_authorization",
+      "lines": "4098-4215",
+      "role": "Device request: no resource parameter",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "symbol": "Oauth2Provider._approve_device_code",
+      "lines": "4480-4502",
+      "role": "Builds the device carrier code without a resource",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "symbol": "Oauth2Provider._handle_device_code",
+      "lines": "3501-3507",
+      "role": "Refuses any resource on the device token request",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "symbol": "Oauth2Provider.register",
+      "lines": "1800-1876",
+      "role": "Dynamic registration; one log line as its only trace",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "symbol": "_introspection_registry, Oauth2Provider._authorized_resource",
+      "lines": "217-284, 3793-3844",
+      "role": "Existing config-only binding of a resource server to its resource",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/models.py",
+      "symbol": "OauthGrant, OauthDeviceCode, OAuthClient",
+      "lines": "358-373, 441-481, 72-110",
+      "role": "Records that lack a resource",
+      "evidence": [
+        "F002",
+        "F003",
+        "F004"
+      ]
+    },
+    {
+      "path": "navigator_auth/migrations/sql/oauth2/002_oauth_clients.sql",
+      "symbol": "oauth_clients",
+      "lines": "28-49",
+      "role": "Client table: no relation to resources",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/provisioning.py, navigator_auth/migrations/cli.py",
+      "symbol": "build_static_client, build_parser",
+      "lines": "38-158, 46-58",
+      "role": "The only operator command: `navauth oauth2 client create`",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "navigator_auth/abac/audit.py",
+      "symbol": "AuditLog",
+      "lines": "470-1009",
+      "role": "Audit sinks for decisions and logins; unused by OAuth2",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "navigator_auth/events/types.py",
+      "symbol": "AuthUserEvent",
+      "lines": "23-90",
+      "role": "Typed events, all requiring a `user_id`",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "navigator_auth/abac/context.py",
+      "symbol": "bearer_context_from_claims",
+      "lines": "86-113",
+      "role": "Request-local facts a resource server reads in-process",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "navigator_auth/backends/external.py",
+      "symbol": "ExternalAuth.validate_user_info",
+      "lines": "1403-1423",
+      "role": "Publishes the local id as `user_id`; `id` stays the provider's",
+      "evidence": [
+        "F009"
+      ]
+    },
+    {
+      "path": "navigator_auth/assets/templates/oauth/consent.html",
+      "symbol": "consent.html",
+      "lines": "6-30",
+      "role": "Carries the resource in a hidden input; never shows it",
+      "evidence": [
+        "F002"
+      ]
+    }
+  ],
+  "constraints": [],
+  "investigation": null,
+  "enrichment": {
+    "see": "sdd/proposals/oauth2-client-resource-authorization.proposal.md \u00a73"
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "No issuance path relates the client to the requested resource",
+      "evidence": [
+        "F001"
+      ],
+      "confidence": "high",
+      "reasoning": "Each path read directly"
+    },
+    {
+      "id": "C2",
+      "statement": "Consent, grant records and the consent page ignore the resource",
+      "evidence": [
+        "F002"
+      ],
+      "confidence": "high",
+      "reasoning": "Code and template read directly"
+    },
+    {
+      "id": "C3",
+      "statement": "The device grant cannot produce an audience-bound token",
+      "evidence": [
+        "F003"
+      ],
+      "confidence": "high",
+      "reasoning": "Request, carrier and token step read directly"
+    },
+    {
+      "id": "C4",
+      "statement": "The client registry has no relation to resources and one CLI command",
+      "evidence": [
+        "F004"
+      ],
+      "confidence": "high",
+      "reasoning": "Table, model and parser read directly"
+    },
+    {
+      "id": "C5",
+      "statement": "No OAuth2 code path writes to the audit log",
+      "evidence": [
+        "F007"
+      ],
+      "confidence": "high",
+      "reasoning": "No reference to it under `backends/oauth2/`"
+    },
+    {
+      "id": "C6",
+      "statement": "An evidence claim is compatible with existing consumers",
+      "evidence": [
+        "F008"
+      ],
+      "confidence": "medium",
+      "reasoning": "Follows the `client_type` precedent; consumers outside this repository were not surveyed"
+    },
+    {
+      "id": "C7",
+      "statement": "The existing `AuditLog` sinks can carry OAuth2 records with a new record shape",
+      "evidence": [
+        "F007"
+      ],
+      "confidence": "medium",
+      "reasoning": "Sinks are generic, but only decision and login records exist today"
+    },
+    {
+      "id": "C8",
+      "statement": "Guaranteeing `user_id` on every backend is non-breaking",
+      "evidence": [
+        "F009"
+      ],
+      "confidence": "medium",
+      "reasoning": "True for the backends read; SAML and NoAuth unread"
+    },
+    {
+      "id": "C9",
+      "statement": "A deployment ceiling is enough for self-registered MCP clients",
+      "evidence": [
+        "F005"
+      ],
+      "confidence": "medium",
+      "reasoning": "Matches the scope ceiling; not tested against a real connector"
+    },
+    {
+      "id": "C10",
+      "statement": "The registry can later absorb the introspection setting",
+      "evidence": [
+        "F006"
+      ],
+      "confidence": "low",
+      "reasoning": "Same URI rules, but that setting also binds a tenant and a caller; not designed here"
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "Where is the list of resources a client may use registered?",
+      "blocks_claims": [
+        "C4"
+      ],
+      "ask_user": true,
+      "user_answer": "Resource registry tables"
+    },
+    {
+      "id": "U2",
+      "question": "How do self-registered clients get resources?",
+      "blocks_claims": [
+        "C9"
+      ],
+      "ask_user": true,
+      "user_answer": "Deployment ceiling"
+    },
+    {
+      "id": "U3",
+      "question": "How does enforcement roll out?",
+      "blocks_claims": [
+        "C1"
+      ],
+      "ask_user": true,
+      "user_answer": "Mode setting off | audit | enforce"
+    },
+    {
+      "id": "U4",
+      "question": "What form does the evidence for resource servers take?",
+      "blocks_claims": [
+        "C6"
+      ],
+      "ask_user": false
+    },
+    {
+      "id": "U5",
+      "question": "Do consents given before this change cover any resource?",
+      "blocks_claims": [
+        "C2"
+      ],
+      "ask_user": false
+    }
+  ],
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "Gaps confirmed in code; structural decisions made; open questions are choices between named alternatives."
+  },
+  "overall_confidence": "medium",
+  "meta": {
+    "findings_used": [
+      "F001",
+      "F002",
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F007",
+      "F008",
+      "F009",
+      "F010",
+      "F011"
+    ]
+  }
+}
