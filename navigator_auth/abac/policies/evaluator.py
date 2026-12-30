@@ -27,6 +27,7 @@ except ImportError:
 
 from navigator_auth.conf import ABAC_DEFAULT_EFFECT
 from navigator_auth.abac.context import EvalContext, subject_is_authenticated
+from navigator_auth.abac.networks import source_networks, valid_source_networks
 from navigator_auth.abac.policies.environment import Environment
 from navigator_auth.abac.policies import PolicyEffect
 from navigator_auth.abac.policies.resources import (
@@ -186,6 +187,7 @@ class PolicyIndex:
         self._all_policies: List[ResourcePolicy] = []
         # Attribute names read by the context conditions of the indexed policies.
         self.condition_keys: Set[str] = set()
+        self.uses_source_networks = False
 
     def add(self, policy: ResourcePolicy) -> None:
         """Add policy to index (call finalize() after batch loading)."""
@@ -194,6 +196,8 @@ class PolicyIndex:
         self._all_policies.append(policy)
 
         self.condition_keys.update(key for key, _ in _context_items(policy) if isinstance(key, str))
+        if "source_networks" in policy._env_conditions:
+            self.uses_source_networks = True
 
         # Index by resource type
         for resource_type in policy._patterns_by_type.keys():
@@ -257,6 +261,7 @@ class PolicyIndex:
         clone._enforcing = list(self._enforcing)
         clone._all_policies = list(self._all_policies)
         clone.condition_keys = set(self.condition_keys)
+        clone.uses_source_networks = self.uses_source_networks
         return clone
 
 
@@ -482,7 +487,16 @@ class PolicyEvaluator:
                 unsupported condition value.
         """
         policies_data = []
+        if index.uses_source_networks:
+            import navigator_auth.rs_pep as rs_pep_module
+
+            if getattr(rs_pep_module, "SOURCE_NETWORKS_V1", False) is not True:
+                raise CredentialSubjectError("Native source network conditions are unavailable")
         for policy in index.all():
+            if "source_networks" in policy._env_conditions:
+                networks = policy._env_conditions["source_networks"]
+                if not valid_source_networks(networks):
+                    raise CredentialSubjectError("Invalid source network condition")
             entry = {
                 "name": policy.name,
                 "effect": "allow" if policy.effect == PolicyEffect.ALLOW else "deny",
@@ -607,14 +621,18 @@ class PolicyEvaluator:
                 attributes[key] = value
         return attributes
 
-    def _build_env_dict(self, env: Environment) -> dict:
-        return {
+    def _build_env_dict(self, env: Environment, ctx: EvalContext = None) -> dict:
+        data = {
             "hour": env.hour,
             "dow": env.dow,
             "is_business_hours": env.is_business_hours,
             "is_weekend": env.is_weekend,
             "day_segment": env.day_segment.value if hasattr(env.day_segment, 'value') else str(env.day_segment),
         }
+        # Ignore caller-supplied environment and identity fields for network evidence.
+        if self._index.uses_source_networks:
+            data["source_networks"] = source_networks(ctx)
+        return data
 
     def load_from_file(self, path: Path) -> None:
         """Load policies from YAML file."""
@@ -757,7 +775,7 @@ class PolicyEvaluator:
         # Create environment if not provided
         if env is None:
             env = Environment()
-        env_dict = self._build_env_dict(env)
+        env_dict = self._build_env_dict(env, ctx)
 
         # One snapshot drives both the cache key and the evaluation.
         user_ctx = self._build_user_context(ctx)
@@ -885,7 +903,7 @@ class PolicyEvaluator:
         # Thread tenant into the Rust engine via user_ctx (FEAT-092)
         user_ctx["org_id"] = org_id
         user_ctx["client_id"] = client_id
-        env_dict = self._build_env_dict(env)
+        env_dict = self._build_env_dict(env, ctx)
 
         # Format resources for Rust: "type:name"
         rtype_prefix = f"{resource_type.value if hasattr(resource_type, 'value') else resource_type}:"

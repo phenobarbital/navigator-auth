@@ -16,9 +16,12 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from navigator_auth import AuthHandler
 from navigator_auth.abac.context import EvalContext, snapshot_request_credentials
 from navigator_auth.abac.guardian import Guardian
+from navigator_auth.abac.networks import SOURCE_NETWORKS
 from navigator_auth.abac.pdp import PDP
+from navigator_auth.abac.policies.evaluator import PolicyEvaluator
 from navigator_auth.abac.policies.resource_policy import ResourcePolicy
 from navigator_auth.abac.policies.resources import ResourceType
+from navigator_auth.authorizations import SubnetAuthzHandler
 from navigator_auth.backends import abstract
 from navigator_auth.backends.api import _APIKEY_ROW, BEARER_CHALLENGE_KEY, APIKeyAuth
 from navigator_auth.conf import (
@@ -259,6 +262,34 @@ async def test_middleware_marked_route(api_key_row, no_session):
     assert [group.group for group in served.user.groups] == ["developers"]
     assert served.user.superuser is False
     no_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote,allowed", [("192.0.2.5", True), ("198.51.100.10", False)])
+async def test_header_key_network_policy(api_key_row, remote, allowed):
+    """Evaluate the actual key owner's groups after APIKeyAuth consumes the header."""
+    handler = marked_handler()
+    request = make_request(api_key_row, handler=handler, headers={"X-API-KEY": make_key()}, remote=remote)
+    request.app[SOURCE_NETWORKS] = {"powerbi": SubnetAuthzHandler(allowed=["192.0.2.0/24"], proxies=[])}
+    backend = make_backend()
+    backend._user_attributes = [lambda: lambda user, userdata: ("groups", ["powerbi_users"])]
+    await backend.auth_middleware(request, handler)
+    served = handler.await_args.args[0]
+    data = served["userdata"]
+    ctx = EvalContext(served, served.user, data[AUTH_SESSION_OBJECT], data)
+    evaluator = PolicyEvaluator()
+    evaluator.load_policies(
+        [
+            ResourcePolicy(
+                name="report",
+                resources=["slug:report"],
+                actions=["slug:execute"],
+                subjects={"groups": ["powerbi_users"], "auth_methods": ["apikey"]},
+                environment={"source_networks": ["powerbi"]},
+            )
+        ]
+    )
+    assert evaluator.check_access(ctx, ResourceType.SLUG, "report", "slug:execute").allowed is allowed
 
 
 @pytest.mark.asyncio

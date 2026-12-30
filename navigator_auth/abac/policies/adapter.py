@@ -4,6 +4,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Optional, List, Tuple, Any
+from navigator_auth.abac.networks import valid_source_networks
 from navigator_auth.abac.policies.resource_policy import ResourcePolicy
 from navigator_auth.abac.policies.abstract import AbstractPolicy, PolicyEffect
 from navigator_auth.abac.policies.obj import ObjectPolicy
@@ -398,7 +399,7 @@ class PolicyAdapter:
 
     # Environment keys the Rust engine evaluates (rs_pep/src/lib.rs:241-247). The
     # engine silently ignores any other key, so from_policy rejects it instead.
-    ENGINE_ENV_KEYS = frozenset({"hour", "dow", "is_business_hours", "is_weekend", "day_segment"})
+    ENGINE_ENV_KEYS = frozenset({"hour", "dow", "is_business_hours", "is_weekend", "day_segment", "source_networks"})
     # Native ResourcePolicy environments may also carry is_manager, which
     # PolicyEvaluator._serialize_policies_from_index lifts into
     # conditions.is_manager (evaluator.py:271).
@@ -518,7 +519,9 @@ class PolicyAdapter:
         Returns:
             None when supported, otherwise the rejection reason.
         """
-        if key in {"hour", "dow"}:
+        if key == "source_networks":
+            valid = valid_source_networks(value)
+        elif key in {"hour", "dow"}:
             if isinstance(value, bool):
                 valid = False
             elif isinstance(value, int):

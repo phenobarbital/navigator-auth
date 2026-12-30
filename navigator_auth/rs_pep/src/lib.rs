@@ -127,6 +127,8 @@ struct EnvironmentContext {
     is_weekend: bool,
     #[serde(default)]
     day_segment: String,
+    #[serde(default)]
+    source_networks: HashSet<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -331,6 +333,17 @@ fn matches_environment(policy: &PolicyDef, env: &EnvironmentContext) -> bool {
             "hour" => env.hour.into(),
             "dow" => env.dow.into(),
             "day_segment" => env.day_segment.clone().into(),
+            "source_networks" => {
+                let Some(names) = expected.as_array() else {
+                    return false;
+                };
+                if !names.iter().any(|name| {
+                    name.as_str().is_some_and(|s| env.source_networks.contains(s))
+                }) {
+                    return false;
+                }
+                continue;
+            }
             _ => continue, // Unknown conditions are ignored
         };
 
@@ -531,6 +544,38 @@ fn evaluate_resource(
 // PyO3 input parsing
 // ---------------------------------------------------------------------------
 
+/// Parse the same trusted request environment for single and batch decisions.
+fn parse_environment(environment: &Bound<'_, PyDict>) -> PyResult<EnvironmentContext> {
+    Ok(EnvironmentContext {
+        source_networks: environment
+            .get_item("source_networks")?
+            .and_then(|v| v.extract::<Vec<String>>().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .collect(),
+        hour: environment
+            .get_item("hour")?
+            .map(|v| v.extract::<i32>().unwrap_or(0))
+            .unwrap_or(0),
+        dow: environment
+            .get_item("dow")?
+            .map(|v| v.extract::<i32>().unwrap_or(0))
+            .unwrap_or(0),
+        is_business_hours: environment
+            .get_item("is_business_hours")?
+            .map(|v| v.extract::<bool>().unwrap_or(false))
+            .unwrap_or(false),
+        is_weekend: environment
+            .get_item("is_weekend")?
+            .map(|v| v.extract::<bool>().unwrap_or(false))
+            .unwrap_or(false),
+        day_segment: environment
+            .get_item("day_segment")?
+            .map(|v| v.extract::<String>().unwrap_or_default())
+            .unwrap_or_default(),
+    })
+}
+
 /// True for a lowercase, hyphenated, 36-character UUID string.
 fn is_canonical_uuid(value: &str) -> bool {
     value.len() == 36
@@ -650,29 +695,7 @@ fn filter_resources_batch(
     // Parse user context
     let user = parse_user_context(user_context)?;
 
-    // Parse environment
-    let env = EnvironmentContext {
-        hour: environment
-            .get_item("hour")?
-            .map(|v| v.extract::<i32>().unwrap_or(0))
-            .unwrap_or(0),
-        dow: environment
-            .get_item("dow")?
-            .map(|v| v.extract::<i32>().unwrap_or(0))
-            .unwrap_or(0),
-        is_business_hours: environment
-            .get_item("is_business_hours")?
-            .map(|v| v.extract::<bool>().unwrap_or(false))
-            .unwrap_or(false),
-        is_weekend: environment
-            .get_item("is_weekend")?
-            .map(|v| v.extract::<bool>().unwrap_or(false))
-            .unwrap_or(false),
-        day_segment: environment
-            .get_item("day_segment")?
-            .map(|v| v.extract::<String>().unwrap_or_default())
-            .unwrap_or_default(),
-    };
+    let env = parse_environment(environment)?;
 
     // Parse the action from user_context
     let action = user_context
@@ -757,29 +780,7 @@ fn evaluate_single(
     // Parse user context
     let user = parse_user_context(user_context)?;
 
-    // Parse environment
-    let env = EnvironmentContext {
-        hour: environment
-            .get_item("hour")?
-            .map(|v| v.extract::<i32>().unwrap_or(0))
-            .unwrap_or(0),
-        dow: environment
-            .get_item("dow")?
-            .map(|v| v.extract::<i32>().unwrap_or(0))
-            .unwrap_or(0),
-        is_business_hours: environment
-            .get_item("is_business_hours")?
-            .map(|v| v.extract::<bool>().unwrap_or(false))
-            .unwrap_or(false),
-        is_weekend: environment
-            .get_item("is_weekend")?
-            .map(|v| v.extract::<bool>().unwrap_or(false))
-            .unwrap_or(false),
-        day_segment: environment
-            .get_item("day_segment")?
-            .map(|v| v.extract::<String>().unwrap_or_default())
-            .unwrap_or_default(),
-    };
+    let env = parse_environment(environment)?;
 
     // Parse request tenant from user_context (FEAT-092). Default: 1 (global).
     let req_org: i64 = user_context
@@ -829,6 +830,7 @@ fn rs_pep(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CREDENTIAL_SUBJECTS_V1", true)?;
     // Lets the Python serializer refuse context conditions on an older build.
     m.add("CONTEXT_CONDITIONS_V1", true)?;
+    m.add("SOURCE_NETWORKS_V1", true)?;
     Ok(())
 }
 
@@ -974,6 +976,7 @@ mod tests {
             is_business_hours: true,
             is_weekend: false,
             day_segment: "morning".into(),
+            source_networks: HashSet::new(),
         };
 
         let result = evaluate_resource(
@@ -1025,6 +1028,7 @@ mod tests {
             is_business_hours: true,
             is_weekend: false,
             day_segment: "morning".into(),
+            source_networks: HashSet::new(),
         };
 
         let result = evaluate_resource(&policies, "uri:epson_lx350", "uri:read", &user, &env, None, None, "deny", 1, 1);
@@ -1148,6 +1152,7 @@ mod tests {
             is_business_hours: true,
             is_weekend: false,
             day_segment: "morning".into(),
+            source_networks: HashSet::new(),
         };
 
         // Tenant 5 should be denied by the enforcing deny policy.
@@ -1201,6 +1206,7 @@ mod tests {
             is_business_hours: true,
             is_weekend: false,
             day_segment: "morning".into(),
+            source_networks: HashSet::new(),
         }
     }
 

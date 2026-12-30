@@ -39,6 +39,8 @@ mock_user.groups = ['superuser']
 # Creates a mock userinfo object
 # Create a mock request object
 mock_request = MagicMock()
+# An ordinary session has no bearer evidence. MagicMock.get() fabricates it by default.
+mock_request.get.side_effect = {}.get
 mock_request.remote = '192.168.1.1'
 mock_request.method = 'GET'
 mock_request.headers = {'referer': 'http://example.com'}

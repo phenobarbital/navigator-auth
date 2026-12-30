@@ -11,11 +11,8 @@ The backend is seeded from ``POWERBI_ALLOWED_IPS`` (static fallback) and
 populated at server startup with the live PowerBI service-tag prefixes
 downloaded from Microsoft (``POWERBI_SERVICE_TAGS``).
 
-The startup fetch (see ``AuthHandler._load_subnet_service_tags``) only runs
-when this backend is actually installed in ``AUTHORIZATION_BACKENDS`` — the
-backend's presence is the opt-in switch, so no separate ``*_ENABLED`` flag is
-needed. New subnet-based providers can follow the same pattern: subclass
-:class:`.SubnetAuthzHandler` and set ``service_tags``.
+With ABAC_POWERBI_ENABLED the same matcher can provide network evidence
+without installing a sessionless grant in AUTHORIZATION_BACKENDS.
 """
 from ..conf import POWERBI_ALLOWED_IPS, POWERBI_SERVICE_TAGS
 from ._subnet import SubnetAuthzHandler

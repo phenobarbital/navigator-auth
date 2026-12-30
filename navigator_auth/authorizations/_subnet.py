@@ -102,6 +102,10 @@ class SubnetAuthzHandler(BaseAuthzHandler):
         return get_client_ip(request, self._proxies)
 
     async def check_authorization(self, request: web.Request) -> bool:
+        return self.matches_request(request)
+
+    def matches_request(self, request: web.Request) -> bool:
+        """Check the effective client IP without marking the request authorized."""
         if not self._networks:
             return False
         client_ip = self._get_client_ip(request)
@@ -126,11 +130,11 @@ class SubnetAuthzHandler(BaseAuthzHandler):
             if addr in network:
                 if AUTHZ_DEBUG:
                     logging.debug(
-                        f"{type(self).__name__}: authorized {client_ip} "
+                        f"{type(self).__name__}: matched {client_ip} "
                         f"(matched network {network})"
                     )
                 return True
-        logging.info(
+        logging.debug(
             f"{type(self).__name__}: {client_ip} not in any allowed network "
             f"({len(self._networks)} ranges checked)"
         )

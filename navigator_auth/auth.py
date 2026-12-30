@@ -34,6 +34,7 @@ from .authorizations import (
     authz_useragent,
 )
 from .authorizations._client_ip import get_client_ip
+from .abac.networks import SOURCE_NETWORKS
 from .vault.integration import (
     load_vault_for_session,
     setup_vault_keyring,
@@ -66,6 +67,7 @@ from .libs.hmac_keys import warn_short_hmac_keys
 from .libs.sanitize import header_safe
 from .identities import AuthUser
 from .conf import (
+    ABAC_POWERBI_ENABLED,
     RESOURCE_ROUTE_AUDIENCES,
     AUTH_MECHANISM_KEY,
     AUTH_MECHANISM_APIKEY,
@@ -269,10 +271,7 @@ class AuthHandler:
                 self.register_exclusions(paths)
             except Exception as exc:
                 self.logger.warning("AuthHandler: exclude provider %r failed: %s", provider, exc)
-        # Load provider service-tag ranges (e.g. PowerBI) into their subnet
-        # backends. No-op unless such a backend is installed in
-        # AUTHORIZATION_BACKENDS.
-        await self._load_subnet_service_tags()
+        await self._load_subnet_service_tags(app)
 
         login_failures, login_successes = login_outcomes(
             ENABLE_AUDIT_LOG,
@@ -288,15 +287,20 @@ class AuthHandler:
                 self._owns_auditlog = True
             self._auditlog = auditlog
 
-    async def _load_subnet_service_tags(self):
+    async def _load_subnet_service_tags(self, app: web.Application):
         """Populate subnet backends that declare ``service_tags`` with live ranges.
 
-        Runs for every installed :class:`SubnetAuthzHandler` backend (e.g.
-        ``authz_powerbi``) that declares Azure Service-Tag names; otherwise it
-        is a no-op. A backend's presence in AUTHORIZATION_BACKENDS is the
-        opt-in switch for its startup fetch.
+        A matcher shared by ABAC and a legacy grant is populated only once.
         """
-        for backend in self._authz_backends:
+        backends = list(self._authz_backends)
+        if ABAC_POWERBI_ENABLED:
+            classifier = next((b for b in backends if isinstance(b, authz_powerbi)), None)
+            if classifier is None:
+                # Only the local startup list grows. verify_exceptions never sees this matcher.
+                classifier = authz_powerbi()
+                backends.append(classifier)
+            app[SOURCE_NETWORKS] = {"powerbi": classifier}
+        for backend in backends:
             if not isinstance(backend, SubnetAuthzHandler):
                 continue
             if not backend.service_tags:
