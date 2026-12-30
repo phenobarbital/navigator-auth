@@ -1,0 +1,84 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-152",
+  "feature_slug": "oauth2-client-resource-authorization",
+  "started_at": "2026-12-30T01:20:00Z",
+  "updated_at": "2026-12-30T02:45:00Z",
+  "source": {
+    "kind": "inline",
+    "jira_key": null,
+    "jira_url": null,
+    "file_path": null,
+    "raw_path": "sdd/state/FEAT-152/source.md",
+    "fetched_at": "2026-12-30T01:20:00Z"
+  },
+  "mode": "enrichment",
+  "detected_mode": "enrichment",
+  "phase": "committed",
+  "phases": {
+    "source": {
+      "status": "completed",
+      "started_at": "2026-12-30T01:20:00Z",
+      "completed_at": "2026-12-30T02:45:00Z"
+    },
+    "plan": {
+      "status": "completed",
+      "started_at": "2026-12-30T01:20:00Z",
+      "completed_at": "2026-12-30T02:45:00Z",
+      "queries_total": 11,
+      "approved_by_user": false,
+      "edited_by_user": false,
+      "plan_path": "sdd/state/FEAT-152/research_plan.json"
+    },
+    "research": {
+      "status": "completed",
+      "started_at": "2026-12-30T01:20:00Z",
+      "completed_at": "2026-12-30T02:45:00Z",
+      "queries_executed": 11,
+      "queries_skipped": 0,
+      "depth_reached": 1,
+      "files_read": 16,
+      "grep_calls": 14,
+      "git_calls": 3,
+      "truncated": false,
+      "truncation_reason": null,
+      "parallel": {
+        "enabled": false,
+        "fallback_reason": "run by hand, sequentially"
+      }
+    },
+    "synthesis": {
+      "status": "completed",
+      "started_at": "2026-12-30T01:20:00Z",
+      "completed_at": "2026-12-30T02:45:00Z",
+      "synthesis_path": "sdd/state/FEAT-152/synthesis.json",
+      "thinking_path": null
+    },
+    "qa": {
+      "status": "completed",
+      "questions_total": 8,
+      "questions_answered": 8
+    },
+    "output": {
+      "status": "completed",
+      "proposal_path": "sdd/proposals/oauth2-client-resource-authorization.proposal.md",
+      "next_command_recommended": "sdd-spec",
+      "next_command_rationale": "Review decisions resolved and mapped to AC1–AC7."
+    }
+  },
+  "budget": {
+    "profile": "default",
+    "max_files_read": 40,
+    "max_grep_calls": 25,
+    "max_git_calls": 10,
+    "max_depth": 2,
+    "max_wall_seconds": 300
+  },
+  "consumed": {
+    "files_read": 16,
+    "grep_calls": 14,
+    "git_calls": 3,
+    "wall_seconds": 5100
+  },
+  "errors": []
+}

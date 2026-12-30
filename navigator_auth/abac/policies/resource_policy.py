@@ -1,6 +1,7 @@
 from typing import List, Optional, Union, Dict, Set, Tuple
 from navigator_auth.abac.policies.abstract import AbstractPolicy, PolicyEffect, PolicyResponse
 from navigator_auth.abac.context import EvalContext, subject_is_authenticated
+from navigator_auth.abac.networks import source_networks, valid_source_networks
 from navigator_auth.abac.policies.environment import Environment
 from navigator_auth.abac.policies.resources import ResourcePattern, ResourceType, SubjectSpec
 
@@ -156,6 +157,12 @@ class ResourcePolicy(AbstractPolicy):
         # Environment conditions (time-based, etc.)
         if self._env_conditions:
             for key, allowed_values in self._env_conditions.items():
+                if key == "source_networks":
+                    if not valid_source_networks(allowed_values) or not any(
+                        name in allowed_values for name in source_networks(ctx)
+                    ):
+                        return False
+                    continue
                 current_value = getattr(environ, key, None)
                 if current_value is None:
                     continue

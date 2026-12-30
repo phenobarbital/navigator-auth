@@ -12,6 +12,7 @@ from typing import Optional
 
 import yaml
 
+from navigator_auth.abac.networks import valid_source_networks
 from navigator_auth.abac.policies.resources import CredentialSubjectError, SubjectSpec
 from navigator_auth.exceptions import ConfigError
 
@@ -172,6 +173,15 @@ class YAMLStorage(AbstractStorage):
         Raises:
             CredentialSubjectError: The entry's subjects or selectors are invalid.
         """
+        # Both YAML readers must see the same restriction. The direct loader
+        # otherwise ignores a top-level environment, widening an ALLOW.
+        flat = policy_data.get("environment")
+        if "source_networks" in policy_data or (isinstance(flat, dict) and "source_networks" in flat):
+            raise CredentialSubjectError("Source networks belong under conditions.environment")
+        conditions = policy_data.get("conditions")
+        env = conditions.get("environment") if isinstance(conditions, dict) else None
+        if isinstance(env, dict) and "source_networks" in env and not valid_source_networks(env["source_networks"]):
+            raise CredentialSubjectError("Invalid source network condition")
         # Outside `subjects` a selector would be dropped, widening the rule.
         if any(key in policy_data for key in ("auth_methods", "api_keys")):
             raise CredentialSubjectError("Credential subject selectors belong under subjects")

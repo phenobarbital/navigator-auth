@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-152",
+  "mode": "enrichment",
+  "queries": [
+    {
+      "id": "Q001",
+      "type": "read",
+      "intent": "where is the RFC 8707 resource validated and bound into aud",
+      "priority": 1
+    },
+    {
+      "id": "Q002",
+      "type": "read",
+      "intent": "does consent cover the requested resource",
+      "priority": 2
+    },
+    {
+      "id": "Q003",
+      "type": "read",
+      "intent": "does the RFC 8628 device grant accept a resource",
+      "priority": 3
+    },
+    {
+      "id": "Q004",
+      "type": "read",
+      "intent": "how are OAuth2 clients stored and provisioned",
+      "priority": 4
+    },
+    {
+      "id": "Q005",
+      "type": "read",
+      "intent": "what does DCR validate and record",
+      "priority": 5
+    },
+    {
+      "id": "Q006",
+      "type": "read",
+      "intent": "is there an existing client-to-resource binding",
+      "priority": 6
+    },
+    {
+      "id": "Q007",
+      "type": "grep",
+      "intent": "what does the audit log cover and does OAuth2 use it",
+      "priority": 7
+    },
+    {
+      "id": "Q008",
+      "type": "read",
+      "intent": "what evidence does a resource server receive in-process",
+      "priority": 8
+    },
+    {
+      "id": "Q009",
+      "type": "read",
+      "intent": "which id does a backend publish on the session user",
+      "priority": 9
+    },
+    {
+      "id": "Q010",
+      "type": "git_log",
+      "intent": "history of resource handling",
+      "priority": 10
+    },
+    {
+      "id": "Q011",
+      "type": "wiki_page",
+      "intent": "documented client registration contract",
+      "priority": 11
+    }
+  ]
+}

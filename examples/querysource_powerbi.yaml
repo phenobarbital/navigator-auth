@@ -1,0 +1,25 @@
+# Install both rules together. Reserve these priorities above general grants.
+# Replace sales_report in both rules with the protected QuerySource slug.
+version: "1.0"
+policies:
+  - name: sales_report_powerbi_keys
+    effect: allow
+    priority: 201
+    enforcing: true
+    resources: ["slug:sales_report"]
+    actions: ["slug:execute"]
+    subjects:
+      auth_methods: [apikey]
+      groups: [powerbi_users]
+    conditions:
+      environment:
+        source_networks: [powerbi]
+
+  - name: sales_report_other_keys
+    effect: deny
+    priority: 200
+    enforcing: true
+    resources: ["slug:sales_report"]
+    actions: ["slug:execute"]
+    subjects:
+      auth_methods: [apikey]

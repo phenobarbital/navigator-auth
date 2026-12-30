@@ -237,9 +237,10 @@ POWERBI_ALLOWED_IPS = [
     e.strip() for e in config.get("POWERBI_ALLOWED_IPS", section="auth", fallback="").split(",") if e.strip()
 ]
 
-# Azure Service Tag names loaded into the authz_powerbi backend at startup.
-# The fetch only runs when the authz_powerbi backend is installed in
-# AUTHORIZATION_BACKENDS (its presence is the opt-in switch):
+# Classify requests for ABAC without granting access to sessionless callers.
+ABAC_POWERBI_ENABLED = config.getboolean("ABAC_POWERBI_ENABLED", fallback=False)
+
+# Azure Service Tags used by the ABAC classifier and the optional authz backend.
 POWERBI_SERVICE_TAGS = [
     e.strip()
     for e in config.get("POWERBI_SERVICE_TAGS", section="auth", fallback="PowerBI,PowerQueryOnline").split(",")
