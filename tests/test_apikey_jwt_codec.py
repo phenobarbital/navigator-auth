@@ -30,12 +30,23 @@ def device_secret():
 
 
 def _token(**overrides):
-    values = {"user_id": 7, "device_id": DEVICE, "jti": "j-1", "expires_at": datetime.now(timezone.utc) + timedelta(days=1)}
+    values = {
+        "user_id": 7,
+        "device_id": DEVICE,
+        "jti": "j-1",
+        "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
+    }
     return encode_apikey_jwt(**{**values, **overrides})
 
 
 def _claims():
-    return {"user_id": 7, "device_id": DEVICE, "jti": "j-1", "exp": (datetime.now(timezone.utc) + timedelta(days=1)).timestamp(), "aud": APIKEY_JWT_AUDIENCE}
+    return {
+        "user_id": 7,
+        "device_id": DEVICE,
+        "jti": "j-1",
+        "exp": (datetime.now(timezone.utc) + timedelta(days=1)).timestamp(),
+        "aud": APIKEY_JWT_AUDIENCE,
+    }
 
 
 def _forged(claims, *, key=None, algorithm="HS256", typ=APIKEY_JWT_TYP):
@@ -49,7 +60,30 @@ def test_codec_round_trip():
     assert set(jwt.decode(token, options={"verify_signature": False})) == {"user_id", "device_id", "jti", "exp", "aud"}
 
 
-@pytest.mark.parametrize("case", ["session_key", "other_key", "typ", "missing_aud", "wrong_aud", "missing_jti", "missing_exp", "missing_user_id", "missing_device_id", "hs512", "none", "string_user", "bool_user", "bad_device", "garbage", "empty", "empty_jti", "bad_exp", "nan_exp"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "session_key",
+        "other_key",
+        "typ",
+        "missing_aud",
+        "wrong_aud",
+        "missing_jti",
+        "missing_exp",
+        "missing_user_id",
+        "missing_device_id",
+        "hs512",
+        "none",
+        "string_user",
+        "bool_user",
+        "bad_device",
+        "garbage",
+        "empty",
+        "empty_jti",
+        "bad_exp",
+        "nan_exp",
+    ],
+)
 def test_codec_rejects(case):
     claims = _claims()
     if case.startswith("missing_"):
@@ -75,10 +109,19 @@ def test_codec_rejects(case):
     elif case == "none":
         token = jwt.encode(claims, key="", algorithm="none", headers={"typ": APIKEY_JWT_TYP})
     else:
-        key = conf.SECRET_KEY if case == "session_key" else b"a-different-key-with-32-bytes!!!" if case == "other_key" else None
+        key = (
+            conf.SECRET_KEY
+            if case == "session_key"
+            else b"a-different-key-with-32-bytes!!!" if case == "other_key" else None
+        )
         if case == "hs512":
             key = apikey_jwt_key() * 2
-        token = _forged(claims, key=key, algorithm="HS512" if case == "hs512" else "HS256", typ="JWT" if case == "typ" else APIKEY_JWT_TYP)
+        token = _forged(
+            claims,
+            key=key,
+            algorithm="HS512" if case == "hs512" else "HS256",
+            typ="JWT" if case == "typ" else APIKEY_JWT_TYP,
+        )
     assert decode_apikey_jwt(token) is None
 
 
