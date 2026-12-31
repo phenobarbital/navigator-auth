@@ -18,6 +18,7 @@ from ..conf import (
 )
 from ..decorators import first_party_only
 from ..exceptions import AuthException
+from ..libs.apikey_jwt import encode_apikey_jwt
 from ..libs.cipher import Cipher
 from ..libs.hmac_keys import _independent_secret
 from ..libs.json import json_decoder, json_encoder
@@ -45,7 +46,7 @@ _MAX_INTEGER = 2**31 - 1
 
 
 class APIKey(SafeModel):
-    """Row of ``auth.api_keys``; fills ``api_key`` and a non-JWT placeholder in ``token``."""
+    """Row of ``auth.api_keys``; fills ``api_key``, ``jti`` and a non-JWT placeholder in ``token``."""
 
     device_id: UUID = Column(required=True, primary_key=True, db_default="auto")
     user_id: int = Column(required=True)
@@ -53,6 +54,7 @@ class APIKey(SafeModel):
     issuer: str = Column(required=False)
     token: str = Column(required=False, repr=False)
     api_key: str = Column(required=False, repr=False)
+    jti: str = Column(required=False, repr=False)
     created_at: datetime = Column(required=False)
     updated_at: datetime = Column(required=False)
     created_by: str = Column(required=False)
@@ -66,9 +68,17 @@ class APIKey(SafeModel):
         self.issuer = self.issuer or AUTH_DEFAULT_ISSUER
         if not self.token:
             self.token = f"disabled:{secrets.token_urlsafe(32)}"
+        if not self.jti:
+            self.jti = secrets.token_urlsafe(32)
         if not self.api_key:
             data = {"user_id": self.user_id, "device_id": str(self.device_id)}
             self.api_key = Cipher(_independent_secret("AUTH_DEVICE_API_KEY"), type="AES").encode(json_encoder(data))
+
+    def jwt(self) -> str:
+        """Return the bearer JWT of this row; it is never stored."""
+        return encode_apikey_jwt(
+            user_id=self.user_id, device_id=self.device_id, jti=self.jti, expires_at=self.expires_at
+        )
 
     class Meta:
         name = "api_keys"
@@ -85,7 +95,7 @@ class APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
     name: str = "API Key"
     pk: list[str] = ["device_id"]
     owner_column: Optional[str] = "user_id"
-    credential_columns = frozenset({"api_key", "token"})
+    credential_columns = frozenset({"api_key", "token", "jti"})
     public_columns = frozenset(_COLUMNS.split(", "))
     policy_name: str = "api_keys_admin_access"
     superuser_actions = frozenset({"apikey:read", "apikey:create", "apikey:revoke", "apikey:rotate"})
@@ -169,7 +179,7 @@ class APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
         sql = (
             "INSERT INTO auth.api_keys "
             "(device_id, user_id, name, issuer, token, api_key, created_at, updated_at, created_by, revoked, "
-            "duration_days, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) "
+            "duration_days, expires_at, jti) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) "
             f"RETURNING {_COLUMNS}"
         )
         row = await self._fetch(
@@ -187,12 +197,13 @@ class APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
             key.revoked,
             key.duration_days,
             key.expires_at,
+            key.jti,
         )
         if not row:
             self.logger.error(f"API keys: insert returned no row subject_id={key.device_id}")
             raise web.HTTPServiceUnavailable(reason="API key store unavailable")
         response = redact_rows(dict(row), self.public_columns)
-        return self.json_response({**response, "api_key": key.api_key}, status=201)
+        return self.json_response({**response, "api_key": key.api_key, "jwt": key.jwt()}, status=201)
 
     async def post(self) -> web.Response:
         """Create a key, or rotate one when the path is ``{device_id}/rotate``."""
@@ -321,8 +332,8 @@ class APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
             row = await conn.fetchrow(
                 "INSERT INTO auth.api_keys "
                 "(device_id, user_id, name, issuer, token, api_key, created_at, updated_at, created_by, revoked, "
-                "duration_days, expires_at, rotated_from) "
-                "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) "
+                "duration_days, expires_at, rotated_from, jti) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) "
                 f"RETURNING {_COLUMNS}",
                 key.device_id,
                 key.user_id,
@@ -337,6 +348,7 @@ class APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
                 key.duration_days,
                 key.expires_at,
                 key.rotated_from,
+                key.jti,
             )
             ended = await conn.fetchrow(
                 "UPDATE auth.api_keys SET expires_at = LEAST(expires_at, $2), updated_at = $3, revoked = $4 "
@@ -349,7 +361,7 @@ class APIKeyHandler(OwnerOrSuperuserGuard, ModelHandler):
             if not row or not ended:
                 raise RuntimeError("rotation write affected no row")
         successor = redact_rows(dict(row), self.public_columns)
-        return {**successor, "api_key": key.api_key, "previous_expires_at": ended["expires_at"]}
+        return {**successor, "api_key": key.api_key, "jwt": key.jwt(), "previous_expires_at": ended["expires_at"]}
 
     async def get(self) -> web.Response:
         """List the caller's keys, or read one key by id."""
