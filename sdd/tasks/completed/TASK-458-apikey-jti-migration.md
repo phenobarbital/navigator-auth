@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-153 — API key as a Bearer JWT
 **Spec**: `sdd/specs/apikey-bearer-jwt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -271,10 +271,16 @@ The scaffolds are the test blocks of the blueprint.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-458
+- Feature: apikey-bearer-jwt
+- Implementation SHA: 9f3d0f609dd1704ef4a4d8aff21d949760d40eee
+- Closed at (UTC): 2026-12-31T19:13:54+00:00
+- Fix commits: 8cc7ff1109019fb9c7168fbb1d0d5bf3bc4b1625
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| deviation | docs/migrations/README.md index row added by the orchestrator: required by test_docs_index, omitted from the task and spec file lists. Attempt 1 (gpt-6.2-sol) stopped before editing for this reason. |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 · Duration: 109s · Tokens: n/a |
