@@ -41,6 +41,7 @@ touched.
 | `tests/unit/migrations/test_checks.py` | MODIFY | SQL-text test and postcondition test |
 | `tests/unit/migrations/test_catalog.py` | MODIFY | Checksum of the new file in `RELEASED` |
 | `tests/unit/identity/test_identity_migrations.py` | MODIFY | The identity set now has 12 files |
+| `docs/migrations/README.md` | MODIFY | Index row for 012. Added by the orchestrator during execution: `tests/unit/migrations/test_docs_index.py` requires it and the task omitted it |
 
 ---
 
@@ -100,7 +101,8 @@ def _file(migration_set: str, filename: str) -> MigrationFile:   # line 20
     {"path": "navigator_auth/migrations/checks.py", "action": "MODIFY"},
     {"path": "tests/unit/migrations/test_checks.py", "action": "MODIFY"},
     {"path": "tests/unit/migrations/test_catalog.py", "action": "MODIFY"},
-    {"path": "tests/unit/identity/test_identity_migrations.py", "action": "MODIFY"}
+    {"path": "tests/unit/identity/test_identity_migrations.py", "action": "MODIFY"},
+    {"path": "docs/migrations/README.md", "action": "MODIFY"}
   ],
   "contract_symbols": [
     "sym:navigator_auth/migrations/checks.py#check_postconditions",
