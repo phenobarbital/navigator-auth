@@ -14,7 +14,7 @@ docs:
 **Date**: 2026-12-31
 **Author**: Jesus Lara
 **Status**: approved
-**Target version**: 1.2.0
+**Target version**: next release (the number is set by the maintainer at release time)
 
 ---
 
@@ -173,7 +173,7 @@ Request: `Authorization: Bearer <jwt>` on a route that accepts API keys.
 | M2: migration 012 | R7 | `column_not_null` — verified: `navigator_auth/migrations/checks.py:163`. No column holds a key's `jti`: Does NOT Exist `auth.api_keys.jti` (query: `grep -rn "jti" navigator_auth/migrations/sql/identity`) | Goal 4 | 1 SQL file, 1 check function, 1 dispatch branch | ~30 |
 | M3: issuance | R7 | `APIKey` — verified: `navigator_auth/handlers/apikeys.py:47`. The model has no `jti`: Does NOT Exist `APIKey.jti` (query: `grep -n "jti" navigator_auth/handlers/apikeys.py`) | Goals 1, 4 | 1 column, 1 method, 2 INSERT columns, 2 response fields | ~20 |
 | M4: verification | R7 | `APIKeyAuth._apikey_request` — verified: `navigator_auth/backends/api.py:445`. No bearer is read as a key: Does NOT Exist a `"bearer"` transport in `APIKeyAuth._explicit_key` (query: `grep -rn "get_unverified_header" navigator_auth/backends/api.py navigator_auth/handlers/apikeys.py navigator_auth/libs`) | Goals 2, 5, 6, 7, 8 | branches in 4 existing methods | ~35 |
-| M5: documentation and release | R6 | `wiki/users/api-keys.md`; `navigator_auth/version.py:7` | Docs policy | page sections, version line | ~0 |
+| M5: documentation | R6 | `wiki/users/api-keys.md`; `CHANGELOG.md:1` | Docs policy | page sections, one changelog entry | ~0 |
 
 Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 4 · deferred 4 · est. new LOC 140
 
@@ -185,7 +185,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | M2: migration 012 | yes | mirrors `010_api_keys_rotation.sql` and `_identity_010_unmet` | — |
 | M3: issuance | yes | column, method and response field fixed below | — |
 | M4: verification | no | — | security path: decision order and fail-closed cases need the thinking model |
-| M5: documentation and release | yes | page and sections listed in §10 | — |
+| M5: documentation | yes | page and sections listed in §10 | — |
 
 ### Module 1: JWT codec
 - **Path**: `navigator_auth/libs/apikey_jwt.py`, `tests/test_apikey_jwt_codec.py`
@@ -290,9 +290,10 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   `_apikey_request`, `resource_key`, `get_payload`, `auth_middleware`, `authenticate`, `_record_usage` and
   every method of `AuthHandler` keep their code.
 
-### Module 5: Documentation and release
-- **Path**: `wiki/users/api-keys.md`, `navigator_auth/version.py`
-- **Responsibility**: document the bearer form (§10) and set `__version__` to the target version.
+### Module 5: Documentation
+- **Path**: `wiki/users/api-keys.md`, `CHANGELOG.md`
+- **Responsibility**: document the bearer form (§10) and add one changelog entry. `navigator_auth/version.py`
+  is not touched: the maintainer bumps it at release time.
 - **Depends on**: Modules 1–4
 
 ---
@@ -493,7 +494,7 @@ Verified against: `6e9070c2`
 | `navigator_auth/backends/api.py` | MODIFY | `         SELECT user_id, name, device_id, api_key, duration_days, expires_at,` | `api.py:284` | 1 |
 | `navigator_auth/backends/api.py` | MODIFY | `        stored = row.pop("api_key", None) if row else None` | `api.py:324` | 1 |
 | `navigator_auth/backends/api.py` | MODIFY | `        if row["expired"]:` | `api.py:328` | 1 |
-| `navigator_auth/version.py` | MODIFY | `__version__ = "1.1.4"  # pragma: no cover` | `version.py:7` | 1 |
+| `CHANGELOG.md` | MODIFY | `# 1.2.1` | `CHANGELOG.md:1` | 1 |
 | `wiki/users/api-keys.md` | MODIFY | `### Responses and routes` | `api-keys.md:116` | 1 |
 | `tests/test_apikey_jwt_codec.py` | CREATE | — | — | — |
 | `tests/test_apikey_jwt_issuance.py` | CREATE | — | — | — |
@@ -607,3 +608,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-12-31 | Jesus Lara | Initial draft |
 | 0.2 | 2026-12-31 | Jesus Lara | Q1 resolved (`aud: "apikey"`); approved |
+| 0.3 | 2026-12-31 | Jesus Lara | M5: changelog entry instead of a version bump (`version.py` and `CHANGELOG.md` do not share a number on `dev`) |
