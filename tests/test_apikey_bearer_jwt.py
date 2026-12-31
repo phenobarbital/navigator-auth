@@ -117,7 +117,10 @@ async def test_explicit_key_bearer(headers, path, expected, session_jwt):
         path=path,
     )
     expected_transport, expected_key = expected
-    assert APIKeyAuth._explicit_key(request) == (expected_transport, token if expected_key == "{token}" else expected_key)
+    assert APIKeyAuth._explicit_key(request) == (
+        expected_transport,
+        token if expected_key == "{token}" else expected_key,
+    )
 
 
 @pytest.mark.asyncio
