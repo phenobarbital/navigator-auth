@@ -13,7 +13,7 @@ docs:
 **Feature ID**: FEAT-153
 **Date**: 2026-12-31
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 1.2.0
 
 ---
@@ -81,7 +81,7 @@ class, which only `APIKeyAuth` can verify and which is judged exactly like the o
 ### Overview
 
 **Token.** A JWS, `alg` `HS256`, header `typ` `apikey+jwt`, claims `user_id` (int), `device_id` (UUID
-string), `jti`, `exp` and `aud` `apikey` (the `aud` claim is §8 Q1, drafted as recommended). It is not
+string), `jti`, `exp` and `aud` `apikey`. It is not
 stored: the row keeps only `jti`.
 
 **Signing key.** `HMAC-SHA256(AUTH_DEVICE_API_KEY, b"navigator-auth:apikey-jwt")`, 32 bytes.
@@ -195,7 +195,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ```python
   # navigator_auth/libs/apikey_jwt.py  (new)
   APIKEY_JWT_TYP: str = "apikey+jwt"
-  APIKEY_JWT_AUDIENCE: str = "apikey"      # §8 Q1
+  APIKEY_JWT_AUDIENCE: str = "apikey"
   APIKEY_JWT_ALGORITHM: str = "HS256"
 
   def apikey_jwt_key() -> bytes:
@@ -563,16 +563,9 @@ Omitted when the decision audit is not configured in this repository.
 
 ## 8. Open Questions
 
-- [ ] Q1 — Should the API-key JWT carry an `aud` different from the session bearer's? The spec is drafted
-  with the recommendation: **yes, `aud: "apikey"`, required and verified by the codec.** Evidence: the
-  first-party (BasicAuth) bearer carries no `aud`; OAuth2 tokens use `aud` as a token-class marker
-  (`"user"`, `"app"`); `decode_token` does not verify `aud` unless asked. The separate signing key and the
-  `typ` header already prevent confusion, so `aud` adds no protection against a forged token. What it adds:
-  the token class is readable from the claims alone, in line with the existing convention, and a verifier
-  that calls PyJWT without an audience refuses the token. Cost: about 15 bytes per token. Because issued
-  tokens live 90–730 days, this must be closed before approval. If the answer is no: drop
-  `APIKEY_JWT_AUDIENCE`, the `aud` cases of `test_codec_rejects` and the claim from AC3.
-  — *Owner: Jesus Lara*
+- [x] Q1 — Should the API-key JWT carry an `aud` different from the session bearer's? — *Resolved with the
+  owner*: yes, `aud: "apikey"`, required and verified by the codec. The first-party (BasicAuth) bearer
+  carries no `aud` and OAuth2 tokens use `"user"` / `"app"`, so the value collides with none.
 - [x] Where is the `jti` stored? — *Resolved with the owner*: a new column, `auth.api_keys.jti`; `token`
   keeps its placeholder.
 - [x] One credential or two per row? — *Resolved with the owner*: both coexist.
@@ -613,3 +606,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-31 | Jesus Lara | Initial draft |
+| 0.2 | 2026-12-31 | Jesus Lara | Q1 resolved (`aud: "apikey"`); approved |
