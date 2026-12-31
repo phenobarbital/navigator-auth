@@ -110,7 +110,7 @@
       "feature_id": "FEAT-153",
       "feature": "apikey-bearer-jwt",
       "spec": "sdd/specs/apikey-bearer-jwt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -121,8 +121,9 @@
       "parallelism_notes": "Imports is_apikey_jwt and decode_apikey_jwt from TASK-457 (navigator_auth/libs/apikey_jwt.py); its tests need the jwt field of the create response and the jti column of FakeKeyStore that TASK-459 adds (navigator_auth/handlers/apikeys.py, tests/test_apikey_authorization.py).",
       "assigned_to": null,
       "started_at": "2026-12-31T19:09:04+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-460-apikey-bearer-verification.md"
+      "completed_at": "2026-12-31T19:27:25+00:00",
+      "file": "sdd/tasks/completed/TASK-460-apikey-bearer-verification.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-461",
