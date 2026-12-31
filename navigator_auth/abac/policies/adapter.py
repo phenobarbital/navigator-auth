@@ -40,6 +40,18 @@ class AdapterResult:
 class PolicyAdapter:
     """Converts classic policy dicts to ResourcePolicy at load time."""
 
+    QUERY_CONDITIONS = frozenset({"query_program_id", "query_program_slug", "query_tenant"})
+
+    @staticmethod
+    def valid_query_condition(key: str, value: Any) -> bool:
+        """Validate typed metadata supplied by the host for a stored query."""
+        if key not in PolicyAdapter.QUERY_CONDITIONS or PolicyAdapter._condition_value_error(key, value):
+            return False
+        items = value if isinstance(value, (list, tuple)) else (value,)
+        if key == "query_program_id":
+            return all(type(item) is int for item in items)
+        return all(isinstance(item, str) and item.strip() == item and item for item in items)
+
     # HTTP method -> action mapping
     METHOD_ACTION_MAP = {
         "GET": "uri:read",
@@ -594,7 +606,8 @@ class PolicyAdapter:
                 conditions = {
                     key: value
                     for key, value in conditions.items()
-                    if key != "is_manager" or not isinstance(value, bool)
+                    if not (key == "is_manager" and isinstance(value, bool))
+                    and not PolicyAdapter.valid_query_condition(key, value)
                 }
             lost = [
                 label

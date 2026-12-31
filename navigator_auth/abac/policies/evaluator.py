@@ -286,9 +286,8 @@ class PolicyLoader:
 
         Returns:
             ``(stored, enforced)``. ``stored`` is the mapping for
-            ``PolicyAdapter._stored_restriction_error``; ``enforced`` holds the one
-            condition the engine reads from ``ResourcePolicy.conditions`` (a boolean
-            ``is_manager``), empty when there is none.
+            ``PolicyAdapter._stored_restriction_error``; ``enforced`` holds the validated native
+            conditions consumed by the evaluator.
         """
         conditions_data = policy_data.get('conditions', {})
         context = conditions_data.get('context') or {}
@@ -302,6 +301,9 @@ class PolicyLoader:
             context = dict(context)
             if isinstance(context.get('is_manager'), bool):
                 enforced['is_manager'] = context.pop('is_manager')
+        for key in PolicyAdapter.QUERY_CONDITIONS & extra.keys():
+            if PolicyAdapter.valid_query_condition(key, extra[key]):
+                enforced[key] = extra[key]
         if isinstance(extra.get('is_manager'), bool):
             enforced['is_manager'] = extra['is_manager']
         stored = {
@@ -366,7 +368,7 @@ class PolicyLoader:
                     resources=policy_data.get('resources', []),
                     actions=policy_data.get('actions', []),
                     subjects=subjects_data,
-                    conditions=enforced,
+                    conditions={} if restriction_error else enforced,
                     environment=environment,
                     priority=policy_data.get("priority", 0),
                     enforcing=policy_data.get("enforcing", False),
@@ -426,6 +428,11 @@ class PolicyEvaluator:
         if result.allowed:
             # Execute tool
     """
+
+    @property
+    def condition_keys(self) -> frozenset[str]:
+        """Return the context attributes used by the current policy snapshot."""
+        return frozenset(self._index.condition_keys)
 
     def __init__(
         self,
