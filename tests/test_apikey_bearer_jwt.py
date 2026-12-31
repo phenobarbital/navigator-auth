@@ -27,6 +27,7 @@ from tests.test_apikey_authorization import (  # noqa: F401 (fixtures are used b
     plain_handler,
 )
 from tests.test_apikey_basic_transport import KEY, _row, env, resource_app  # noqa: F401
+from tests.test_apikey_rotation import OLD_ID, RotationStore, _key, _rotate
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore::aiohttp.web_exceptions.NotAppKeyWarning"),
@@ -303,3 +304,32 @@ async def test_created_jwt_authorizes_and_dies_with_the_key(apikey_app):
     store.rows[expired["device_id"]]["expires_at"] = datetime.now(timezone.utc) - timedelta(days=1)
     response = await client.get("/apikey/marked", headers=bearer(expired["jwt"]))
     assert (response.status, (await response.json())["code"]) == (401, "apikey_expired")
+
+
+@pytest.mark.parametrize(
+    "request_body, grace_left",
+    [pytest.param(b"", True, id="default-grace"), pytest.param(b'{"grace_hours": 0}', False, id="no-grace")],
+)
+async def test_rotation_ends_the_old_jwt_with_its_row(request_body, grace_left):
+    """The predecessor's JWT lasts as long as its row: through the grace period and no longer."""
+    store = RotationStore(_key(jti=JTI))
+    old_jwt = make_jwt(device_id=str(OLD_ID))
+    assert (await _rotate(store, request_body)).status == 201
+
+    async def judge(expired: bool = False):
+        row = store.rows[OLD_ID]
+        # The live lookup never returns a revoked row; the database computes ``expired``.
+        found = None if row["revoked"] else {**row, "expired": expired}
+        request = make_request(found, handler=marked_handler(), headers=bearer(old_jwt))
+        return await make_backend().authorize(request)
+
+    if not grace_left:
+        with pytest.raises(Exception) as caught:
+            await judge()
+        assert (caught.value.status, caught.value.code) == (401, "apikey_invalid")
+        return
+    assert (await judge())["auth_method"] == "apikey"
+    # The grace period is over.
+    with pytest.raises(Exception) as caught:
+        await judge(expired=True)
+    assert (caught.value.status, caught.value.code) == (401, "apikey_expired")
