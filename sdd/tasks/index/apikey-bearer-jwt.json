@@ -89,7 +89,7 @@
       "feature_id": "FEAT-153",
       "feature": "apikey-bearer-jwt",
       "spec": "sdd/specs/apikey-bearer-jwt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -99,8 +99,9 @@
       "parallelism_notes": "Imports encode_apikey_jwt from TASK-457 (navigator_auth/libs/apikey_jwt.py) for APIKey.jwt().",
       "assigned_to": null,
       "started_at": "2026-12-31T19:09:04+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-459-apikey-jwt-issuance.md"
+      "completed_at": "2026-12-31T19:19:03+00:00",
+      "file": "sdd/tasks/completed/TASK-459-apikey-jwt-issuance.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-460",

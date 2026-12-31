@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-153 — API key as a Bearer JWT
 **Spec**: `sdd/specs/apikey-bearer-jwt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-457
@@ -337,10 +337,16 @@ The scaffold is the `tests/test_apikey_jwt_issuance.py` block of the blueprint.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-459
+- Feature: apikey-bearer-jwt
+- Implementation SHA: bf2b18e420790daf873b5652b469e5a6e9b62341
+- Closed at (UTC): 2026-12-31T19:19:03+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_apikey_rotation.py::test_rotate_concurrently :: command=pytest tests/test_apikey_rotation.py -q :: prerequisite=NAVAUTH_MIGRATIONS_TEST_DSN; tests/test_apikey_rotation.py::test_resource_migrations_010_live :: command=pytest tests/test_apikey_rotation.py -q :: prerequisite=NAVAUTH_MIGRATIONS_TEST_DSN |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 · Duration: 208s · Tokens: n/a |
