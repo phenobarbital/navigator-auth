@@ -1,0 +1,147 @@
+{
+  "feature": "apikey-bearer-jwt",
+  "feature_id": "FEAT-153",
+  "spec": "sdd/specs/apikey-bearer-jwt.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-31T00:00:00Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_apikey_jwt_codec.py",
+          "tests/test_apikey_jwt_issuance.py",
+          "tests/test_apikey_bearer_jwt.py",
+          "tests/test_apikey_authorization.py",
+          "tests/test_apikey_authenticate_bearer.py",
+          "tests/test_apikey_basic_transport.py",
+          "tests/test_apikey_rotation.py",
+          "tests/test_resource_credentials_markers.py",
+          "tests/test_resource_route_oauth_token.py",
+          "tests/test_resource_server_bearer.py",
+          "tests/test_entra_resource_bearer.py",
+          "tests/test_auth_middleware_mechanism.py",
+          "tests/unit/handlers/test_apikey_handler_access.py",
+          "tests/unit/migrations/test_checks.py",
+          "tests/unit/migrations/test_catalog.py",
+          "tests/unit/identity/test_identity_migrations.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:e0048e8e5e6108dfe44a4867c8e9ee2fe9d18f3df0b9b65de3c0868f1f3675d8"
+  },
+  "tasks": [
+    {
+      "id": "TASK-457",
+      "slug": "apikey-jwt-codec",
+      "title": "API-key JWT codec",
+      "feature_id": "FEAT-153",
+      "feature": "apikey-bearer-jwt",
+      "spec": "sdd/specs/apikey-bearer-jwt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: creates navigator_auth/libs/apikey_jwt.py and its own test file; touches no file of another task.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-457-apikey-jwt-codec.md"
+    },
+    {
+      "id": "TASK-458",
+      "slug": "apikey-jti-migration",
+      "title": "Migration 012 — jti column on auth.api_keys",
+      "feature_id": "FEAT-153",
+      "feature": "apikey-bearer-jwt",
+      "spec": "sdd/specs/apikey-bearer-jwt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: adds a SQL file and its completion check in navigator_auth/migrations/checks.py; the tests use fake connections, so no shared database is touched and it can run beside TASK-457.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-458-apikey-jti-migration.md"
+    },
+    {
+      "id": "TASK-459",
+      "slug": "apikey-jwt-issuance",
+      "title": "Issue the JWT with a key — model column and endpoint responses",
+      "feature_id": "FEAT-153",
+      "feature": "apikey-bearer-jwt",
+      "spec": "sdd/specs/apikey-bearer-jwt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-457"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Imports encode_apikey_jwt from TASK-457 (navigator_auth/libs/apikey_jwt.py) for APIKey.jwt().",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-459-apikey-jwt-issuance.md"
+    },
+    {
+      "id": "TASK-460",
+      "slug": "apikey-bearer-verification",
+      "title": "Accept the API-key JWT as a presented key in APIKeyAuth",
+      "feature_id": "FEAT-153",
+      "feature": "apikey-bearer-jwt",
+      "spec": "sdd/specs/apikey-bearer-jwt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-457",
+        "TASK-459"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Imports is_apikey_jwt and decode_apikey_jwt from TASK-457 (navigator_auth/libs/apikey_jwt.py); its tests need the jwt field of the create response and the jti column of FakeKeyStore that TASK-459 adds (navigator_auth/handlers/apikeys.py, tests/test_apikey_authorization.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-460-apikey-bearer-verification.md"
+    },
+    {
+      "id": "TASK-461",
+      "slug": "docs-apikey-bearer-jwt",
+      "title": "Documentation — api-keys.md and changelog entry",
+      "feature_id": "FEAT-153",
+      "feature": "apikey-bearer-jwt",
+      "spec": "sdd/specs/apikey-bearer-jwt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-458",
+        "TASK-459",
+        "TASK-460"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the migration of TASK-458 (012_api_keys_jti.sql), the jwt response field of TASK-459 (handlers/apikeys.py) and the bearer transport of TASK-460 (backends/api.py); TASK-457 is reached through those.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-461-docs-apikey-bearer-jwt.md"
+    }
+  ]
+}
