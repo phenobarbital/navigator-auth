@@ -175,11 +175,26 @@ class YAMLStorage(AbstractStorage):
         """
         # Both YAML readers must see the same restriction. The direct loader
         # otherwise ignores a top-level environment, widening an ALLOW.
+        from navigator_auth.abac.policies.adapter import PolicyAdapter
+
         flat = policy_data.get("environment")
         if "source_networks" in policy_data or (isinstance(flat, dict) and "source_networks" in flat):
             raise CredentialSubjectError("Source networks belong under conditions.environment")
         conditions = policy_data.get("conditions")
         env = conditions.get("environment") if isinstance(conditions, dict) else None
+        # Both loading paths must bind the same typed attributes. Never flatten
+        # a duplicate context key over a definition constraint on reload.
+        keys = PolicyAdapter.QUERY_CONDITIONS
+        nested = conditions.get("context") if isinstance(conditions, dict) else None
+        for other in (policy_data, policy_data.get("context"), flat, nested, env):
+            if isinstance(other, dict) and keys.intersection(other):
+                raise CredentialSubjectError("Query attributes belong directly under conditions")
+        if isinstance(conditions, dict) and keys.intersection(conditions):
+            if YAMLStorage._infer_type(policy_data) != "resource":
+                raise CredentialSubjectError("Query attributes require a resource policy")
+            for key in keys.intersection(conditions):
+                if not PolicyAdapter.valid_query_condition(key, conditions[key]):
+                    raise CredentialSubjectError(f"Invalid query attribute condition: {key}")
         if isinstance(env, dict) and "source_networks" in env and not valid_source_networks(env["source_networks"]):
             raise CredentialSubjectError("Invalid source network condition")
         # Outside `subjects` a selector would be dropped, widening the rule.
