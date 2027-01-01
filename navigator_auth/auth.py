@@ -15,6 +15,7 @@ import hashlib
 import json
 import random
 import time
+import uuid
 from datetime import datetime
 from typing import Any, Optional, Tuple, Union
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -2567,6 +2568,9 @@ class AuthHandler:
                     self.logger.warning("Session Missing or Expired, recreating from Token")
                     try:
                         fallback = {k: v for k, v in payload.items() if k not in (SESSION_ID, "login_generation")}
+                        # Without an id the storage would pick the user's live session from its index.
+                        # Derived from the token, so that its requests share one row.
+                        fallback[SESSION_ID] = uuid.uuid5(uuid.NAMESPACE_OID, str(payload.get("jti") or token)).hex
                         session = await get_session(request, fallback, new=True)
 
                         user = None

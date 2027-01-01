@@ -2417,14 +2417,23 @@ async def test_middleware_fallback_session_never_reuses_ended_session_id(live_ap
     storage = auth.session.storage
     get_session = AsyncMock(wraps=storage.get_session)
     monkeypatch.setattr(storage, "get_session", get_session)
-    await conn.delete(f"session:{login[SESSION_ID]}", f"user:{TEST_USERNAME}")
+    # The user keeps a live session, indexed under their identity: the fallback must not attach to it.
+    live_sid = login[SESSION_ID]
+    assert await conn.exists(f"user:{TEST_USERNAME}")
+    live_row = await conn.get(f"session:{live_sid}")
 
     live_app.session.cookie_jar.clear()
     resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(token))
     assert resp.status == 200, await resp.text()
     body = await resp.json()
     new_sid = body.get(SESSION_ID)
-    assert new_sid and new_sid != old_sid
+    assert new_sid and new_sid not in (old_sid, live_sid)
+    assert await conn.get(f"session:{live_sid}") == live_row
+
+    live_app.session.cookie_jar.clear()
+    again = await live_app.get(SESSION_INFO_URL, headers=_bearer(token))
+    assert again.status == 200, await again.text()
+    assert (await again.json()).get(SESSION_ID) == new_sid
     try:
         assert not await conn.exists(f"session:{old_sid}")
         stored = storage._decoder(await conn.get(f"session:{new_sid}"))
