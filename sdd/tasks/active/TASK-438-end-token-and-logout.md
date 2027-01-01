@@ -42,6 +42,7 @@ success only when the end and the cleanup are confirmed.
 | `tests/test_jti_revocation_failures.py` | MODIFY | cookie-only versus invalid-bearer logout |
 | `tests/test_troctoken_impersonation.py` | MODIFY | `test_end_token_status_codes`, logout cases |
 | `tests/test_troctoken_jti.py` | MODIFY | route registration test |
+| `tests/unit/test_first_party_only.py` | MODIFY | `SAMPLE["impersonation_id"]` only (owner approved 2027-01-02) |
 
 ---
 
