@@ -50,9 +50,13 @@ RUNTIME_TABLES: dict[str, tuple[tuple[str | None, str], ...]] = {
     "invitations": ((None, "user_invitations"),),
 }
 
-# Views the application only reads: granted SELECT and nothing else.
+# Relations the application only reads: granted SELECT and nothing else.
 RUNTIME_VIEWS: dict[str, tuple[tuple[str, str], ...]] = {
     "identity": ((RELEASED_SCHEMA, "vw_users"),),
+    "oauth2": (
+        (AUTH_DB_SCHEMA, "oauth_resources"),
+        (AUTH_DB_SCHEMA, "oauth_client_resources"),
+    ),
 }
 
 _SEQUENCES_SQL = (
@@ -102,10 +106,13 @@ async def existing_tables(conn: Any, migration_set: str) -> list[tuple[str, str]
 
 
 async def existing_views(conn: Any, migration_set: str) -> list[tuple[str, str]]:
-    """Return the set's read-only views that currently exist."""
+    """Return existing read-only relations, resolving templated OAuth2 names at runtime."""
+    relations = RUNTIME_VIEWS.get(migration_set, ())
+    if migration_set == "oauth2":
+        relations = tuple((AUTH_DB_SCHEMA, name) for _, name in relations)
     return [
         (schema, view)
-        for schema, view in RUNTIME_VIEWS.get(migration_set, ())
+        for schema, view in relations
         if await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", _qualified(schema, view))
     ]
 
@@ -173,7 +180,7 @@ async def grant_runtime_access(conn: Any, migration_set: str, role: str) -> None
 
 
 async def missing_runtime_access(conn: Any, migration_set: str, role: str) -> list[str]:
-    """Return one message for each missing privilege on existing scoped objects."""
+    """Report missing runtime privileges and any write access to the OAuth2 registry."""
     tables = await existing_tables(conn, migration_set)
     missing: list[str] = []
     schemas: list[str] = []
@@ -203,8 +210,16 @@ async def missing_runtime_access(conn: Any, migration_set: str, role: str) -> li
                     missing.append(f"{role} lacks {privilege} on {sequence_schema}.{sequence}")
 
     for schema, view in await existing_views(conn, migration_set):
-        if not await conn.fetchval("SELECT has_table_privilege($1, $2, 'SELECT')", role, _qualified(schema, view)):
+        relation = _qualified(schema, view)
+        if not await conn.fetchval("SELECT has_table_privilege($1, $2, 'SELECT')", role, relation):
             missing.append(f"{role} lacks SELECT on {schema}.{view}")
+        if migration_set == "oauth2" and await conn.fetchval(
+            "SELECT has_any_column_privilege($1, $2, 'INSERT, UPDATE, REFERENCES') "
+            "OR has_table_privilege($1, $2, 'DELETE, TRUNCATE, TRIGGER')",
+            role,
+            relation,
+        ):
+            missing.append(f"{role} has write privileges on {schema}.{view}; expected SELECT only")
     return missing
 
 
