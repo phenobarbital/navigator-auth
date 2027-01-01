@@ -3,6 +3,7 @@ type: feature
 base_branch: dev
 projects: [navigator-auth]
 tags: [basic-auth, sessions, passkey, token-exchange, ledger-fix]
+discovered_from: [issue:64c8607e7aa2]
 docs:
   policy: none
 ---
