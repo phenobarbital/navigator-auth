@@ -400,6 +400,13 @@ expired record or an actor who lost eligibility, before `UserSession.logout` run
 "Logout" (no still-privileged actor required; a terminal row only triggers idempotent cleanup) and TASK-440's repeated
 v2 logout. TASK-439 will put ticket bearers and cookies behind the same kind of gate. Awaiting the owner's decision.
 
+**Resolution (2027-01-01, owner chose to keep the gate)**: do not change `_auth_middleware`, `_impersonated_request`
+or `_impersonation_live`. v2 logout ends a live, still allowed impersonation; a credential the middleware refuses gets
+401 there. Repeats, cleanup retries and a no longer privileged actor use v1 logout or DELETE. This overrides the
+"Both logout routes" wording of the acceptance criteria for those cases: "on a repeated logout" and terminal-row
+cleanup are required of v1 logout and DELETE; a repeated v2 logout with a refused credential answers 401 and changes
+nothing.
+
 
 *(Agent fills this in when done)*
 

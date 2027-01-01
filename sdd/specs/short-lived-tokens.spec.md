@@ -571,6 +571,12 @@ cross-process transport. The existing `AuthEvents.drain` bounds shutdown.
   `_drop_refresh_bindings`, `_expire_caller_cookie`, `_end_token_session` and `forgot`. For a ticket expire only a
   matching cookie. Return the route's normal success response for a verified impersonation only after M7 succeeds.
 
+  **Amendment (2027-01-01, owner decision).** `GET/DELETE /api/v2/user/logout` stays a protected route: the auth
+  middleware's impersonation check runs first and is not relaxed. v2 logout therefore ends a live, still allowed
+  impersonation, and answers 401 for a credential the middleware refuses (ended or expired record, lost eligibility).
+  Repeating a logout, cleanup retries and surrender by a no longer privileged actor go through v1 logout or DELETE.
+  The two paragraphs above about privilege and terminal rows apply to v1 logout only for such credentials.
+
 ### Module 7: Revocation
 - **Path**: `navigator_auth/handlers/recovery/revoke.py`, `navigator_auth/handlers/users/session.py` (password reset), `navigator_auth/handlers/recovery/handler.py`, `navigator_auth/invitations/handler.py`
 - **Responsibility**: reuse the existing revoker for user-wide revocation and targeted cleanup. Keep existing positional user calls and deletion counts.

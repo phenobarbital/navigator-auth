@@ -172,6 +172,8 @@ async def _cookie_of(env, ticket) -> dict
 # FILL IN: test_every_ending_works_for_both_kinds — parametrize kind x ending in (delete, logout_v1, logout_v2,
 #   sessions_revoke_actor, sessions_revoke_target, expiry): the next request with the credential is 401, the row
 #   has the expected end_reason and ended_by, one ImpersonationEnded was published, repeating the ending succeeds
+#   (owner decision 2027-01-01, spec §3 M6 amendment: v2 logout is behind the auth gate, so REPEATING logout_v2 with
+#   the now refused credential answers 401 and leaves the row unchanged; v1 logout and DELETE repeats succeed)
 # FILL IN: test_logout_keeps_the_users_session — the target is logged in on their own; logging the impersonation
 #   out (both kinds, with and without end_session=true) leaves the target's and the actor's cookie, bearer and
 #   refresh binding working
