@@ -407,6 +407,12 @@ or `_impersonation_live`. v2 logout ends a live, still allowed impersonation; a 
 cleanup are required of v1 logout and DELETE; a repeated v2 logout with a refused credential answers 401 and changes
 nothing.
 
+**Merged, not closed (2027-01-01)**: code merged (attempt 3, gpt-6.2-sol; lint commit c5250af0). The merge-tier run fails
+at collection: `tests/unit/test_first_party_only.py` fills each route parameter from `SAMPLE`, which has no
+`impersonation_id` for the new DELETE route (`KeyError`). The file is not in this task's table. Proposed fix: add that
+one `SAMPLE` entry (a scratch copy with it collects 217 cases). Awaiting the owner's decision.
+Live PostgreSQL/Redis checks are pending host verification.
+
 
 *(Agent fills this in when done)*
 
