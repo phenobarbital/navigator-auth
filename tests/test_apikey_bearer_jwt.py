@@ -251,10 +251,32 @@ async def test_forged_typ_with_session_key(env, wrong_signature_jwt):
 
 
 async def test_other_bearers_unchanged(env, session_jwt):
-    """The existing malformed and session-bearer refusals leave no API-key usage record."""
+    """Malformed, session, OAuth2 and legacy device bearers keep their outcome and leave no API-key usage record."""
     for token in ("garbage", session_jwt):
         response = await env.client.get("/res/header", headers=bearer(token))
         assert (response.status, (await response.json()).get("code")) == (401, None)
+
+    scope = " ".join(conf.OAUTH_UNDECLARED_HANDLER_SCOPES)
+    oauth_token = env.auth._idp.create_token(
+        {"user_id": 7, "client_id": "client-uid", "scope": scope}, audience="user"
+    )[0]
+    response = await env.client.get("/res/header", headers=bearer(oauth_token))
+    state = await response.json()
+    assert (response.status, state["mechanism"], state["identity"]) == (200, "bearer", None)
+    assert state["userdata"]["client_id"] == "client-uid"
+    assert env.app["calls"] == ["/res/header"]
+
+    # A legacy device JWT names a live key row, is signed with the session key and has neither ``typ`` nor ``jti``.
+    device_claims = {
+        "user_id": 7,
+        "device_id": DEVICE,
+        "iss": conf.AUTH_TOKEN_ISSUER,
+        "exp": datetime.now(timezone.utc) + timedelta(days=1),
+    }
+    device_jwt = jwt.encode(device_claims, conf.SECRET_KEY, algorithm="HS256")
+    response = await env.client.get("/res/header", headers=bearer(device_jwt))
+    assert (response.status, (await response.json())["code"]) == (401, "device_token_disabled")
+    assert env.app["calls"] == ["/res/header"]
     assert env.audit.records == []
 
 
