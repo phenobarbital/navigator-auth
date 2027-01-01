@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-156 — Basic credential checks after mixed logins
 **Spec**: `sdd/specs/backends-basic-fixes-3.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -176,3 +176,17 @@ Work in the FEAT-156 worktree. Verify imports, anchors and baseline first.
 Keep logs under artifacts/logs outside the worktree. Commit only scoped files
 and finalize through the SDD task workflow with actual test evidence.
 Leave issue closure to verified feature closeout.
+
+## Completion Note
+
+- Task: TASK-470
+- Feature: backends-basic-fixes-3
+- Implementation SHA: 7f26bd271c342ca751974a8fd7fff50db171aa56
+- Closed at (UTC): 2027-01-01T23:41:10+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 134.3s · Tokens: n/a |
