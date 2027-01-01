@@ -170,8 +170,12 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 ### Module 1: Middleware fails closed
 
 - **Issue**: `issue:8c37f103abc5`
-- **Files**: `navigator_auth/auth.py`, `tests/test_auth_middleware_mechanism.py`, `CHANGELOG.md`
-- **Change**: the 401 branch of §2 Goal 1.
+- **Files**: `navigator_auth/auth.py`, `navigator_auth/handlers/__init__.py`,
+  `tests/test_auth_middleware_mechanism.py`, `tests/test_basic_open_session.py`,
+  `tests/test_apikey_authorization.py`, `tests/test_password_recovery.py` (fixture), `CHANGELOG.md`
+- **Change**: the 401 branch of §2 Goal 1. `/api/v1/password-recovery` and its sub-routes join the exclude
+  list: they are anonymous by design and worked only through the pass-through. Two test apps that relied on
+  the pass-through are corrected.
 - **Tests**: with `AuthHandler(secure_cookies=False, …)`, a protected route without credentials answers
   401; the same route with a valid bearer answers 200; an excluded route still answers 200; a request an
   earlier backend middleware authenticated is still served.
@@ -274,6 +278,8 @@ tests:
 - tests/test_apikey_authorization.py
 - tests/test_bearer_session_user.py
 - tests/test_jwks_cache.py
+- tests/test_password_recovery.py
+- tests/test_mfa_e2e.py
 markers: none
 
 ### Test Data / Fixtures
@@ -287,7 +293,7 @@ Existing only: `live_app`, `_login`, `_cookie_login`, `_session_redis`, `_shorte
 ## 5. Acceptance Criteria
 
 - [ ] AC1 — With `secure_cookies=False`, a protected route without credentials answers 401; with a valid
-  bearer 200; an excluded route is unchanged.
+  bearer 200; an excluded route is unchanged. Password recovery is served without credentials in both modes.
 - [ ] AC2 — Every test file of the Validation Contract that builds `AuthHandler(secure_cookies=False)`
   passes, or fails only with a failure already present on `origin/dev`.
 - [ ] AC3 — `POST /api/v1/logout` with an expired, invalid or absent bearer, no cookie and a body
@@ -449,3 +455,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2027-01-01 | Jesus Lara | Authored by `/sdd-fix` from `fixgroup:4790b4e44cfc`; owner decisions recorded; approved |
 | 0.2 | 2027-01-01 | Jesus Lara | Task decomposition: documentation as Module 5; two M3 test files added to the Validation Contract |
+| 0.3 | 2027-01-01 | Jesus Lara | M1: password-recovery routes made public; two test apps corrected; recovery and MFA tests added to the Validation Contract |

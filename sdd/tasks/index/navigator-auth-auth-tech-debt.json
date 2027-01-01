@@ -27,7 +27,9 @@
           "tests/test_entra_resource_bearer.py",
           "tests/test_apikey_authorization.py",
           "tests/test_bearer_session_user.py",
-          "tests/test_jwks_cache.py"
+          "tests/test_jwks_cache.py",
+          "tests/test_password_recovery.py",
+          "tests/test_mfa_e2e.py"
         ],
         "settings": {
           "markers": ""
@@ -39,7 +41,7 @@
         ]
       }
     ],
-    "digest": "sha256:ce80ca2ef871a43842d57d49051e7d50d690d00ce7a97edf077966732cbbf108"
+    "digest": "sha256:884c37c5a6f6e561f3ad256626b8d06383521216bb49709aeeb98b28e1d91411"
   },
   "tasks": [
     {
