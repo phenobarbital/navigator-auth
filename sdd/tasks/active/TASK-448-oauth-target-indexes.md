@@ -199,4 +199,8 @@ Exercise v2 completeness, v3 round trips, concurrent bucket updates, old consent
 
 ## Completion Note
 
-Pending implementation and verification.
+BLOCKED (not implemented), execution a4588085-1f8c-4c12-9513-681dea6761eb. Both eligible seats delivered no change.
+
+- The blueprint anchors `revoke_resource_tokens` at `class GrantStorage:`, while its docstring and spec section 3 put it on `AccessTokenStorage`.
+- Indexing needs sorted-set operations that the Redis double in `tests/test_oauth2_grant_serialization.py` lacks; the coder reports the v3 refresh test failing against its reverted prototype. That module is not in this task's file list.
+- Owner action: fix the anchor, add the test module to the file list, then rerun.

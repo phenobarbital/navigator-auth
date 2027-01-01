@@ -205,4 +205,8 @@ Project a refusal with no user and a machine event through sink spies. Replay a 
 
 ## Completion Note
 
-Pending implementation and verification.
+BLOCKED (not implemented), execution a4588085-1f8c-4c12-9513-681dea6761eb.
+
+- gpt-6.2-sol delivered no change: it found no authorized URI parser or keyed digest in the import contract, and no canonical event names, field keys, outcome values or projection interface, including how TASK-449 supplies the fingerprint key. Spec section 2 does allow standard-library URI and HMAC functions; the naming points are still undecided.
+- The native retry could not start: `git worktree add` failed twice for attempt `a1`. Likely cause (not confirmed): the empty branch of the first attempt, `...--TASK-444-a1-a45880851f8c4c129513681dea6761eb`, has that name. A new execution uses new branch names.
+- Owner action: state the event names, field keys and outcomes in this task, then rerun.
