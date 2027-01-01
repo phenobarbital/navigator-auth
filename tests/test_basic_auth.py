@@ -2242,6 +2242,56 @@ async def _check_credentials(live_app: TestClient, token: str):
     return await live_app.get("/auth/basic/check_credentials", headers=_bearer(token))
 
 
+@pytest.mark.parametrize("method", ["passkey", "exchange"])
+async def test_check_credentials_after_mixed_login(
+    live_app: TestClient, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """Check the earlier password bearer against a replaced shared session."""
+    first = await _login(live_app)
+    backend = _basic_backend(live_app)
+    original = backend.open_session
+
+    async def mixed(request, user, extra=None, expiration=None):
+        extra = (
+            {"auth_method": "passkey"} if method == "passkey" else {"auth_method": "basic", "auth_origin": "provider"}
+        )
+        extra["_verified_non_password_login"] = False
+        return await original(request, user, extra=extra, expiration=600)
+
+    monkeypatch.setattr(backend, "open_session", mixed)
+    second = await _login(live_app)
+    assert first[SESSION_ID] == second[SESSION_ID]
+    redis = await _session_redis(live_app)
+    storage = live_app.server.app["auth"].session.storage
+    key = f"session:{first[SESSION_ID]}"
+    row = storage._decoder(await redis.get(key))
+    assert row["_verified_non_password_login"] is True
+    assert not row.get("login_generation")
+    assert "login_generation" not in second
+    assert "_verified_non_password_login" not in json.dumps(second)
+    _, claims = live_app.server.app["auth"]._idp.decode_token(second["token"])
+    assert "login_generation" not in claims
+    assert "_verified_non_password_login" not in claims
+    response = await _check_credentials(live_app, first["token"])
+    assert response.status == 200, await response.text()
+    assert (await response.json())["session"][SESSION_ID] == first[SESSION_ID]
+    row.pop("_verified_non_password_login")
+    await redis.set(key, storage._encoder(row), keepttl=True)
+    assert (await _check_credentials(live_app, first["token"])).status == 401
+    row["_verified_non_password_login"] = True
+    await redis.set(key, storage._encoder(row), keepttl=True)
+    assert (await _refresh(live_app, first["refresh_token"])).status == 401
+
+
+async def test_check_credentials_after_two_password_logins(live_app: TestClient):
+    first = await _login(live_app)
+    second = await _login(live_app)
+    assert first[SESSION_ID] == second[SESSION_ID]
+    assert first["login_generation"] != second["login_generation"]
+    assert (await _check_credentials(live_app, first["token"])).status == 200
+    assert (await _check_credentials(live_app, second["token"])).status == 200
+
+
 async def test_check_credentials_reports_the_live_session(live_app: TestClient, monkeypatch):
     """A live session is reported, not rebuilt from the token, and it is not a new login."""
     login = await _login(live_app)
