@@ -48,6 +48,7 @@ from ...security_state.impersonation import (
     JWT_MIN_DURATION,
     Impersonation,
     end_impersonations,
+    get_impersonation,
     impersonation_allowed,
     open_impersonation,
     publish_ended,
@@ -334,6 +335,35 @@ class UserSession(BaseHandler):
             raise web.HTTPBadRequest(reason="Invalid duration")
         return kind, duration
 
+    @first_party_only()
+    async def end_token(self, request: web.Request):
+        """Check the same issuer gate before UUID parsing or lookup. Any eligible issuer may end.
+
+        Call M7 with just the id and the actual caller as ended_by. Map unknown ids to 404,
+        incomplete cleanup to 503 and completed or already terminal rows to 200.
+        """
+        headers = {"Cache-Control": "no-store"}
+        try:
+            caller = await self._impersonation_issuer(request)
+            impersonation_id = self.match_parameters(request).get("impersonation_id")
+            record = await get_impersonation(request.app, impersonation_id)
+            if record is None:
+                raise web.HTTPNotFound(reason="Not Found")
+            failures: list[str] = []
+            await PasswordRecoveryHandler.session_revoker().revoke_impersonations(
+                request, None, failures, impersonation_id=impersonation_id, reason="deleted", ended_by=caller
+            )
+            if failures:
+                raise web.HTTPServiceUnavailable(reason="Impersonation could not be ended")
+        except web.HTTPException as err:
+            err.headers["Cache-Control"] = "no-store"
+            raise
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"Impersonation end failed: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Impersonation could not be ended", headers=headers) from None
+        self.logger.info(f"Impersonation ended: id={impersonation_id} by={caller}")
+        return self.json_response(response={"impersonation_id": impersonation_id, "status": "ended"}, headers=headers)
+
     @staticmethod
     def _ticket_subject(value) -> int:
         """Return a canonical positive user id or refuse with 403."""
@@ -609,14 +639,25 @@ class UserSession(BaseHandler):
             return self.critical(reason=f"Error getting User Profile: {err}", exception=err)
 
     async def logout(self, request: web.Request):
-        """Logout: Close and Delete User Session."""
+        """Route impersonations through M6 before ordinary invalidation or redirect."""
+        router = request.app.router
+        # keep an application's named "login" route; fall back to the registered "api_login"
+        login = router.named_resources().get("login") or router["api_login"]
+        response = web.Response(status=302, headers={"Location": str(login.url_for())})
+        auth = request.app.get("auth")
+        try:
+            if auth is not None and await auth._logout_impersonation(request, response):
+                return response  # only after the end is confirmed; carries the expired ticket cookie
+        except AuthException as err:
+            # An unusable credential never falls back to the cookie session.
+            self.logger.warning(f"Logout refused: {type(err).__name__}")
+            raise web.HTTPUnauthorized(reason="Invalid or expired credential") from None
         session = await self.session(request)
         app = request.app
-        router = app.router
         try:
             session.invalidate()
             app["session"] = None
         except (ValueError, RuntimeError) as err:
             return self.critical(exception=err, status=501)
-        # return a redirect to LOGIN
-        return self.redirect(router["login"].url_for())
+        # redirect to LOGIN
+        return response

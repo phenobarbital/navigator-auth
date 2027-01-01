@@ -505,24 +505,35 @@ async def test_logout_kills_refresh_token(case: str, expected: list) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["no_header", "invalid_token", "no_jti", "malformed_header"])
+@pytest.mark.parametrize("case", ["no_header", "no_jti"])
 async def test_logout_cookie_only_forgets_session(case: str) -> None:
     """Without a usable bearer the session is forgotten and nothing is revoked."""
     claims: Optional[dict] = {"jti": "jti-1", "user_id": 42, "exp": time.time() + 600}
     token: Optional[str] = "token"
     if case == "no_header":
         token = None
-    elif case == "invalid_token":
-        claims = None
-    elif case == "no_jti":
+    else:
         claims = {"user_id": 42, "exp": time.time() + 600}
     auth = _logout_auth(claims, token)
+    request = _logout_request()
+    response = await auth.api_logout(request)
+    assert response.status == 202
+    auth._session.storage.forgot.assert_awaited_once_with(request, response)
+    auth._idp.access_token_storage.revoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["invalid_token", "malformed_header"])
+async def test_logout_with_unusable_bearer_is_a_noop(case: str) -> None:
+    """A presented bearer that cannot be used answers 202 and never forgets the cookie session."""
+    auth = _logout_auth(None, "token")
     if case == "malformed_header":
         auth._idp.get_payload = AsyncMock(side_effect=InvalidAuth("private-header-detail"))
     request = _logout_request()
     response = await auth.api_logout(request)
     assert response.status == 202
-    auth._session.storage.forgot.assert_awaited_once_with(request, response)
+    auth._session.storage.forgot.assert_not_awaited()
+    auth._session.storage.forgot_cookie.assert_not_called()
     auth._idp.access_token_storage.revoke.assert_not_awaited()
 
 
