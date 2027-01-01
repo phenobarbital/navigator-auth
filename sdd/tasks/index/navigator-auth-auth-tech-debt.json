@@ -131,7 +131,7 @@
       "feature_id": "FEAT-154",
       "feature": "navigator-auth-auth-tech-debt",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -142,8 +142,9 @@
       "parallelism_notes": "Documents the 401 of TASK-462 (_auth_middleware) and the possession rule of TASK-463 (api_logout); only touches wiki/users/session-invalidation.md.",
       "assigned_to": null,
       "started_at": "2027-01-01T02:10:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-466-docs-session-invalidation.md"
+      "completed_at": "2027-01-01T22:56:36+00:00",
+      "file": "sdd/tasks/completed/TASK-466-docs-session-invalidation.md",
+      "verification": "verified"
     }
   ]
 }
