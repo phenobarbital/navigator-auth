@@ -1162,6 +1162,16 @@ OAUTH_DCR_DEFAULT_SCOPES: list[str] = [s.strip() for s in _oauth_dcr_default_sco
 _oauth_dcr_allowed_raw = config.get("OAUTH_DCR_ALLOWED_SCOPES", fallback=_oauth_dcr_default_scopes_raw or "default")
 OAUTH_DCR_ALLOWED_SCOPES: list[str] = [s.strip() for s in _oauth_dcr_allowed_raw.split(",") if s.strip()]
 
+# --- OAuth audit (FEAT-152) -------------------------------------------------
+
+# Dedicated deployment secret for the keyed fingerprints of unknown targets and
+# redirect URIs. It is only handed to the event projection. Without it the
+# fingerprints are omitted; no signing secret is ever used instead.
+OAUTH_AUDIT_FINGERPRINT_KEY = config.get("OAUTH_AUDIT_FINGERPRINT_KEY", fallback="")
+# Successful token issuance is audited only on opt-in. Lifecycle, gate and
+# refusal events do not depend on this switch.
+OAUTH_AUDIT_ISSUANCE = config.getboolean("OAUTH_AUDIT_ISSUANCE", fallback=False)
+
 # --- Protected resource policy (FEAT-152) ----------------------------------
 
 _RESOURCE_MODES: tuple[str, ...] = ("off", "audit", "enforce")
