@@ -430,9 +430,10 @@ async def test_003_live_upgrades_recorded_002(monkeypatch: pytest.MonkeyPatch) -
                     blocked = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
                     assert [result.file.filename for result in blocked.failed] == [RESOURCES_SQL_PATH.name]
                     assert "allow_device" in blocked.failed[0].error
-                    assert await admin_conn.fetch(
-                        "SELECT * FROM auth.schema_migrations ORDER BY filename"
-                    ) == ledger_before
+                    assert (
+                        await admin_conn.fetch("SELECT * FROM auth.schema_migrations ORDER BY filename")
+                        == ledger_before
+                    )
                     await admin_conn.execute("ROLLBACK TO SAVEPOINT malformed_003")
 
                 registration_ids = []
@@ -440,12 +441,17 @@ async def test_003_live_upgrades_recorded_002(monkeypatch: pytest.MonkeyPatch) -
                 for uid in ("tenant-a", "tenant-b"):
                     tenant_id = await admin_conn.fetchval(
                         "INSERT INTO auth.clients (client, client_name, client_uid) VALUES ($1, $1, $1) "
-                        "RETURNING client_id", uid,
+                        "RETURNING client_id",
+                        uid,
                     )
-                    registration_ids.append(await admin_conn.fetchval(
-                        "INSERT INTO auth.oauth_clients (client_uid, client_id, client_name) VALUES ($1, $2, $1) "
-                        "RETURNING oauth_client_id", uid, tenant_id,
-                    ))
+                    registration_ids.append(
+                        await admin_conn.fetchval(
+                            "INSERT INTO auth.oauth_clients (client_uid, client_id, client_name) VALUES ($1, $2, $1) "
+                            "RETURNING oauth_client_id",
+                            uid,
+                            tenant_id,
+                        )
+                    )
                     tenant_ids.append(tenant_id)
 
                 upgraded = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
@@ -473,7 +479,8 @@ async def test_003_live_upgrades_recorded_002(monkeypatch: pytest.MonkeyPatch) -
                 with pytest.raises(asyncpg.CheckViolationError, match="immutable"):
                     await admin_conn.execute(
                         "UPDATE auth.oauth_resources SET tenant_id = $1 WHERE resource_id = $2",
-                        tenant_ids[0], resource_ids[1],
+                        tenant_ids[0],
+                        resource_ids[1],
                     )
                 with pytest.raises(asyncpg.CheckViolationError, match="immutable"):
                     await admin_conn.execute(
@@ -493,9 +500,13 @@ async def test_003_live_upgrades_recorded_002(monkeypatch: pytest.MonkeyPatch) -
                     assert not replayed.applied and not replayed.failed and not replayed.access_errors
                 assert await admin_conn.fetch("SELECT * FROM auth.schema_migrations ORDER BY filename") == ledger_after
                 assert await admin_conn.fetchval("SELECT count(*) FROM auth.oauth_resources WHERE uri = $1", uri) == 2
-                assert await admin_conn.fetchval(
-                    "SELECT is_active FROM auth.oauth_resources WHERE resource_id = $1", resource_ids[0],
-                ) is False
+                assert (
+                    await admin_conn.fetchval(
+                        "SELECT is_active FROM auth.oauth_resources WHERE resource_id = $1",
+                        resource_ids[0],
+                    )
+                    is False
+                )
                 assert await admin_conn.fetchval("SELECT count(*) FROM auth.oauth_client_resources") == 1
         finally:
             await admin_conn.close()
