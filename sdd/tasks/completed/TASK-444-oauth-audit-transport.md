@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -234,6 +234,16 @@ Project a refusal with no user and a machine event through sink spies. Replay a 
 
 ## Completion Note
 
-Pending implementation and verification.
 
-Earlier block (execution a4588085) resolved: the owner approved the names, outcome values and projection interface above.
+- Task: TASK-444
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: b77cd46f41aff028573c9bfbaf0e0ee1abc4b7b9
+- Closed at (UTC): 2027-01-01T22:35:25+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_troctoken_impersonation.py (24 errors) :: command=pytest tests/test_troctoken_impersonation.py -q :: prerequisite=reachable Postgres |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 218s · Tokens: 139513 |

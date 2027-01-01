@@ -110,7 +110,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -118,8 +118,9 @@
       "parallelism_notes": "The event family and sink adapters use in-memory captures independent of provider startup.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:51:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-444-oauth-audit-transport.md"
+      "completed_at": "2027-01-01T22:35:25+00:00",
+      "file": "sdd/tasks/completed/TASK-444-oauth-audit-transport.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-445",
