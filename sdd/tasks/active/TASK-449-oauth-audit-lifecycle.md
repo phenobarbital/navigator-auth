@@ -37,6 +37,7 @@ The estimate covers the entire module. This task covers the following portion.
 | `navigator_auth/auth.py` | MODIFY | Own the OAuth writer through shutdown |
 | `navigator_auth/handlers/client_access.py` | MODIFY | Publish gate changes after persistence |
 | `tests/test_oauth2_resource_audit.py` | CREATE | Capture every transport and loss path |
+| `navigator_auth/backends/oauth2/backend.py` | MODIFY | Withdrawal cascade only: signal failed steps without logging exception text (owner-approved 2027-01-02) |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -65,7 +66,9 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
 
 ### Does NOT Exist
 
-- M3 — `log_oauth` (event, projection and producers). Query `rg 'log_oauth' navigator_auth tests`.
+- M3 — OAuth event producers. TASK-444 delivered `AuditLog.log_oauth`, `OAuthAuditEvent`,
+  `project_oauth_event` (`navigator_auth/events/types.py`) and `publish` accepting `OAuthAuditEvent`
+  (`navigator_auth/events/dispatcher.py`). Use them; do not recreate them.
 - Login outcome flags do not provide an independent OAuth sink owner.
 
 ## Complexity Contract
@@ -89,6 +92,10 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
     {
       "path": "tests/test_oauth2_resource_audit.py",
       "action": "CREATE"
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "action": "MODIFY"
     }
   ],
   "contract_symbols": [
@@ -163,6 +170,17 @@ async def delete(self):
 ```
 
 **Why** — Attempted grants and failed cascades must remain distinguishable.
+
+### `navigator_auth/backends/oauth2/backend.py` (MODIFY, owner-approved)
+
+Touch only `Oauth2Provider.cascade_access_revocation` and `_revoke_client_jtis`.
+
+- When a step fails (grant, refresh or jti), the returned dict carries `failed`, a list of the failed
+  step names. Omit the key when nothing failed, so successful results are unchanged.
+- The three failure warnings log the exception type name only, never its text.
+- `ClientAccessHandler` removes `failed` before building its response, so the API response stays as it
+  is, and records the withdrawal with outcome `partial`. Its own cascade error log also drops the
+  exception text. A cascade that did not run or raised is not `success`.
 
 ### `tests/test_oauth2_resource_audit.py` (CREATE)
 
