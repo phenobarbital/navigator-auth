@@ -35,6 +35,9 @@ logger = logging.getLogger(__name__)
 #: Seconds the issuance indexes outlive the code receipt, for outstanding cleanup.
 ISSUANCE_INDEX_GRACE = 3600
 
+#: Grant fields that envelope version 3 added to version 2.
+_PROVENANCE_FIELDS = ("tenant_id", "resource_consent", "device_origin")
+
 
 def _issuance_keys(issuance_id: str) -> tuple[str, str, str]:
     """Return the binding, refresh-index and jti-index keys of one issuance."""
@@ -56,9 +59,22 @@ def _now_utc() -> datetime:
 
 
 def _dump_grant(grant: Any) -> str:
-    """Serialize a grant as envelope v2, with the client reduced to client_id."""
+    """Serialize a grant in its own envelope version, with the client reduced to client_id.
+
+    New grants are written as version 3; a version 2 record that is rewritten stays
+    version 2, so a rewrite never promotes it. Workers that only read version 2
+    refuse version 3, so upgrade every reader first, or drain approvals and issuance
+    and upgrade all workers together.
+
+    Raises:
+        RuntimeError: A version 2 grant carries provenance that version 2 cannot store.
+    """
     data = grant.model_dump(mode="json")
     data["client_id"] = data.pop("client")["client_id"]
+    if grant.envelope_version == 2:
+        provenance = [data.pop(name) for name in _PROVENANCE_FIELDS]
+        if any(value is not None and value is not False for value in provenance):
+            raise RuntimeError("Inconsistent grant record")
     return json.dumps(data)
 
 
@@ -77,12 +93,19 @@ def _load_grant(model: Any, raw: str, field: str, expected: str) -> Any:
         data = None
     if not isinstance(data, dict):
         raise RuntimeError("Unreadable grant record")
-    if data.get("envelope_version") != 2:
+    version = data.get("envelope_version")
+    if type(version) is not int or version not in (2, 3):
         logger.warning("Rejected a grant record with an unsupported envelope version")
         return None
-    # A persisted v2 record must not inherit constructor defaults (notably a
+    # A persisted record must not inherit constructor defaults (notably a
     # fresh deadline, generation zero or loss of the issuance identifier).
-    if "client" in data or not (model.model_fields.keys() - {"client"}).issubset(data):
+    required = set(model.model_fields) - {"client"}
+    if version == 2:
+        # Version 2 never stored provenance: a record that claims some is damaged.
+        if not data.keys().isdisjoint(_PROVENANCE_FIELDS):
+            raise RuntimeError("Unreadable grant record")
+        required.difference_update(_PROVENANCE_FIELDS)
+    if "client" in data or not required.issubset(data):
         raise RuntimeError("Unreadable grant record")
     data["client"] = {"client_id": data.pop("client_id", None)}
     try:
@@ -701,6 +724,8 @@ class MemoryDeviceCodeStorage:
             "client_id",
             "client_pk",
             "scopes",
+            "tenant_id",
+            "resource",
             "code_challenge",
             "code_challenge_method",
             "issued_at",
