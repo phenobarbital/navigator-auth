@@ -2562,7 +2562,8 @@ class AuthHandler:
                         # Basic login tokens are bound to their live session.
                         if session_error is not None:
                             raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from session_error
-                        if getattr(getattr(getattr(self, "_session", None), "storage", None), "_redis", None) is not None:
+                        storage = getattr(getattr(self, "_session", None), "storage", None)
+                        if getattr(storage, "_redis", None) is not None:
                             await self._require_session_store()
                         raise self.Unauthorized(reason="Session has ended", code="session_ended")
                     self.logger.warning("Session Missing or Expired, recreating from Token")
