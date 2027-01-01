@@ -38,6 +38,89 @@ ISSUANCE_INDEX_GRACE = 3600
 #: Grant fields that envelope version 3 added to version 2.
 _PROVENANCE_FIELDS = ("tenant_id", "resource_consent", "device_origin")
 
+_TARGET_ATTEMPTS = 3
+_TARGET_BATCH_SIZE = 32
+# The bearer verifier allows 30 seconds of leeway.
+_JTI_EXPIRY_BUFFER_MS = 31_000
+_RESOURCE_WITHDRAWN = "resource_withdrawn"
+
+
+def _target_key(tenant_id: int, resource: str, *owner: str) -> str:
+    """Hash the unambiguous tuple so Redis keys never contain resource URIs."""
+    digest = hashlib.sha256(json.dumps((tenant_id, resource, *owner)).encode("utf-8")).hexdigest()
+    return f"oauth2:target:{digest}"
+
+
+def _expiry_ms(expires_at: datetime) -> int:
+    """Round up to a Redis millisecond so a key cannot expire early."""
+    return int(expires_at.timestamp() * 1000) + 1
+
+
+async def _redis_now_ms(pipe) -> int:
+    seconds, microseconds = await pipe.time()
+    return seconds * 1000 + microseconds // 1000
+
+
+async def _confirm_target_writes(pipe) -> None:
+    """Reject missing writes while permitting Redis' integer zero for updates."""
+    expected = len(pipe)
+    results = await pipe.execute()
+    if len(results) != expected or any(result is not True and type(result) is not int for result in results):
+        raise RuntimeError("OAuth target writes were not confirmed")
+
+
+async def _publish_target(
+    redis_client,
+    target: tuple[int, str],
+    client_uid: str,
+    family: str,
+    member: str,
+    deadline: int,
+    key: str,
+    payload: str,
+    *,
+    existing=None,
+    legacy_keys=(),
+) -> bool:
+    """Commit a targeted record, its indexes and any existing indexes together."""
+    pairs = _target_key(*target)
+    index = f"{_target_key(*target, client_uid)}:{family}"
+    for _ in range(_TARGET_ATTEMPTS):
+        try:
+            async with redis_client.pipeline(transaction=True) as pipe:
+                await pipe.watch(key, pairs, index, *(legacy_key for legacy_key, _ in legacy_keys))
+                previous = await pipe.get(key)
+                if previous is not None and previous != payload:
+                    raise RuntimeError("OAuth target credential already exists")
+                # Redis EXEC does not roll back earlier writes on a command error.
+                for legacy_key, expected_type in legacy_keys:
+                    if await pipe.type(legacy_key) not in ("none", expected_type):
+                        raise RuntimeError("Invalid OAuth credential index")
+                now = await _redis_now_ms(pipe)
+                if deadline <= now:
+                    raise RuntimeError("OAuth credential expired before publication")
+                latest_index = await pipe.zrange(index, -1, -1, withscores=True)
+                latest_pair = await pipe.zrange(pairs, -1, -1, withscores=True)
+                index_deadline = max(deadline, int(latest_index[0][1])) if latest_index else deadline
+                pairs_deadline = max(deadline, int(latest_pair[0][1])) if latest_pair else deadline
+                pipe.multi()
+                pipe.set(key, payload, pxat=deadline)
+                if existing is not None:
+                    existing(pipe)
+                pipe.zremrangebyscore(index, "-inf", now)
+                pipe.zadd(index, {member: deadline})
+                pipe.pexpireat(index, index_deadline)
+                pipe.zremrangebyscore(pairs, "-inf", now)
+                pipe.zadd(pairs, {client_uid: deadline}, gt=True)
+                pipe.pexpireat(pairs, pairs_deadline)
+                await _confirm_target_writes(pipe)
+                return True
+        except redis.WatchError:
+            continue
+        except (redis.RedisError, ValueError, OverflowError):
+            raise RuntimeError("OAuth target publication failed") from None
+    raise RuntimeError("OAuth target publication did not commit")
+
 
 def _issuance_keys(issuance_id: str) -> tuple[str, str, str]:
     """Return the binding, refresh-index and jti-index keys of one issuance."""
@@ -312,11 +395,12 @@ class RefreshTokenStorage:
         list_tokens(user_id)        — return all live tokens for a user.
     """
 
+    prefix = "oauth2:refresh:"
+
     def __init__(self, dsn: str = None):
         if not dsn:
             dsn = REDIS_URL
         self.redis = redis.from_url(dsn, decode_responses=True)
-        self.prefix = "oauth2:refresh:"
         # Secondary index: user_id -> set of refresh_token strings.
         self.user_index_prefix = "oauth2:refresh:user:"
 
@@ -335,8 +419,8 @@ class RefreshTokenStorage:
         user_key = f"{self.user_index_prefix}{token.user_id}"
         abs_remaining = token.absolute_expires_at - _now()
         abs_ttl = max(int(abs_remaining.total_seconds()), ttl, await self.redis.ttl(user_key))
-        async with self.redis.pipeline(transaction=True) as pipe:
-            pipe.set(key, _dump_grant(token), ex=ttl)
+
+        def existing_indexes(pipe):
             pipe.sadd(user_key, token.refresh_token)
             pipe.expire(user_key, abs_ttl)
             if token.issuance_id:
@@ -345,6 +429,28 @@ class RefreshTokenStorage:
                 pipe.expire(family, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
                 pipe.hset(base, _refresh_member(token.refresh_token), "1")
                 pipe.expire(base, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
+
+        payload = _dump_grant(token)
+        if token.tenant_id is not None and token.resource:
+            legacy_keys = [(user_key, "set")]
+            if token.issuance_id:
+                base, family, _ = _issuance_keys(token.issuance_id)
+                legacy_keys.extend(((base, "hash"), (family, "set")))
+            return await _publish_target(
+                self.redis,
+                (token.tenant_id, token.resource),
+                token.client.client_id,
+                "refresh",
+                token.refresh_token,
+                _expiry_ms(token.expires_at),
+                key,
+                payload,
+                existing=existing_indexes,
+                legacy_keys=legacy_keys,
+            )
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.set(key, payload, ex=ttl)
+            existing_indexes(pipe)
             await pipe.execute()
 
         return True
@@ -374,8 +480,35 @@ class RefreshTokenStorage:
         if not obj:
             return False
 
-        await self.redis.set(f"{self.prefix}{refresh_token}", self.revoked_value(obj, reason), ex=300)
+        key = f"{self.prefix}{refresh_token}"
+        if obj.tenant_id is not None and obj.resource:
+            return await self._revoke_target_refresh(key, refresh_token, reason)
+        await self.redis.set(key, self.revoked_value(obj, reason), ex=300)
         return True
+
+    async def _revoke_target_refresh(self, key: str, token: str, reason: str) -> bool:
+        """Retain the indexed lifetime and any concurrent resource withdrawal."""
+        from .models import OauthRefreshToken
+
+        for _ in range(_TARGET_ATTEMPTS):
+            try:
+                async with self.redis.pipeline(transaction=True) as pipe:
+                    await pipe.watch(key)
+                    raw = await pipe.get(key)
+                    grant = _load_grant(OauthRefreshToken, raw, "refresh_token", token) if raw else None
+                    if grant is None:
+                        return False
+                    if grant.revoked_reason == _RESOURCE_WITHDRAWN:
+                        return True
+                    pipe.multi()
+                    pipe.set(key, self.revoked_value(grant, reason), xx=True, keepttl=True)
+                    await _confirm_target_writes(pipe)
+                    return True
+            except redis.WatchError:
+                continue
+            except redis.RedisError:
+                raise RuntimeError("OAuth refresh revocation failed") from None
+        raise RuntimeError("OAuth refresh revocation did not commit")
 
     @staticmethod
     def revoked_value(grant, reason: str) -> str:
@@ -633,6 +766,17 @@ class AccessTokenStorage:
     async def save(self, record) -> bool:
         """Persist an OauthAccessTokenRecord keyed by jti."""
         key = f"{self.prefix}{record.jti}"
+        if record.tenant_id is not None and record.resource:
+            return await _publish_target(
+                self.redis,
+                (record.tenant_id, record.resource),
+                record.client_id,
+                "jtis",
+                str(record.jti),
+                _expiry_ms(record.expires_at) + _JTI_EXPIRY_BUFFER_MS,
+                key,
+                record.model_dump_json(),
+            )
         remaining = record.expires_at - _now()
         ttl = max(int(remaining.total_seconds()), 1)
         await self.redis.set(key, record.model_dump_json(), ex=ttl)
@@ -643,8 +787,8 @@ class AccessTokenStorage:
         now = _now()
         ttl = max(int((record.expires_at - now).total_seconds()) + 31, 1)
         index = f"oauth2:grant-jtis:{record.user_id}:{record.client_id}"
-        async with self.redis.pipeline(transaction=True) as pipe:
-            pipe.set(f"{self.prefix}{record.jti}", record.model_dump_json(), ex=ttl)
+
+        def existing_indexes(pipe):
             pipe.zremrangebyscore(index, "-inf", now.timestamp())
             pipe.zadd(index, {str(record.jti): now.timestamp() + ttl})
             pipe.expire(index, max(ttl, OAUTH_ACCESS_TOKEN_TTL + 31))
@@ -654,6 +798,29 @@ class AccessTokenStorage:
                 pipe.expire(family, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
                 pipe.hset(base, f"jti:{record.jti}", "1")
                 pipe.expire(base, OAUTH_CODE_TTL + ISSUANCE_INDEX_GRACE)
+
+        key = f"{self.prefix}{record.jti}"
+        payload = record.model_dump_json()
+        if record.tenant_id is not None and record.resource:
+            legacy_keys = [(index, "zset")]
+            if record.issuance_id:
+                base, _, family = _issuance_keys(record.issuance_id)
+                legacy_keys.extend(((base, "hash"), (family, "zset")))
+            return await _publish_target(
+                self.redis,
+                (record.tenant_id, record.resource),
+                record.client_id,
+                "jtis",
+                str(record.jti),
+                _expiry_ms(record.expires_at) + _JTI_EXPIRY_BUFFER_MS,
+                key,
+                payload,
+                existing=existing_indexes,
+                legacy_keys=legacy_keys,
+            )
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.set(key, payload, ex=ttl)
+            existing_indexes(pipe)
             await pipe.execute()
         return True
 
@@ -726,7 +893,8 @@ class AccessTokenStorage:
                             raise RuntimeError("Inconsistent issuance index")
                     pipe.multi()
                     for key, grant in live:
-                        pipe.set(key, refresh.revoked_value(grant, "reuse_detected"), ex=300)
+                        lifetime = {"keepttl": True} if grant.tenant_id is not None and grant.resource else {"ex": 300}
+                        pipe.set(key, refresh.revoked_value(grant, "reuse_detected"), **lifetime)
                     for jti, expiry in jtis:
                         if expiry >= now.timestamp():
                             pipe.set(f"{self.revoked_prefix}{jti}", "1", ex=int(expiry - now.timestamp()) + 1)
@@ -735,6 +903,153 @@ class AccessTokenStorage:
                 except redis.WatchError:
                     continue
         raise RuntimeError("Issuance revocation did not commit")
+
+    async def revoke_resource_tokens(
+        self, tenant_id: int, resource: str, *, client_uid: str | None
+    ) -> tuple[int, int]:
+        """Return confirmed access and refresh counts after a durable policy withdrawal.
+
+        A resource withdrawal includes implicit registrations found in the resource
+        index. Policy must block publication for the selected target during cleanup.
+
+        Raises:
+            RuntimeError: Cleanup was incomplete and must be retried.
+        """
+        pairs = _target_key(tenant_id, resource)
+        total_jtis = total_refresh = 0
+        try:
+            while True:
+                owner = client_uid
+                if owner is None:
+                    owners = await self.redis.zrange(pairs, 0, 0)
+                    if not owners:
+                        return total_jtis, total_refresh
+                    owner = owners[0]
+                jtis, refreshes = await self._drain_target_pair(tenant_id, resource, owner, pairs)
+                total_jtis += jtis
+                total_refresh += refreshes
+                if client_uid is not None:
+                    return total_jtis, total_refresh
+        except (redis.RedisError, ValueError, OverflowError):
+            raise RuntimeError("OAuth target cleanup failed") from None
+
+    async def _drain_target_pair(
+        self, tenant_id: int, resource: str, client_uid: str, pairs: str
+    ) -> tuple[int, int]:
+        owner = (tenant_id, resource, client_uid)
+        base = _target_key(*owner)
+        indexes = (f"{base}:jtis", f"{base}:refresh")
+        totals = [0, 0]
+        while True:
+            for _ in range(_TARGET_ATTEMPTS):
+                try:
+                    async with self.redis.pipeline(transaction=True) as pipe:
+                        await pipe.watch(pairs, *indexes)
+                        rows = [await pipe.zrange(key, 0, _TARGET_BATCH_SIZE - 1, withscores=True) for key in indexes]
+                        member_deadline = await pipe.zscore(pairs, client_uid)
+                        if not any(rows):
+                            if member_deadline is None:
+                                return totals[0], totals[1]
+                            if member_deadline > await _redis_now_ms(pipe):
+                                raise RuntimeError("OAuth target credential indexes unavailable")
+                        confirmed = [0, 0]
+                        writes = []
+                        for family, entries in enumerate(rows):
+                            for member, score in entries:
+                                write = await self._target_revocation(pipe, owner, member, score, is_refresh=family == 1)
+                                if write is not None:
+                                    confirmed[family] += 1
+                                    if write[2]:
+                                        writes.append(write)
+                        pipe.multi()
+                        for key, value, options in writes:
+                            pipe.set(key, value, **options)
+                        if writes:
+                            await _confirm_target_writes(pipe)
+                    # Preserve the cursor if any mandatory revocation write failed, including
+                    # a partial EXEC. The confirmed writes are idempotent on a later retry.
+                    complete = await self._advance_target_batch(pairs, client_uid, indexes, rows)
+                except redis.WatchError:
+                    continue
+                for family, count in enumerate(confirmed):
+                    totals[family] += count
+                if complete:
+                    return totals[0], totals[1]
+                break
+            else:
+                raise RuntimeError("OAuth target cleanup did not commit")
+
+    async def _target_revocation(
+        self, pipe, owner: tuple[int, str, str], member: str, score: float, *, is_refresh: bool
+    ) -> tuple[str, str | None, dict[str, int | bool]] | None:
+        """Prepare a mandatory write only after validating identity, expiry and live storage."""
+        from .models import OauthAccessTokenRecord, OauthRefreshToken
+
+        if is_refresh:
+            prefix = self._refresh_store.prefix if self._refresh_store is not None else RefreshTokenStorage.prefix
+        else:
+            prefix = self.prefix
+        key = f"{prefix}{member}"
+        await pipe.watch(key)
+        raw = await pipe.get(key)
+        if raw is None:
+            if score <= await _redis_now_ms(pipe):
+                return None
+            raise RuntimeError("OAuth target credential unavailable")
+        if is_refresh:
+            record = _load_grant(OauthRefreshToken, raw, "refresh_token", member)
+            if record is None:
+                raise RuntimeError("OAuth target credential unavailable")
+            identity = (record.tenant_id, record.resource, record.client.client_id)
+            deadline = _expiry_ms(record.expires_at)
+        else:
+            data = json.loads(raw)
+            if not isinstance(data, dict) or not OauthAccessTokenRecord.model_fields.keys() <= data.keys():
+                raise RuntimeError("OAuth target credential unavailable")
+            record = OauthAccessTokenRecord.model_validate(data)
+            identity = (record.tenant_id, record.resource, record.client_id)
+            deadline = _expiry_ms(record.expires_at) + _JTI_EXPIRY_BUFFER_MS
+            if str(record.jti) != member:
+                raise RuntimeError("OAuth target credential ownership mismatch")
+        if identity != owner or deadline != score:
+            raise RuntimeError("OAuth target credential index mismatch")
+        ttl = await pipe.pttl(key)
+        now = await _redis_now_ms(pipe)
+        if deadline <= now:
+            return None
+        if ttl <= 0 or ttl + now < deadline:
+            raise RuntimeError("OAuth target credential lifetime is too short")
+        if is_refresh:
+            if record.revoked and record.revoked_reason == _RESOURCE_WITHDRAWN:
+                return key, None, {}
+            # A withdrawn parent must stop triggering the older user/client-wide rotation cascade.
+            return key, RefreshTokenStorage.revoked_value(record, _RESOURCE_WITHDRAWN), {"xx": True, "keepttl": True}
+        marker = f"{self.revoked_prefix}{member}"
+        await pipe.watch(marker)
+        marker_ttl = await pipe.pttl(marker)
+        if marker_ttl == -1:
+            return marker, None, {}
+        marker_deadline = await _redis_now_ms(pipe) + marker_ttl
+        return marker, "1", {"pxat": max(deadline, marker_deadline)}
+
+    async def _advance_target_batch(self, pairs: str, owner: str, indexes, rows) -> bool:
+        """Advance only a confirmed batch and retire its pair when both indexes are drained."""
+        async with self.redis.pipeline(transaction=True) as pipe:
+            await pipe.watch(pairs, *indexes)
+            complete = True
+            for key, entries in zip(indexes, rows):
+                if entries != await pipe.zrange(key, 0, _TARGET_BATCH_SIZE - 1, withscores=True):
+                    raise redis.WatchError
+                if await pipe.zcard(key) > len(entries):
+                    complete = False
+            pipe.multi()
+            for key, entries in zip(indexes, rows):
+                if entries:
+                    pipe.zrem(key, *(member for member, _ in entries))
+            if complete:
+                pipe.zrem(pairs, owner)
+            await _confirm_target_writes(pipe)
+            return complete
 
     async def get(self, jti: str):
         """Fetch an OauthAccessTokenRecord by jti."""
