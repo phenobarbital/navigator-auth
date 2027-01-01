@@ -128,7 +128,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -136,8 +136,9 @@
       "parallelism_notes": "First writer of backend.py at _create_user_session. All producers use existing account lookups.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:51:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-445-oauth-session-local-id.md"
+      "completed_at": "2027-01-01T02:40:39+00:00",
+      "file": "sdd/tasks/completed/TASK-445-oauth-session-local-id.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-446",
