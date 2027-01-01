@@ -246,11 +246,15 @@ the tokens of the old session stay refused by this route. A session Redis that c
 Other protected routes behave differently: a token that is not revoked and not an impersonation opens a new session there when its own is gone.
 To end access, revoke the token (logout with the bearer) or use the invalidation call above.
 
+When the application runs with `secure_cookies=False`, a request to a protected route without a bearer token
+answers `401`, even if it carries a session cookie: the cookie is not read in that mode, and cookie sessions
+are honoured only with `secure_cookies=True`. Send the bearer token instead.
+
 ## Logout
 
 The user's own logout (`/api/v1/logout`, `GET` or `POST`) is narrower than the invalidation call:
 
-- With a bearer token it revokes only that token, until it expires, and the refresh token issued with it. The session and the user's other tokens stay alive, so other devices keep working; the caller's own session cookie, if it sent one, is expired.
+- With a valid bearer token that carries a `jti`, it revokes only that token, until it expires, and the refresh token issued with it. The session and the user's other tokens stay alive, so other devices keep working; the caller's own session cookie, if it sent one, is expired.
 - With a bearer token and `end_session`, it also deletes the token's session from the session store, together with the user index that points to it. Send `?end_session=true` (also `1`, `yes`, `on`) on `GET` or `POST`, or `"end_session": true` in a `POST` JSON body. The user's other access tokens are not revoked and keep working until they expire, but the session can no longer be renewed with them. A session that belongs to another user, or one created by a later login, is never deleted. Use the invalidation call above to end everything.
 - With only a session cookie, it deletes the session and, when a `POST` body
   supplies `refresh_token`, deletes that refresh binding if it belongs to the
@@ -260,11 +264,24 @@ The user's own logout (`/api/v1/logout`, `GET` or `POST`) is narrower than the i
 
 A token issued before the upgrade has no link to its refresh token, so the client must send `refresh_token` in a `POST` body to end it.
 
-The body `refresh_token` is deleted only when the request also identifies its owner, with a valid bearer token or a session cookie. A headless client whose bearer has expired, and that sends no cookie, gets `202` but its refresh token stays usable.
+The body `refresh_token` of an identified caller (valid bearer token or session cookie) is deleted only when
+it belongs to that caller. A caller that cannot be identified — a headless client whose bearer has expired
+or is invalid, and that sends no cookie — proves its right by presenting the refresh token itself: the token
+is deleted and can no longer be exchanged. This possession rule needs the session Redis pool. Without it, such
+a caller's logout deletes no refresh binding and answers `202`, and an identified caller's logout answers `503`,
+because its binding cannot be deleted.
 
 ```bash
 curl -X POST https://example.com/api/v1/logout \
   -H "Authorization: Bearer eyJhbGciOi...access" \
+  -H "Content-Type: application/json" \
+  -d '{"refresh_token": "3f9c1e...refresh"}'
+# 202 {"message": "Logout successful", "state": 202}
+```
+
+```bash
+# Headless client, access token already expired
+curl -X POST https://example.com/api/v1/logout \
   -H "Content-Type: application/json" \
   -d '{"refresh_token": "3f9c1e...refresh"}'
 # 202 {"message": "Logout successful", "state": 202}
