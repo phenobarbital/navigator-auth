@@ -12,7 +12,7 @@ from navigator_eventbus.lifecycle import (
     wire_events,
 )
 
-from .types import EVENT_TYPES, AuthUserEvent
+from .types import EVENT_TYPES, AuthUserEvent, OAuthAuditEvent, is_safe_oauth_event
 
 AUTH_EVENTS_KEY = "auth_events"
 logger = logging.getLogger("navigator.events")
@@ -33,7 +33,7 @@ class AuthEvents:
 
     def subscribe(
         self,
-        event_type: type[AuthUserEvent],
+        event_type: type[AuthUserEvent] | type[OAuthAuditEvent],
         callback: Callable[[Any], Awaitable[None]],
         *,
         where: Optional[Callable[[Any], bool]] = None,
@@ -54,9 +54,15 @@ class AuthEvents:
                 type(exc).__name__,
             )
 
-    def publish(self, event: AuthUserEvent) -> None:
-        """Schedule an event and return immediately."""
+    def publish(self, event: AuthUserEvent | OAuthAuditEvent) -> None:
+        """Schedule an already projected event and return immediately.
+
+        An OAuth event that fails revalidation never reaches a subscriber.
+        """
         try:
+            if isinstance(event, OAuthAuditEvent) and not is_safe_oauth_event(event):
+                logger.error("Auth event publish refused an unprojected OAuth event")
+                return
             if not self._registry.has_subscribers(type(event)):
                 return
             self.spawn(
@@ -117,7 +123,7 @@ class AuthEvents:
                         continue
 
 
-def publish(app: Any, event: AuthUserEvent) -> None:
+def publish(app: Any, event: AuthUserEvent | OAuthAuditEvent) -> None:
     """Dispatch through the app-local registry when present."""
     try:
         dispatcher = app.get(AUTH_EVENTS_KEY)
