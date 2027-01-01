@@ -2252,9 +2252,9 @@ async def test_check_credentials_after_mixed_login(
     original = backend.open_session
 
     async def mixed(request, user, extra=None, expiration=None):
-        extra = {"auth_method": "passkey"} if method == "passkey" else {
-            "auth_method": "basic", "auth_origin": "provider"
-        }
+        extra = (
+            {"auth_method": "passkey"} if method == "passkey" else {"auth_method": "basic", "auth_origin": "provider"}
+        )
         extra["_verified_non_password_login"] = False
         return await original(request, user, extra=extra, expiration=600)
 

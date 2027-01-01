@@ -790,7 +790,6 @@ class BasicAuth(BaseAuthBackend):
         # Credential checks accept another completed login; renewal requires the matching generation.
         if claims.get("login_generation") is not None:
             same = same and (
-                bool(session.get("login_generation"))
-                or session.get("_verified_non_password_login") is True
+                bool(session.get("login_generation")) or session.get("_verified_non_password_login") is True
             )
         return session if same else None
