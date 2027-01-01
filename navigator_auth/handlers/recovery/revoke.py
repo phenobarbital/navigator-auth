@@ -22,7 +22,7 @@ best-effort so one failing deletion never aborts the rest:
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Collection
+from collections.abc import AsyncIterator, Callable, Collection, Iterator
 from typing import Any, Optional
 
 import redis.asyncio as aioredis
@@ -66,6 +66,42 @@ class RevocationError(Exception):
 
     Raised only by ``SessionRevoker.revoke_user(..., strict=True)``; the message is secret-free.
     """
+
+
+def _row_owner_ids(row: Any) -> Iterator[int]:
+    """Yield every valid owner id a stored row carries, top-level first.
+
+    Both the top-level ``user_id`` and the one inside the auth session object
+    count; integers and decimal strings are accepted, booleans are not.
+
+    Args:
+        row: A decoded session or binding row.
+
+    Yields:
+        The valid owner ids, in order of precedence.
+    """
+    if not isinstance(row, dict):
+        return
+    candidates = [row.get("user_id")]
+    auth_session = row.get(AUTH_SESSION_OBJECT)
+    if isinstance(auth_session, dict):
+        candidates.append(auth_session.get("user_id"))
+    for value in candidates:
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            yield value
+        elif isinstance(value, str) and value.isdecimal():
+            yield int(value)
+
+
+def row_owner_id(row: Any) -> Optional[int]:
+    """Return the owner id of a stored session or binding row, or None.
+
+    Args:
+        row: A decoded session or binding row.
+    """
+    return next(_row_owner_ids(row), None)
 
 
 class SessionRevoker:
@@ -403,19 +439,4 @@ class SessionRevoker:
         object count; integers and decimal strings are accepted, booleans are
         not.
         """
-        candidates = [row.get("user_id")]
-        auth_session = row.get(AUTH_SESSION_OBJECT)
-        if isinstance(auth_session, dict):
-            candidates.append(auth_session.get("user_id"))
-        for value in candidates:
-            if isinstance(value, bool):
-                continue
-            if isinstance(value, int):
-                uid = value
-            elif isinstance(value, str) and value.isdecimal():
-                uid = int(value)
-            else:
-                continue
-            if uid in user_ids:
-                return uid
-        return None
+        return next((uid for uid in _row_owner_ids(row) if uid in user_ids), None)

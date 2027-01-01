@@ -5,6 +5,10 @@
 - **A request without credentials is now refused on protected routes when `secure_cookies` is False
   (FEAT-154).** Until now `AuthHandler(secure_cookies=False)` let such a request reach the handler. It now
   answers `401`, as it already did with `secure_cookies=True`. Excluded routes are unchanged.
+- **Logout with only a refresh token now revokes it (FEAT-154).** `POST /api/v1/logout` with an expired,
+  invalid or missing bearer, no session cookie and `refresh_token` in the body used to answer `202` and
+  leave the token exchangeable. The token is now deleted: presenting it is the proof of ownership. A caller
+  that is identified (bearer or cookie) can still delete only its own refresh token.
 - **Password recovery is reachable without credentials (FEAT-154).** `/api/v1/password-recovery` and its
   sub-routes answered `401` to an anonymous caller when `secure_cookies` is True. They are now excluded from
   authentication, as `/api/v1/forgot-password` and `/api/v1/reset-password` already were.

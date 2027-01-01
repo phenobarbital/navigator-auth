@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Any, Optional, Tuple, Union
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from redis.exceptions import WatchError
+import redis.asyncio as aioredis
 import importlib
 import orjson
 from orjson import JSONDecodeError
@@ -121,7 +122,7 @@ from .exceptions import (
     TooManyAttempts,
 )
 from .handlers import setup_handlers
-from .handlers.recovery.revoke import REFRESH_EPOCH_PREFIX
+from .handlers.recovery.revoke import REFRESH_EPOCH_PREFIX, row_owner_id
 
 ## Responses
 from .libs.json import JSONContent
@@ -436,8 +437,11 @@ class AuthHandler:
         With a valid bearer JWT that carries a jti: revoke that jti until the token
         expires, delete the refresh binding issued with it, and leave the session and
         every other token of the user untouched. Otherwise (cookie only, or a token
-        without jti): delete the body refresh token of the session's user, then
-        forget the session.
+        without jti): delete the body refresh token of the caller, then forget the
+        session. The caller is the session's user or the user of a valid bearer.
+        When neither names an owner (expired, invalid or no bearer, and no
+        session), possession of the body refresh token is the proof and it is
+        deleted.
 
         A bearer caller may ask for its session to be deleted as well with
         ``end_session``: ``?end_session=true`` on either method, or
@@ -474,18 +478,23 @@ class AuthHandler:
                 if owner is None:
                     # Recover ownership from the stored session row when user decoding fails
                     try:
-                        session_data = session.session_data()
-                        if isinstance(session_data, dict):
-                            owner = session_data.get("user_id")
-                    except Exception:  # pylint: disable=W0703
-                        pass
+                        owner = row_owner_id(session.session_data())
+                    except Exception as err:  # pylint: disable=W0703
+                        self.logger.warning(f"Logout: session row could not be read: {type(err).__name__}")
+            # A valid bearer without jti identifies its caller too: it keeps the owner match.
+            if owner is None and claims:
+                owner = claims.get("user_id")
             # Drop before forgetting: the session is what proves ownership on a retry.
-            if owner is not None:
-                try:
+            try:
+                if owner is not None:
                     await self._drop_refresh_bindings(request, {"user_id": owner})
-                except Exception as err:
-                    self.logger.error(f"Logout: refresh binding could not be deleted: {type(err).__name__}")
-                    raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
+                elif getattr(self._session.storage, "_redis", None) is not None:
+                    # No owner can be established: presenting the refresh token is the proof (FEAT-154).
+                    # Without a Redis pool there are no bindings to delete.
+                    await self._drop_refresh_bindings(request, {}, by_possession=True)
+            except Exception as err:
+                self.logger.error(f"Logout: refresh binding could not be deleted: {type(err).__name__}")
+                raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
             try:
                 # ``forgot`` keeps the ``user:`` index: the next login would reuse this
                 # session id and bring the tokens of this session back to life.
@@ -622,9 +631,7 @@ class AuthHandler:
     def _session_redis_client(self) -> Any:
         """Return a Redis client backed by the session storage pool.
 
-        The import stays local so importing :mod:`navigator_auth.auth` does
-        not require the Redis client package. The caller owns the returned
-        client's lifecycle, exactly as before this helper was extracted.
+        The caller owns the returned client's lifecycle.
 
         Raises:
             RuntimeError: the session storage has no Redis pool.
@@ -632,17 +639,19 @@ class AuthHandler:
         pool = getattr(self._session.storage, "_redis", None)
         if pool is None:
             raise RuntimeError("session storage has no Redis connection pool")
-        import redis.asyncio as aioredis
-
         return aioredis.Redis(connection_pool=pool)
 
-    async def _drop_refresh_bindings(self, request: web.Request, claims: dict) -> None:
+    async def _drop_refresh_bindings(
+        self, request: web.Request, claims: dict, *, by_possession: bool = False
+    ) -> None:
         """Delete the refresh binding issued with a token, and one sent in the body.
 
         Args:
             request: The logout request; a POST may carry {"refresh_token": "..."}.
             claims: Needs user_id. jti is optional; without it only the body
                 refresh token is considered.
+            by_possession: Delete the body refresh token's binding whoever owns
+                it. Only for a caller with no identity at all.
 
         Raises:
             RuntimeError: the session storage has no Redis pool.
@@ -672,9 +681,11 @@ class AuthHandler:
                 binding = json.loads(raw) if raw else None
             except (TypeError, ValueError):
                 binding = None
-            # The route is public: only the owner's refresh token may be deleted.
+            # The route is public: only the owner's refresh token may be deleted, unless the caller has
+            # no identity at all and proves the right by presenting the token itself.
             owner = claims.get("user_id")
-            if isinstance(binding, dict) and owner is not None and str(binding.get("user_id")) == str(owner):
+            owned = isinstance(binding, dict) and owner is not None and str(binding.get("user_id")) == str(owner)
+            if (by_possession and raw) or owned:
                 if body_key not in keys:
                     keys.append(body_key)
         if keys:
