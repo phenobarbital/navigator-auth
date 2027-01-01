@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -209,4 +209,17 @@ Round-trip browser, device and refresh payloads. Compare v2 and v3 through ordin
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-443
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: 2cfe2a190293e573c8cd9b725890b5c1276d2dee
+- Closed at (UTC): 2027-01-01T02:09:09+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_device_code_storage.py::test_device_snapshot_conflict[redis] :: command=pytest tests/test_device_code_storage.py -q :: prerequisite=live Redis server |
+| reuse | R6, extended _dump_grant, _load_grant and _valid_replacement in place; no new helper or dependency |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 236s · Tokens: 146468 total |
