@@ -51,7 +51,7 @@
       "feature_id": "FEAT-154",
       "feature": "navigator-auth-auth-tech-debt",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -59,8 +59,9 @@
       "parallelism_notes": "No dependency: first edit of navigator_auth/auth.py (_auth_middleware) and CHANGELOG.md.",
       "assigned_to": null,
       "started_at": "2027-01-01T02:10:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-462-middleware-fails-closed.md"
+      "completed_at": "2027-01-01T22:43:49+00:00",
+      "file": "sdd/tasks/completed/TASK-462-middleware-fails-closed.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-463",

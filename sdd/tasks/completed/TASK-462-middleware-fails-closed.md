@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-154 — Auth middleware and logout fixes from the ledger
 **Spec**: `sdd/specs/navigator-auth-auth-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -338,10 +338,18 @@ See the blueprint block for `tests/test_auth_middleware_mechanism.py`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-462
+- Feature: navigator-auth-auth-tech-debt
+- Implementation SHA: 7a28aca0801a2ebdfebcf20a6abac05e6b7bfd7b
+- Closed at (UTC): 2027-01-01T22:43:49+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deviations | recovery test uses a sync indirect fixture; recovery_app teardown resets the cached limiters |
+| reuse | R6: existing AUTH_EXCLUDE_LIST_KEY setdefault pattern in setup_handlers |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 · Duration: 268s (repair attempt) · Tokens: 86619 total (repair attempt) |
+| validation | merge tier: 531 passed, 2 skipped, exit 0 |
