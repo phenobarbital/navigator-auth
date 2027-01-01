@@ -18,6 +18,7 @@ import json
 import secrets
 import warnings
 from unittest.mock import ANY, AsyncMock, MagicMock
+import jwt
 import pytest
 import pytest_asyncio
 from aiohttp import web
@@ -27,6 +28,9 @@ from redis.exceptions import RedisError
 from navigator_session import SESSION_ID, SESSION_KEY
 from navigator_auth.backends import abstract, basic
 from navigator_auth.backends.basic import BASIC_HEADER_LOGIN, BasicAuth
+from navigator_auth.backends import idp as idp_module
+from navigator_auth.conf import AUTH_SESSION_OBJECT
+from navigator_auth.handlers.recovery.revoke import SessionRevoker, row_owner_id
 from navigator_auth.exceptions import (
     FailedAuth,
     IdentityStoreUnavailable,
@@ -2347,3 +2351,118 @@ async def test_login_answers_429_when_login_codes_are_limited(live_app: TestClie
     )
     assert response.status == 429
     assert (await response.json())["error"] == "rate_limited"
+
+
+# ---------------------------------------------------------------------------
+# FEAT-154 TASK-463 — possession logout and one owner rule
+# ---------------------------------------------------------------------------
+async def _foreign_binding(conn, user_id: int) -> tuple[str, str]:
+    """Store a binding owned by another user; return its token and key."""
+    token = secrets.token_urlsafe(16)
+    key = _binding_key(token)
+    await conn.set(key, json.dumps({"v": 1, "user_id": user_id + 1, "sid": "foreign-sid"}), ex=60)
+    return token, key
+
+
+async def test_headless_logout_deletes_refresh_token_by_possession(live_app: TestClient):
+    """No usable bearer and no cookie: the body refresh token is deleted (possession is proof)."""
+    idp = live_app.server.app["auth"]._idp
+    conn = await _session_redis(live_app)
+    for kind in ("expired", "garbage", "absent"):
+        data = await _login(live_app)
+        live_app.session.cookie_jar.clear()
+        headers = {}
+        if kind == "expired":
+            expired = idp.create_token(data={"user_id": data["user_id"]}, expiration=-3600)[0]
+            headers = {"Authorization": f"Bearer {expired}"}
+        elif kind == "garbage":
+            headers = {"Authorization": "Bearer not-a-jwt"}
+        key = _binding_key(data["refresh_token"])
+        assert await conn.get(key) is not None
+
+        resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, headers=headers)
+        live_app.session.cookie_jar.clear()
+        assert resp.status == 202, f"{kind}: {await resp.text()}"
+        assert await conn.get(key) is None, kind
+        resp = await _refresh(live_app, data["refresh_token"])
+        assert resp.status == 401, f"{kind}: {resp.status}: {await resp.text()}"
+
+
+async def test_logged_in_logout_still_ignores_foreign_refresh_token(live_app: TestClient, monkeypatch):
+    """A caller with a session or a valid bearer cannot delete another user's binding."""
+    idp = live_app.server.app["auth"]._idp
+    conn = await _session_redis(live_app)
+
+    # Bearer with jti, then a valid bearer without jti (no cookie).
+    data = await _login(live_app)
+    live_app.session.cookie_jar.clear()
+    claims = {"user_id": data["user_id"]}
+    no_jti = jwt.decode(idp.create_token(data=claims)[0], options={"verify_signature": False})
+    no_jti.pop("jti")
+    no_jti["iat"] = int(no_jti["iat"])
+    no_jti_token = jwt.encode(no_jti, idp_module.SECRET_KEY, idp_module.AUTH_JWT_ALGORITHM)
+    for bearer in (data["token"], no_jti_token):
+        token, key = await _foreign_binding(conn, data["user_id"])
+        try:
+            resp = await live_app.post(
+                "/api/v1/logout", json={"refresh_token": token}, headers={"Authorization": f"Bearer {bearer}"}
+            )
+            live_app.session.cookie_jar.clear()
+            assert resp.status == 202, await resp.text()
+            assert await conn.get(key) is not None
+        finally:
+            await conn.delete(key)
+
+    # Cookie session.
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    token, key = await _foreign_binding(conn, data["user_id"])
+    try:
+        resp = await live_app.post("/api/v1/logout", json={"refresh_token": token}, cookies=cookies)
+        live_app.session.cookie_jar.clear()
+        assert resp.status == 202, await resp.text()
+        assert await conn.get(key) is not None
+    finally:
+        await conn.delete(key)
+
+
+async def test_cookie_logout_recovers_owner_from_nested_auth_object(live_app: TestClient, monkeypatch):
+    """A session row that names its owner only inside the auth object still loses its binding."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    key = _binding_key(data["refresh_token"])
+    await _corrupt_session_user(live_app, data["session_id"])
+    session_key = f"session:{data['session_id']}"
+    row = json.loads(await conn.get(session_key))
+    row.pop("user_id", None)
+    nested = row.get(AUTH_SESSION_OBJECT)
+    row[AUTH_SESSION_OBJECT] = {**(nested if isinstance(nested, dict) else {}), "user_id": data["user_id"]}
+    await conn.set(session_key, json.dumps(row), keepttl=True)
+    # A foreign token proves the owner match is in force, not the possession rule.
+    foreign, foreign_key = await _foreign_binding(conn, data["user_id"])
+    try:
+        resp = await live_app.post("/api/v1/logout", json={"refresh_token": foreign}, cookies=cookies)
+        live_app.session.cookie_jar.clear()
+        assert resp.status == 202, await resp.text()
+        assert await conn.get(foreign_key) is not None
+    finally:
+        await conn.delete(foreign_key)
+
+    # The first logout forgot the session: restore the row for the owner's own token.
+    await conn.set(session_key, json.dumps(row), ex=60)
+    resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert resp.status == 202, await resp.text()
+    assert await conn.get(key) is None
+
+
+async def test_row_owner_id_rules():
+    """int and decimal string accepted, top-level first, bool and garbage refused."""
+    assert row_owner_id({"user_id": 7}) == 7
+    assert row_owner_id({"user_id": "7"}) == 7
+    assert row_owner_id({"user_id": 7, AUTH_SESSION_OBJECT: {"user_id": 8}}) == 7
+    assert row_owner_id({AUTH_SESSION_OBJECT: {"user_id": "8"}}) == 8
+    assert row_owner_id({"user_id": True, AUTH_SESSION_OBJECT: {"user_id": 8}}) == 8
+    for row in (None, "7", {}, {"user_id": True}, {"user_id": "abc"}, {"user_id": 7.5}, {AUTH_SESSION_OBJECT: 7}):
+        assert row_owner_id(row) is None, row
+    # Only the nested id is targeted: the walk does not stop at the first valid one.
+    assert SessionRevoker._row_owner({"user_id": 7, AUTH_SESSION_OBJECT: {"user_id": 8}}, {8}) == 8
