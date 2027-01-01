@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-444, TASK-446
@@ -244,4 +244,16 @@ Capture all sink families and dispatched events, nested disallowed fields, redac
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-449
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: d8bc8e54ac7372e31d0f9a156cbdf23b4e0a9dbb
+- Closed at (UTC): 2027-01-01T23:50:39+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/unit/test_first_party_only.py :: command=pytest tests/unit/test_first_party_only.py -q :: prerequisite=hostname resolution for the test database and Redis |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol (sonnet wrote the adopted attempt 2) · Attempts: 3 · Duration: 1114s · Tokens: sonnet 178885, codex n/a |

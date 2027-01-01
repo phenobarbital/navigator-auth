@@ -212,7 +212,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -223,8 +223,9 @@
       "parallelism_notes": "Use fake sinks, driver errors and isolated app instances. Uses OAuthAuditEvent, publish and AuditLog.log_oauth from TASK-444. Follows the resource settings edit in conf.py by TASK-446.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:51:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-449-oauth-audit-lifecycle.md"
+      "completed_at": "2027-01-01T23:50:39+00:00",
+      "file": "sdd/tasks/completed/TASK-449-oauth-audit-lifecycle.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-450",
