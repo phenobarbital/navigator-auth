@@ -215,25 +215,34 @@ class MemoryGrantStorage:
     def __init__(self):
         self._grants: dict = {}
 
-    def _key(self, user_id, client_id):
-        return f"{user_id}:{client_id}"
+    def _key(self, user_id, client_id, resource=None):
+        """Distinguish a missing target from every supplied URI."""
+        return (user_id, client_id, resource)
 
     async def save_grant(self, grant) -> bool:
-        key = self._key(grant.user_id, grant.client_id)
+        """Save the consent for one exact resource bucket."""
+        key = self._key(grant.user_id, grant.client_id, grant.resource)
         self._grants[key] = grant
         return True
 
-    async def get_grant(self, user_id, client_id):
-        return self._grants.get(self._key(user_id, client_id))
+    async def get_grant(self, user_id, client_id, *, resource=None):
+        """Look up one exact scope bucket."""
+        return self._grants.get(self._key(user_id, client_id, resource))
 
     async def revoke_grant(self, user_id, client_id) -> bool:
-        key = self._key(user_id, client_id)
-        entry = self._grants.pop(key, None)
-        return entry is not None
+        """Remove every bucket for one user and registration."""
+        keys = [key for key in self._grants if key[:2] == (user_id, client_id)]
+        for key in keys:
+            del self._grants[key]
+        return bool(keys)
 
     async def list_grants(self, user_id) -> list:
-        prefix = f"{user_id}:"
-        return [v for k, v in self._grants.items() if k.startswith(prefix)]
+        """List the user's active consent buckets."""
+        return [
+            grant
+            for (owner, _, _), grant in self._grants.items()
+            if owner == user_id and not grant.revoked
+        ]
 
 
 class MemoryAccessTokenStorage:
