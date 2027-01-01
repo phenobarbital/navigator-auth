@@ -263,6 +263,7 @@ SAMPLE = {
     "identity_id": "5f1c0b52-6a4e-4f1e-9c0e-2d7b8a9e1f10",
     "client_uid": "client-1",
     "token": "tok",
+    "impersonation_id": "00000000-0000-4000-8000-000000000000",
 }
 CLIENTS = "/api/v1/clients"
 ROOT, ALICE = 1, 2
