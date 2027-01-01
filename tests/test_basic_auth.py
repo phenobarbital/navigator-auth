@@ -590,6 +590,8 @@ async def test_refreshed_session_is_readable_after_the_original_deadline(live_ap
     assert resp.status == 200, await resp.text()
     refreshed = await resp.json()
     await asyncio.sleep(4)
+    # The middleware recreates a missing session from the token, so check the row before reading it.
+    assert await conn.get(f"session:{data['session_id']}") is not None
     resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(refreshed["token"]))
     assert resp.status == 200, await resp.text()
 

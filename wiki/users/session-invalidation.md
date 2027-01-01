@@ -249,7 +249,7 @@ To end access, revoke the token (logout with the bearer) or use the invalidation
 When the application runs with `secure_cookies=False`, a request to a protected route that has no bearer token,
 and that no authentication backend has identified (an API key, for example), answers `401`. A session cookie
 does not help: the cookie is not read in that mode, and cookie sessions are honoured only with
-`secure_cookies=True`.
+`secure_cookies=True`. Marking a handler `@allow_anonymous` does not open it: add its path to the exclude list.
 
 ## Logout
 
