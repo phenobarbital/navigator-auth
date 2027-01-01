@@ -1552,8 +1552,12 @@ class Oauth2Provider(BaseAuthBackend):
         the consent grant, the refresh-token chain, and the live ``jti``
         records.  Access tokens already minted stay syntactically valid until
         they expire, but introspection and the jti check report them revoked.
+
+        A failed step does not stop the others; their names are then listed
+        under ``failed`` (``grant``, ``refresh``, ``jti``).
         """
         result = {"grants": 0, "refresh_chains": 0, "access_tokens": 0}
+        failed: list[str] = []
 
         # 1. Consent grant.
         if self.grant_storage:
@@ -1561,7 +1565,8 @@ class Oauth2Provider(BaseAuthBackend):
                 if await self.grant_storage.revoke_grant(user_id, client_uid):
                     result["grants"] = 1
             except Exception as e:  # pylint: disable=W0703
-                self.logger.warning(f"Gate cascade: grant revoke failed: {e}")
+                failed.append("grant")
+                self.logger.warning("Gate cascade: grant revoke failed: %s", type(e).__name__)
 
         # 2. Refresh-token families.
         if self.refresh_token_storage:
@@ -1573,16 +1578,22 @@ class Oauth2Provider(BaseAuthBackend):
                         await self.refresh_token_storage.revoke_chain(rt.refresh_token)
                         result["refresh_chains"] += 1
             except Exception as e:  # pylint: disable=W0703
-                self.logger.warning(f"Gate cascade: refresh revoke failed: {e}")
+                failed.append("refresh")
+                self.logger.warning("Gate cascade: refresh revoke failed: %s", type(e).__name__)
 
         # 3. Live access-token jtis for this pair.
-        result["access_tokens"] = await self._revoke_client_jtis(user_id, client_uid)
+        result["access_tokens"] = await self._revoke_client_jtis(user_id, client_uid, failed)
+        if failed:
+            result["failed"] = failed
 
-        self.logger.info(f"OAuth2 gate: revoked access for user {user_id} on {client_uid}: " f"{result}")
+        self.logger.info("OAuth2 gate: revocation cascade for user %s: %s", user_id, result)
         return result
 
-    async def _revoke_client_jtis(self, user_id: int, client_uid: str) -> int:
-        """Sweep even pre-index records for administrative deactivation only."""
+    async def _revoke_client_jtis(self, user_id: int, client_uid: str, failed: Optional[list] = None) -> int:
+        """Sweep even pre-index records for administrative deactivation only.
+
+        A failed sweep appends ``jti`` to ``failed`` and returns the partial count.
+        """
         storage = self.access_token_storage
         redis_conn = getattr(storage, "redis", None)
         if storage is None or redis_conn is None:
@@ -1610,7 +1621,9 @@ class Oauth2Provider(BaseAuthBackend):
                 await storage.revoke(record["jti"])
                 revoked += 1
         except Exception as e:  # pylint: disable=W0703
-            self.logger.warning(f"Gate cascade: jti revoke failed: {e}")
+            if failed is not None:
+                failed.append("jti")
+            self.logger.warning("Gate cascade: jti revoke failed: %s", type(e).__name__)
         return revoked
 
     # ------------------------------------------------------------------

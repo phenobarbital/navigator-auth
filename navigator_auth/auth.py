@@ -97,6 +97,7 @@ from .conf import (
     default_dsn,
     REDIS_AUTH_URL,
     ENABLE_AUDIT_LOG,
+    OAUTH_AUDIT_ISSUANCE,
     AUDIT_BACKEND,
     AUDIT_OTEL_ENABLED,
     AUDIT_OTEL_INCLUDE_CLIENT_IP,
@@ -132,7 +133,8 @@ from .mfa.types import MFA_DEVICE_TOKEN_KEY, TRUSTED_COOKIE, trusted_cookie_kwar
 from .storages.postgres import PostgresStorage
 from .storages.redis import RedisStorage
 from .templates import TEMPLATES_DIR, TemplateParser
-from .events import AuthEvents, UserCreated
+from .events import AuthEvents, UserCreated, publish
+from .events.types import OAuthAuditEvent
 from .invitations.mail import InvitationMailer, valid_url_template
 from .middlewares.security import security_middleware
 from .middlewares.csrf import csrf_middleware
@@ -280,12 +282,42 @@ class AuthHandler:
             AUDIT_LOGIN_FAILURES,
             AUDIT_LOGIN_SUCCESSES,
         )
-        if login_failures or login_successes:
+        # OAuth events share this owner, so it does not depend on the login switches.
+        if getattr(self, "_auditlog", None) is None and (ENABLE_AUDIT_LOG or login_failures or login_successes):
             auditlog = getattr(app.get("abac"), "_auditlog", None)
             if auditlog is None:
-                auditlog = AuditLog()
-                self._owns_auditlog = True
+                try:
+                    auditlog = AuditLog()
+                    self._owns_auditlog = True
+                except Exception as exc:
+                    if login_failures or login_successes:
+                        raise
+                    self.logger.warning("OAuth audit is unavailable: %s", type(exc).__name__)
             self._auditlog = auditlog
+
+    async def audit_oauth(self, app: web.Application, event: OAuthAuditEvent) -> None:
+        """Send one projected OAuth event to subscribers and to the audit sinks.
+
+        Successful token issuance is dropped unless ``OAUTH_AUDIT_ISSUANCE`` is on.
+        Delivery problems never reach the caller, so a committed change is kept.
+        Call it after the outcome is known and with no lock held.
+
+        Args:
+            app: Application holding the event dispatcher.
+            event: An event built by ``project_oauth_event``.
+        """
+        try:
+            if (
+                not OAUTH_AUDIT_ISSUANCE
+                and event.event == "oauth.token.issued"
+                and dict(event.fields).get("outcome") == "success"
+            ):
+                return
+            publish(app, event)
+            if self._auditlog is not None:
+                await self._auditlog.log_oauth(event)
+        except Exception as exc:  # noqa: BLE001 - audit must not change the outcome
+            self.logger.warning("OAuth audit failed: %s", type(exc).__name__)
 
     async def _load_subnet_service_tags(self, app: web.Application):
         """Populate subnet backends that declare ``service_tags`` with live ranges.
@@ -333,12 +365,19 @@ class AuthHandler:
                     logging.exception(f"Error on Cleanup Auth Backend {name} init: {err.message}")
                     raise AuthException(f"Error on Cleanup Auth Backend {name} init: {err.message}") from err
         finally:
-            auditlog = getattr(self, "_auditlog", None)
-            if getattr(self, "_owns_auditlog", False) and auditlog is not None:
-                try:
-                    await auditlog.aclose()
-                except Exception as err:
-                    self.logger.warning("Login audit cleanup failed: %s", type(err).__name__)
+            try:
+                # Events published by backend cleanup are delivered before the sink closes.
+                if getattr(self, "_owns_auditlog", False):
+                    await self.events.drain()
+            finally:
+                auditlog = getattr(self, "_auditlog", None)
+                if getattr(self, "_owns_auditlog", False) and auditlog is not None:
+                    # Check and release ownership together after the drain can yield.
+                    self._auditlog, self._owns_auditlog = None, False
+                    try:
+                        await auditlog.aclose()
+                    except Exception as err:
+                        self.logger.warning("Audit cleanup failed: %s", type(err).__name__)
 
     def get_backends(self, **kwargs):
         backends = {}

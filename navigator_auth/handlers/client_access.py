@@ -21,12 +21,16 @@ from aiohttp_cors import CorsViewMixin
 from navconfig.logging import logging
 from navigator_session import get_session
 
+from ..conf import OAUTH_AUDIT_FINGERPRINT_KEY
 from ..decorators import first_party_only, user_session
+from ..events.dispatcher import publish
+from ..events.types import project_oauth_event
 from ..responses import JSONResponse, json_error as _json_error
 
 logger = logging.getLogger("navigator.oauth2.access")
 
-
+_GRANTED = "oauth.access.granted"
+_REVOKED = "oauth.access.revoked"
 
 
 def _serialize(access) -> dict:
@@ -153,33 +157,36 @@ class ClientAccessHandler(web.View, CorsViewMixin):
         action = (data.get("action") or "grant").lower()
 
         if action in ("grant", "approve"):
-            if action == "approve":
-                row = await storage.approve(
-                    user_id, client_uid, granted_by, request=self.request
-                )
-                if row is None:
+            store = storage.approve if action == "approve" else storage.grant
+            try:
+                row = await store(user_id, client_uid, granted_by, request=self.request)
+            except Exception:
+                await self._audit(_GRANTED, "failed", user_id, client_uid, granted_by)
+                raise
+            if row is None:
+                outcome = "refused" if action == "approve" else "failed"
+                await self._audit(_GRANTED, outcome, user_id, client_uid, granted_by)
+                if action == "approve":
                     _json_error(
                         404,
                         f"No pending access request for user {user_id} "
                         f"on client {client_uid}.",
                     )
-            else:
-                row = await storage.grant(
-                    user_id, client_uid, granted_by, request=self.request
-                )
-                if row is None:
-                    _json_error(500, "Could not grant access.")
-            logger.info(
-                f"OAuth2 gate: user {user_id} activated on {client_uid} "
-                f"by {granted_by}"
-            )
+                _json_error(500, "Could not grant access.")
+            await self._audit(_GRANTED, "success", user_id, client_uid, granted_by)
+            logger.info("OAuth2 gate: user %s activated by %s", user_id, granted_by)
             return JSONResponse(_serialize(row), status=200)
 
         if action == "reject":
-            rejected = await storage.reject(
-                user_id, client_uid, request=self.request
-            )
+            try:
+                rejected = await storage.reject(
+                    user_id, client_uid, request=self.request
+                )
+            except Exception:
+                await self._audit(_REVOKED, "failed", user_id, client_uid, granted_by)
+                raise
             if not rejected:
+                await self._audit(_REVOKED, "refused", user_id, client_uid, granted_by)
                 _json_error(
                     404,
                     f"No pending access request for user {user_id} "
@@ -187,7 +194,14 @@ class ClientAccessHandler(web.View, CorsViewMixin):
                 )
             # A rejected user holds nothing, but cascade anyway: the request
             # may have been queued after a previously active period.
-            await self._cascade(user_id, client_uid)
+            _, complete = await self._cascade(user_id, client_uid)
+            await self._audit(
+                _REVOKED,
+                "success" if complete else "partial",
+                user_id,
+                client_uid,
+                granted_by,
+            )
             return JSONResponse(
                 {"user_id": user_id, "client_uid": client_uid, "status": "revoked"}
             )
@@ -198,7 +212,7 @@ class ClientAccessHandler(web.View, CorsViewMixin):
 
     async def delete(self):
         """Revoke access and cascade token revocation."""
-        self._require_superuser()
+        actor = self._require_superuser()
         client_uid = self._client_uid()
         storage = self._storage()
 
@@ -212,15 +226,27 @@ class ClientAccessHandler(web.View, CorsViewMixin):
             except (TypeError, ValueError):
                 _json_error(400, "user_id must be an integer.")
 
-        revoked = await storage.revoke(user_id, client_uid, request=self.request)
+        try:
+            revoked = await storage.revoke(user_id, client_uid, request=self.request)
+        except Exception:
+            await self._audit(_REVOKED, "failed", user_id, client_uid, actor)
+            raise
         if not revoked:
+            await self._audit(_REVOKED, "refused", user_id, client_uid, actor)
             _json_error(
                 404,
                 f"No access record for user {user_id} on client {client_uid}.",
             )
 
-        cascade = await self._cascade(user_id, client_uid)
-        logger.info(f"OAuth2 gate: revoked user {user_id} on {client_uid}")
+        cascade, complete = await self._cascade(user_id, client_uid)
+        await self._audit(
+            _REVOKED,
+            "success" if complete else "partial",
+            user_id,
+            client_uid,
+            actor,
+        )
+        logger.info("OAuth2 gate: revoked user %s", user_id)
         return JSONResponse(
             {
                 "user_id": user_id,
@@ -230,19 +256,74 @@ class ClientAccessHandler(web.View, CorsViewMixin):
             }
         )
 
-    async def _cascade(self, user_id: int, client_uid: str) -> dict:
-        """Revoke grants, refresh chains and live jtis for the pair."""
+    async def _cascade(self, user_id: int, client_uid: str) -> tuple[dict, bool]:
+        """Revoke grants, refresh chains and live jtis for the pair.
+
+        Returns:
+            The counts for the response and whether every step ran and succeeded.
+        """
         provider = self._provider()
         if provider is None:
             logger.warning(
                 "OAuth2 gate: no Oauth2Provider available; "
                 "tokens were not cascaded."
             )
-            return {}
+            return {}, False
         try:
-            return await provider.cascade_access_revocation(
+            result = await provider.cascade_access_revocation(
                 user_id, client_uid, request=self.request
             )
         except Exception as e:  # pylint: disable=W0703
-            logger.error(f"OAuth2 gate: cascade failed: {e}")
-            return {}
+            logger.error("OAuth2 gate: cascade failed: %s", type(e).__name__)
+            return {}, False
+        failed = result.pop("failed", None)
+        return result, not failed
+
+    # --- audit -----------------------------------------------------
+
+    async def _audit(
+        self,
+        event: str,
+        outcome: str,
+        user_id: int,
+        client_uid: str,
+        actor: int,
+    ) -> None:
+        """Record a gate decision; a failure never changes the response.
+
+        Args:
+            event: ``oauth.access.granted`` or ``oauth.access.revoked``.
+            outcome: ``success``, ``refused``, ``failed`` or ``partial``.
+            user_id: Local subject of the change.
+            client_uid: Client UID from the URL, used only for the registry lookup.
+            actor: Authenticated superuser.
+        """
+        try:
+            uid, tenant_id = await self._resolve_client(client_uid)
+            record = project_oauth_event(
+                event,
+                tenant_id,
+                {"outcome": outcome, "user_id": user_id, "client_uid": uid, "actor": actor},
+                fingerprint_key=OAUTH_AUDIT_FINGERPRINT_KEY or None,
+            )
+            auth = self.request.app.get("auth")
+            if auth is None:
+                publish(self.request.app, record)
+            else:
+                await auth.audit_oauth(self.request.app, record)
+        except Exception as e:  # pylint: disable=W0703
+            logger.warning("OAuth2 gate: audit failed: %s", type(e).__name__)
+
+    async def _resolve_client(self, client_uid: str) -> tuple[str | None, int | None]:
+        """Return the registered UID and owning tenant, or ``(None, None)``."""
+        storage = getattr(self._provider(), "client_storage", None)
+        if storage is None:
+            return None, None
+        try:
+            client = await storage.get_client(client_uid, request=self.request)
+        except Exception as e:  # pylint: disable=W0703
+            logger.warning("OAuth2 gate: audit client lookup failed: %s", type(e).__name__)
+            return None, None
+        if client is None:
+            return None, None
+        return client.client_id, client.tenant_id
