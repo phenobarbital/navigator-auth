@@ -107,7 +107,8 @@ def get_jwk(kid, tenant_id=None, discovery_url=None, jwks_url=None) -> dict: ...
 ### Does NOT Exist
 - ~~`identity_or_session`~~ — you create it
 - ~~`get_session` imported in `navigator_auth/backends/api.py`~~ — add `from navigator_session import get_session`
-- ~~`APIKeyAuth._decode_key`~~ — not on `dev`
+- Correction (worker): `APIKeyAuth._decode_key` DOES exist (`navigator_auth/backends/api.py`); it stays out of
+  scope. The spec's "six call sites" is a miscount: its §6 and this task list seven.
 - ~~a `user` lookup in `_bearer_user`~~ — you add it
 
 ---
