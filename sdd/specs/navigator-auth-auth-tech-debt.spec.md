@@ -183,7 +183,7 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 - **Issues**: `issue:02a14cd6583f`, `issue:c0cf503f1f51`, and the `auth.py` part of `issue:235edcc9b742`
 - **Files**: `navigator_auth/auth.py`, `navigator_auth/handlers/recovery/revoke.py`,
-  `tests/test_basic_auth.py`, `wiki/users/session-invalidation.md`
+  `tests/test_basic_auth.py`, `CHANGELOG.md`
 - **Change**:
   - `revoke.py`: module-level `row_owner_id(row: dict) -> Optional[int]` holding the candidate walk;
     `SessionRevoker._row_owner` delegates to the same walk and keeps its `user_ids` filter and behaviour.
@@ -228,6 +228,12 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Change**: the tests of Goal 5. No production code.
 - **Depends on**: M2 (same test file, serialized).
 
+### Module 5: Documentation
+
+- **Files**: `wiki/users/session-invalidation.md`
+- **Change**: the page updates of §10.
+- **Depends on**: M1, M2.
+
 ---
 
 ## 4. Test Specification
@@ -266,6 +272,8 @@ tests:
 - tests/test_resource_credentials_markers.py
 - tests/test_entra_resource_bearer.py
 - tests/test_apikey_authorization.py
+- tests/test_bearer_session_user.py
+- tests/test_jwks_cache.py
 markers: none
 
 ### Test Data / Fixtures
@@ -440,3 +448,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2027-01-01 | Jesus Lara | Authored by `/sdd-fix` from `fixgroup:4790b4e44cfc`; owner decisions recorded; approved |
+| 0.2 | 2027-01-01 | Jesus Lara | Task decomposition: documentation as Module 5; two M3 test files added to the Validation Contract |
