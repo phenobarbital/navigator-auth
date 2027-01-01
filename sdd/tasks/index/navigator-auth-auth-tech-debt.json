@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2027-01-01T00:00:00Z",
-  "completed_at": null,
+  "completed_at": "2027-01-01T23:40:11+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -91,7 +91,7 @@
       "feature_id": "FEAT-154",
       "feature": "navigator-auth-auth-tech-debt",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -101,8 +101,9 @@
       "parallelism_notes": "Modifies navigator_auth/auth.py (_bearer_user, resource_middleware), last modified by TASK-463; its test files are touched by no other task.",
       "assigned_to": null,
       "started_at": "2027-01-01T02:10:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-464-feat144-review-remarks.md"
+      "completed_at": "2027-01-01T23:40:11+00:00",
+      "file": "sdd/tasks/completed/TASK-464-feat144-review-remarks.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-465",

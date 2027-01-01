@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-154 — Auth middleware and logout fixes from the ledger
 **Spec**: `sdd/specs/navigator-auth-auth-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-463
@@ -306,10 +306,17 @@ See the blueprint "Tests" block.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-464
+- Feature: navigator-auth-auth-tech-debt
+- Implementation SHA: a034bfcd291cc31fe3832b10c3577a303241a5d0
+- Closed at (UTC): 2027-01-01T23:40:11+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| notes | identity_or_session takes the caller's get_session as reader (owner approved); spec says seven call sites now; no new failures in the 30 test files that patch get_session |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 3 (gpt-6.2-sol, sonnet, gpt-6.2-sol) · Duration: 202s (last attempt) · Tokens: n/a |
+| validation | merge tier: 554 passed, 2 skipped, exit 0 |
