@@ -12,12 +12,13 @@ Requirements:
 """
 
 import asyncio
+import copy
 import hashlib
 import base64
 import json
 import secrets
 import warnings
-from unittest.mock import ANY, AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock
 import pytest
 import pytest_asyncio
 from aiohttp import web
@@ -26,7 +27,11 @@ from multidict import CIMultiDict
 from redis.exceptions import RedisError
 from navigator_session import SESSION_ID, SESSION_KEY
 from navigator_auth.backends import abstract, basic
+from navigator_auth.backends.abstract import VERIFIED_LOGIN_KEY, mark_verified_login
+from navigator_auth.backends.adfs import ADFSAuth
 from navigator_auth.backends.basic import BASIC_HEADER_LOGIN, BasicAuth
+from navigator_auth.backends.oauth2.backend import Oauth2Provider
+from navigator_auth.backends.troc import TrocToken
 from navigator_auth.exceptions import (
     FailedAuth,
     IdentityStoreUnavailable,
@@ -2281,6 +2286,87 @@ async def test_check_credentials_after_mixed_login(
     row["_verified_non_password_login"] = True
     await redis.set(key, storage._encoder(row), keepttl=True)
     assert (await _refresh(live_app, first["refresh_token"])).status == 401
+
+
+async def _other_login(backend: BasicAuth, method: str, request: web.Request, user, same_user: bool = True) -> dict:
+    """Write the shared session row through the real code of another login backend."""
+    username = user["username"]
+    if method == "oauth2":
+        provider = Oauth2Provider.__new__(Oauth2Provider)
+        provider.logger = backend.logger
+        provider._session_storage = lambda request: request.app["auth"].session.storage
+        session = await provider._create_user_session(request, user)
+        return {SESSION_ID: session.session_id}
+    record = copy.copy(user)
+    record.email = username
+    if not same_user:
+        record.username = "somebody-else"
+    cls = TrocToken if method == "troc" else ADFSAuth
+    other = cls(user_model=Mock(), identity=backend._idp)
+    other._app, other._callbacks = backend._app, None
+    if method == "troc":
+        other.get_payload = AsyncMock(return_value="ticket")
+        other.get_token = AsyncMock(return_value=({}, user["user_id"]))
+        other._authorized_user = AsyncMock(return_value=record)
+        other._consume_token = AsyncMock()
+        return await other.authenticate(request)
+    other._idp = Mock(wraps=backend._idp, get_user=AsyncMock(return_value=record))
+    data, uid = other.build_user_info({"upn": username, "email": username}, "provider-token", {"username": "upn"})
+    assert uid == username
+    result = await other.validate_user_info(request, uid, data, "provider-token")
+    return {**result, SESSION_ID: request[SESSION_ID]}
+
+
+@pytest.mark.parametrize("method", ["adfs", "troc", "oauth2"])
+async def test_check_credentials_after_other_backend_login(
+    live_app: TestClient, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A login of another backend that replaces the shared row keeps the password bearer valid."""
+    first = await _login(live_app)
+    backend = _basic_backend(live_app)
+
+    async def other(request, user, extra=None, expiration=None):
+        return await _other_login(backend, method, request, user)
+
+    monkeypatch.setattr(backend, "open_session", other)
+    second = await _login(live_app)
+    assert first[SESSION_ID] == second[SESSION_ID]
+    assert VERIFIED_LOGIN_KEY not in json.dumps(second)
+    redis = await _session_redis(live_app)
+    storage = live_app.server.app["auth"].session.storage
+    row = storage._decoder(await redis.get(f"session:{first[SESSION_ID]}"))
+    assert row[VERIFIED_LOGIN_KEY] is True
+    assert not row.get("login_generation")
+
+    response = await _check_credentials(live_app, first["token"])
+    assert response.status == 200, await response.text()
+    assert (await _refresh(live_app, first["refresh_token"])).status == 401
+
+
+@pytest.mark.parametrize("method", ["adfs", "troc"])
+async def test_check_credentials_refuses_row_of_another_user(
+    live_app: TestClient, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """An identity equal to the username of a different local user proves nothing."""
+    first = await _login(live_app)
+    backend = _basic_backend(live_app)
+
+    async def other(request, user, extra=None, expiration=None):
+        return await _other_login(backend, method, request, user, same_user=False)
+
+    monkeypatch.setattr(backend, "open_session", other)
+    second = await _login(live_app)
+    assert first[SESSION_ID] == second[SESSION_ID]
+    assert (await _check_credentials(live_app, first["token"])).status == 401
+
+
+async def test_mark_verified_login_discards_a_supplied_mark() -> None:
+    """The mark never comes from the login data itself."""
+    data = {VERIFIED_LOGIN_KEY: True}
+    mark_verified_login(data, "provider-id", {"username": "alice"})
+    assert VERIFIED_LOGIN_KEY not in data
+    mark_verified_login(data, None, {})
+    assert VERIFIED_LOGIN_KEY not in data
 
 
 async def test_check_credentials_after_two_password_logins(live_app: TestClient):

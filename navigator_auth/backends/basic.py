@@ -17,7 +17,7 @@ from redis.exceptions import RedisError
 # Authenticated Entity
 from .. import conf as auth_conf
 from ..conf import AUTH_EXCLUDE_LIST_KEY, BASIC_USER_MAPPING
-from .abstract import BaseAuthBackend, user_is_active
+from .abstract import VERIFIED_LOGIN_KEY, BaseAuthBackend, user_is_active
 from .oauth2.code_backend import AccessTokenStorage
 from .oauth2.dcr import parse_rate_limit
 from ..exceptions import (
@@ -509,13 +509,13 @@ class BasicAuth(BaseAuthBackend):
             userdata.update(extra)
             userdata[AUTH_SESSION_OBJECT].update(extra)
         # Only the trusted backend-supplied method can establish provenance.
-        userdata.pop("_verified_non_password_login", None)
-        userdata[AUTH_SESSION_OBJECT].pop("_verified_non_password_login", None)
+        userdata.pop(VERIFIED_LOGIN_KEY, None)
+        userdata[AUTH_SESSION_OBJECT].pop(VERIFIED_LOGIN_KEY, None)
         login_extra = extra or {}
         if login_extra.get("auth_method") == "passkey" or (
             login_extra.get("auth_method") == "basic" and login_extra.get("auth_origin")
         ):
-            userdata["_verified_non_password_login"] = True
+            userdata[VERIFIED_LOGIN_KEY] = True
         # FEAT-126 TASK-266 — a fresh random generation per eligible login is
         # bound to the session and the bearer proof, so a later refresh can
         # tell separate logins apart even when storage reuses a SID.
@@ -527,7 +527,7 @@ class BasicAuth(BaseAuthBackend):
         ### saving User data into session:
         session = await self.remember(request, username, userdata, usr, record=user)
         userdata = {**userdata}
-        userdata.pop("_verified_non_password_login", None)
+        userdata.pop(VERIFIED_LOGIN_KEY, None)
         if generation is not None:
             session["login_generation"] = generation
         payload = {
@@ -790,6 +790,6 @@ class BasicAuth(BaseAuthBackend):
         # Credential checks accept another completed login; renewal requires the matching generation.
         if claims.get("login_generation") is not None:
             same = same and (
-                bool(session.get("login_generation")) or session.get("_verified_non_password_login") is True
+                bool(session.get("login_generation")) or session.get(VERIFIED_LOGIN_KEY) is True
             )
         return session if same else None
