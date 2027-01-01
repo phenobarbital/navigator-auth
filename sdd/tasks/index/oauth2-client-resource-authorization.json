@@ -190,7 +190,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -201,8 +201,9 @@
       "parallelism_notes": "Exercise Redis transactions in a unique namespace with deterministic expiry. Indexes the tenant and origin fields on refresh and JTI records from TASK-443. Shares code_backend.py and tests the bucket operations from TASK-447.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:51:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-448-oauth-target-indexes.md"
+      "completed_at": "2027-01-01T22:41:00+00:00",
+      "file": "sdd/tasks/completed/TASK-448-oauth-target-indexes.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-449",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-443, TASK-447
@@ -205,6 +205,16 @@ Exercise v2 completeness, v3 round trips, concurrent bucket updates, old consent
 
 ## Completion Note
 
-Pending implementation and verification.
 
-Earlier block (execution a4588085) resolved with owner approval: the anchor now points at `AccessTokenStorage` and the grant serialization test module is in scope.
+- Task: TASK-448
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: 75d4335d67d810fa1663353eb8698b977e635f84
+- Closed at (UTC): 2027-01-01T22:41:00+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_oauth2_resource_storage.py (live Redis tests skipped) :: command=pytest tests/test_oauth2_resource_storage.py -q :: prerequisite=OAUTH_TEST_REDIS_URL (isolated test Redis) |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 2 · Duration: 643s · Tokens: n/a |
