@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
+from redis import ResponseError, WatchError
 
 from navigator_auth.backends.oauth2 import backend
 from navigator_auth.backends.oauth2.code_backend import (
@@ -47,7 +48,12 @@ class _Pipeline:
 
     def __init__(self, redis):
         self.redis = redis
-        self.results = []
+        self.commands = []
+        self.watched = {}
+        self.in_multi = False
+
+    def __len__(self):
+        return len(self.commands)
 
     async def __aenter__(self):
         return self
@@ -55,72 +61,186 @@ class _Pipeline:
     async def __aexit__(self, exc_type, exc, traceback):
         return False
 
-    def set(self, key, value, **kwargs):
-        self.redis.data[key] = value
-        self.redis.writes.append(value)
-        self.results.append(True)
-        return self
-
-    def sadd(self, key, value):
-        self.results.append(True)
-        return self
-
-    def expire(self, key, ttl):
-        self.results.append(True)
-        return self
-
-    def hset(self, key, *args, **kwargs):
-        self.results.append(True)
-        return self
-
-    def delete(self, key):
-        self.redis.data.pop(key, None)
-        self.results.append(True)
-        return self
-
     def multi(self):
-        return None
+        self.in_multi = True
 
     async def watch(self, *keys):
-        return None
+        for key in keys:
+            await self.redis.exists(key)
+            self.watched.setdefault(key, self.redis.versions.get(key, 0))
 
-    async def get(self, key):
-        return self.redis.data.get(key)
+    def __getattr__(self, name):
+        def command(*args, **kwargs):
+            operation = getattr(self.redis, name)
+            if self.watched and not self.in_multi:
+                return operation(*args, **kwargs)
+            self.commands.append((operation, args, kwargs))
+            return self
 
-    async def exists(self, key):
-        return int(key in self.redis.data)
-
-    async def pttl(self, key):
-        return 60_000
-
-    async def ttl(self, key):
-        return 60
+        return command
 
     async def execute(self):
-        return self.results
+        for key, version in self.watched.items():
+            await self.redis.exists(key)
+            if self.redis.versions.get(key, 0) != version:
+                raise WatchError
+        return [await operation(*args, **kwargs) for operation, args, kwargs in self.commands]
 
 
 class _Redis:
     """Small fake covering the grant storage operations under test."""
 
-    def __init__(self):
+    def __init__(self, now=None):
         self.data = {}
         self.writes = []
+        self.versions = {}
+        self.deadlines = {}
+        self.sorted_sets = set()
+        self.now_ms = int((now or datetime.now()).timestamp() * 1000)
 
     async def get(self, key):
+        if self.deadlines.get(key, self.now_ms + 1) <= self.now_ms:
+            await self.delete(key)
         return self.data.get(key)
 
-    async def set(self, key, value, *, nx=False, xx=False, **kwargs):
-        if nx and key in self.data:
-            return False
-        if xx and key not in self.data:
+    def _changed(self, key):
+        self.versions[key] = self.versions.get(key, 0) + 1
+
+    async def exists(self, key):
+        return int(await self.get(key) is not None)
+
+    async def set(self, key, value, *, nx=False, xx=False, ex=None, px=None, pxat=None, keepttl=False):
+        present = await self.exists(key)
+        if (nx and present) or (xx and not present):
             return False
         self.data[key] = value
+        self.sorted_sets.discard(key)
+        if not keepttl:
+            self.deadlines.pop(key, None)
+        expiry = pxat if pxat is not None else self.now_ms + (px or (ex or 0) * 1000)
+        if pxat is not None or px is not None or ex is not None:
+            self.deadlines[key] = expiry
         self.writes.append(value)
+        self._changed(key)
         return True
 
+    async def delete(self, *keys):
+        deleted = 0
+        for key in keys:
+            if self.data.pop(key, None) is not None:
+                deleted += 1
+                self._changed(key)
+            self.sorted_sets.discard(key)
+            self.deadlines.pop(key, None)
+        return deleted
+
     async def ttl(self, key):
-        return -2
+        ttl = await self.pttl(key)
+        return ttl // 1000 if ttl >= 0 else ttl
+
+    async def pttl(self, key):
+        if not await self.exists(key):
+            return -2
+        # Older tests seed strings directly without modelling their expiration.
+        return self.deadlines.get(key, self.now_ms + 60_000) - self.now_ms
+
+    async def time(self):
+        return self.now_ms // 1000, (self.now_ms % 1000) * 1000
+
+    async def type(self, key):
+        value = await self.get(key)
+        if value is None:
+            return "none"
+        if key in self.sorted_sets:
+            return "zset"
+        return {dict: "hash", set: "set", str: "string"}[type(value)]
+
+    async def expire(self, key, ttl):
+        return await self.pexpireat(key, self.now_ms + ttl * 1000)
+
+    async def pexpireat(self, key, deadline):
+        if not await self.exists(key):
+            return False
+        self.deadlines[key] = deadline
+        self._changed(key)
+        return True
+
+    async def sadd(self, key, value):
+        members = self.data.setdefault(key, set())
+        added = int(value not in members)
+        members.add(value)
+        self._changed(key)
+        return added
+
+    async def srem(self, key, value):
+        members = self.data.get(key, set())
+        if value not in members:
+            return 0
+        members.remove(value)
+        self._changed(key)
+        return 1
+
+    async def hset(self, key, field=None, value=None, *, mapping=None):
+        fields = self.data.setdefault(key, {})
+        previous = len(fields)
+        fields.update(mapping if mapping is not None else {field: value})
+        self._changed(key)
+        return len(fields) - previous
+
+    async def hget(self, key, field):
+        return (await self.get(key) or {}).get(field)
+
+    async def hexists(self, key, field):
+        return await self.hget(key, field) is not None
+
+    async def _zset(self, key):
+        kind = await self.type(key)
+        if kind == "none":
+            return {}
+        if kind != "zset":
+            raise ResponseError("Wrong value type")
+        return self.data[key]
+
+    async def zadd(self, key, mapping, *, gt=False):
+        scores = await self._zset(key)
+        new = len(mapping.keys() - scores.keys())
+        for member, score in mapping.items():
+            if not gt or member not in scores or score > scores[member]:
+                scores[member] = float(score)
+        self.data[key] = scores
+        self.sorted_sets.add(key)
+        self._changed(key)
+        return new
+
+    async def zrange(self, key, start, end, *, withscores=False):
+        scores = await self._zset(key)
+        ordered = sorted(scores.items(), key=lambda entry: (entry[1], entry[0]))
+        stop = end + 1 if end >= 0 else len(ordered) + end + 1
+        entries = ordered[start:stop]
+        return entries if withscores else [member for member, _ in entries]
+
+    async def zscore(self, key, member):
+        return (await self._zset(key)).get(member)
+
+    async def zcard(self, key):
+        return len(await self._zset(key))
+
+    async def zrem(self, key, *members):
+        scores = await self._zset(key)
+        selected = scores.keys() & set(members)
+        for member in selected:
+            del scores[member]
+        if selected:
+            self._changed(key)
+        if not scores:
+            await self.delete(key)
+        return len(selected)
+
+    async def zremrangebyscore(self, key, minimum, maximum):
+        scores = await self._zset(key)
+        return await self.zrem(
+            key, *(member for member, score in scores.items() if float(minimum) <= score <= float(maximum))
+        )
 
     def pipeline(self, transaction=True):
         return _Pipeline(self)
