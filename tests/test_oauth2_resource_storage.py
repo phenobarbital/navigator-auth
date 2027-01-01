@@ -105,8 +105,12 @@ async def test_legacy_reader_and_device_cas(store) -> None:
     redis_devices.user_index_prefix = f"test:{namespace}:device-user:"
     for devices in (MemoryDeviceCodeStorage(), redis_devices):
         device = OauthDeviceCode(
-            device_code="sample", user_code="BCDFGHJK", client_id=namespace,
-            tenant_id=1, resource=TARGET, expires_at=deadline,
+            device_code="sample",
+            user_code="BCDFGHJK",
+            client_id=namespace,
+            tenant_id=1,
+            resource=TARGET,
+            expires_at=deadline,
         )
         await devices.save(device)
         approved = device.model_copy(update={"status": DeviceCodeStatus.APPROVED, "user_id": 7})

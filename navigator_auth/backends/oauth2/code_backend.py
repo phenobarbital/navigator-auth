@@ -904,9 +904,7 @@ class AccessTokenStorage:
                     continue
         raise RuntimeError("Issuance revocation did not commit")
 
-    async def revoke_resource_tokens(
-        self, tenant_id: int, resource: str, *, client_uid: str | None
-    ) -> tuple[int, int]:
+    async def revoke_resource_tokens(self, tenant_id: int, resource: str, *, client_uid: str | None) -> tuple[int, int]:
         """Return confirmed access and refresh counts after a durable policy withdrawal.
 
         A resource withdrawal includes implicit registrations found in the resource
@@ -933,9 +931,7 @@ class AccessTokenStorage:
         except (redis.RedisError, ValueError, OverflowError):
             raise RuntimeError("OAuth target cleanup failed") from None
 
-    async def _drain_target_pair(
-        self, tenant_id: int, resource: str, client_uid: str, pairs: str
-    ) -> tuple[int, int]:
+    async def _drain_target_pair(self, tenant_id: int, resource: str, client_uid: str, pairs: str) -> tuple[int, int]:
         owner = (tenant_id, resource, client_uid)
         base = _target_key(*owner)
         indexes = (f"{base}:jtis", f"{base}:refresh")
@@ -956,7 +952,9 @@ class AccessTokenStorage:
                         writes = []
                         for family, entries in enumerate(rows):
                             for member, score in entries:
-                                write = await self._target_revocation(pipe, owner, member, score, is_refresh=family == 1)
+                                write = await self._target_revocation(
+                                    pipe, owner, member, score, is_refresh=family == 1
+                                )
                                 if write is not None:
                                     confirmed[family] += 1
                                     if write[2]:

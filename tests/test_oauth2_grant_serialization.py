@@ -238,8 +238,9 @@ class _Redis:
 
     async def zremrangebyscore(self, key, minimum, maximum):
         scores = await self._zset(key)
-        return await self.zrem(key, *(member for member, score in scores.items()
-                                     if float(minimum) <= score <= float(maximum)))
+        return await self.zrem(
+            key, *(member for member, score in scores.items() if float(minimum) <= score <= float(maximum))
+        )
 
     def pipeline(self, transaction=True):
         return _Pipeline(self)
