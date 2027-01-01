@@ -238,7 +238,10 @@ async def test_registration_or_registry_unavailable(policy, caplog) -> None:
     assert (await decide(FakeConn(), make_client("other"))).reason == "no_registration"
     assert (await decide(FakeConn(), make_client(tenant_id=3))).reason == "no_registration"
 
-    for changes, reason in (({"is_active": False}, "resource_inactive"), ({"cleanup_pending": True}, "resource_inactive")):
+    for changes, reason in (
+        ({"is_active": False}, "resource_inactive"),
+        ({"cleanup_pending": True}, "resource_inactive"),
+    ):
         conn = FakeConn()
         conn.targets[(1, URI)].update(changes)
         assert (await decide(conn)).reason == reason
