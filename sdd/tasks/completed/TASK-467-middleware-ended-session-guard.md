@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-155 — BasicAuth ended-session enforcement in middleware and credential check
 **Spec**: `sdd/specs/backends-basic-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -269,4 +269,14 @@ async def test_middleware_fallback_session_never_reuses_ended_session_id(live_ap
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented by coder seat `gpt-6.2-sol` (codex) in commit `9fb9255d`, fast-forwarded onto the feature branch outside the
+sdd-coder engine with the owner's explicit approval.
+
+- **Why outside the engine**: engine task-tier validation was red (183 passed, 6 skipped, 136 errors, 0 failed; every error a
+  refused PostgreSQL connection inside the sandbox), and the same-seat repair crashed with `Argument list too long`
+  (`issue:1bc12e4ba782`).
+- **Tests**: run by the owner outside the sandbox, with live services, on the same content: `test_basic_auth` 202 passed 1 skipped,
+  `test_auth_middleware_exempt_userdata` 2 passed, `test_mfa_review_fixes_oauth2` 17 passed, `test_troctoken_impersonation`
+  69 passed, `test_session_invalidation` 34 passed.
+- **Lint**: no errors; formatting of `navigator_auth/auth.py` skipped (`out_of_scope`), Ruff not configured.
+- **Difference from blueprint**: the session lookup error is logged by exception type only.

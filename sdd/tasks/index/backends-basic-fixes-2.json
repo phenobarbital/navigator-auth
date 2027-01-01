@@ -40,7 +40,7 @@
       "feature_id": "FEAT-155",
       "feature": "backends-basic-fixes-2",
       "spec": "sdd/specs/backends-basic-fixes-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -48,8 +48,9 @@
       "parallelism_notes": "No dependencies: modifies navigator_auth/auth.py and appends middleware integration tests to tests/test_basic_auth.py.",
       "assigned_to": null,
       "started_at": "2027-01-01T04:20:34+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-467-middleware-ended-session-guard.md"
+      "completed_at": "2027-01-01T22:38:42+00:00",
+      "file": "sdd/tasks/completed/TASK-467-middleware-ended-session-guard.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-468",
