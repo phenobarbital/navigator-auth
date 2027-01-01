@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import make_mocked_request
 
 from navigator_auth import AuthHandler
 from navigator_auth.abac.middleware import abac_middleware
@@ -134,7 +133,6 @@ async def test_backend_exceptions_honour_allow_anonymous():
 
     app = web.Application()
     for handler, expected in ((public, True), (private, False)):
-        match_info = MagicMock()
-        match_info.handler = handler
-        request = make_mocked_request("GET", "/anything", app=app, match_info=match_info)
+        request = _make_request(app, "GET", "/anything")
+        request.match_info.handler = handler
         assert await BaseAuthBackend.verify_exceptions(MagicMock(), request) is expected
