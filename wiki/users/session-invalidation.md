@@ -246,9 +246,10 @@ the tokens of the old session stay refused by this route. A session Redis that c
 Other protected routes behave differently: a token that is not revoked and not an impersonation opens a new session there when its own is gone.
 To end access, revoke the token (logout with the bearer) or use the invalidation call above.
 
-When the application runs with `secure_cookies=False`, a request to a protected route without a bearer token
-answers `401`, even if it carries a session cookie: the cookie is not read in that mode, and cookie sessions
-are honoured only with `secure_cookies=True`. Send the bearer token instead.
+When the application runs with `secure_cookies=False`, a request to a protected route that has no bearer token,
+and that no authentication backend has identified (an API key, for example), answers `401`. A session cookie
+does not help: the cookie is not read in that mode, and cookie sessions are honoured only with
+`secure_cookies=True`.
 
 ## Logout
 
