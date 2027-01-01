@@ -59,6 +59,14 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
 | `navigator_auth/backends/oauth2/client_backend.py:98` | `MemoryClientStorage.reap_unused_dcr_clients` | `async def reap_unused_dcr_clients( self, ttl: int, *, is_used=None, request: Optional[web.Request] = None, ) -> int:` |
 | `navigator_auth/backends/oauth2/client_backend.py:147` | `RedisClientStorage.reap_unused_dcr_clients` | `async def reap_unused_dcr_clients( self, ttl: int, *, is_used=None, request: Optional[web.Request] = None, ) -> int:` |
 
+### Delivered by TASK-444 and TASK-449 (use, do not recreate)
+
+- `project_oauth_event(event, tenant_id, fields, *, fingerprint_key)` — `navigator_auth/events/types.py`.
+  Events `oauth.client.registered` and `oauth.client.reaped`; allowed keys are in `OAUTH_EVENT_FIELDS`.
+- `AuthHandler.audit_oauth(app, event)` — `navigator_auth/auth.py`, reached as `app["auth"]`. It publishes and
+  writes the audit record; producers go through it.
+- `OAUTH_AUDIT_FINGERPRINT_KEY` — `navigator_auth/conf.py`.
+
 ### Does NOT Exist
 
 - M4 — `bind_resource` (commands and cleanup). Query `rg 'bind_resource' navigator_auth tests`.
