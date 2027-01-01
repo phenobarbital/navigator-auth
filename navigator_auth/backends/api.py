@@ -17,6 +17,7 @@ from typing import Any, Optional
 from uuid import UUID
 import orjson
 from aiohttp import web
+from navigator_session import get_session
 from ..authorizations._client_ip import get_client_ip, parse_proxies
 from ..libs.cipher import Cipher
 from ..libs.json import json_encoder
@@ -72,6 +73,24 @@ def resource_identity(request: web.Request) -> Optional[dict]:
     if request.get(RESOURCE_AUTH_DONE) is True and request.get(AUTH_MECHANISM_KEY) in mechanisms:
         return _ResourceIdentity(request["userdata"], request.user)
     return None
+
+
+async def identity_or_session(
+    request: web.Request, *, reader: Optional[Callable[..., Awaitable[Any]]] = None, **session_kwargs: Any
+) -> Any:
+    """Return the resource identity of the request, else its session.
+
+    An API-key or Entra credential has no session, so its identity always wins, even beside a cookie.
+
+    Args:
+        request: The current request.
+        reader: Session reader of the calling module; ``get_session`` when omitted.
+        **session_kwargs: Passed to the reader when there is no resource identity.
+    """
+    identity = resource_identity(request)
+    if identity is not None:
+        return identity
+    return await (reader or get_session)(request, **session_kwargs)
 
 
 def route_marked(request: web.Request, marker: str) -> bool:

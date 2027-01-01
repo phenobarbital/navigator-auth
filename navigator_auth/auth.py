@@ -2292,7 +2292,11 @@ class AuthHandler:
             except web.HTTPUnauthorized as error:
                 scheme = request.headers.get(hdrs.AUTHORIZATION, "").split(None, 1)[:1]
                 transport = "basic" if [word.lower() for word in scheme] == ["basic"] else "header"
-                await backend._record_usage(request, "invalid", None, error.status, transport=transport)
+                if entra_marked and not basic_marked and APIKeyAuth._explicit_key(request)[0] is None:
+                    # No key was presented on an Entra-only route: the refusal belongs to the Entra rule.
+                    await self._audit_entra_resource(request, "invalid", error.status)
+                else:
+                    await backend._record_usage(request, "invalid", None, error.status, transport=transport)
                 raise
             if transport is not None:
 
@@ -2394,7 +2398,7 @@ class AuthHandler:
         return audience[1] in RESOURCE_ROUTE_AUDIENCES
 
     async def _bearer_user(self, payload: dict) -> Any:
-        """Load the user a bearer payload names: username claim, else numeric user id, else email.
+        """Load the user a bearer payload names: username, else numeric user id (or ``user`` claim), else email.
 
         A numeric user id is never looked up as a username: another account may be named that number.
         """
@@ -2403,6 +2407,8 @@ class AuthHandler:
         user_id = payload.get(self._idp.userid_attribute)
         if str(user_id).isdecimal():
             return await self._idp.user_from_id(int(user_id))
+        if user_id is None and str(payload.get("user")).isdecimal():
+            return await self._idp.user_from_id(int(payload["user"]))
         if uid := user_id or payload.get("email"):
             return await self._idp.get_user(str(uid))
         return None
