@@ -895,8 +895,26 @@ class Oauth2Provider(BaseAuthBackend):
         request[self.session_key_property] = identity
         session_data = {
             self.session_key_property: identity,
-            "user": jsonpickle.encode(user),
         }
+        # ``user`` is a stored account resolved by the caller: only its own
+        # positive integer id marks the session as locally resolved.
+        if isinstance(user, dict):
+            owner_id = user.get(self.userid_attribute)
+        else:
+            try:
+                owner_id = user[self.userid_attribute]
+            except (KeyError, TypeError, AttributeError):
+                owner_id = getattr(user, self.userid_attribute, None)
+        if type(owner_id) is int and owner_id > 0:
+            for key, value in (("user_id", owner_id), ("local_user_resolved", True)):
+                session_data[key] = value
+                if isinstance(user, dict):
+                    user[key] = value
+                try:
+                    setattr(user, key, value)
+                except (AttributeError, TypeError, ValueError):
+                    pass
+        session_data["user"] = jsonpickle.encode(user)
         try:
             session = await storage.new_session(request, session_data, response=response)
         except TypeError:

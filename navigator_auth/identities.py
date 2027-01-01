@@ -4,6 +4,7 @@ from dataclasses import InitVar
 from slugify import slugify
 from datamodel import BaseModel, Column
 from datamodel.exceptions import ValidationError
+from navigator_session import AUTH_SESSION_OBJECT
 
 
 class AuthBackend(BaseModel):
@@ -180,6 +181,45 @@ class Program(BaseModel):
     class Meta:
         strict = True
         frozen = False
+
+
+#: Fields that prove local account resolution. Only a server-side account lookup
+#: may set them; they are stripped from provider, partner and caller attributes.
+LOCAL_IDENTITY_FIELDS = ("user_id", "local_user_resolved")
+
+
+def strip_local_identity(data: Mapping) -> dict:
+    """Return a copy of untrusted attributes without the local identity fields.
+
+    Args:
+        data: Provider, partner or caller supplied attributes.
+
+    Returns:
+        A new dict; a nested session object is cleaned too.
+    """
+    clean = {key: value for key, value in data.items() if key not in LOCAL_IDENTITY_FIELDS}
+    nested = clean.get(AUTH_SESSION_OBJECT)
+    if isinstance(nested, Mapping):
+        clean[AUTH_SESSION_OBJECT] = strip_local_identity(nested)
+    return clean
+
+
+def local_user_id(user: Any) -> int | None:
+    """Return the verified local positive integer from a trusted session object or mapping.
+
+    Reject booleans, strings, unresolved sessions and provider IDs. Never fall back to id.
+
+    Args:
+        user: A trusted session mapping or session user object.
+
+    Returns:
+        The local ``user_id``, or None when the session is not resolved.
+    """
+    read = user.get if isinstance(user, Mapping) else lambda key: getattr(user, key, None)
+    value = read("user_id")
+    if read("local_user_resolved") is True and type(value) is int and value > 0:
+        return value
+    return None
 
 
 class Identity(BaseModel):
