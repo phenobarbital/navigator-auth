@@ -195,13 +195,22 @@ async def _impersonation_live(...)                                   # TASK-434 
         return self.json_response(response={"impersonation_id": impersonation_id, "status": "ended"}, headers=headers)
 
 # occurrences: 1 (verified: grep -cF 'async def logout(self, request: web.Request):' navigator_auth/handlers/users/session.py)
-# REPLACE `async def logout(self, request: web.Request):` (verified: navigator_auth/handlers/users/session.py:466) — docstring, and one new first statement; the existing body follows unchanged
+# REPLACE the whole `async def logout(self, request: web.Request):` method (verified: navigator_auth/handlers/users/session.py:611; owner-approved resolution 2027-01-01, see Completion Note)
     async def logout(self, request: web.Request):
         """Route impersonations through M6 before ordinary invalidation or redirect."""
+        router = request.app.router
+        # keep an application's named "login" route; fall back to the registered "api_login"
+        login = router.named_resources().get("login") or router["api_login"]
+        response = web.Response(status=302, headers={"Location": str(login.url_for())})
         auth = request.app.get("auth")
-        if auth is not None and await auth._logout_impersonation(request, None):
-            return self.redirect(request.app.router["login"].url_for())
+        if auth is not None and await auth._logout_impersonation(request, response):
+            return response  # only after the end is confirmed; carries the expired ticket cookie
+        # FILL IN: the ordinary path as today (session, invalidate, app["session"] = None, the same
+        #   ValueError/RuntimeError -> self.critical(..., status=501) handling), then `return response`
 ```
+
+`BaseHandler` (installed `navigator.views`) has no `redirect()`, and navigator-auth registers no route named `login`
+(only `api_login` / `api_login_post`), so the former `self.redirect(router["login"].url_for())` cannot work.
 **Why**: `get_impersonation` already returns `None` for a malformed or non-canonical id, so "malformed" and "unknown" are the same 404, and both come after the gate. `_logout_impersonation` is added to `AuthHandler` by the block for `auth.py`; it raises 503 itself when the end is not confirmed.
 
 ### `navigator_auth/handlers/__init__.py` (MODIFY)
@@ -298,6 +307,9 @@ async def test_logout_with_unusable_bearer_is_a_noop(case: str) -> None:
 # FILL IN: GET /api/v2/user/logout with only the ticket cookie ends that row and redirects; with the target's
 #   ordinary cookie it behaves as before
 # FILL IN: when the end cannot be confirmed (get_impersonation raising SecurityStateError) both routes answer 503
+# FILL IN (owner-approved 2027-01-01): exercise the real /api/v2/user/logout route with allow_redirects=False —
+#   assert 302 and the Location of the login route ("login" when the app registers it, else api_login); the matching
+#   ticket cookie is expired in the response; an unrelated cookie is neither expired nor overwritten
 ```
 **Why**: `test_bearer_after_session_delete` already drives "delete" and "logout" endings for FEAT-146; extend its assertions to the record instead of duplicating its setup.
 
@@ -372,6 +384,14 @@ When you pick up this task:
 `auth._logout_impersonation(request, None)` from `UserSession.logout` but expires the ticket cookie only when a
 response is passed, so v2 logout leaves the cookie in place, against spec Module 6. Proposed fix: build the
 redirect first, pass it to the helper and return it. Awaiting the owner's decision.
+
+**Resolution (2027-01-01, approved by the owner)**: in `UserSession.logout` build the login redirect first, pass it to
+`_logout_impersonation` and return that same response on confirmed success. Redirect construction was checked:
+`navigator.views.BaseHandler` has no `redirect()` and only `api_login` is registered, so the method builds an aiohttp
+redirect itself, keeping a route named `login` when the application has one and falling back to `api_login`. Normal
+logout, failure handling and JWT behaviour are preserved. Test the real v2 route with redirects disabled, the
+matching ticket cookie's expiry and that unrelated cookies survive. No new signature or file. The blueprint above is
+updated accordingly.
 
 
 *(Agent fills this in when done)*
