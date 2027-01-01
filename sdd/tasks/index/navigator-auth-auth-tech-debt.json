@@ -49,14 +49,14 @@
       "feature_id": "FEAT-154",
       "feature": "navigator-auth-auth-tech-debt",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: first edit of navigator_auth/auth.py (_auth_middleware) and CHANGELOG.md.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:10:18+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-462-middleware-fails-closed.md"
     },
@@ -67,7 +67,7 @@
       "feature_id": "FEAT-154",
       "feature": "navigator-auth-auth-tech-debt",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -76,7 +76,7 @@
       "parallel": true,
       "parallelism_notes": "Modifies navigator_auth/auth.py and CHANGELOG.md, both also modified by TASK-462 (serialized, lower id first).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:10:18+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-463-logout-possession-owner-rule.md"
     },
@@ -87,7 +87,7 @@
       "feature_id": "FEAT-154",
       "feature": "navigator-auth-auth-tech-debt",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -96,7 +96,7 @@
       "parallel": true,
       "parallelism_notes": "Modifies navigator_auth/auth.py (_bearer_user, resource_middleware), last modified by TASK-463; its test files are touched by no other task.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:10:18+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-464-feat144-review-remarks.md"
     },
@@ -107,7 +107,7 @@
       "feature_id": "FEAT-154",
       "feature": "navigator-auth-auth-tech-debt",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "M",
       "depends_on": [
@@ -116,7 +116,7 @@
       "parallel": true,
       "parallelism_notes": "Modifies tests/test_basic_auth.py, to which TASK-463 appends its logout tests; shares no file with TASK-464.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:10:18+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-465-auth-test-cleanups.md"
     },
@@ -127,7 +127,7 @@
       "feature_id": "FEAT-154",
       "feature": "navigator-auth-auth-tech-debt",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -137,7 +137,7 @@
       "parallel": true,
       "parallelism_notes": "Documents the 401 of TASK-462 (_auth_middleware) and the possession rule of TASK-463 (api_logout); only touches wiki/users/session-invalidation.md.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:10:18+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-466-docs-session-invalidation.md"
     }
