@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-155 — BasicAuth ended-session enforcement in middleware and credential check
 **Spec**: `sdd/specs/backends-basic-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-467
