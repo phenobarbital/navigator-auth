@@ -393,6 +393,13 @@ logout, failure handling and JWT behaviour are preserved. Test the real v2 route
 matching ticket cookie's expiry and that unrelated cookies survive. No new signature or file. The blueprint above is
 updated accordingly.
 
+**Second blocker (2027-01-01, reported by the gpt-6.2-sol coder, confirmed by the orchestrator)**: not implemented.
+`/api/v2/user/logout` is a protected route, so `AuthHandler._auth_middleware` hands a dedicated JWT to
+`_impersonated_request` -> `_impersonation_live` (navigator_auth/auth.py:1145), which answers 401 for an ended or
+expired record or an actor who lost eligibility, before `UserSession.logout` runs. This contradicts spec Module 6
+"Logout" (no still-privileged actor required; a terminal row only triggers idempotent cleanup) and TASK-440's repeated
+v2 logout. TASK-439 will put ticket bearers and cookies behind the same kind of gate. Awaiting the owner's decision.
+
 
 *(Agent fills this in when done)*
 
