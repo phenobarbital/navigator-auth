@@ -442,66 +442,164 @@ class RefreshTokenStorage:
 
 
 class GrantStorage:
-    """Redis-backed durable consent grant store (TASK-027)."""
+    """Redis-backed durable consent buckets for each user and registration."""
+
+    _TRANSACTION_ATTEMPTS = 3
 
     def __init__(self, dsn: str = None):
         if not dsn:
             dsn = REDIS_URL
         self.redis = redis.from_url(dsn, decode_responses=True)
         self.prefix = "oauth2:grant:"
+        self.bucket_prefix = "oauth2:grant-buckets:"
         # Index: user_id -> set of client_ids with grants.
         self.user_index_prefix = "oauth2:grant:user:"
 
-    async def save_grant(self, grant) -> bool:
-        """Upsert an OauthGrant for (user_id, client_id)."""
-        key = f"{self.prefix}{grant.user_id}:{grant.client_id}"
-        data = grant.model_dump_json()
-        # Grants don't expire by design (until explicitly revoked).
-        await self.redis.set(key, data)
+    @staticmethod
+    def _bucket_field(resource: str | None) -> str:
+        """Encode targets as JSON strings and the no-target bucket as JSON null."""
+        return json.dumps(resource)
 
-        user_key = f"{self.user_index_prefix}{grant.user_id}"
-        await self.redis.sadd(user_key, grant.client_id)
-        return True
-
-    async def get_grant(self, user_id: int, client_id: str):
-        """Get the OauthGrant for (user_id, client_id), or None."""
+    @classmethod
+    def _decode_bucket(cls, raw: str | None, user_id: int, client_id: str, field: str, *, legacy: bool = False) -> Any:
+        """Read a consent record only when it matches the owner and bucket."""
         from .models import OauthGrant  # avoid circular import
 
-        key = f"{self.prefix}{user_id}:{client_id}"
-        data = await self.redis.get(key)
-        if data:
+        if raw is None:
+            return None
+        try:
+            grant = OauthGrant.model_validate_json(raw, strict=True)
+        except ValueError:
+            return None
+        required = {"user_id", "client_id", "scopes", "revoked"}
+        if not legacy:
+            required.add("resource")
+        if (
+            not required.issubset(grant.model_fields_set)
+            or type(user_id) is not int
+            or grant.user_id <= 0
+            or grant.user_id != user_id
+            or not grant.client_id
+            or grant.client_id != client_id
+            or grant.resource == ""
+            or cls._bucket_field(grant.resource) != field
+            or any(not isinstance(scope, str) for scope in grant.scopes)
+        ):
+            return None
+        return grant
+
+    async def _write_buckets(self, user_id: int, client_id: str, update: dict[str, str] | None = None) -> None:
+        """Migrate any legacy consent and apply an optional one-bucket write."""
+        legacy_key = f"{self.prefix}{user_id}:{client_id}"
+        bucket_key = f"{self.bucket_prefix}{user_id}:{client_id}"
+        user_key = f"{self.user_index_prefix}{user_id}"
+        no_target = self._bucket_field(None)
+
+        for _ in range(self._TRANSACTION_ATTEMPTS):
             try:
-                return OauthGrant(**json.loads(data))
-            except Exception as e:
-                logger.error("Error decoding grant from Redis: %s", e)
+                async with self.redis.pipeline(transaction=True) as pipe:
+                    await pipe.watch(legacy_key, bucket_key, user_key)
+                    legacy_type = await pipe.type(legacy_key)
+                    if legacy_type == "none" and update is None:
+                        return
+                    # Check types before EXEC, which does not roll back individual command errors.
+                    bucket_type = await pipe.type(bucket_key)
+                    if (
+                        legacy_type not in {"none", "string"}
+                        or bucket_type not in {"none", "hash"}
+                        or await pipe.type(user_key) not in {"none", "set"}
+                    ):
+                        raise RuntimeError("Invalid OAuth consent storage format")
+
+                    writes = dict(update or {})
+                    if (
+                        legacy_type == "string"
+                        and no_target not in writes
+                        and not await pipe.hexists(bucket_key, no_target)
+                    ):
+                        raw = await pipe.get(legacy_key)
+                        grant = self._decode_bucket(raw, user_id, client_id, no_target, legacy=True)
+                        if grant and not grant.revoked and grant.revoked_at is None:
+                            writes[no_target] = grant.model_dump_json()
+
+                    pipe.multi()
+                    if writes:
+                        pipe.sadd(user_key, client_id)
+                        pipe.hset(bucket_key, mapping=writes)
+                    elif bucket_type == "none":
+                        pipe.srem(user_key, client_id)
+                    if legacy_type == "string":
+                        pipe.delete(legacy_key)
+                    await pipe.execute()
+                    return
+            except redis.WatchError:
+                continue
+            except (redis.RedisError, UnicodeError):
+                raise RuntimeError("OAuth consent write failed") from None
+        raise RuntimeError("OAuth consent write did not commit")
+
+    async def save_grant(self, grant) -> bool:
+        """Atomically update one validated bucket and its user index."""
+        data = grant.model_dump_json()
+        field = self._bucket_field(grant.resource)
+        if self._decode_bucket(data, grant.user_id, grant.client_id, field) is None:
+            raise ValueError("Invalid OAuth consent grant")
+        await self._write_buckets(grant.user_id, grant.client_id, {field: data})
+        return True
+
+    async def get_grant(self, user_id: int, client_id: str, *, resource: str | None = None):
+        """Return the active grant for the exact resource bucket, if any."""
+        if resource is None:
+            await self._write_buckets(user_id, client_id)
+        key = f"{self.bucket_prefix}{user_id}:{client_id}"
+        field = self._bucket_field(resource)
+        try:
+            data = await self.redis.hget(key, field)
+        except UnicodeError:
+            return None
+        except redis.RedisError:
+            raise RuntimeError("OAuth consent lookup failed") from None
+        grant = self._decode_bucket(data, user_id, client_id, field)
+        if grant and not grant.revoked and grant.revoked_at is None:
+            return grant
         return None
 
     async def revoke_grant(self, user_id: int, client_id: str) -> bool:
-        """Soft-revoke a grant by marking revoked=True."""
-
-        obj = await self.get_grant(user_id, client_id)
-        if not obj:
-            return False
-
-        obj.revoked = True
-        obj.revoked_at = _now()
-
-        key = f"{self.prefix}{user_id}:{client_id}"
-        await self.redis.set(key, obj.model_dump_json())
-        return True
+        """Withdraw every bucket and the legacy value for one registration."""
+        legacy_key = f"{self.prefix}{user_id}:{client_id}"
+        bucket_key = f"{self.bucket_prefix}{user_id}:{client_id}"
+        user_key = f"{self.user_index_prefix}{user_id}"
+        for _ in range(self._TRANSACTION_ATTEMPTS):
+            try:
+                async with self.redis.pipeline(transaction=True) as pipe:
+                    await pipe.watch(user_key)
+                    if await pipe.type(user_key) not in {"none", "set"}:
+                        raise RuntimeError("Invalid OAuth consent storage format")
+                    pipe.multi()
+                    pipe.delete(legacy_key, bucket_key)
+                    pipe.srem(user_key, client_id)
+                    removed, _ = await pipe.execute()
+                    return bool(removed)
+            except redis.WatchError:
+                continue
+            except redis.RedisError:
+                raise RuntimeError("OAuth consent revocation failed") from None
+        raise RuntimeError("OAuth consent revocation did not commit")
 
     async def list_grants(self, user_id: int) -> list:
-        """Return all OauthGrant objects for a user."""
-
+        """List every active consent bucket belonging to the user."""
         user_key = f"{self.user_index_prefix}{user_id}"
-        client_ids = await self.redis.smembers(user_key)
-
         grants = []
-        for cid in client_ids:
-            obj = await self.get_grant(user_id, cid)
-            if obj:
-                grants.append(obj)
-
+        try:
+            for client_id in await self.redis.smembers(user_key):
+                await self._write_buckets(user_id, client_id)
+                key = f"{self.bucket_prefix}{user_id}:{client_id}"
+                for field, raw in (await self.redis.hgetall(key)).items():
+                    grant = self._decode_bucket(raw, user_id, client_id, field)
+                    if grant and not grant.revoked and grant.revoked_at is None:
+                        grants.append(grant)
+        except (redis.RedisError, UnicodeError):
+            raise RuntimeError("OAuth consent listing failed") from None
         return grants
 
 
