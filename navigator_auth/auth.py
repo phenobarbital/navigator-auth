@@ -1331,6 +1331,58 @@ class AuthHandler:
         # No decoder leeway: the profile is valid only for iat <= now < exp.
         return JWT_MIN_DURATION <= math.floor(exp) - iat <= JWT_MAX_DURATION and iat <= time.time() < exp
 
+    async def _ticket_request(self, request: web.Request, session: Any, payload: Optional[dict]) -> None:
+        """Check a ticket session and its bearer against the record. Return silently for an ordinary request.
+
+        Raises:
+            web.HTTPUnauthorized: code session_ended — markers missing, inconsistent, or the record denies.
+            web.HTTPServiceUnavailable: The record or a user could not be read.
+        """
+        # A loaded session is a mapping; anything else carries no marker and can back no ticket.
+        data = session if isinstance(session, Mapping) else {}
+        stored = data.get("impersonation_id")
+        signed = payload.get("impersonation_id") if payload else None
+        acting = bool(payload and payload.get("act"))
+        identity = data.get(SESSION_KEY)
+
+        def denied(reason: str) -> web.HTTPError:
+            self.logger.warning(f"Impersonation request refused: reason={reason}")
+            return self.Unauthorized(reason="Impersonation session has ended", code="session_ended")
+
+        if stored is None and signed is None and not acting:
+            claimed = payload.get(SESSION_KEY) if payload else None
+            marked = any(str(value).startswith("impersonation:") for value in (identity, claimed))
+            marked = marked or data.get("impersonator") is not None
+            marked = marked or data.get("auth_method") == "impersonation"
+            if marked:
+                raise denied("stray_marker")
+            return
+
+        if not isinstance(stored, str):
+            raise denied("session_marker")
+        impersonator = data.get("impersonator")
+        actor_id = impersonator.get("user_id") if isinstance(impersonator, Mapping) else None
+        if actor_id is None or data.get("auth_method") != "impersonation":
+            raise denied("session_marker")
+        if identity != f"impersonation:{session.session_id}":
+            raise denied("session_identity")
+        userinfo = data.get(AUTH_SESSION_OBJECT)
+        target_id = userinfo.get("user_id") if isinstance(userinfo, Mapping) else data.get("user_id")
+        if payload is not None:
+            bound = (signed, payload.get("act"), payload.get("user_id")) == (
+                stored,
+                {"sub": str(actor_id)},
+                target_id,
+            )
+            if not bound or (payload.get(SESSION_ID), payload.get(SESSION_KEY)) != (session.session_id, identity):
+                raise denied("token_binding")
+        await self._impersonation_live(
+            request, impersonation_id=stored, kind="troctoken", actor_id=actor_id, target_id=target_id
+        )
+        user = await self.get_session_user(session)
+        if not user or not self._is_token_user(user, target_id):
+            raise denied("session_user")
+
     async def _impersonated_request(self, request: web.Request, token: str) -> None:
         """Handle only the ordinary decoder's InvalidIssuer case.
 
@@ -2795,7 +2847,7 @@ class AuthHandler:
             # so downstream middlewares (e.g. ABAC) see authenticated=True.
             # An API-key request keeps its identity: a bearer sent along must not replace it.
             if hdrs.AUTHORIZATION in request.headers and request.get(AUTH_MECHANISM_KEY) != AUTH_MECHANISM_APIKEY:
-                dedicated = None
+                dedicated = outage = None
                 try:
                     token = await self._idp.get_payload(request)
                     try:
@@ -2810,7 +2862,24 @@ class AuthHandler:
                         and await self._oauth_generation_ok(request, payload)
                         and await self._user_enabled(request, payload)
                     ):
-                        session = await get_session(request, payload, new=False)
+                        try:
+                            session = await get_session(request, payload, new=False)
+                        except Exception:  # pylint: disable=W0703
+                            session = None
+                        try:
+                            if session:
+                                await self._ticket_request(request, session, payload)
+                            elif payload.get("act") or payload.get("impersonation_id"):
+                                await self._require_session_store()
+                        except web.HTTPServiceUnavailable as err:
+                            outage = err
+                            session = None
+                        except web.HTTPUnauthorized:
+                            # Nothing of a refused impersonation stays reachable by the handler.
+                            self._detach_impersonation(request)
+                            request.pop(SESSION_ID, None)
+                            request.pop(SESSION_KEY, None)
+                            session = None
                         if session:
                             user = await self.get_session_user(session)
                             if user:
@@ -2821,6 +2890,10 @@ class AuthHandler:
                                 request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims(payload)
                 except Exception:
                     pass  # Best-effort: if token is invalid, proceed unauthenticated
+                if outage is not None:
+                    # A storage failure is never swallowed for an impersonation.
+                    self._detach_impersonation(request)
+                    raise outage
                 if dedicated is not None:
                     installed = False
                     try:
@@ -2901,7 +2974,9 @@ class AuthHandler:
                     session = None
 
                 if not session:
-                    if payload.get("act"):
+                    if payload.get("act") or payload.get("impersonation_id"):
+                        # An outage must not read as an ended session.
+                        await self._require_session_store()
                         # Rebuilding it would drop the deadline and undo a logout.
                         raise self.Unauthorized(reason="Impersonation session has ended", code="session_ended")
                     self.logger.warning("Session Missing or Expired, recreating from Token")
@@ -2947,6 +3022,7 @@ class AuthHandler:
 
                 else:
                     try:
+                        await self._ticket_request(request, session, payload)
                         user = await self.get_session_user(session)
                         if not user:
                             try:
@@ -2990,6 +3066,7 @@ class AuthHandler:
                 session = await get_session(request, None, new=False, ignore_cookie=False)
                 if not session:
                     raise self.Unauthorized(reason="There is no Session or Authentication is missing")
+                await self._ticket_request(request, session, None)
                 # verify if a user is in session:
                 try:
                     user = await self.get_session_user(session)

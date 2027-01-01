@@ -27,7 +27,7 @@ from navigator_session.middleware import session_middleware
 from navigator_session.storages.abstract import AbstractStorage
 
 from navigator_auth import AuthHandler, auth as auth_module, conf
-from navigator_auth.backends import abstract, troc
+from navigator_auth.backends import abstract, idp as idp_module, troc
 from navigator_auth.backends.oauth2.backend import Oauth2Provider
 from navigator_auth.backends.saml.idp import AbstractSAMLIdentityProvider
 from navigator_auth.backends.troc import TrocToken
@@ -760,6 +760,15 @@ def test_impersonation_event_is_registered():
 _ACTOR_NAME, _TARGET_NAME = "feat146_actor", "feat146_target"
 _PASSWORD = "Feat146P@ss1234"
 _LOGIN_URL = "/api/v1/login"
+_PROTECTED, _OPTIONAL = "/feat149/protected", "/feat149/optional"
+
+
+async def _probe_route(request: web.Request) -> web.Response:
+    """Tell whether the middleware authenticated the request, and as whom."""
+    session = request.get(SESSION_OBJECT)
+    authenticated = request.get("authenticated") is True
+    user_id = session[AUTH_SESSION_OBJECT]["user_id"] if authenticated and session is not None else None
+    return web.json_response({"authenticated": authenticated, "user_id": user_id})
 
 
 def _password_hash(password: str) -> str:
@@ -782,6 +791,9 @@ async def live(monkeypatch):
             backends=("navigator_auth.backends.BasicAuth", "navigator_auth.backends.TrocToken"),
         )
         auth.setup(app)
+    app.router.add_get(_PROTECTED, _probe_route)
+    app.router.add_get(_OPTIONAL, _probe_route)
+    auth.add_exclude_list(_OPTIONAL)
     client = TestClient(TestServer(app))
     cleanup = "DELETE FROM auth.users WHERE username IN ('feat146_actor', 'feat146_target')"
     try:
@@ -1583,6 +1595,108 @@ async def test_cookie_cannot_drop_the_impersonator(live, monkeypatch):
     assert "impersonating" in created.reason + await created.text()
 
 
+async def _probe(env, path: str, **kwargs) -> tuple:
+    """(status, refusal code, probe body) of one request with only the given credential."""
+    env.client.session.cookie_jar.clear()
+    response = await env.client.get(path, allow_redirects=False, **kwargs)
+    env.client.session.cookie_jar.clear()
+    body = await response.json() if response.status == 200 else None
+    return response.status, response.headers.get("X-AUTH-CODE"), body
+
+
+async def _assert_refused(env, credentials: list, *, code: str | None = "session_ended") -> None:
+    """Each credential is denied on a protected route and stays anonymous on an excluded one."""
+    for credential in credentials:
+        status, refused, _ = await _probe(env, _PROTECTED, **credential)
+        assert status == 401
+        if code:
+            assert refused == code
+        status, _, body = await _probe(env, _OPTIONAL, **credential)
+        assert (status, body["authenticated"]) == (200, False)
+
+
+async def _assert_target(env, bearer: dict, cookie: dict) -> None:
+    """Both credentials authenticate as the target."""
+    expected = {"authenticated": True, "user_id": env.target_id}
+    assert await _probe(env, _PROTECTED, **bearer) == (200, None, expected)
+    assert await _probe(env, _PROTECTED, **cookie) == (200, None, expected)
+    assert await _probe(env, _OPTIONAL, **bearer) == (200, None, expected)
+
+
+@pytest.mark.asyncio
+async def test_request_revalidation(live, monkeypatch):
+    """A ticket bearer and a ticket cookie are checked against the record on every request."""
+    app = live.client.server.app
+    pool = app["authdb"]
+    data = await _impersonate(live)
+    cookies = await _cookie_of(live, await _ticket(live))
+    sid = data[SESSION_ID]
+    cookie_sid = live.storage._decoder(cookies[live.storage.__name__])["session_id"]
+    bearer, cookie = {"headers": _bearer(data)}, {"cookies": cookies}
+    both = [bearer, cookie]
+    await _assert_target(live, bearer, cookie)
+
+    async def set_user(user_id: int, column: str, value: str) -> None:
+        await pool.execute(f"UPDATE auth.users SET {column} = {value} WHERE user_id = {int(user_id)}")
+
+    # A demoted actor, a promoted or a disabled target deny the next request.
+    for user_id, column, bad, good, code in (
+        (live.actor_id, "is_superuser", "false", "true", "session_ended"),
+        (live.target_id, "is_superuser", "true", "false", "session_ended"),
+        (live.target_id, "is_active", "false", "true", None),  # the cached liveness check may answer first
+    ):
+        await set_user(user_id, column, bad)
+        try:
+            await _assert_refused(live, both, code=code)
+        finally:
+            await set_user(user_id, column, good)
+
+    # An ordinary bearer of the target cannot use the ticket session.
+    login = await _password_login(live.client, _TARGET_NAME)
+    claims = jwt.decode(login["token"], options={"verify_signature": False})
+    claims[SESSION_ID] = sid
+    forged = jwt.encode(claims, idp_module.SECRET_KEY, algorithm=idp_module.AUTH_JWT_ALGORITHM)
+    await _assert_refused(live, [{"headers": _bearer({"token": forged})}])
+
+    # An unreadable record is an outage, on excluded routes too.
+    with monkeypatch.context() as patch:
+        patch.setattr(auth_module, "get_impersonation", AsyncMock(side_effect=SecurityStateError("down")))
+        for path, credential in ((_PROTECTED, bearer), (_PROTECTED, cookie), (_OPTIONAL, bearer)):
+            assert (await _probe(live, path, **credential))[0] == 503
+
+    # A session row that lost a marker is refused.
+    async with _redis(live) as redis:
+        keys = (f"session:{sid}", f"session:{cookie_sid}")
+        rows = [await redis.get(key) for key in keys]
+        for key, row in zip(keys, rows):
+            stored = live.storage._decoder(row)
+            del stored["impersonation_id"]
+            await redis.set(key, live.storage._encoder(stored), keepttl=True)
+    await _assert_refused(live, both)
+    async with _redis(live) as redis:
+        for key, row in zip(keys, rows):
+            await redis.set(key, row, keepttl=True)
+    await _assert_target(live, bearer, cookie)
+
+    # A committed end denies both while the Redis sessions still exist.
+    cookie_record = live.storage._decoder(rows[1])["impersonation_id"]
+    async with await pool.acquire() as conn:
+        for record_id in (data["impersonation_id"], cookie_record):
+            await impersonation.end_impersonations(conn, reason="deleted", ended_by=None, impersonation_id=record_id)
+    async with _redis(live) as redis:
+        assert await redis.exists(*keys) == 2
+    await _assert_refused(live, both)
+
+    # A ticket bearer without its session: ended, or unavailable when the session Redis does not answer.
+    async with _redis(live) as redis:
+        await redis.delete(f"session:{sid}")
+    await _assert_refused(live, [bearer])
+    # The class, not an instance: a raised HTTPException is a response and serves one request only.
+    monkeypatch.setattr(live.auth, "_require_session_store", AsyncMock(side_effect=web.HTTPServiceUnavailable))
+    assert (await _probe(live, _PROTECTED, **bearer))[0] == 503
+    assert (await _probe(live, _OPTIONAL, **bearer))[0] == 503
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload",
@@ -1730,3 +1844,170 @@ async def test_saml_assertion_refuses_impersonation():
         await AbstractSAMLIdentityProvider.issue_assertion(provider, request, MagicMock(), MagicMock())
 
     assert refused.value.reason == "SAML_IMPERSONATION"
+
+
+# ---------------------------------------------------------------------------
+# Request revalidation over a stubbed store (no PostgreSQL or Redis)
+# ---------------------------------------------------------------------------
+
+
+class _BearerStorage(_MemoryStorage):
+    """A memory store that also loads the session a bearer names."""
+
+    async def load_session(self, request, userdata=None, new=False, ignore_cookie=True, **kwargs):
+        sid = (userdata or {}).get(SESSION_ID)
+        if ignore_cookie and sid in self.rows:
+            return SessionData(id=sid, data=dict(self.rows[sid]), new=False, max_age=3600)
+        return await super().load_session(request, userdata, new=new, ignore_cookie=ignore_cookie)
+
+
+@pytest_asyncio.fixture
+async def revalidated(monkeypatch):
+    """The real authentication middleware and record check; store, identity and rule are doubles."""
+    storage = _BearerStorage()
+    identity = f"impersonation:{_SID}"
+    storage.rows[_SID] = _session_row(
+        _SID,
+        identity,
+        TARGET_ID,
+        impersonation_id=IMP_ID,
+        impersonator={"user_id": ACTOR_ID},
+        auth_method="impersonation",
+    )
+    storage.rows["own-sid"] = _session_row("own-sid", "own-user", TARGET_ID)
+    claims = {
+        "ticket": {
+            "act": {"sub": str(ACTOR_ID)},
+            "impersonation_id": IMP_ID,
+            "user_id": TARGET_ID,
+            SESSION_ID: _SID,
+            SESSION_KEY: identity,
+        },
+        "own": {"user_id": TARGET_ID, SESSION_ID: "own-sid", SESSION_KEY: "own-user"},
+    }
+
+    async def get_payload(request):
+        header = request.headers.get("Authorization")
+        return header.split(" ", 1)[1] if header else None
+
+    auth = AuthHandler.__new__(AuthHandler)
+    auth.logger = logging.getLogger("tests.troctoken_revalidation")
+    auth._json = json
+    auth.secure_cookies = True
+    auth._session = SimpleNamespace(storage=storage)
+    auth._idp = SimpleNamespace(
+        get_payload=get_payload,
+        decode_token=lambda code=None, issuer=None: (None, claims.get(code)),
+        userid_attribute="user_id",
+        username_attribute="email",
+        user_from_id=AsyncMock(return_value={"user_id": TARGET_ID, "is_active": True}),
+    )
+    auth.verify_exceptions = AsyncMock(side_effect=lambda request: request.path == _OPTIONAL)
+    auth.bearer_challenge = lambda request: {}
+    auth._token_is_revoked = AsyncMock(return_value=False)
+    auth._device_token_revoked = AsyncMock(return_value=False)
+    auth._oauth_generation_ok = AsyncMock(return_value=True)
+    auth._user_enabled = AsyncMock(return_value=True)
+    auth._require_session_store = AsyncMock()
+    auth.get_session_user = AsyncMock(return_value=SimpleNamespace(user_id=TARGET_ID))
+    auth._impersonation_mapper = lambda: SimpleNamespace(get_userdata=lambda user: {AUTH_SESSION_OBJECT: {}})
+    env = SimpleNamespace(
+        auth=auth,
+        storage=storage,
+        claims=claims,
+        target_id=TARGET_ID,
+        record=AsyncMock(return_value=_row("troctoken", started_at=datetime.now(timezone.utc), live=True)),
+        allowed=AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(auth_module, "get_impersonation", env.record)
+    monkeypatch.setattr(auth_module, "impersonation_allowed", env.allowed)
+    app = web.Application(middlewares=[session_middleware(app=None, storage=storage), auth.auth_middleware])
+    app.router.add_get(_PROTECTED, _probe_route)
+    app.router.add_get(_OPTIONAL, _probe_route)
+    async with TestClient(TestServer(app)) as client:
+        env.client = client
+        yield env
+
+
+def _credentials(env) -> tuple[dict, dict]:
+    """The ticket bearer and the ticket cookie of the stubbed impersonation."""
+    return {"headers": {"Authorization": "Bearer ticket"}}, {"cookies": env.storage.cookie(_SID)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "broken",
+    [
+        lambda env: env.record.__setattr__("return_value", _row("troctoken", live=False)),
+        lambda env: env.record.__setattr__("return_value", _row("jwt", live=True)),
+        lambda env: env.allowed.__setattr__("return_value", False),
+        lambda env: env.storage.rows[_SID].pop("impersonation_id"),
+        lambda env: env.storage.rows[_SID].pop("impersonator"),
+        lambda env: env.storage.rows[_SID].pop("auth_method"),
+        lambda env: env.storage.rows[_SID].update({SESSION_KEY: "own-user"}),
+        lambda env: env.storage.rows[_SID].update({AUTH_SESSION_OBJECT: {"user_id": 1}}),
+        lambda env: env.auth.get_session_user.__setattr__("return_value", None),
+    ],
+    ids=["ended", "kind", "rule", "no-id", "no-actor", "no-method", "identity", "target", "no-user"],
+)
+async def test_stubbed_revalidation_refuses(revalidated, broken):
+    bearer, cookie = _credentials(revalidated)
+    await _assert_target(revalidated, bearer, cookie)
+
+    broken(revalidated)
+
+    await _assert_refused(revalidated, [bearer, cookie])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [{"act": {"sub": "1"}}, {"impersonation_id": None}, {"user_id": 1}, {SESSION_KEY: "x"}, {"act": None}],
+    ids=["actor", "record-id", "target", "identity", "no-act"],
+)
+async def test_stubbed_revalidation_binds_the_token(revalidated, change):
+    revalidated.claims["ticket"].update(change)
+
+    await _assert_refused(revalidated, [_credentials(revalidated)[0]])
+
+
+@pytest.mark.asyncio
+async def test_stubbed_ordinary_requests_keep_their_own_session(revalidated):
+    own = {"headers": {"Authorization": "Bearer own"}}
+    expected = (200, None, {"authenticated": True, "user_id": TARGET_ID})
+    for credential in (own, {"cookies": revalidated.storage.cookie("own-sid")}):
+        assert await _probe(revalidated, _PROTECTED, **credential) == expected
+    revalidated.record.assert_not_awaited()
+
+    # The same bearer naming the ticket session inherits nothing.
+    revalidated.claims["own"][SESSION_ID] = _SID
+    await _assert_refused(revalidated, [own])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", [False, True], ids=["record-store", "session-store"])
+async def test_stubbed_revalidation_outage_is_503(revalidated, missing):
+    bearer, cookie = _credentials(revalidated)
+    credentials = [bearer, cookie]
+    if missing:
+        del revalidated.storage.rows[_SID]
+        revalidated.auth._require_session_store.side_effect = web.HTTPServiceUnavailable  # one instance each
+        credentials = [bearer]  # a cookie without a session names no impersonation
+    else:
+        revalidated.record.side_effect = SecurityStateError("down")
+
+    for path in (_PROTECTED, _OPTIONAL):
+        for credential in credentials:
+            if path == _OPTIONAL and credential is cookie:
+                continue  # an excluded route never authenticates a cookie
+            assert (await _probe(revalidated, path, **credential))[0] == 503
+
+
+@pytest.mark.asyncio
+async def test_stubbed_missing_ticket_session_is_not_rebuilt(revalidated):
+    del revalidated.storage.rows[_SID]
+
+    await _assert_refused(revalidated, [_credentials(revalidated)[0]])
+
+    assert _SID not in revalidated.storage.rows
+    revalidated.auth._require_session_store.assert_awaited()
