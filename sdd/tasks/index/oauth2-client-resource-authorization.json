@@ -147,7 +147,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -157,8 +157,9 @@
       "parallelism_notes": "Use read-only decisions and isolated fixtures. This task owns the first conf.py update. Queries the oauth_resources and oauth_client_resources keys from TASK-442.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:51:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-446-oauth-target-policy.md"
+      "completed_at": "2027-01-01T02:54:49+00:00",
+      "file": "sdd/tasks/completed/TASK-446-oauth-target-policy.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-447",

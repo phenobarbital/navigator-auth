@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-442
@@ -215,4 +215,17 @@ Verify 003 prerequisites and constraints, read-only grants, exact URI and config
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-446
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: 5e8189a4cec548c4e4115985aac350a49b82c79b
+- Closed at (UTC): 2027-01-01T02:54:49+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_oauth2_resource_policy.py::test_live_decision_on_landed_schema :: command=pytest tests/test_oauth2_resource_policy.py -q :: prerequisite=NAVAUTH_MIGRATIONS_TEST_DSN |
+| open_item | Later tasks must confirm: audit mode keeps allowed=true with checked=false except at live; approval is treated as device approval; only the PostgreSQL gate tier is read, so gated clients on other tiers are denied |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 (first gpt-6.2-sol, empty delivery) · Duration: 299s · Tokens: 184107 total |
