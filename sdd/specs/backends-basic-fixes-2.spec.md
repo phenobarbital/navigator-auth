@@ -186,8 +186,6 @@ tests:
 - tests/test_session_invalidation.py
 markers: none
 
----
-
 ## 5. Acceptance Criteria
 
 - [ ] AC1: After cookie logout, `end_session` logout, or Redis session deletion, an unrevoked Basic bearer token (`login_generation` claim) receives `401` (`code="session_ended"`) on protected routes and creates no `session:{old_sid}` key (G1)
