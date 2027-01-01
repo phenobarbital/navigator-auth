@@ -110,7 +110,7 @@ valid owner id of a row; `_row_owner` filters it by `user_ids`, and `api_logout`
 `session.session_data()`.
 
 **Goal 4.** A helper beside `resource_identity` in `navigator_auth/backends/api.py` returns the resource
-identity or awaits `get_session` with the caller's keyword arguments; the six call sites use it.
+identity or awaits the caller's `get_session` with the caller's keyword arguments; the seven call sites use it.
 `_bearer_user` gains the `user` claim as a user-id source. `get_jwk` skips a key whose `use` is `"enc"`.
 The audit label is fixed where the duplicate header is rejected (to be located by the task: see §8).
 
@@ -213,9 +213,11 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   `navigator_auth/abac/decorators.py`, `navigator_auth/decorators.py`, `navigator_auth/auth.py`,
   `navigator_auth/backends/jwksutils.py`, tests beside the existing ones of each
 - **Change**:
-  - `backends/api.py`: `async def identity_or_session(request, **session_kwargs)` returning
-    `resource_identity(request)` when not None, else `await get_session(request, **session_kwargs)`.
-    Each of the six call sites keeps the keyword arguments and the error handling it has today.
+  - `backends/api.py`: `async def identity_or_session(request, *, reader=None, **session_kwargs)` returning
+    `resource_identity(request)` when not None, else `await (reader or get_session)(request, **session_kwargs)`.
+    Every call site passes `reader=get_session` from its own module, so that module stays the one place that
+    reads (and that tests replace) the session.
+    Each of the seven call sites keeps the keyword arguments and the error handling it has today.
     `decorators.py` keeps its late import.
   - `auth.py` `_bearer_user`: after the `userid_attribute` lookup, a decimal `user` claim is resolved with
     `user_from_id`. A non-decimal `user` claim is ignored.
@@ -359,7 +361,7 @@ def get_jwk(kid: str, tenant_id=None, discovery_url=None, jwks_url=None) -> dict
 - `row_owner_id` and `identity_or_session` do not exist yet.
 - `_drop_refresh_bindings` has no `by_possession` parameter yet.
 - `pytest-timeout` is not installed: no `--timeout` option.
-- `navigator_auth/backends/api.py` has no `_decode_key` on `dev` (FEAT-153, not merged).
+- `navigator_auth/backends/api.py` has no `_decode_key` change in scope (the method exists, from FEAT-153).
 
 ### Edit Sites (Blueprint Anchors)
 
@@ -456,3 +458,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.1 | 2027-01-01 | Jesus Lara | Authored by `/sdd-fix` from `fixgroup:4790b4e44cfc`; owner decisions recorded; approved |
 | 0.2 | 2027-01-01 | Jesus Lara | Task decomposition: documentation as Module 5; two M3 test files added to the Validation Contract |
 | 0.3 | 2027-01-01 | Jesus Lara | M1: password-recovery routes made public; two test apps corrected; recovery and MFA tests added to the Validation Contract |
+| 0.4 | 2027-01-02 | Jesus Lara | M3: `identity_or_session` takes the caller's `get_session` as `reader` (owner approved); seven call sites; `_decode_key` note corrected |
