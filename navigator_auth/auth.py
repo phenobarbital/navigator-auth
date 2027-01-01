@@ -2471,8 +2471,10 @@ class AuthHandler:
         Basic Auth Middleware.
         Description: Basic Authentication for Basic, Token and Django.
 
-        A missing session is recreated from the token claims, except for an
-        impersonation token (``act`` claim), which answers 401.
+        A missing session is recreated with a fresh session id from the token
+        claims. Impersonation tokens (``act`` claim) and Basic login tokens
+        (``login_generation`` claim) receive 401 ``session_ended`` instead.
+        Basic login tokens receive 503 when session storage is unavailable.
         """
         if request.get(RESOURCE_AUTH_DONE) is True:
             return await handler(request)
@@ -2543,19 +2545,29 @@ class AuthHandler:
             if payload:
                 ## check if user has a session:
                 # load session information
+                session_error = None
                 try:
                     session = await get_session(request, payload, new=False)
                 except Exception as err:
-                    self.logger.error(str(err))
+                    self.logger.error(f"Session lookup failed: {type(err).__name__}")
                     session = None
+                    session_error = err
 
                 if not session:
                     if payload.get("act"):
                         # Rebuilding it would drop the deadline and undo a logout.
                         raise self.Unauthorized(reason="Impersonation session has ended", code="session_ended")
+                    if payload.get("login_generation") is not None:
+                        # Basic login tokens are bound to their live session.
+                        if session_error is not None:
+                            raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from session_error
+                        if getattr(getattr(getattr(self, "_session", None), "storage", None), "_redis", None) is not None:
+                            await self._require_session_store()
+                        raise self.Unauthorized(reason="Session has ended", code="session_ended")
                     self.logger.warning("Session Missing or Expired, recreating from Token")
                     try:
-                        session = await get_session(request, payload, new=True)
+                        fallback = {k: v for k, v in payload.items() if k not in (SESSION_ID, "login_generation")}
+                        session = await get_session(request, fallback, new=True)
 
                         user = None
                         try:
