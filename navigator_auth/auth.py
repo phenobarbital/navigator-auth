@@ -133,7 +133,7 @@ from .exceptions import (
     TooManyAttempts,
 )
 from .handlers import setup_handlers
-from .handlers.recovery.revoke import REFRESH_EPOCH_PREFIX
+from .handlers.recovery.revoke import REFRESH_EPOCH_PREFIX, SessionRevoker
 
 ## Responses
 from .libs.json import JSONContent
@@ -443,6 +443,11 @@ class AuthHandler:
     async def api_logout(self, request: web.Request) -> web.Response:
         """Log out the caller.
 
+        A credential of an impersonation (ticket bearer, dedicated JWT or ticket
+        session cookie) ends that impersonation only, see
+        ``_logout_impersonation``. A presented bearer that cannot be used gets the
+        same 202, and nothing is forgotten or revoked.
+
         With a valid bearer JWT that carries a jti: revoke that jti until the token
         expires, delete the refresh binding issued with it, and leave the session and
         every other token of the user untouched. Otherwise (cookie only, or a token
@@ -455,17 +460,25 @@ class AuthHandler:
         are not revoked by it.
 
         Raises:
-            web.HTTPServiceUnavailable: the revocation marker, a binding delete or
-                the requested session delete failed.
+            web.HTTPServiceUnavailable: the revocation marker, a binding delete,
+                the requested session delete or the end of an impersonation failed.
         """
         response = web.json_response({"message": "Logout successful", "state": 202}, status=202)
+        try:
+            if await self._logout_impersonation(request, response):
+                return response
+        except web.HTTPException:
+            raise
+        except Exception:  # pylint: disable=W0703
+            return response  # a presented bearer that is not usable: nothing forgotten or revoked
         claims = None
         try:
+            # No Authorization header gives no token and no error: the cookie path below.
             token = await self._idp.get_payload(request)
             if token:
                 _, claims = self._idp.decode_token(code=token)
         except Exception:  # pylint: disable=W0703
-            claims = None  # not a usable bearer: this route never answers 401 for it
+            return response  # this route never answers 401, nor falls back to the cookie
         jti = claims.get("jti") if claims else None
         if not jti:
             owner = None
@@ -515,6 +528,107 @@ class AuthHandler:
             self.logger.error(f"Logout: token could not be revoked: {type(err).__name__}")
             raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
         return response
+
+    async def _logout_impersonation(self, request: web.Request, response: Optional[web.StreamResponse]) -> bool:
+        """End the impersonation the caller's credential belongs to. Return False when it is not one.
+
+        A presented bearer is judged alone; the session cookie is read only without
+        one. No still privileged actor is required, and a terminal record only
+        gets the idempotent cleanup.
+
+        Args:
+            request: The logout request.
+            response: The logout response; it carries the expired ticket cookie.
+
+        Raises:
+            web.HTTPServiceUnavailable: The record or the cleanup could not be confirmed.
+            AuthException: A bearer was presented and is not usable, or a credential
+                disagrees with its record (the caller decides what that means).
+        """
+        token = await self._idp.get_payload(request)
+        if token:
+            try:
+                kind, (_, claims) = "troctoken", self._idp.decode_token(code=token)
+            except InvalidIssuer:
+                kind, (_, claims) = "jwt", self._idp.decode_token(code=token, issuer=IMPERSONATION_ISSUER)
+            if not claims:
+                raise InvalidAuth("Invalid token")
+            if kind == "troctoken" and not ("act" in claims and "impersonation_id" in claims):
+                return False
+            impersonation_id = claims.get("impersonation_id")
+        else:
+            try:
+                session = await get_session(request, None, new=False, ignore_cookie=False)
+            except Exception as err:  # pylint: disable=W0703
+                self.logger.warning(f"Logout: session could not be read: {type(err).__name__}")
+                return False
+            impersonation_id = session.get("impersonation_id") if session else None
+            if not impersonation_id:
+                return False
+            kind = "troctoken"
+
+        try:
+            record = await get_impersonation(request.app, impersonation_id)
+        except SecurityStateError as err:
+            self.logger.error(f"Logout: impersonation record could not be read: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
+        if record is None:
+            if token:
+                raise InvalidAuth("Invalid token")
+            return False
+
+        if token:
+            sid = str(record.id) if kind == "jwt" else claims.get(SESSION_ID)
+            bound = bool(sid) and (claims.get("act"), claims.get("user_id"), claims.get(SESSION_KEY)) == (
+                {"sub": str(record.actor_user_id)},
+                record.target_user_id,
+                f"impersonation:{sid}",
+            )
+        else:
+            sid = session.session_id
+            actor, userinfo = session.get("impersonator"), session.get(AUTH_SESSION_OBJECT)
+            target = userinfo.get("user_id") if isinstance(userinfo, Mapping) else session.get("user_id")
+            bound = (
+                isinstance(actor, Mapping)
+                and str(actor.get("user_id")) == str(record.actor_user_id)
+                and str(target) == str(record.target_user_id)
+                and session.get(SESSION_KEY) == f"impersonation:{sid}"
+            )
+        if not bound or record.kind != kind:
+            self.logger.warning(f"Logout: impersonation credential does not match: id={record.id}")
+            raise InvalidAuth("Invalid token")
+
+        try:
+            failures: list[str] = []
+            revoker = SessionRevoker(getattr(self._session.storage, "_redis", None))
+            await revoker.revoke_impersonations(
+                request,
+                None,
+                failures,
+                impersonation_id=str(record.id),
+                reason="logout",
+                ended_by=record.actor_user_id,
+            )
+            if failures:
+                raise RuntimeError(", ".join(failures))
+            # A dedicated JWT owns no session; a ticket expires only the cookie of its own session.
+            if kind == "troctoken" and response is not None and self._cookie_session_id(request) == sid:
+                await self._expire_caller_cookie(request, response)
+        except Exception as err:
+            self.logger.error(f"Logout: impersonation could not be ended: id={record.id}: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
+        self.logger.info(f"Logout: impersonation ended: id={record.id}")
+        return True
+
+    def _cookie_session_id(self, request: web.Request) -> Optional[str]:
+        """Return the session id named by the caller's session cookie, or None."""
+        load_cookie = getattr(self._session.storage, "load_cookie", None)
+        if not callable(load_cookie):
+            return None
+        try:
+            return load_cookie(request)["session_id"]
+        except Exception:  # pylint: disable=W0703
+            return None  # no cookie, or one the storage cannot decode
 
     async def _expire_caller_cookie(self, request: web.Request, response: web.StreamResponse) -> None:
         """Expire the caller's session cookie and keep the stored session.

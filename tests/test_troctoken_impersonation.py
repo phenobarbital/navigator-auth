@@ -23,6 +23,8 @@ from aiohttp.streams import StreamReader
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from navigator_session import AUTH_SESSION_OBJECT, SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESSION_STORAGE, SessionData
+from navigator_session.middleware import session_middleware
+from navigator_session.storages.abstract import AbstractStorage
 
 from navigator_auth import AuthHandler, auth as auth_module, conf
 from navigator_auth.backends import abstract, troc
@@ -30,7 +32,7 @@ from navigator_auth.backends.oauth2.backend import Oauth2Provider
 from navigator_auth.backends.saml.idp import AbstractSAMLIdentityProvider
 from navigator_auth.backends.troc import TrocToken
 from navigator_auth.events.types import EVENT_TYPES, ImpersonationStarted
-from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth
+from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth, InvalidIssuer
 from navigator_auth.handlers.recovery.revoke import SessionRevoker
 from navigator_auth.handlers.users import session as session_module
 from navigator_auth.handlers.users.session import UserSession
@@ -1042,6 +1044,392 @@ async def test_bearer_after_session_delete(live, ending):
     assert await _bearer_status(live, data) == 401
     async with _redis(live) as redis:
         assert not await redis.exists(f"session:{sid}", f"user:{_TARGET_NAME}")
+    if ending == "logout":
+        record = await _stored_record(live, data)
+        assert (record.end_reason, record.ended_by, record.live) == ("logout", live.actor_id, False)
+
+
+async def _stored_record(env, data: dict):
+    return await impersonation.get_impersonation(env.client.server.app, data["impersonation_id"])
+
+
+def _keep_recovery_resources(monkeypatch) -> None:
+    """Restore the process-wide recovery resources that ``session_revoker()`` builds."""
+    handler = session_module.PasswordRecoveryHandler
+    for name in ("_pool", "_store", "_policy", "_email_limiter", "_ip_limiter", "_revoker"):
+        monkeypatch.setattr(handler, name, None)
+
+
+async def _delete_token(env, impersonation_id: str, headers: dict):
+    env.client.session.cookie_jar.clear()
+    response = await env.client.delete(f"/api/v2/user/gen_token/{impersonation_id}", headers=headers)
+    env.client.session.cookie_jar.clear()
+    return response
+
+
+@pytest.mark.asyncio
+async def test_end_token_status_codes(live, monkeypatch):
+    _keep_recovery_resources(monkeypatch)
+    data = await _impersonate(live)
+    record_id = data["impersonation_id"]
+    unknown = "00000000-0000-4000-8000-000000000000"
+    target = await _password_login(live.client, _TARGET_NAME)
+
+    for headers, status in ((_bearer(target), 403), (_bearer(data), 403), ({}, 401)):
+        for some_id in (record_id, unknown):
+            assert (await _delete_token(live, some_id, headers)).status == status
+    assert (await _stored_record(live, data)).live
+
+    for some_id in (unknown, record_id.upper(), "abc"):
+        missing = await _delete_token(live, some_id, _bearer(live.actor))
+        assert (missing.status, missing.headers["Cache-Control"]) == (404, "no-store")
+
+    async def failing(self, request, user_id=None, failures=None, **kwargs):
+        failures.append("session_delete")
+        return 0
+
+    with monkeypatch.context() as patched:
+        patched.setattr(SessionRevoker, "revoke_impersonations", failing)
+        failed = await _delete_token(live, record_id, _bearer(live.actor))
+    assert (failed.status, failed.headers["Cache-Control"]) == (503, "no-store")
+
+    for _ in range(2):
+        ended = await _delete_token(live, record_id, _bearer(live.actor))
+        assert (ended.status, ended.headers["Cache-Control"]) == (200, "no-store")
+        assert await ended.json() == {"impersonation_id": record_id, "status": "ended"}
+    record = await _stored_record(live, data)
+    assert (record.end_reason, record.ended_by) == ("deleted", live.actor_id)
+    assert await _bearer_status(live, data) == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["", "?end_session=true"])
+async def test_ticket_bearer_logout(live, query):
+    target = await _password_login(live.client, _TARGET_NAME)
+    data = await _impersonate(live)
+    mine = "auth:refresh_binding:*"
+    bindings = await _keys(live, mine)
+
+    for _ in range(2):
+        live.client.session.cookie_jar.clear()
+        response = await live.client.post(f"/api/v1/logout{query}", headers=_bearer(data))
+        assert response.status == 202
+        assert live.storage.__name__ not in response.cookies  # a bearer brought no cookie to expire
+
+    record = await _stored_record(live, data)
+    assert (record.end_reason, record.ended_by) == ("logout", live.actor_id)
+    assert await _bearer_status(live, data) == 401
+    assert await _bearer_status(live, target) == 200
+    assert await _bearer_status(live, live.actor) == 200
+    assert await _keys(live, mine) == bindings
+
+
+@pytest.mark.asyncio
+async def test_v2_logout_with_ticket_cookie(live):
+    cookies = await _cookie_of(live, await _ticket(live, 600))
+    sid = live.storage._decoder(cookies[live.storage.__name__])["session_id"]
+    async with _redis(live) as redis:
+        record_id = live.storage._decoder(await redis.get(f"session:{sid}"))["impersonation_id"]
+
+    live.client.session.cookie_jar.clear()
+    response = await live.client.get(
+        "/api/v2/user/logout", cookies={**cookies, "unrelated": "keep"}, allow_redirects=False
+    )
+    live.client.session.cookie_jar.clear()
+
+    assert response.status == 302
+    assert response.headers["Location"] == _LOGIN_URL
+    assert _cookie_max_age(live, response) == 0
+    assert "unrelated" not in response.cookies
+    record = await impersonation.get_impersonation(live.client.server.app, record_id)
+    assert (record.end_reason, record.ended_by) == ("logout", live.actor_id)
+    async with _redis(live) as redis:
+        assert not await redis.exists(f"session:{sid}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/api/v1/logout", "/api/v2/user/logout"])
+async def test_logout_unconfirmed_end_is_503(live, monkeypatch, path):
+    data = await _impersonate(live)
+    monkeypatch.setattr(auth_module, "get_impersonation", AsyncMock(side_effect=SecurityStateError("down")))
+    live.client.session.cookie_jar.clear()
+
+    response = await live.client.get(path, headers=_bearer(data), allow_redirects=False)
+    live.client.session.cookie_jar.clear()
+
+    assert response.status == 503
+
+
+# ---------------------------------------------------------------------------
+# Logout routes over a stubbed store (no PostgreSQL or Redis)
+# ---------------------------------------------------------------------------
+
+_SID = "ticket-sid"
+
+
+class _MemoryStorage(AbstractStorage):
+    """Cookie session storage over a dict."""
+
+    def __init__(self) -> None:
+        super().__init__(use_cookies=True)
+        self._redis = None
+        self.rows: dict = {}
+
+    async def on_startup(self, app: web.Application) -> None:
+        """Nothing to open."""
+
+    async def on_cleanup(self, app: web.Application) -> None:
+        """Nothing to close."""
+
+    async def load_session(self, request, userdata=None, new=False, ignore_cookie=True, **kwargs):
+        cookie = None if ignore_cookie else self.load_cookie(request)
+        sid = cookie["session_id"] if cookie else None
+        if sid not in self.rows:
+            return None
+        return SessionData(id=sid, data=dict(self.rows[sid]), new=False, max_age=3600)
+
+    async def get_session(self, request, userdata=None):
+        return await self.load_session(request, userdata, ignore_cookie=False)
+
+    async def new_session(self, request, data=None):
+        raise NotImplementedError
+
+    async def save_session(self, request, response, session) -> None:
+        """An ended row is never written back, as RedisStorage does."""
+
+    async def invalidate(self, request, session) -> None:
+        self.rows.pop(session.session_id, None)
+
+    def cookie(self, sid: str) -> dict:
+        return {self.__name__: self._encoder({"session_id": sid})}
+
+
+def _session_row(sid: str, identity: str, user_id: int, **extra) -> dict:
+    now = time.time()
+    return {
+        SESSION_ID: sid,
+        SESSION_KEY: identity,
+        AUTH_SESSION_OBJECT: {"user_id": user_id},
+        "created": now,
+        "last_visit": now,
+        **extra,
+    }
+
+
+@pytest_asyncio.fixture
+async def stubbed(monkeypatch):
+    """The real logout and DELETE routes; record, revoker and session store are doubles."""
+    storage = _MemoryStorage()
+    storage.rows[_SID] = _session_row(
+        _SID, f"impersonation:{_SID}", TARGET_ID, impersonation_id=IMP_ID, impersonator={"user_id": ACTOR_ID}
+    )
+    storage.rows["own-sid"] = _session_row("own-sid", "own-user", TARGET_ID)
+    claims = {
+        "ticket": {
+            "act": {"sub": str(ACTOR_ID)},
+            "impersonation_id": IMP_ID,
+            "user_id": TARGET_ID,
+            SESSION_ID: _SID,
+            SESSION_KEY: f"impersonation:{_SID}",
+        }
+    }
+
+    async def get_payload(request):
+        header = request.headers.get("Authorization")
+        return header.split(" ", 1)[1] if header else None
+
+    def decode_token(code=None, issuer=None):
+        if code == "jwt" and issuer is None:
+            raise InvalidIssuer("Invalid issuer")
+        if code not in claims:
+            raise InvalidAuth("Invalid token")
+        return None, claims[code]
+
+    auth = AuthHandler.__new__(AuthHandler)
+    auth.logger = logging.getLogger("tests.troctoken_logout")
+    auth._idp = SimpleNamespace(get_payload=get_payload, decode_token=decode_token)
+    auth._session = SimpleNamespace(storage=storage)
+    record = _row("troctoken", started_at=datetime.now(timezone.utc), live=True)
+    env = SimpleNamespace(
+        storage=storage,
+        claims=claims,
+        record=AsyncMock(return_value=record),
+        revoke=AsyncMock(return_value=1),
+    )
+    monkeypatch.setattr(auth_module, "get_impersonation", env.record)
+    monkeypatch.setattr(session_module, "get_impersonation", env.record)
+
+    async def revoke(self, *args, **kwargs):
+        return await env.revoke(*args, **kwargs)
+
+    monkeypatch.setattr(SessionRevoker, "revoke_impersonations", revoke)
+    monkeypatch.setattr(
+        session_module.PasswordRecoveryHandler, "session_revoker", lambda: SessionRevoker(None)
+    )
+
+    @web.middleware
+    async def authenticated(request, handler):
+        request["authenticated"] = True
+        return await handler(request)
+
+    async def login(request):
+        return web.Response()
+
+    app = web.Application(middlewares=[session_middleware(app=None, storage=storage), authenticated])
+    app["auth"] = auth
+    users = UserSession()
+    users._impersonation_issuer = AsyncMock(return_value=ACTOR_ID)
+    env.users = users
+    app.router.add_get("/api/v1/login", login, name="api_login")
+    app.router.add_get("/api/v1/logout", auth.api_logout)
+    app.router.add_get("/api/v2/user/logout", users.logout)
+    app.router.add_delete("/api/v2/user/gen_token/{impersonation_id}", users.end_token)
+    env.app = app
+    async with TestClient(TestServer(app)) as client:
+        env.client = client
+        yield env
+
+
+async def _get(env, path: str, **kwargs):
+    env.client.session.cookie_jar.clear()
+    return await env.client.get(path, allow_redirects=False, **kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path, status", [("/api/v2/user/logout", 302), ("/api/v1/logout", 202)])
+async def test_ticket_cookie_logout_expires_only_its_cookie(stubbed, path, status):
+    cookies = {**stubbed.storage.cookie(_SID), "unrelated": "keep"}
+
+    response = await _get(stubbed, path, cookies=cookies)
+
+    assert response.status == status
+    if status == 302:
+        assert response.headers["Location"] == "/api/v1/login"
+    assert list(response.cookies) == [stubbed.storage.__name__]
+    assert response.cookies[stubbed.storage.__name__]["max-age"] == "0"
+    assert stubbed.revoke.await_args.kwargs == {
+        "impersonation_id": IMP_ID,
+        "reason": "logout",
+        "ended_by": ACTOR_ID,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cookie_sid", [_SID, "own-sid"], ids=["same-session", "another-session"])
+async def test_ticket_bearer_logout_cookie_match(stubbed, cookie_sid):
+    response = await _get(
+        stubbed,
+        "/api/v2/user/logout",
+        cookies=stubbed.storage.cookie(cookie_sid),
+        headers={"Authorization": "Bearer ticket"},
+    )
+
+    assert response.status == 302
+    assert (stubbed.storage.__name__ in response.cookies) is (cookie_sid == _SID)
+    assert "own-sid" in stubbed.storage.rows
+    stubbed.revoke.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path, status", [("/api/v1/logout", 202), ("/api/v2/user/logout", 302)])
+async def test_dedicated_jwt_logout_owns_no_cookie(stubbed, path, status):
+    stubbed.claims["jwt"] = {
+        "act": {"sub": str(ACTOR_ID)},
+        "impersonation_id": IMP_ID,
+        "user_id": TARGET_ID,
+        SESSION_KEY: f"impersonation:{IMP_ID}",
+    }
+    stubbed.record.return_value = _row("jwt", started_at=datetime.now(timezone.utc), live=True)
+
+    response = await _get(
+        stubbed, path, cookies=stubbed.storage.cookie("own-sid"), headers={"Authorization": "Bearer jwt"}
+    )
+
+    assert response.status == status
+    assert stubbed.storage.__name__ not in response.cookies
+    assert "own-sid" in stubbed.storage.rows
+    stubbed.revoke.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_v2_logout_prefers_a_route_named_login(stubbed):
+    app = web.Application()
+    app.router.add_get("/signin", AsyncMock(), name="login")
+    app.router.add_get("/api/v1/login", AsyncMock(), name="api_login")
+    app["auth"] = SimpleNamespace(_logout_impersonation=AsyncMock(return_value=True))
+
+    response = await stubbed.users.logout(make_mocked_request("GET", "/api/v2/user/logout", app=app))
+
+    assert (response.status, response.headers["Location"]) == (302, "/signin")
+
+
+@pytest.mark.asyncio
+# The ordinary path still sets app["session"] on the started app; aiohttp only warns about that.
+@pytest.mark.filterwarnings("ignore:Changing state of started or joined application:DeprecationWarning")
+async def test_v2_logout_of_an_ordinary_cookie_session(stubbed):
+    response = await _get(stubbed, "/api/v2/user/logout", cookies=stubbed.storage.cookie("own-sid"))
+
+    assert (response.status, response.headers["Location"]) == (302, "/api/v1/login")
+    stubbed.record.assert_not_awaited()
+    stubbed.revoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/api/v1/logout", "/api/v2/user/logout"])
+@pytest.mark.parametrize("failure", ["record", "cleanup"])
+async def test_unconfirmed_end_is_503(stubbed, path, failure):
+    if failure == "record":
+        stubbed.record.side_effect = SecurityStateError("down")
+    else:
+        stubbed.revoke.side_effect = lambda request, user_id, failures, **kwargs: failures.append("session_delete")
+
+    response = await _get(stubbed, path, cookies=stubbed.storage.cookie(_SID))
+
+    assert response.status == 503
+    assert stubbed.storage.__name__ not in response.cookies
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path, status", [("/api/v1/logout", 202), ("/api/v2/user/logout", 401)])
+@pytest.mark.parametrize("change", [{"act": {"sub": "1"}}, {"user_id": 1}, {SESSION_ID: "other"}])
+async def test_mismatching_bearer_ends_nothing(stubbed, path, status, change):
+    stubbed.claims["ticket"].update(change)
+
+    response = await _get(
+        stubbed, path, cookies=stubbed.storage.cookie("own-sid"), headers={"Authorization": "Bearer ticket"}
+    )
+
+    assert response.status == status
+    assert stubbed.storage.__name__ not in response.cookies
+    assert "own-sid" in stubbed.storage.rows
+    stubbed.revoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_end_token_route_statuses(stubbed):
+    url = f"/api/v2/user/gen_token/{IMP_ID}"
+    ended = await stubbed.client.delete(url)
+    assert (ended.status, ended.headers["Cache-Control"]) == (200, "no-store")
+    assert await ended.json() == {"impersonation_id": IMP_ID, "status": "ended"}
+    assert stubbed.revoke.await_args.kwargs == {
+        "impersonation_id": IMP_ID,
+        "reason": "deleted",
+        "ended_by": ACTOR_ID,
+    }
+
+    stubbed.revoke.side_effect = lambda request, user_id, failures, **kwargs: failures.append("session_delete")
+    failed = await stubbed.client.delete(url)
+    assert (failed.status, failed.headers["Cache-Control"]) == (503, "no-store")
+
+    stubbed.record.return_value = None
+    missing = await stubbed.client.delete(url)
+    assert (missing.status, missing.headers["Cache-Control"]) == (404, "no-store")
+
+    stubbed.users._impersonation_issuer.side_effect = web.HTTPForbidden(reason="Access Denied")
+    stubbed.record.reset_mock()
+    refused = await stubbed.client.delete(url)
+    assert (refused.status, refused.headers["Cache-Control"]) == (403, "no-store")
+    stubbed.record.assert_not_awaited()
 
 
 @pytest.mark.asyncio

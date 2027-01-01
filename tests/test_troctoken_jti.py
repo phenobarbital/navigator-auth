@@ -508,6 +508,9 @@ async def test_issuer_route_is_post_only():
     for method in ("GET", "HEAD"):
         match = await app.router.resolve(make_mocked_request(method, "/api/v2/user/gen_token/42", app=app))
         assert isinstance(match.http_exception, web.HTTPMethodNotAllowed)
+    delete = await app.router.resolve(make_mocked_request("DELETE", "/api/v2/user/gen_token/42", app=app))
+    assert delete.http_exception is None
+    assert delete.handler.__name__ == "end_token"
 
 
 @pytest.mark.asyncio
