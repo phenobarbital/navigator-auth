@@ -4,6 +4,8 @@ Navigator Auth Configuration.
 
 # Import Config Class
 import base64
+import ipaddress
+import re
 from typing import Optional
 from uuid import UUID
 import warnings
@@ -1159,6 +1161,94 @@ OAUTH_DCR_DEFAULT_SCOPES: list[str] = [s.strip() for s in _oauth_dcr_default_sco
 # Restrict both new registrations and future issuances for existing DCR clients.
 _oauth_dcr_allowed_raw = config.get("OAUTH_DCR_ALLOWED_SCOPES", fallback=_oauth_dcr_default_scopes_raw or "default")
 OAUTH_DCR_ALLOWED_SCOPES: list[str] = [s.strip() for s in _oauth_dcr_allowed_raw.split(",") if s.strip()]
+
+# --- Protected resource policy (FEAT-152) ----------------------------------
+
+_RESOURCE_MODES: tuple[str, ...] = ("off", "audit", "enforce")
+_RESOURCE_AUTHORITY = re.compile(r"(?:\[(?P<v6>[^\]]*)\]|(?P<host>[^:\[\]]+))(?::(?P<port>[1-9][0-9]{0,4}))?")
+_RESOURCE_HOST = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
+_RESOURCE_FORBIDDEN = frozenset('@*?#\\"<>^`{|}')
+
+
+def is_canonical_resource_uri(resource: object) -> bool:
+    """Whether ``resource`` is an exact HTTPS resource URI in its advertised spelling.
+
+    Nothing is normalized: callers compare the accepted value byte for byte.
+
+    Args:
+        resource: Candidate value from configuration, an operator or a request.
+
+    Returns:
+        False for non-strings, non-HTTPS, ambiguous authority, whitespace, controls,
+        non-ASCII, userinfo, wildcard, query, fragment, bad escapes or a trailing slash.
+    """
+    if not isinstance(resource, str) or not resource.startswith("https://") or resource.endswith("/"):
+        return False
+    if any(not "!" <= char <= "~" or char in _RESOURCE_FORBIDDEN for char in resource):
+        return False
+    if re.search(r"%(?![0-9A-Fa-f]{2})", resource):
+        return False
+    match = _RESOURCE_AUTHORITY.fullmatch(resource[len("https://") :].split("/", 1)[0])
+    if match is None or int(match["port"] or 443) > 65535:
+        return False
+    try:
+        if match["v6"] is not None:
+            return "%" not in match["v6"] and bool(ipaddress.IPv6Address(match["v6"]))
+        if not _RESOURCE_HOST.fullmatch(match["host"]):
+            return False
+        if match["host"].rsplit(".", 1)[-1].isdigit():
+            ipaddress.IPv4Address(match["host"])
+    except ValueError:
+        return False
+    return True
+
+
+def _resource_mode(value: object) -> str:
+    """Return the exact enforcement mode, or raise ConfigError without echoing the value."""
+    if value not in _RESOURCE_MODES:
+        raise ConfigError("Invalid OAUTH_RESOURCE_ENFORCEMENT: expected off, audit or enforce")
+    return value
+
+
+def _dcr_resource_ceiling(raw: object) -> frozenset[tuple[int, str]]:
+    """Parse the DCR ceiling: a JSON array of exact ``{"tenant_id", "resource"}`` pairs.
+
+    Raises:
+        ConfigError: Naming the invalid entry, never its value.
+    """
+    name = "OAUTH_DCR_ALLOWED_RESOURCES"
+    if raw is None or raw == "":
+        return frozenset()
+    if isinstance(raw, (str, bytes)):
+        try:
+            raw = orjson.loads(raw)
+        except orjson.JSONDecodeError:
+            raise ConfigError(f"{name}: invalid JSON") from None
+    if not isinstance(raw, list):
+        raise ConfigError(f"{name}: value must be a list")
+    pairs: set[tuple[int, str]] = set()
+    for index, entry in enumerate(raw):
+        prefix = f"{name}[{index}]"
+        if not isinstance(entry, dict) or set(entry) != {"tenant_id", "resource"}:
+            raise ConfigError(f"{prefix}: entry must contain exactly tenant_id and resource")
+        tenant_id, resource = entry["tenant_id"], entry["resource"]
+        if type(tenant_id) is not int or tenant_id <= 0:
+            raise ConfigError(f"{prefix}.tenant_id: must be a positive integer")
+        if not is_canonical_resource_uri(resource):
+            raise ConfigError(f"{prefix}.resource: must be an exact HTTPS URI without a trailing slash")
+        if (tenant_id, resource) in pairs:
+            raise ConfigError(f"{prefix}: duplicate tenant/resource pair")
+        pairs.add((tenant_id, resource))
+    return frozenset(pairs)
+
+
+# off | audit | enforce. An unknown value stops startup instead of widening policy.
+OAUTH_RESOURCE_ENFORCEMENT: str = _resource_mode(config.get("OAUTH_RESOURCE_ENFORCEMENT", fallback="audit"))
+
+# Ceiling for DCR clients, applied on every check. Reload all workers together to change it.
+OAUTH_DCR_ALLOWED_RESOURCES: frozenset[tuple[int, str]] = _dcr_resource_ceiling(
+    config.get("OAUTH_DCR_ALLOWED_RESOURCES", fallback="[]")
+)
 
 # DCR-registered clients are born with enforce_access_gate = True.
 OAUTH_DCR_GATE_NEW_CLIENTS = config.getboolean("OAUTH_DCR_GATE_NEW_CLIENTS", fallback=True)
