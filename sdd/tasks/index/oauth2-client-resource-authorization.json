@@ -72,14 +72,14 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "Apply 003 and its runtime grants only against disposable databases. Shared DDL and role changes require exclusive execution.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-442-oauth-resource-schema.md"
     },
@@ -90,14 +90,14 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "The model and codec changes use isolated store doubles and have no registry dependency.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-443-oauth-grant-provenance.md"
     },
@@ -108,14 +108,14 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "The event family and sink adapters use in-memory captures independent of provider startup.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-444-oauth-audit-transport.md"
     },
@@ -126,14 +126,14 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "First writer of backend.py at _create_user_session. All producers use existing account lookups.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-445-oauth-session-local-id.md"
     },
@@ -144,7 +144,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -153,7 +153,7 @@
       "parallel": true,
       "parallelism_notes": "Use read-only decisions and isolated fixtures. This task owns the first conf.py update. Queries the oauth_resources and oauth_client_resources keys from TASK-442.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-446-oauth-target-policy.md"
     },
@@ -164,7 +164,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -173,7 +173,7 @@
       "parallel": false,
       "parallelism_notes": "Exclusive because tests/conftest.py supplies grant doubles loaded by other suites. Extends the OauthGrant fields and code_backend.py from TASK-443.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-447-oauth-consent-buckets.md"
     },
@@ -184,7 +184,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -194,7 +194,7 @@
       "parallel": true,
       "parallelism_notes": "Exercise Redis transactions in a unique namespace with deterministic expiry. Indexes the tenant and origin fields on refresh and JTI records from TASK-443. Shares code_backend.py and tests the bucket operations from TASK-447.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-448-oauth-target-indexes.md"
     },
@@ -205,7 +205,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -215,7 +215,7 @@
       "parallel": true,
       "parallelism_notes": "Use fake sinks, driver errors and isolated app instances. Uses OAuthAuditEvent, publish and AuditLog.log_oauth from TASK-444. Follows the resource settings edit in conf.py by TASK-446.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-449-oauth-audit-lifecycle.md"
     },
@@ -226,7 +226,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -237,7 +237,7 @@
       "parallel": true,
       "parallelism_notes": "Use per-tier doubles and keep reaping separate from the admin withdrawal command. Serializes backend.py after the session writer in TASK-445. Respects tenant registry and DCR settings from TASK-446. Publishes through the application audit owner in TASK-449.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-450-oauth-dcr-lifecycle.md"
     },
@@ -248,7 +248,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -260,7 +260,7 @@
       "parallel": false,
       "parallelism_notes": "Exclusive during migration, privilege and withdrawal tests involving PostgreSQL and Redis. Uses the same tenant, canonical URI and lock rules as authorize_resource from TASK-446. Calls revoke_resource_tokens from TASK-448. Uses the audit configuration and projection wired in TASK-449. Tests registration and reaper evidence from TASK-450.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-451-oauth-resource-cli.md"
     },
@@ -271,7 +271,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -283,7 +283,7 @@
       "parallel": true,
       "parallelism_notes": "All browser sessions and tab handles are local to the test. Calls authorize_resource from TASK-446. Uses exact get_grant and client-wide revoke_grant from TASK-447. Publishes consent decisions via the owner in TASK-449. Follows register and reaper edits in backend.py by TASK-450.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-452-oauth-browser-review.md"
     },
@@ -294,7 +294,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -307,7 +307,7 @@
       "parallel": true,
       "parallelism_notes": "Race approvals in isolated sessions and device stores. Relies on device CAS and v3 carriers from TASK-443. Uses device policy in authorize_resource from TASK-446. Uses exact consent buckets from TASK-447. Uses safe gate and consent events wired by TASK-449. Shares backend.py and exercises browser approval from TASK-452.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-453-oauth-device-review.md"
     },
@@ -318,7 +318,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -331,7 +331,7 @@
       "parallel": true,
       "parallelism_notes": "The three mint paths share a provider and must agree on proof and error handling. Evaluates authorize_resource under the transaction rules from TASK-446. Requires JTI and refresh index publication from TASK-448. Records issuance outcomes using the owner from TASK-449. Consumes the approved browser carrier from TASK-452. Moves polling consumption behind the device decision from TASK-453.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-454-oauth-target-mint.md"
     },
@@ -342,7 +342,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -355,7 +355,7 @@
       "parallel": false,
       "parallelism_notes": "Exclusive during coordinated issuer, Redis and PostgreSQL withdrawal tests. Rechecks policy with authorize_resource from TASK-446. Reads the target indexes and revocation markers from TASK-448. Uses the audit owner from TASK-449. Drives CLI unbind and cleanup retries from TASK-451. Verifies minted claims and lock ordering from TASK-454.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-455-oauth-live-evidence.md"
     },
@@ -366,7 +366,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -388,7 +388,7 @@
       "parallel": true,
       "parallelism_notes": "Only the existing wiki page changes. Use the repository template and verify public links against the merged code. Documents migration 003 from TASK-442. Describes the dual reader from TASK-443. Documents the safe event schema from TASK-444. Links local_user_id from TASK-445. Explains authorize_resource and settings from TASK-446. Documents grant migration from TASK-447. Covers selective cleanup from TASK-448. Describes the audit defaults from TASK-449. Covers reaper behavior from TASK-450. Checks admin commands from TASK-451. Explains the one-use approval from TASK-452. Describes device permission from TASK-453. Documents signed evidence from TASK-454. Links check_resource_token and bearer_context_from_claims from TASK-455.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:51:01+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-456-oauth-resource-docs.md"
     }
