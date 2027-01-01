@@ -641,9 +641,7 @@ class AuthHandler:
             raise RuntimeError("session storage has no Redis connection pool")
         return aioredis.Redis(connection_pool=pool)
 
-    async def _drop_refresh_bindings(
-        self, request: web.Request, claims: dict, *, by_possession: bool = False
-    ) -> None:
+    async def _drop_refresh_bindings(self, request: web.Request, claims: dict, *, by_possession: bool = False) -> None:
         """Delete the refresh binding issued with a token, and one sent in the body.
 
         Args:

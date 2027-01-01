@@ -2380,9 +2380,7 @@ async def test_headless_logout_deletes_refresh_token_by_possession(live_app: Tes
         key = _binding_key(data["refresh_token"])
         assert await conn.get(key) is not None
 
-        resp = await live_app.post(
-            "/api/v1/logout", json={"refresh_token": data["refresh_token"]}, headers=headers
-        )
+        resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, headers=headers)
         live_app.session.cookie_jar.clear()
         assert resp.status == 202, f"{kind}: {await resp.text()}"
         assert await conn.get(key) is None, kind
