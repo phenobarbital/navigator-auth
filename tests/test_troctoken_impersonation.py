@@ -1263,9 +1263,7 @@ async def stubbed(monkeypatch):
         return await env.revoke(*args, **kwargs)
 
     monkeypatch.setattr(SessionRevoker, "revoke_impersonations", revoke)
-    monkeypatch.setattr(
-        session_module.PasswordRecoveryHandler, "session_revoker", lambda: SessionRevoker(None)
-    )
+    monkeypatch.setattr(session_module.PasswordRecoveryHandler, "session_revoker", lambda: SessionRevoker(None))
 
     @web.middleware
     async def authenticated(request, handler):
