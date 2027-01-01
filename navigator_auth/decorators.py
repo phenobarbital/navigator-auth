@@ -8,7 +8,7 @@ from navigator_session import SESSION_STORAGE, get_session
 from navconfig.logging import logger
 from .exceptions import AuthException, MfaSignal
 from .conf import AUTH_SESSION_OBJECT, AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_KEY
-from .exclusions import is_excluded
+from .exclusions import ANONYMOUS_MARKER, is_excluded
 from .backends.noauth import AnonymousUser
 from .vault.integration import _attach_vault_to_request
 
@@ -84,9 +84,14 @@ def _apply_decorator(handler, func_wrapper, method_wrapper):
 def allow_anonymous(handler: F = None) -> F:
     """
     Marks a handler or view as allowing anonymous access, bypassing authentication.
-    The decorated handler flags the request with ``allow_anonymous``, which
-    ``@is_authenticated()`` and ``AuthHandler.verify_exceptions()`` honour, so
-    no authentication is required for this endpoint.
+    The wrapper is marked so the authentication middlewares, which run before the
+    handler, let the request through without credentials. It also flags the request
+    with ``allow_anonymous``, which ``@is_authenticated()`` honours when stacked
+    below this decorator. ABAC rules still apply to a request that does authenticate.
+
+    On a class-based view every HTTP method defined when it is decorated is opened;
+    a method a subclass overrides is not. A guard stacked above this decorator
+    (``@is_authenticated()``, a permission or policy check) still applies.
 
     Usable both bare and called, as the sibling decorators in this module are
     factories and the parenthesised form is an easy mistake to make::
@@ -114,6 +119,7 @@ def allow_anonymous(handler: F = None) -> F:
                 setattr(request, "allow_anonymous", True)
             return await handler(*args, **kwargs)
 
+        setattr(_wrap, ANONYMOUS_MARKER, True)
         return _wrap
 
     def _method_wrapper(method):
@@ -124,6 +130,7 @@ def allow_anonymous(handler: F = None) -> F:
                 setattr(request, "allow_anonymous", True)
             return await method(self, *args, **kwargs)
 
+        setattr(wrapped_method, ANONYMOUS_MARKER, True)
         return wrapped_method
 
     def _decorate(handler: F) -> F:

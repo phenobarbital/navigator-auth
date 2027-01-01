@@ -14,12 +14,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 
 from navigator_auth import AuthHandler
 from navigator_auth.abac.middleware import abac_middleware
 from navigator_auth.backends.abstract import BaseAuthBackend
 from navigator_auth.conf import AUTH_EXCLUDE_LIST_KEY, AUTH_EXCLUDE_METHODS_KEY
-from navigator_auth.decorators import _is_path_excluded
+from navigator_auth.decorators import _is_path_excluded, allow_anonymous
 from navigator_auth.exclusions import exclude_methods, is_excluded
 
 
@@ -118,3 +119,22 @@ async def test_every_reader_honours_methods(method, expected):
         # without authorization. The meaningful assertion is agreement with
         # is_excluded on the same request.
         assert is_excluded(request) is False
+
+
+@pytest.mark.asyncio
+async def test_backend_exceptions_honour_allow_anonymous():
+    """Backend middlewares run before the handler, so they read the mark too."""
+
+    @allow_anonymous
+    async def public(request):
+        return web.Response()
+
+    async def private(request):
+        return web.Response()
+
+    app = web.Application()
+    for handler, expected in ((public, True), (private, False)):
+        match_info = MagicMock()
+        match_info.handler = handler
+        request = make_mocked_request("GET", "/anything", app=app, match_info=match_info)
+        assert await BaseAuthBackend.verify_exceptions(MagicMock(), request) is expected

@@ -62,7 +62,7 @@ from .backends.oauth2 import Oauth2Provider
 from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
 from .scopes import enforce_baseline
 from .security_state.store import SecurityStateError, generation_matches, generation_of
-from .exclusions import exclude_methods, is_excluded
+from .exclusions import ANONYMOUS_MARKER, exclude_methods, is_excluded
 from .libs.expiry import expiry_fields
 from .libs.hmac_keys import warn_short_hmac_keys
 from .libs.sanitize import header_safe
@@ -2132,7 +2132,7 @@ class AuthHandler:
                 return True
 
         ### Allow Anonymous Access
-        if getattr(request, "allow_anonymous", False) is True:
+        if getattr(request, "allow_anonymous", False) is True or route_marked(request, ANONYMOUS_MARKER):
             self._mark_authz(request, "anonymous")
             return True
 

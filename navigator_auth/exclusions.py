@@ -1,11 +1,26 @@
 """Authentication exclusions: which requests skip authentication and ABAC."""
 
 import fnmatch
+import inspect
 from collections.abc import Iterable
 
 from aiohttp import web
 
 from .conf import AUTH_EXCLUDE_LIST_KEY, AUTH_EXCLUDE_METHODS_KEY
+
+
+#: Set by ``@allow_anonymous`` on the function or view method it wraps.
+ANONYMOUS_MARKER = "__allow_anonymous__"
+
+
+def route_marked(request: web.Request, marker: str) -> bool:
+    """Tell whether the handler serving ``request``, or its view method, carries ``marker``."""
+    handler = getattr(request.match_info, "handler", None)
+    if getattr(handler, marker, False):
+        return True
+    if not inspect.isclass(handler):
+        return False
+    return bool(getattr(getattr(handler, request.method.lower(), None), marker, False))
 
 
 def exclude_methods(app: web.Application, path: str, methods: Iterable[str]) -> None:

@@ -8,7 +8,6 @@ import asyncio
 import base64
 import binascii
 import hmac
-import inspect
 import re
 from aiohttp import hdrs
 from collections.abc import Callable, Awaitable
@@ -21,6 +20,7 @@ from navigator_session import get_session
 from ..authorizations._client_ip import get_client_ip, parse_proxies
 from ..libs.cipher import Cipher
 from ..libs.json import json_encoder
+from ..exclusions import route_marked
 from ..libs.sanitize import header_safe
 from ..exceptions import AuthException, InvalidAuth, FailedAuth, AuthExpired, UserNotFound
 from ..conf import (
@@ -91,16 +91,6 @@ async def identity_or_session(
     if identity is not None:
         return identity
     return await (reader or get_session)(request, **session_kwargs)
-
-
-def route_marked(request: web.Request, marker: str) -> bool:
-    """Tell whether the handler serving ``request``, or its view method, carries ``marker``."""
-    handler = getattr(request.match_info, "handler", None)
-    if getattr(handler, marker, False):
-        return True
-    if not inspect.isclass(handler):
-        return False
-    return bool(getattr(getattr(handler, request.method.lower(), None), marker, False))
 
 
 def _coded(err: AuthException, code: str) -> AuthException:

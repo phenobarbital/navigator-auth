@@ -2,10 +2,12 @@
 
 ## Fixes
 
+- **`@allow_anonymous` now opens its route (FEAT-154).** The authentication middlewares refused the request
+  before the decorator could run, so such a handler answered `401` without credentials. It is now served, **also
+  with `secure_cookies=True`**: review the handlers that carry the decorator before upgrading.
 - **A request without credentials is now refused on protected routes when `secure_cookies` is False
   (FEAT-154).** Until now `AuthHandler(secure_cookies=False)` let such a request reach the handler. It now
-  answers `401`, as it already did with `secure_cookies=True`. Excluded routes are unchanged. A handler marked
-  `@allow_anonymous` is not an excluded route and now answers `401` too: add its path to the exclude list.
+  answers `401`, as it already did with `secure_cookies=True`. Excluded routes are unchanged.
 - **Logout with only a refresh token now revokes it (FEAT-154).** `POST /api/v1/logout` with an expired,
   invalid or missing bearer, no session cookie and `refresh_token` in the body used to answer `202` and
   leave the token exchangeable. The token is now deleted: presenting it is the proof of ownership. A caller

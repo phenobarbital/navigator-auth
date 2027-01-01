@@ -54,6 +54,7 @@ async def _serve_app(secure_cookies: bool):
     middlewares left on the request.
     """
     from navigator_auth import AuthHandler
+    from navigator_auth.decorators import allow_anonymous
     from navigator_auth.identities import AuthUser
 
     app = web.Application()
@@ -84,7 +85,29 @@ async def _serve_app(secure_cookies: bool):
             }
         )
 
+    @allow_anonymous
+    async def _anonymous(request: web.Request):
+        return web.json_response({"authenticated": request.get("authenticated", False)})
+
+    class _AnonymousRead(web.View):
+        """Only ``GET`` is anonymous."""
+
+        @allow_anonymous
+        async def get(self):
+            return web.json_response({})
+
+        async def post(self):
+            return web.json_response({})
+
+    @allow_anonymous()
+    class _AnonymousView(web.View):
+        async def post(self):
+            return web.json_response({})
+
     app.router.add_post("/_test/session", _create_session)
+    app.router.add_get("/_test/anonymous", _anonymous)
+    app.router.add_view("/_test/anonymous_read", _AnonymousRead)
+    app.router.add_view("/_test/anonymous_view", _AnonymousView)
     app.router.add_route("*", "/_test/whoami", _whoami)
     auth.add_exclude_list("/_test/session")
 
@@ -332,3 +355,24 @@ async def test_password_recovery_is_public(served_app):
     client, _ = served_app
     resp = await client.get("/api/v1/password-recovery")
     assert resp.status == 400, await resp.text()
+
+
+@pytest.mark.parametrize("served_app", ["mechanism_app", "open_cookie_app"], indirect=True)
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("GET", "/_test/anonymous"), ("GET", "/_test/anonymous_read"), ("POST", "/_test/anonymous_view")],
+)
+async def test_allow_anonymous_opens_the_route(served_app, method, path):
+    """A handler marked ``@allow_anonymous`` needs no credentials and is not authenticated by it."""
+    client, _ = served_app
+    resp = await client.request(method, path)
+    assert resp.status == 200, await resp.text()
+    assert (await resp.json()).get("authenticated", False) is False
+
+
+@pytest.mark.parametrize("served_app", ["mechanism_app", "open_cookie_app"], indirect=True)
+async def test_allow_anonymous_on_one_method_leaves_the_others_closed(served_app):
+    """``POST`` of a view whose ``GET`` alone is anonymous still needs credentials."""
+    client, _ = served_app
+    resp = await client.post("/_test/anonymous_read")
+    assert resp.status == 401, await resp.text()
