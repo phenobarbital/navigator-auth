@@ -50,7 +50,7 @@
       "started_at": "2027-01-01T04:20:34+00:00",
       "completed_at": "2027-01-01T22:38:42+00:00",
       "file": "sdd/tasks/completed/TASK-467-middleware-ended-session-guard.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-468",
@@ -71,7 +71,7 @@
       "started_at": "2027-01-01T04:20:34+00:00",
       "completed_at": "2027-01-01T22:39:24+00:00",
       "file": "sdd/tasks/completed/TASK-468-basic-live-session-fallback-guard.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-469",
@@ -93,7 +93,7 @@
       "started_at": "2027-01-01T04:20:34+00:00",
       "completed_at": "2027-01-01T22:39:34+00:00",
       "file": "sdd/tasks/completed/TASK-469-session-invalidation-documentation.md",
-      "verification": "partial"
+      "verification": "verified"
     }
   ]
 }

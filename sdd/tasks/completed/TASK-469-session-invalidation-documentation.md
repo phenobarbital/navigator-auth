@@ -128,3 +128,6 @@ Written directly by the worker, outside the sdd-coder engine, with the owner's e
 - Difference from blueprint: the guard is described as rejecting any stored row without `login_generation`, not only fallback rows.
 - **Host verification pending**: `tests/test_basic_auth.py::test_token_stays_refused_after_cookie_logout_and_new_login`;
   prerequisite: PostgreSQL (with Redis).
+- **Host verification (supersedes "pending" above)**: run by the owner outside the sandbox, with live services, on the feature
+  worktree after the review fix: `test_basic_auth` 204 passed 1 skipped, `test_auth_middleware_exempt_userdata` 2 passed,
+  `test_mfa_review_fixes_oauth2` 17 passed, `test_troctoken_impersonation` 69 passed, `test_session_invalidation` 34 passed.

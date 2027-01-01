@@ -285,3 +285,6 @@ sdd-coder engine with the owner's explicit approval.
   derived from the token (`jti`, else the token). This adds to spec §2, whose key filtering alone does not meet AC3.
   Checked with an in-memory Redis probe. **Host verification pending**: `tests/test_basic_auth.py` and
   `tests/test_mfa_review_fixes_oauth2.py`; prerequisite: PostgreSQL (with Redis). Status is therefore `partial`.
+- **Host verification (supersedes "pending" above)**: run by the owner outside the sandbox, with live services, on the feature
+  worktree after the review fix: `test_basic_auth` 204 passed 1 skipped, `test_auth_middleware_exempt_userdata` 2 passed,
+  `test_mfa_review_fixes_oauth2` 17 passed, `test_troctoken_impersonation` 69 passed, `test_session_invalidation` 34 passed.
