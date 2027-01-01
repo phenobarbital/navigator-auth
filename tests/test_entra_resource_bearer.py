@@ -28,6 +28,7 @@ from navigator_auth.backends.entra_resource import (
     is_microsoft_issuer,
 )
 from navigator_auth import conf
+from navigator_auth.backends.api import identity_or_session
 from navigator_auth.backends import jwksutils as jwks_module
 from navigator_auth.conf import AUTH_MECHANISM_ENTRA, AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
 from navigator_auth.decorators import allow_basic_apikeys, allow_entra_bearer, allowed_groups, is_superuser
@@ -867,3 +868,51 @@ async def test_malformed_basic_credential_is_audited():
     with pytest.raises(web.HTTPUnauthorized):
         await auth.resource_middleware(request, handler)
     backend._record_usage.assert_awaited_once_with(request, "invalid", None, 401, transport="basic")
+
+
+@pytest.mark.asyncio
+async def test_identity_or_session_prefers_the_resource_identity(monkeypatch):
+    session_reader = AsyncMock(return_value="session")
+    monkeypatch.setattr("navigator_auth.backends.api.get_session", session_reader)
+    request = make_mocked_request("GET", "/resource", app=web.Application())
+    assert await identity_or_session(request, new=False) == "session"
+    session_reader.assert_awaited_once_with(request, new=False)
+
+    session_reader.reset_mock()
+    request["_navauth_resource_auth_done"] = True
+    request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_ENTRA
+    request["userdata"] = {"user_id": 7}
+    request.user = MagicMock()
+    assert await identity_or_session(request, new=False) == {"user_id": 7}
+    session_reader.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("basic_keys, rule", [(False, "entra_resource"), (True, "apikey_usage")])
+async def test_duplicate_authorization_on_entra_only_route_is_audited_as_entra(
+    monkeypatch, resource_keypair, basic_keys, rule
+):
+    """The refusal is audited by the Entra rule only on an Entra-only route."""
+    _configure_resource(monkeypatch)
+    token = _resource_token(resource_keypair[0], _resource_claims())
+    auth = AuthHandler(enable_authdb=False, backends=("navigator_auth.backends.APIKeyAuth",), authz_backends=())
+    auth._auditlog = MagicMock(log=AsyncMock())
+    auth.backends["APIKeyAuth"]._auditlog = auth._auditlog
+
+    @allow_entra_bearer
+    async def handler(request):
+        raise AssertionError("refused request reached the handler")
+
+    if basic_keys:
+        handler = allow_basic_apikeys(handler)
+
+    request = make_mocked_request(
+        "GET",
+        "/resource",
+        headers=CIMultiDict([("Authorization", f"Bearer {token}"), ("Authorization", "Bearer second")]),
+        app=web.Application(),
+    )
+    request.match_info._route = MagicMock(handler=handler)
+    with pytest.raises(web.HTTPUnauthorized):
+        await auth.resource_middleware(request, handler)
+    assert [call.args[0].rule for call in auth._auditlog.log.await_args_list] == [rule]
