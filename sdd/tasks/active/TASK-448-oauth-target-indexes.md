@@ -33,6 +33,7 @@ The estimate covers the entire module. This task covers the following portion.
 |---|---|---|
 | `navigator_auth/backends/oauth2/code_backend.py` | MODIFY | Publish indexes with records and drain by verified owner |
 | `tests/test_oauth2_resource_storage.py` | CREATE | Test Redis recovery and sibling isolation |
+| `tests/test_oauth2_grant_serialization.py` | MODIFY | Add the sorted-set operations the indexes need to the Redis double |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -80,6 +81,10 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
     {
       "path": "tests/test_oauth2_resource_storage.py",
       "action": "CREATE"
+    },
+    {
+      "path": "tests/test_oauth2_grant_serialization.py",
+      "action": "MODIFY"
     }
   ],
   "contract_symbols": [
@@ -112,8 +117,8 @@ Maintain separate sorted sets for JTIs and refresh handles plus resource-to-pair
 ### `navigator_auth/backends/oauth2/code_backend.py` (MODIFY)
 
 ```python
-# MODIFY at `class GrantStorage:` (verified: navigator_auth/backends/oauth2/code_backend.py:421)
-# occurrences: 1 (verified: grep -Fc -- 'class GrantStorage:' navigator_auth/backends/oauth2/code_backend.py)
+# MODIFY at `class AccessTokenStorage:` (verified: navigator_auth/backends/oauth2/code_backend.py:611)
+# occurrences: 1 (verified: grep -Fc -- 'class AccessTokenStorage:' navigator_auth/backends/oauth2/code_backend.py)
 async def revoke_resource_tokens(self, tenant_id: int, resource: str,
                                  *, client_uid: str | None) -> tuple[int, int]:
     """AccessTokenStorage. Verify ownership and return confirmed JTI and refresh counts.
@@ -183,6 +188,7 @@ async def test_selective_cleanup_retry() -> None:
 - `pytest tests/test_oauth2_code_reuse.py -q`
 - `pytest tests/test_oauth2_code_redemption.py -q`
 - `pytest tests/test_oauth2_refresh.py -q`
+- `pytest tests/test_oauth2_grant_serialization.py -q`
 
 ## Test Specification
 
@@ -199,8 +205,6 @@ Exercise v2 completeness, v3 round trips, concurrent bucket updates, old consent
 
 ## Completion Note
 
-BLOCKED (not implemented), execution a4588085-1f8c-4c12-9513-681dea6761eb. Both eligible seats delivered no change.
+Pending implementation and verification.
 
-- The blueprint anchors `revoke_resource_tokens` at `class GrantStorage:`, while its docstring and spec section 3 put it on `AccessTokenStorage`.
-- Indexing needs sorted-set operations that the Redis double in `tests/test_oauth2_grant_serialization.py` lacks; the coder reports the v3 refresh test failing against its reverted prototype. That module is not in this task's file list.
-- Owner action: fix the anchor, add the test module to the file list, then rerun.
+Earlier block (execution a4588085) resolved with owner approval: the anchor now points at `AccessTokenStorage` and the grant serialization test module is in scope.

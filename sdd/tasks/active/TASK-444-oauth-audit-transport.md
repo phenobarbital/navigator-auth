@@ -46,6 +46,10 @@ from navigator_eventbus.lifecycle import LifecycleEvent  # verified: navigator_a
 from .types import EVENT_TYPES, AuthUserEvent  # verified: navigator_auth/events/dispatcher.py:15
 from typing import Any  # verified: navigator_auth/migrations/cli.py:11
 import json  # verified: navigator_auth/backends/oauth2/code_backend.py:18
+import hashlib  # stdlib, allowed by spec §2
+import hmac  # stdlib, allowed by spec §2
+from datetime import datetime  # verified: navigator_auth/events/types.py:5
+from urllib.parse import urlsplit, urlunsplit  # stdlib, allowed by spec §2
 ```
 
 `from navigator_auth.events.types import OAuthAuditEvent` becomes available once the event in this task exists. Extend the dispatcher’s existing relative import to `from .types import EVENT_TYPES, AuthUserEvent, OAuthAuditEvent` at the same time.
@@ -109,6 +113,31 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
 ## Implementation Notes
 
 Use the §2 audit event table as a closed field list. Strip userinfo, query and fragment before keyed fingerprinting. Use resource IDs for known targets. Never use raw requests, credentials, exception strings or unknown client identifiers as safe values. Reuse inherited trace_context. Use UTC timestamps and a controlled outcome. Represent unknown clients without copying raw user input.
+
+## Canonical Audit Names (owner-approved 2027-01-01)
+
+These are the closed set. Every event also carries `outcome`, one of `success`, `refused`,
+`failed`, `partial`. `reason` is a short lowercase code of at most 64 characters. The spec's
+"revocation outcome" and "result" are both expressed as `outcome`.
+
+| `event` | Field keys besides `outcome` |
+|---|---|
+| `oauth.client.registered` | `client_uid`, `source`, `client_type`, `grant_types`, `scopes`, `redirect_fingerprints`, `actor`, `source_ip` |
+| `oauth.client.changed`, `oauth.client.deactivated` | `client_uid`, `changed_fields`, `actor` |
+| `oauth.client.reaped` | `client_uid`, `age_seconds` |
+| `oauth.resource.created`, `oauth.resource.changed`, `oauth.resource.deactivated` | `resource_id`, `actor` |
+| `oauth.binding.granted`, `oauth.binding.removed` | `client_uid`, `resource_id`, `actor`, `jti_count`, `refresh_count` |
+| `oauth.access.granted`, `oauth.access.revoked` | `user_id`, `client_uid`, `actor` |
+| `oauth.consent.granted`, `oauth.consent.revoked` | `user_id`, `client_uid`, `scopes`, `resource_id` or `resource_fingerprint` |
+| `oauth.token.issued` | `grant_type`, `client_uid`, `user_id`, `scopes`, `resource_id` or `resource_fingerprint`, `jti`, `mode` |
+| `oauth.token.refused` | `grant_type`, `client_uid`, `resource_id` or `resource_fingerprint`, `reason` |
+| `oauth.policy.would_refuse`, `oauth.policy.lookup_unavailable` | `client_uid`, `resource_id` or `resource_fingerprint`, `grant_type`, `reason` |
+| `oauth.introspection.foreign` | `caller_uid`, `token_client_uid`, `resource_id` or `resource_fingerprint` |
+
+Projection interface, in `navigator_auth/events/types.py`:
+`project_oauth_event(event, tenant_id, fields, *, fingerprint_key) -> OAuthAuditEvent`.
+Fingerprints are HMAC-SHA256. The caller passes the key (TASK-449 supplies
+`OAUTH_AUDIT_FINGERPRINT_KEY`); without a key, omit fingerprints and signal degraded projection.
 
 ## Implementation Blueprint
 
@@ -205,8 +234,6 @@ Project a refusal with no user and a machine event through sink spies. Replay a 
 
 ## Completion Note
 
-BLOCKED (not implemented), execution a4588085-1f8c-4c12-9513-681dea6761eb.
+Pending implementation and verification.
 
-- gpt-6.2-sol delivered no change: it found no authorized URI parser or keyed digest in the import contract, and no canonical event names, field keys, outcome values or projection interface, including how TASK-449 supplies the fingerprint key. Spec section 2 does allow standard-library URI and HMAC functions; the naming points are still undecided.
-- The native retry could not start: `git worktree add` failed twice for attempt `a1`. Likely cause (not confirmed): the empty branch of the first attempt, `...--TASK-444-a1-a45880851f8c4c129513681dea6761eb`, has that name. A new execution uses new branch names.
-- Owner action: state the event names, field keys and outcomes in this task, then rerun.
+Earlier block (execution a4588085) resolved: the owner approved the names, outcome values and projection interface above.
