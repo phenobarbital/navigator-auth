@@ -238,11 +238,7 @@ class MemoryGrantStorage:
 
     async def list_grants(self, user_id) -> list:
         """List the user's active consent buckets."""
-        return [
-            grant
-            for (owner, _, _), grant in self._grants.items()
-            if owner == user_id and not grant.revoked
-        ]
+        return [grant for (owner, _, _), grant in self._grants.items() if owner == user_id and not grant.revoked]
 
 
 class MemoryAccessTokenStorage:

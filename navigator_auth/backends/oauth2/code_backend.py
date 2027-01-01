@@ -461,9 +461,7 @@ class GrantStorage:
         return json.dumps(resource)
 
     @classmethod
-    def _decode_bucket(
-        cls, raw: str | None, user_id: int, client_id: str, field: str, *, legacy: bool = False
-    ) -> Any:
+    def _decode_bucket(cls, raw: str | None, user_id: int, client_id: str, field: str, *, legacy: bool = False) -> Any:
         """Read a consent record only when it matches the owner and bucket."""
         from .models import OauthGrant  # avoid circular import
 
@@ -490,9 +488,7 @@ class GrantStorage:
             return None
         return grant
 
-    async def _write_buckets(
-        self, user_id: int, client_id: str, update: dict[str, str] | None = None
-    ) -> None:
+    async def _write_buckets(self, user_id: int, client_id: str, update: dict[str, str] | None = None) -> None:
         """Migrate any legacy consent and apply an optional one-bucket write."""
         legacy_key = f"{self.prefix}{user_id}:{client_id}"
         bucket_key = f"{self.bucket_prefix}{user_id}:{client_id}"
