@@ -201,4 +201,11 @@ async def test_check_credentials_keeps_multi_device_basic_logins(live_app: TestC
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented directly by the worker (commit `fe92a20a`), outside the sdd-coder engine, with the owner's explicit approval.
+
+- Reuse Assessment | fallback-row rejection | `b5468209` | sole caller `BasicAuth.check_credentials`.
+- Decision | R6 | `_live_session` predicate, one clause added at the existing site.
+- **Host verification pending**: `tests/test_basic_auth.py` and `tests/test_troctoken_impersonation.py`, including the two new
+  `test_check_credentials_*` tests; prerequisite: PostgreSQL (with Redis).
+- **Lint**: no errors; formatting of `basic.py` skipped (`out_of_scope`), Ruff not configured.
+- Close | nothing omitted | new tests not run | mixed password then passkey/token-exchange login, `issue:9ee62bdec35b`.
