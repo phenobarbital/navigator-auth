@@ -111,7 +111,7 @@
       "feature_id": "FEAT-154",
       "feature": "navigator-auth-auth-tech-debt",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "M",
       "depends_on": [
@@ -121,8 +121,9 @@
       "parallelism_notes": "Modifies tests/test_basic_auth.py, to which TASK-463 appends its logout tests; shares no file with TASK-464.",
       "assigned_to": null,
       "started_at": "2027-01-01T02:10:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-465-auth-test-cleanups.md"
+      "completed_at": "2027-01-01T22:56:45+00:00",
+      "file": "sdd/tasks/completed/TASK-465-auth-test-cleanups.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-466",
