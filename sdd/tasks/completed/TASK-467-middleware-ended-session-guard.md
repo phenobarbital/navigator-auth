@@ -280,3 +280,8 @@ sdd-coder engine with the owner's explicit approval.
   69 passed, `test_session_invalidation` 34 passed.
 - **Lint**: no errors; formatting of `navigator_auth/auth.py` skipped (`out_of_scope`), Ruff not configured.
 - **Difference from blueprint**: the session lookup error is logged by exception type only.
+- **Review fix (after the owner's run)**: the fallback kept the identity but no session id, so the storage attached the token to
+  the user's live session from `user:{identity}`, or created a new row per request without an index. It now sets a session id
+  derived from the token (`jti`, else the token). This adds to spec §2, whose key filtering alone does not meet AC3.
+  Checked with an in-memory Redis probe. **Host verification pending**: `tests/test_basic_auth.py` and
+  `tests/test_mfa_review_fixes_oauth2.py`; prerequisite: PostgreSQL (with Redis). Status is therefore `partial`.

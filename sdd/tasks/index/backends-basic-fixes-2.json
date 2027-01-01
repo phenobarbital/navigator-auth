@@ -50,7 +50,7 @@
       "started_at": "2027-01-01T04:20:34+00:00",
       "completed_at": "2027-01-01T22:38:42+00:00",
       "file": "sdd/tasks/completed/TASK-467-middleware-ended-session-guard.md",
-      "verification": "verified"
+      "verification": "partial"
     },
     {
       "id": "TASK-468",
