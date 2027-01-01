@@ -115,8 +115,14 @@ OAUTH_EVENT_FIELDS: dict[str, frozenset[str]] = {
     name: frozenset(("outcome", *keys))
     for name, keys in {
         "oauth.client.registered": (
-            "client_uid", "source", "client_type", "grant_types", "scopes",
-            "redirect_fingerprints", "actor", "source_ip",
+            "client_uid",
+            "source",
+            "client_type",
+            "grant_types",
+            "scopes",
+            "redirect_fingerprints",
+            "actor",
+            "source_ip",
         ),
         "oauth.client.changed": ("client_uid", "changed_fields", "actor"),
         "oauth.client.deactivated": ("client_uid", "changed_fields", "actor"),
