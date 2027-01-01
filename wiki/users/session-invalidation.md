@@ -238,13 +238,17 @@ Logging in now answers `503` when the token index cannot be written.
 ### Credential check after a session ends
 
 `GET /auth/basic/check_credentials` answers only while the session of the token is alive. After it ends the answer is `401`, even if the token has
-not expired; the route never creates a session. It answers `503` when the session storage is not configured.
+not expired; the route never creates a session. For a Basic login token (one carrying `login_generation`) it also refuses a stored session row
+that carries no `login_generation`, such as a fallback row, while Basic logins from several devices keep working on the shared session id. It
+answers `503` when the session storage is not configured or cannot be read.
 
 A session logout (`/api/v1/logout` without a bearer) also drops the user's session index, so the next login gets a new session id and
-the tokens of the old session stay refused by this route. A session Redis that cannot be read answers `503`.
+the tokens of the old session stay refused.
 
-Other protected routes behave differently: a token that is not revoked and not an impersonation opens a new session there when its own is gone.
-To end access, revoke the token (logout with the bearer) or use the invalidation call above.
+On protected routes, Basic login tokens behave the same way when their session has ended: they answer `401` (`session_ended`) without
+recreating the session, and `503` when session storage is unavailable. Other tokens that are not revoked and not an impersonation (such as
+OAuth2 tokens) still open a fallback session when theirs is gone, with a fresh session id instead of the ended one. To end access for those
+tokens, revoke the token (logout with the bearer) or use the invalidation call above.
 
 ## Logout
 
