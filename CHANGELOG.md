@@ -2,6 +2,12 @@
 
 ## Fixes
 
+- **A request without credentials is now refused on protected routes when `secure_cookies` is False
+  (FEAT-154).** Until now `AuthHandler(secure_cookies=False)` let such a request reach the handler. It now
+  answers `401`, as it already did with `secure_cookies=True`. Excluded routes are unchanged.
+- **Password recovery is reachable without credentials (FEAT-154).** `/api/v1/password-recovery` and its
+  sub-routes answered `401` to an anonymous caller when `secure_cookies` is True. They are now excluded from
+  authentication, as `/api/v1/forgot-password` and `/api/v1/reset-password` already were.
 - A JWKS response containing an empty key object (`{"keys": [{}]}`) is now
   rejected, so it can no longer replace the last usable cached signing keys.
 - **Conditions of a registered `ResourcePolicy` are now enforced by the primary decision (FEAT-150).**

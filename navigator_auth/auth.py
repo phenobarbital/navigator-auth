@@ -2665,6 +2665,9 @@ class AuthHandler:
                 secret or authentication failed.",
                 exception=err,
             )
+        if not payload and request.get("authenticated") is not True:
+            # Fail closed: no bearer and no identity from an earlier backend, whatever secure_cookies is.
+            raise self.Unauthorized(reason="There is no Session or Authentication is missing")
         # An OAuth2 access token is a delegated credential: authenticated is
         # not enough. Handlers that declare scopes check them themselves; the
         # rest need the baseline (navigator_auth.scopes).
