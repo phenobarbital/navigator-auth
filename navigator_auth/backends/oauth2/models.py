@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 from enum import Enum
 import json
 from uuid import UUID, uuid4
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from ...conf import OAUTH_DEFAULT_TOKEN_EXPIRATION_DAYS
 
@@ -233,10 +233,19 @@ class _GrantClient(BaseModel):
 
 
 class _GrantEnvelope(BaseModel):
-    """Shared base of the stored grants (envelope version 2)."""
+    """Shared base of the stored grants.
+
+    New grants use envelope version 3. A grant read from a version 2 record keeps
+    that marker: it has no provenance, whatever its stored audience says.
+    """
 
     client: _GrantClient = Field()
-    envelope_version: Literal[2] = 2
+    envelope_version: Literal[2, 3] = 3
+    # Version 3 provenance. The defaults mean "none recorded", never consent.
+    tenant_id: Optional[StrictInt] = None
+    resource_consent: bool = Field(default=False, strict=True)
+    # How the grant chain began; independent of the refresh token's public_device restriction.
+    device_origin: bool = Field(default=False, strict=True)
 
     @field_validator("client", mode="before")
     @classmethod
@@ -368,6 +377,9 @@ class OauthGrant(BaseModel):
     user_id: int = Field()
     client_id: str = Field()  # public client_uid
     scopes: list = Field(default_factory=list)
+    # Consent target; both None for a grant without one.
+    tenant_id: Optional[StrictInt] = Field(default=None)
+    resource: Optional[str] = Field(default=None)
     granted_at: datetime = Field(default_factory=datetime.now)
     revoked: bool = Field(default=False)
     revoked_at: Optional[datetime] = Field(default=None)
@@ -391,6 +403,9 @@ class OauthAccessTokenRecord(BaseModel):
     client_id: str = Field()  # public client_uid (wire/claim value)
     client_pk: Optional[int] = Field(default=None)  # int FK for DB
     scope: str = Field(default="")
+    tenant_id: Optional[StrictInt] = Field(default=None)
+    resource: Optional[str] = Field(default=None)
+    device_origin: bool = Field(default=False, strict=True)
     issued_at: datetime = Field(default_factory=datetime.now)
     expires_at: datetime = Field(default_factory=default_expiration)
     revoked: bool = Field(default=False)
@@ -465,6 +480,9 @@ class OauthDeviceCode(BaseModel):
     client_id: str = Field()  # public client_uid
     client_pk: Optional[int] = Field(default=None)  # integer FK for DB
     scopes: list = Field(default_factory=list)  # requested, filtered to allow-list
+    # Requested target, immutable across status transitions. Older records have none.
+    tenant_id: Optional[StrictInt] = Field(default=None)
+    resource: Optional[str] = Field(default=None)
     status: DeviceCodeStatus = Field(default=DeviceCodeStatus.PENDING)
     # D4: PKCE — required (S256) for public clients
     code_challenge: Optional[str] = Field(default=None)

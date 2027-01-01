@@ -2,21 +2,34 @@
 
 import json
 from contextlib import nullcontext
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import ValidationError
 
 from navigator_auth.backends.oauth2 import backend
-from navigator_auth.backends.oauth2.code_backend import AuthorizationCodeStorage, RefreshTokenStorage
+from navigator_auth.backends.oauth2.code_backend import (
+    AuthorizationCodeStorage,
+    MemoryDeviceCodeStorage,
+    RedisDeviceCodeStorage,
+    RefreshTokenStorage,
+)
 from navigator_auth.backends.oauth2.models import (
+    DeviceCodeStatus,
     OAuthClient,
+    OauthAccessTokenRecord,
     OauthAuthorizationCode,
+    OauthDeviceCode,
+    OauthGrant,
     OauthRefreshToken,
     grant_client_ref,
 )
 
 SECRET = "CANARY-SECRET"
 CALLBACK = "https://app.example/cb"
+RESOURCE = "https://service.example/api"
+PROVENANCE = ("tenant_id", "resource_consent", "device_origin")
 
 
 def _client(**extra) -> OAuthClient:
@@ -55,6 +68,33 @@ class _Pipeline:
     def expire(self, key, ttl):
         self.results.append(True)
         return self
+
+    def hset(self, key, *args, **kwargs):
+        self.results.append(True)
+        return self
+
+    def delete(self, key):
+        self.redis.data.pop(key, None)
+        self.results.append(True)
+        return self
+
+    def multi(self):
+        return None
+
+    async def watch(self, *keys):
+        return None
+
+    async def get(self, key):
+        return self.redis.data.get(key)
+
+    async def exists(self, key):
+        return int(key in self.redis.data)
+
+    async def pttl(self, key):
+        return 60_000
+
+    async def ttl(self, key):
+        return 60
 
     async def execute(self):
         return self.results
@@ -140,7 +180,7 @@ def test_grant_drops_the_client_object():
 
 
 @pytest.mark.asyncio
-async def test_all_writers_store_envelope_v2():
+async def test_all_writers_store_envelope_v3():
     """save_code, mark_used, save_token and revoke_token write only a flat client_id."""
     redis = _Redis()
     codes = _code_storage(redis)
@@ -156,7 +196,8 @@ async def test_all_writers_store_envelope_v2():
     assert len(records) == 5
     for raw in records:
         data = json.loads(raw)
-        assert data["envelope_version"] == 2
+        assert data["envelope_version"] == 3
+        assert set(PROVENANCE) <= data.keys()
         assert data["client_id"] == "app"
         assert "client" not in data
         assert SECRET not in raw
@@ -197,7 +238,7 @@ async def test_malformed_record_is_retryable(raw):
 
 @pytest.mark.asyncio
 async def test_legacy_record_is_refused(caplog):
-    """A record without envelope_version 2 reads as absent, so the grant is invalid."""
+    """A record without a supported envelope_version reads as absent, so the grant is invalid."""
     redis = _Redis()
     codes = _code_storage(redis)
     refresh_tokens = _refresh_storage(redis)
@@ -325,3 +366,206 @@ async def test_partial_refresh_record_cannot_inherit_defaults(field):
     redis.data[key] = json.dumps(damaged)
     with pytest.raises(RuntimeError, match="Unreadable grant record"):
         await store.get_token("refresh")
+
+
+def _v2(grant) -> str:
+    """Hand-build the record a version 2 writer stored: no provenance keys."""
+    data = grant.model_dump(mode="json", exclude=set(PROVENANCE))
+    data["client_id"] = data.pop("client")["client_id"]
+    data["envelope_version"] = 2
+    return json.dumps(data)
+
+
+#: (storage factory, grant factory, save method, read method, key attribute, key prefix)
+GRANT_KINDS = [
+    (_code_storage, _code, "save_code", "get_code", "code", "oauth2:code:"),
+    (_refresh_storage, _refresh, "save_token", "get_token", "refresh_token", "oauth2:refresh:"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("storage, factory, save, read, field, prefix", GRANT_KINDS)
+async def test_complete_v2_record_keeps_its_version(storage, factory, save, read, field, prefix):
+    """A legacy target reads as unconsented, and rewriting the record does not promote it."""
+    redis = _Redis()
+    store = storage(redis)
+    source = factory(resource=RESOURCE)
+    key = f"{prefix}{getattr(source, field)}"
+    redis.data[key] = _v2(source)
+
+    grant = await getattr(store, read)(getattr(source, field))
+    assert grant.envelope_version == 2
+    assert grant.resource == RESOURCE
+    assert (grant.tenant_id, grant.resource_consent, grant.device_origin) == (None, False, False)
+
+    await getattr(store, save)(grant)
+    assert json.loads(redis.data[key]) == json.loads(_v2(source))
+
+
+@pytest.mark.asyncio
+async def test_legacy_mark_used_and_revocation_stay_v2():
+    redis = _Redis()
+    codes = _code_storage(redis)
+    refresh_tokens = _refresh_storage(redis)
+    redis.data["oauth2:code:code"] = _v2(_code())
+    redis.data["oauth2:refresh:refresh"] = _v2(_refresh())
+
+    assert await codes.mark_used("code") is True
+    assert await refresh_tokens.revoke_token("refresh") is True
+    for key in ("oauth2:code:code", "oauth2:refresh:refresh"):
+        data = json.loads(redis.data[key])
+        assert data["envelope_version"] == 2
+        assert data.keys().isdisjoint(PROVENANCE)
+
+
+@pytest.mark.parametrize("name, value", [("tenant_id", 1), ("resource_consent", True), ("device_origin", True)])
+def test_v2_grant_cannot_be_written_with_provenance(name, value):
+    """Writing version 2 must never silently discard provenance."""
+    grant = _refresh(envelope_version=2)
+    setattr(grant, name, value)
+    with pytest.raises(RuntimeError, match="Inconsistent grant record"):
+        RefreshTokenStorage.revoked_value(grant, "revoked")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", [2, 3])
+@pytest.mark.parametrize("storage, factory, save, read, field, prefix", GRANT_KINDS)
+async def test_every_missing_key_is_retryable(storage, factory, save, read, field, prefix, version):
+    """Each version requires every key it writes, including the null ones."""
+    redis = _Redis()
+    store = storage(redis)
+    source = factory()
+    key = f"{prefix}{getattr(source, field)}"
+    if version == 2:
+        raw = _v2(source)
+    else:
+        await getattr(store, save)(source)
+        raw = redis.data[key]
+
+    for missing in json.loads(raw):
+        damaged = json.loads(raw)
+        del damaged[missing]
+        redis.data[key] = json.dumps(damaged)
+        if missing == "envelope_version":
+            assert await getattr(store, read)(getattr(source, field)) is None
+            continue
+        with pytest.raises(RuntimeError, match="Unreadable grant record"):
+            await getattr(store, read)(getattr(source, field))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", PROVENANCE)
+async def test_v2_record_with_v3_provenance_is_retryable(name):
+    redis = _Redis()
+    codes = _code_storage(redis)
+    data = json.loads(_v2(_code()))
+    data[name] = None
+    redis.data["oauth2:code:code"] = json.dumps(data)
+    with pytest.raises(RuntimeError, match="Unreadable grant record"):
+        await codes.get_code("code")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", [1, 4, "3", 3.0, True, None])
+async def test_unsupported_version_yields_no_grant(version):
+    redis = _Redis()
+    codes = _code_storage(redis)
+    await codes.save_code(_code())
+    data = json.loads(redis.data["oauth2:code:code"])
+    data["envelope_version"] = version
+    redis.data["oauth2:code:code"] = json.dumps(data)
+    assert await codes.get_code("code") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name, value",
+    [("tenant_id", "1"), ("tenant_id", True), ("tenant_id", 1.0), ("resource_consent", 1), ("device_origin", "true")],
+)
+async def test_coerced_provenance_is_retryable(name, value):
+    redis = _Redis()
+    codes = _code_storage(redis)
+    await codes.save_code(_code())
+    data = json.loads(redis.data["oauth2:code:code"])
+    data[name] = value
+    redis.data["oauth2:code:code"] = json.dumps(data)
+    with pytest.raises(RuntimeError, match="Unreadable grant record"):
+        await codes.get_code("code")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("storage, factory, save, read, field, prefix", GRANT_KINDS)
+async def test_v3_round_trip_is_uid_only(storage, factory, save, read, field, prefix):
+    redis = _Redis()
+    store = storage(redis)
+    source = factory(tenant_id=3, resource=RESOURCE, resource_consent=True, device_origin=True)
+    await getattr(store, save)(source)
+
+    assert await getattr(store, read)(getattr(source, field)) == source
+    raw = redis.data[f"{prefix}{getattr(source, field)}"]
+    assert json.loads(raw)["client_id"] == "app"
+    assert "client" not in json.loads(raw)
+    assert SECRET not in raw
+
+
+def test_public_device_is_independent_of_device_origin():
+    assert _refresh(public_device=True).device_origin is False
+    assert _refresh(device_origin=True).public_device is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", [2, 3])
+async def test_watched_consumption_decodes_like_ordinary_reads(version):
+    redis = _Redis()
+    codes = _code_storage(redis)
+    source = _code(expires_at=datetime.now() + timedelta(minutes=1))
+    if version == 2:
+        redis.data["oauth2:code:code"] = _v2(source)
+    else:
+        await codes.save_code(source)
+
+    expected = await codes.get_code("code")
+    assert expected.envelope_version == version
+    assert await codes.consume_with_receipt("code", expected, "issuance") is True
+    assert "oauth2:code:code" not in redis.data
+
+
+def test_records_default_to_no_target():
+    """Records stored before the target fields existed stay targetless."""
+    grant = OauthGrant(user_id=7, client_id="app")
+    record = OauthAccessTokenRecord(client_id="app")
+    device = OauthDeviceCode(device_code="d", user_code="BCDF", client_id="app", expires_at=datetime.now())
+    for item in (grant, record, device):
+        assert (item.tenant_id, item.resource) == (None, None)
+        with pytest.raises(ValidationError):
+            type(item).model_validate({**item.model_dump(), "tenant_id": "1"})
+    assert record.device_origin is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backing", ["memory", "redis"])
+@pytest.mark.parametrize("name, value", [("tenant_id", 2), ("resource", "https://other.example/api")])
+async def test_device_cas_keeps_the_target(backing, name, value):
+    if backing == "memory":
+        store = MemoryDeviceCodeStorage()
+    else:
+        store = RedisDeviceCodeStorage.__new__(RedisDeviceCodeStorage)
+        store.redis = _Redis()
+        store.prefix = "oauth2:device:"
+        store.user_index_prefix = "oauth2:device:user:"
+    await store.save(
+        OauthDeviceCode(
+            device_code="device",
+            user_code="BCDFBCDF",
+            client_id="app",
+            tenant_id=1,
+            resource=RESOURCE,
+            expires_at=datetime.now() + timedelta(minutes=1),
+        )
+    )
+    expected = await store.get_by_device_code("device")
+    approved = expected.model_copy(update={"status": DeviceCodeStatus.APPROVED, "user_id": 7})
+
+    for changed in (value, None):
+        assert await store.compare_and_set_device(expected, approved.model_copy(update={name: changed})) is False
+    assert await store.compare_and_set_device(expected, approved) is True
