@@ -789,7 +789,5 @@ class BasicAuth(BaseAuthBackend):
         same = session.get(SESSION_KEY) == claims.get(SESSION_KEY) and session.session_id == claims.get(SESSION_ID)
         # Credential checks accept another completed login; renewal requires the matching generation.
         if claims.get("login_generation") is not None:
-            same = same and (
-                bool(session.get("login_generation")) or session.get(VERIFIED_LOGIN_KEY) is True
-            )
+            same = same and (bool(session.get("login_generation")) or session.get(VERIFIED_LOGIN_KEY) is True)
         return session if same else None
