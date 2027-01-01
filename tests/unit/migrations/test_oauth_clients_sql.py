@@ -13,6 +13,8 @@ from navigator_auth.migrations.runner import get_status, upgrade
 from ._live import provision_base_tables, runtime_role, throwaway_database
 
 SQL_PATH = set_dir("oauth2") / "002_oauth_clients.sql"
+RESOURCES_SQL_PATH = SQL_PATH.with_name("003_oauth_resources.sql")
+AFTER_001 = (SQL_PATH.name, RESOURCES_SQL_PATH.name)
 SOURCE_TABLES = (
     "oauth_refresh_tokens",
     "oauth_access_tokens",
@@ -37,7 +39,7 @@ DROPPED_COLUMNS = (
 
 def test_002_is_discovered_after_001() -> None:
     """Check ordered discovery."""
-    assert set_filenames("oauth2")[-2:] == ("001_oauth2_schema.sql", "002_oauth_clients.sql")
+    assert set_filenames("oauth2")[-3:] == ("001_oauth2_schema.sql", *AFTER_001)
 
 
 def test_002_has_no_literal_schema_and_no_cascade() -> None:
@@ -74,7 +76,7 @@ async def _upgrade_from_001(conn: asyncpg.Connection, role: str, monkeypatch: py
     """Seed a real 001 database, then apply the complete OAuth2 catalog."""
     await _apply_001_only(conn, role, monkeypatch)
     report = await upgrade(conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
-    assert [result.file.filename for result in report.applied] == ["002_oauth_clients.sql"]
+    assert tuple(result.file.filename for result in report.applied) == AFTER_001
     assert not report.failed
 
 
@@ -91,9 +93,10 @@ async def test_002_live_final_shape(monkeypatch: pytest.MonkeyPatch) -> None:
                 assert [(status.file.filename, status.state.value) for status in statuses] == [
                     ("001_oauth2_schema.sql", "applied"),
                     ("002_oauth_clients.sql", "pending"),
+                    ("003_oauth_resources.sql", "pending"),
                 ]
                 report = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
-                assert [result.file.filename for result in report.applied] == ["002_oauth_clients.sql"]
+                assert tuple(result.file.filename for result in report.applied) == AFTER_001
                 assert not report.failed
 
                 columns = await admin_conn.fetch(
@@ -193,7 +196,7 @@ async def test_002_live_purges_and_deletes_dcr_rows(monkeypatch: pytest.MonkeyPa
                 )
 
                 report = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
-                assert [result.file.filename for result in report.applied] == ["002_oauth_clients.sql"]
+                assert tuple(result.file.filename for result in report.applied) == AFTER_001
                 assert not report.failed
                 assert (
                     await admin_conn.fetchval("SELECT COUNT(*) FROM auth.clients WHERE client_id = $1", static_id) == 1
@@ -272,7 +275,7 @@ async def test_002_live_fails_when_a_view_depends_on_a_column(monkeypatch: pytes
 
                 await admin_conn.execute("DROP VIEW auth.oauth_client_source")
                 repaired = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
-                assert [result.file.filename for result in repaired.applied] == ["002_oauth_clients.sql"]
+                assert tuple(result.file.filename for result in repaired.applied) == AFTER_001
                 assert not repaired.failed
         finally:
             await admin_conn.close()
@@ -348,14 +351,14 @@ async def test_002_stays_pending_when_001_fails() -> None:
                 report = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role)
                 assert [result.file.filename for result in report.failed] == [
                     "001_oauth2_schema.sql",
-                    "002_oauth_clients.sql",
+                    *AFTER_001,
                 ]
                 assert not await admin_conn.fetchval(
                     "SELECT to_regclass($1) IS NOT NULL",
                     qualified(AUTH_DB_SCHEMA, "oauth_clients"),
                 )
                 statuses = await get_status(admin_conn, sets=["oauth2"])
-                assert [status.state.value for status in statuses] == ["pending", "pending"]
+                assert [status.state.value for status in statuses] == ["pending"] * 3
         finally:
             await admin_conn.close()
 
@@ -379,8 +382,131 @@ async def test_002_live_waits_for_001_on_hand_applied_tables(monkeypatch: pytest
 
                 assert [result.file.filename for result in report.failed] == [
                     "001_oauth2_schema.sql",
-                    "002_oauth_clients.sql",
+                    *AFTER_001,
                 ]
-                assert "has not been applied" in report.failed[-1].error
+                assert "001_oauth2_schema.sql has not been applied" in report.failed[1].error
+                assert "002_oauth_clients.sql has not been applied" in report.failed[2].error
+        finally:
+            await admin_conn.close()
+
+
+@pytest.mark.asyncio
+async def test_003_live_upgrades_recorded_002(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject missing prerequisites and malformed tables and preserve tenant data on replay."""
+    async with throwaway_database() as dsn:
+        admin_conn = await asyncpg.connect(dsn)
+        try:
+            await provision_base_tables(admin_conn)
+            async with runtime_role(admin_conn) as (role, _password):
+                runner_globals = upgrade.__globals__
+                files = runner_globals["discover"](["oauth2"])
+                with monkeypatch.context() as patch:
+                    patch.setitem(runner_globals, "discover", lambda _sets=None: files[:-1])
+                    seed = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
+                    assert [result.file.filename for result in seed.applied] == ["001_oauth2_schema.sql", SQL_PATH.name]
+                    assert not seed.failed
+
+                with monkeypatch.context() as patch:
+                    patch.setitem(runner_globals, "discover", lambda _sets=None: files[-1:])
+                    async with admin_conn.transaction():
+                        await admin_conn.execute("SAVEPOINT missing_002")
+                        await admin_conn.execute(
+                            "DELETE FROM auth.schema_migrations WHERE migration_set = 'oauth2' AND filename = $1",
+                            SQL_PATH.name,
+                        )
+                        blocked = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
+                        assert "002_oauth_clients.sql has not been applied" in blocked.failed[0].error
+                        assert await admin_conn.fetchval("SELECT to_regclass('auth.oauth_resources')") is None
+                        await admin_conn.execute("ROLLBACK TO SAVEPOINT missing_002")
+
+                ledger_before = await admin_conn.fetch("SELECT * FROM auth.schema_migrations ORDER BY filename")
+                rendered = render_sql(RESOURCES_SQL_PATH.read_text(encoding="utf-8"))
+                async with admin_conn.transaction():
+                    await admin_conn.execute("SAVEPOINT malformed_003")
+                    await admin_conn.execute(rendered)
+                    await admin_conn.execute(
+                        "ALTER TABLE auth.oauth_resources ALTER COLUMN allow_device SET DEFAULT true"
+                    )
+                    blocked = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
+                    assert [result.file.filename for result in blocked.failed] == [RESOURCES_SQL_PATH.name]
+                    assert "allow_device" in blocked.failed[0].error
+                    assert (
+                        await admin_conn.fetch("SELECT * FROM auth.schema_migrations ORDER BY filename")
+                        == ledger_before
+                    )
+                    await admin_conn.execute("ROLLBACK TO SAVEPOINT malformed_003")
+
+                registration_ids = []
+                tenant_ids = []
+                for uid in ("tenant-a", "tenant-b"):
+                    tenant_id = await admin_conn.fetchval(
+                        "INSERT INTO auth.clients (client, client_name, client_uid) VALUES ($1, $1, $1) "
+                        "RETURNING client_id",
+                        uid,
+                    )
+                    registration_ids.append(
+                        await admin_conn.fetchval(
+                            "INSERT INTO auth.oauth_clients (client_uid, client_id, client_name) VALUES ($1, $2, $1) "
+                            "RETURNING oauth_client_id",
+                            uid,
+                            tenant_id,
+                        )
+                    )
+                    tenant_ids.append(tenant_id)
+
+                upgraded = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
+                assert [result.file.filename for result in upgraded.applied] == [RESOURCES_SQL_PATH.name]
+                assert not upgraded.failed and not upgraded.access_errors
+                resource_insert = (
+                    "INSERT INTO auth.oauth_resources (tenant_id, uri, name) VALUES ($1, $2, 'Registry') "
+                    "RETURNING resource_id"
+                )
+                uri = "https://example.test/registry"
+                resource_ids = [await admin_conn.fetchval(resource_insert, tenant_id, uri) for tenant_id in tenant_ids]
+                for bad_uri in ("", "https://example.test/", "https://example.test/a?b"):
+                    with pytest.raises(asyncpg.CheckViolationError):
+                        await admin_conn.fetchval(resource_insert, tenant_ids[0], bad_uri)
+
+                insert = (
+                    "INSERT INTO auth.oauth_client_resources (tenant_id, oauth_client_id, resource_id, status, actor) "
+                    "VALUES ($1, $2, $3, 'granted', 'operator')"
+                )
+                await admin_conn.execute(insert, tenant_ids[0], registration_ids[0], resource_ids[0])
+                with pytest.raises(asyncpg.ForeignKeyViolationError):
+                    await admin_conn.execute(insert, tenant_ids[0], registration_ids[0], resource_ids[1])
+                with pytest.raises(asyncpg.ForeignKeyViolationError):
+                    await admin_conn.execute(insert, tenant_ids[0], registration_ids[1], resource_ids[0])
+                with pytest.raises(asyncpg.CheckViolationError, match="immutable"):
+                    await admin_conn.execute(
+                        "UPDATE auth.oauth_resources SET tenant_id = $1 WHERE resource_id = $2",
+                        tenant_ids[0],
+                        resource_ids[1],
+                    )
+                with pytest.raises(asyncpg.CheckViolationError, match="immutable"):
+                    await admin_conn.execute(
+                        "UPDATE auth.oauth_resources SET uri = 'https://other.example.test' WHERE resource_id = $1",
+                        resource_ids[1],
+                    )
+                await admin_conn.execute(
+                    "UPDATE auth.oauth_resources SET is_active = false WHERE resource_id = $1",
+                    resource_ids[0],
+                )
+
+                ledger_after = await admin_conn.fetch("SELECT * FROM auth.schema_migrations ORDER BY filename")
+                assert ledger_after[:2] == ledger_before
+                for _ in range(2):
+                    await admin_conn.execute(rendered)
+                    replayed = await upgrade(admin_conn, sets=["oauth2"], runtime_role=role, fail_fast=True)
+                    assert not replayed.applied and not replayed.failed and not replayed.access_errors
+                assert await admin_conn.fetch("SELECT * FROM auth.schema_migrations ORDER BY filename") == ledger_after
+                assert await admin_conn.fetchval("SELECT count(*) FROM auth.oauth_resources WHERE uri = $1", uri) == 2
+                assert (
+                    await admin_conn.fetchval(
+                        "SELECT is_active FROM auth.oauth_resources WHERE resource_id = $1",
+                        resource_ids[0],
+                    )
+                    is False
+                )
+                assert await admin_conn.fetchval("SELECT count(*) FROM auth.oauth_client_resources") == 1
         finally:
             await admin_conn.close()

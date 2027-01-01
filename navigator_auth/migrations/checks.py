@@ -21,6 +21,7 @@ RELEASED_SCHEMA = "auth"
 
 OAUTH2_FILE = ("oauth2", "001_oauth2_schema.sql")
 OAUTH_CLIENTS_FILE = ("oauth2", "002_oauth_clients.sql")
+OAUTH_RESOURCES_FILE = ("oauth2", "003_oauth_resources.sql")
 OAUTH_CLIENTS_DROPPED_COLUMNS: tuple[str, ...] = (
     "client_secret",
     "client_type",
@@ -135,7 +136,7 @@ _PARTIAL_INDEX_SQL = (
     "WHERE i.indexrelid = to_regclass($1) AND i.indrelid = to_regclass($2)"
 )
 _ORDERED_INDEX_SQL = (
-    "SELECT i.indisvalid, i.indpred IS NULL AS unfiltered, i.indnkeyatts, i.indnatts, "
+    "SELECT i.indisunique, i.indisvalid, i.indpred IS NULL AS unfiltered, i.indnkeyatts, i.indnatts, "
     "ARRAY(SELECT a.attname FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) "
     "JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum "
     "WHERE k.ord <= i.indnkeyatts ORDER BY k.ord) AS columns "
@@ -147,6 +148,37 @@ _FK_SQL = (
     "JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey) "
     "WHERE c.contype = 'f' AND c.conrelid = to_regclass($1) AND c.confrelid = to_regclass($2) "
     "AND a.attname = $3)"
+)
+_TABLE_SQL = "SELECT EXISTS (SELECT 1 FROM pg_class WHERE oid = to_regclass($1) AND relkind = 'r')"
+_RESOURCE_COLUMNS_SQL = """
+    SELECT a.attname, format_type(a.atttypid, a.atttypmod) AS data_type,
+           a.attnotnull, a.attcollation = 'pg_catalog."C"'::regcollation AS byte_collation,
+           pg_get_expr(d.adbin, d.adrelid) AS default_sql
+    FROM pg_attribute a
+    LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped
+"""
+_RESOURCE_CONSTRAINTS_SQL = """
+    SELECT c.contype::text AS kind, c.confdeltype::text AS on_delete,
+           c.confupdtype::text AS on_update,
+           pg_get_expr(c.conbin, c.conrelid) AS check_sql,
+           CASE WHEN n.nspname = $2 THEN ref.relname END AS reference_table,
+           ARRAY(SELECT a.attname FROM unnest(c.conkey) WITH ORDINALITY AS k(num, ord)
+                 JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.num
+                 ORDER BY k.ord) AS columns,
+           ARRAY(SELECT a.attname FROM unnest(c.confkey) WITH ORDINALITY AS k(num, ord)
+                 JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.num
+                 ORDER BY k.ord) AS reference_columns
+    FROM pg_constraint c
+    LEFT JOIN pg_class ref ON ref.oid = c.confrelid
+    LEFT JOIN pg_namespace n ON n.oid = ref.relnamespace
+    LEFT JOIN pg_index i ON i.indexrelid = c.conindid
+    WHERE c.conrelid = to_regclass($1) AND c.convalidated AND NOT c.condeferrable
+      AND (c.contype NOT IN ('p', 'u') OR i.indisvalid)
+"""
+_RESOURCE_URI_CHECK = (
+    "(uri ~ '^https://[^/[:space:][:cntrl:]@*?#]+(/[^[:space:][:cntrl:]@*?#]*"
+    "[^/[:space:][:cntrl:]@*?#])?$'::text)"
 )
 
 
@@ -203,12 +235,18 @@ async def check_prerequisites(conn: Any, file: MigrationFile) -> None:
             f"{file.migration_set}/{file.filename}: missing base table(s) {', '.join(missing)}; "
             "base tables are provisioned by the Navigator platform"
         )
-    # 002 drops what 001 verifies, so it must never run ahead of a successful 001.
-    if (file.migration_set, file.filename) == OAUTH_CLIENTS_FILE and not await conn.fetchval(
+    # 002 drops what 001 verifies, and 003 adds tenant keys to the resulting registrations.
+    key = (file.migration_set, file.filename)
+    previous = {OAUTH_CLIENTS_FILE: OAUTH2_FILE, OAUTH_RESOURCES_FILE: OAUTH_CLIENTS_FILE}.get(key)
+    if previous and not await conn.fetchval(
         f"SELECT EXISTS (SELECT 1 FROM {ledger_name()} WHERE migration_set = $1 AND filename = $2)",
-        *OAUTH2_FILE,
+        *previous,
     ):
-        raise MigrationError(f"{'/'.join(OAUTH_CLIENTS_FILE)}: {'/'.join(OAUTH2_FILE)} has not been applied")
+        raise MigrationError(f"{'/'.join(key)}: {'/'.join(previous)} has not been applied")
+    if key == OAUTH_RESOURCES_FILE and not await conn.fetchval(
+        _TABLE_SQL, qualified(AUTH_DB_SCHEMA, "oauth_clients")
+    ):
+        raise MigrationError(f"{'/'.join(key)}: {AUTH_DB_SCHEMA}.oauth_clients is missing or is not a table")
 
 
 async def _oauth2_unmet(conn: Any) -> list[str]:
@@ -290,6 +328,114 @@ async def _oauth_clients_unmet(conn: Any) -> list[str]:
     for index in OAUTH_CLIENTS_INDEXES:
         if not await relation_exists(conn, AUTH_DB_SCHEMA, index):
             unmet.append(f"index {index} is missing")
+    return unmet
+
+
+async def _oauth_resource_columns_unmet(
+    conn: Any, table: str, expected: dict[str, tuple[str, str | None]],
+) -> list[str]:
+    """Verify the resource registry's required column definitions."""
+    rows = await conn.fetch(_RESOURCE_COLUMNS_SQL, table)
+    columns = {row["attname"]: row for row in rows}
+    unmet = []
+    for column, (data_type, default) in expected.items():
+        row = columns.get(column)
+        if row is None or not (
+            row["data_type"] == data_type
+            and row["attnotnull"]
+            and row["default_sql"] == default
+            and (column != "uri" or row["byte_collation"])
+        ):
+            unmet.append(f"{table}.{column} is missing or has the wrong definition")
+    return unmet
+
+
+async def _oauth_resources_unmet(conn: Any) -> list[str]:
+    """Verify the tenant registry and binding keys before 003 is recorded."""
+    resources = qualified(AUTH_DB_SCHEMA, "oauth_resources")
+    bindings = qualified(AUTH_DB_SCHEMA, "oauth_client_resources")
+    tables = (resources, bindings)
+    unmet = [f"{table} is missing or is not a table" for table in tables if not await conn.fetchval(_TABLE_SQL, table)]
+    if unmet:
+        return unmet
+
+    serial_default = await conn.fetchval(
+        "SELECT format('nextval(%L::regclass)', "
+        "to_regclass(pg_get_serial_sequence($1, 'resource_id'))::text)",
+        resources,
+    )
+    unmet.extend(await _oauth_resource_columns_unmet(conn, resources, {
+        "resource_id": ("bigint", serial_default),
+        "tenant_id": ("integer", None),
+        "uri": ("text", None),
+        "name": ("text", None),
+        "is_active": ("boolean", "true"),
+        "allow_device": ("boolean", "false"),
+        "cleanup_pending": ("boolean", "false"),
+    }))
+    unmet.extend(await _oauth_resource_columns_unmet(conn, bindings, {
+        "tenant_id": ("integer", None),
+        "oauth_client_id": ("bigint", None),
+        "resource_id": ("bigint", None),
+        "status": ("text", None),
+        "actor": ("text", None),
+        "changed_at": ("timestamp with time zone", "CURRENT_TIMESTAMP"),
+    }))
+
+    for table, keys, foreign_keys, checks in (
+        (
+            resources,
+            {("p", ("resource_id",)), ("u", ("tenant_id", "resource_id")), ("u", ("tenant_id", "uri"))},
+            {(("tenant_id",), "clients", ("client_id",), "a", "a")},
+            {"(btrim(name) <> ''::text)", _RESOURCE_URI_CHECK},
+        ),
+        (
+            bindings,
+            {("p", ("oauth_client_id", "resource_id"))},
+            {
+                (("tenant_id", "resource_id"), "oauth_resources", ("tenant_id", "resource_id"), "a", "a"),
+                (("tenant_id", "oauth_client_id"), "oauth_clients", ("client_id", "oauth_client_id"), "c", "a"),
+            },
+            {"(status = ANY (ARRAY['granted'::text, 'denied'::text, 'revoking'::text]))"},
+        ),
+    ):
+        constraints = await conn.fetch(_RESOURCE_CONSTRAINTS_SQL, table, AUTH_DB_SCHEMA)
+        if keys - {(row["kind"], tuple(row["columns"])) for row in constraints}:
+            unmet.append(f"{table} is missing a primary or unique key")
+        actual_foreign_keys = {
+            (tuple(row["columns"]), row["reference_table"], tuple(row["reference_columns"]),
+             row["on_delete"], row["on_update"])
+            for row in constraints if row["kind"] == "f"
+        }
+        if foreign_keys - actual_foreign_keys:
+            unmet.append(f"{table} is missing an ordered tenant foreign key")
+        if checks - {row["check_sql"] for row in constraints if row["kind"] == "c"}:
+            unmet.append(f"{table} is missing a required check constraint")
+
+    for index_name, table, columns, unique in (
+        ("oauth_clients_tenant_registration", qualified(AUTH_DB_SCHEMA, "oauth_clients"),
+         ("client_id", "oauth_client_id"), True),
+        ("oauth_bindings_by_target", bindings, ("tenant_id", "resource_id"), False),
+    ):
+        index = await conn.fetchrow(_ORDERED_INDEX_SQL, qualified(AUTH_DB_SCHEMA, index_name), table)
+        if index is None or not (
+            index["indisvalid"]
+            and index["unfiltered"]
+            and index["indisunique"] == unique
+            and index["indnkeyatts"] == index["indnatts"] == len(columns)
+            and tuple(index["columns"]) == columns
+        ):
+            unmet.append(f"index {index_name} is missing or has the wrong definition")
+
+    # tgtype 17 is AFTER UPDATE FOR EACH ROW.
+    if not await conn.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM pg_trigger "
+        "WHERE tgrelid = to_regclass($1) AND tgfoid = to_regprocedure($2) "
+        "AND tgname = 'oauth_resource_keep_identity' AND tgtype = 17 "
+        "AND tgenabled IN ('O', 'A') AND tgattr = ''::int2vector AND tgqual IS NULL)",
+        resources, f"{qualified(AUTH_DB_SCHEMA, 'oauth_resource_keep_identity')}()",
+    ):
+        unmet.append(f"{resources} lacks the tenant and URI immutability trigger")
     return unmet
 
 
@@ -405,6 +551,8 @@ async def check_postconditions(conn: Any, file: MigrationFile) -> None:
         unmet = await _oauth2_unmet(conn)
     elif key == OAUTH_CLIENTS_FILE:
         unmet = await _oauth_clients_unmet(conn)
+    elif key == OAUTH_RESOURCES_FILE:
+        unmet = await _oauth_resources_unmet(conn)
     elif key == ("mfa", "001_mfa_tables.sql"):
         unmet = await _tables_unmet(conn, AUTH_DB_SCHEMA, MFA_TABLES[:-1])
     elif key == ("mfa", "002_mfa_secrets.sql"):
