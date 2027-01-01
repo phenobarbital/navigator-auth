@@ -2433,3 +2433,28 @@ async def test_middleware_fallback_session_never_reuses_ended_session_id(live_ap
         assert request["userdata"] == original_payload
     finally:
         await conn.delete(f"session:{new_sid}")
+
+
+async def test_check_credentials_rejects_fallback_row_without_login_generation(live_app: TestClient):
+    """A stored row matching identity and sid but lacking login_generation is rejected for a Basic token."""
+    login = await _login(live_app)
+    redis = await _session_redis(live_app)
+    storage = live_app.server.app["auth"].session.storage
+    key = f"session:{login[SESSION_ID]}"
+    row = storage._decoder(await redis.get(key))
+    row.pop("login_generation", None)
+    await redis.set(key, storage._encoder(row), ex=60)
+
+    assert (await _check_credentials(live_app, login["token"])).status == 401
+    await redis.delete(key)
+
+
+async def test_check_credentials_keeps_multi_device_basic_logins(live_app: TestClient):
+    """A second Basic login on the shared session_id does not invalidate the first device on check_credentials."""
+    first = await _login(live_app)
+    second = await _login(live_app)
+    assert first[SESSION_ID] == second[SESSION_ID]
+    assert first["login_generation"] != second["login_generation"]
+
+    assert (await _check_credentials(live_app, first["token"])).status == 200
+    assert (await _check_credentials(live_app, second["token"])).status == 200
