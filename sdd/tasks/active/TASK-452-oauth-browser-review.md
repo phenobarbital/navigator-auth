@@ -43,6 +43,8 @@ The estimate covers the entire module. This task covers the following portion.
 | `tests/test_oauth2_access_gate.py` | MODIFY | Exercise the gate with genuine snapshots |
 | `tests/test_oauth2_unknown_resource_owner.py` | MODIFY | Isolate missing-owner failures |
 | `tests/test_oauth2_compliance_review.py` | MODIFY | Retain redirect validation on denial |
+| `tests/test_csrf_middleware.py` | MODIFY | `test_consent_get_renders_csrf_token` must wire the session and review store (owner-approved 2027-01-02) |
+| `tests/test_resource_route_oauth_token.py` | MODIFY | `_issue` must GET the review and submit its handle (owner-approved 2027-01-02) |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -126,6 +128,14 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
     },
     {
       "path": "tests/test_oauth2_compliance_review.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/test_csrf_middleware.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/test_resource_route_oauth_token.py",
       "action": "MODIFY"
     }
   ],
@@ -374,6 +384,8 @@ async def test_authorize_validates_target_before_redirecting(provider):
 - `pytest tests/test_oauth2_mcp_conformance.py -q`
 - `pytest tests/test_oauth2_3lo_example.py -q`
 - `pytest tests/test_oauth2_upstream_idp.py -q`
+- `pytest tests/test_csrf_middleware.py -q`
+- `pytest tests/test_resource_route_oauth_token.py -q`
 
 ## Test Specification
 

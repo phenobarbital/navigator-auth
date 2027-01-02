@@ -32,6 +32,16 @@ The estimate covers the entire module. This task covers the following portion.
 |---|---|---|
 | `navigator_auth/backends/oauth2/backend.py` | MODIFY | Protect code, device, refresh and machine issuance |
 
+## Token Record Provenance (owner-approved 2027-01-02)
+
+- Access records carry `tenant_id`, `resource` and `device_origin`.
+- Refresh records carry `tenant_id`, `resource`, `resource_consent` and `device_origin`, copied on rotation.
+- Set them in every enforcement mode, not only when proof is signed. Without `tenant_id` and `resource`
+  no target index is written and unbinding a resource revokes nothing. Assert it in the tests you run.
+- The new permission, consent and transaction checks apply only when the grant has a target.
+- `tests/test_oauth2_conformance.py` inspects the source of `_handle_authorization_code` and
+  `_issue_code_tokens` for `invalid_target` and `_resource_audience`; keep both there.
+
 ## Codebase Contract (Anti-Hallucination)
 
 ### Verified Imports

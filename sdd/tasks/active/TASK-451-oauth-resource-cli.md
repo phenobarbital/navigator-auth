@@ -114,6 +114,10 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
 
 Support resource create/list/deactivate and client create/list/show/deactivate/bind-resource/unbind-resource. Use --tenant, --client-uid and --resource as appropriate. Require --name on resource creation, with device disabled unless --allow-device. List and show never expose secrets or hashes. Preserve client deactivation semantics. Acquire locks in deterministic order for multiple bindings. Resource deactivation is inactive with pending cleanup until every pair including unbound DCR clients drains. Finalize an unbound pair as denied. A successful rebind never clears old revocation markers.
 
+Owner-approved 2027-01-02: in `client create`, read the authenticated actor before the client insert
+(or with `fetchrow`). `tests/unit/migrations/test_cli_oauth_client.py` treats the last `fetchval`
+statement as the client INSERT.
+
 ## Implementation Blueprint
 
 ### Steps (in order)

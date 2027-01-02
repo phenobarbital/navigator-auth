@@ -33,6 +33,7 @@ The estimate covers the entire module. This task covers the following portion.
 |---|---|---|
 | `navigator_auth/backends/oauth2/client_backend.py` | MODIFY | Capture only confirmed DCR deletions |
 | `navigator_auth/backends/oauth2/backend.py` | MODIFY | Publish one registration or removal outcome |
+| `tests/test_oauth2_clients_table.py` | MODIFY | Make the reaper double return deleted rows and assert their evidence (owner-approved 2027-01-02) |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -85,6 +86,10 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
     {
       "path": "navigator_auth/backends/oauth2/backend.py",
       "action": "MODIFY"
+    },
+    {
+      "path": "tests/test_oauth2_clients_table.py",
+      "action": "MODIFY"
     }
   ],
   "contract_symbols": [
@@ -103,6 +108,11 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
 ## Implementation Notes
 
 Keep validate_registration, rate limits, scope ceilings and existing reaper eligibility. Never derive rights from a registration payload. Log controlled outcomes without the registration body, driver errors or client name.
+
+Owner-approved 2027-01-02: each storage `reap_unused_dcr_clients` may take an optional per-removal
+callback that the provider supplies, so a scheduled sweep with `request=None` is still audited
+(the provider keeps its app). The return value stays an integer. Guard the audit call: registration
+tests pass a mock request.
 
 ## Implementation Blueprint
 
