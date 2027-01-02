@@ -18,7 +18,7 @@ import jwt
 import pytest
 import pytest_asyncio
 import redis.asyncio as aioredis
-from aiohttp import web
+from aiohttp import ClientTimeout, web
 from aiohttp.streams import StreamReader
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -31,16 +31,24 @@ from navigator_auth.backends import abstract, idp as idp_module, troc
 from navigator_auth.backends.oauth2.backend import Oauth2Provider
 from navigator_auth.backends.saml.idp import AbstractSAMLIdentityProvider
 from navigator_auth.backends.troc import TrocToken
-from navigator_auth.events.types import EVENT_TYPES, ImpersonationStarted
+from navigator_auth.decorators import allow_entra_bearer
+from navigator_auth.events.types import EVENT_TYPES, ImpersonationEnded, ImpersonationStarted
 from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth, InvalidIssuer
+from navigator_auth.handlers import guards
+from navigator_auth.handlers.recovery import handler as recovery_handler, revoke as revoke_module
 from navigator_auth.handlers.recovery.revoke import SessionRevoker
 from navigator_auth.handlers.users import session as session_module
 from navigator_auth.handlers.users.session import UserSession
+from navigator_auth.invitations import handler as invitation_handler
+from navigator_auth.invitations.store import issue_invitation
+from navigator_auth.libs.cipher import Cipher
 from navigator_auth.libs.csrf import generate_csrf_token
 from navigator_auth.libs.troc_keys import TrocKeyRing, _b64url_decode, _b64url_encode
 from navigator_auth.libs.troctoken import TrocTokenCodec
+from navigator_auth.models import User
 from navigator_auth.security_state import impersonation
 from navigator_auth.security_state.store import SecurityStateError
+from tests.fixtures.mfa import single_connection_authdb  # noqa: F401
 
 # Synthetic keys, used by tests only.
 LOGIN_KEY = bytes(range(32))
@@ -761,6 +769,17 @@ _ACTOR_NAME, _TARGET_NAME = "feat146_actor", "feat146_target"
 _PASSWORD = "Feat146P@ss1234"
 _LOGIN_URL = "/api/v1/login"
 _PROTECTED, _OPTIONAL = "/feat149/protected", "/feat149/optional"
+_WHOAMI, _WRITE, _RESOURCE = "/feat149/whoami", "/feat149/write", "/feat149/resource"
+_ADMIN_NAME, _ADMIN_GROUP = "feat149_admin", "security_admin"
+_ALL_BACKENDS = (
+    "navigator_auth.backends.BasicAuth",
+    "navigator_auth.backends.TrocToken",
+    "navigator_auth.backends.APIKeyAuth",
+)
+_WITHOUT_APIKEY = _ALL_BACKENDS[:2]
+_NEW_PASSWORD = "N3wFeat149!Passw0rd"
+# The class attribute as shipped: the stubbed fixtures replace it with a double.
+_REAL_REVOKE_IMPERSONATIONS = SessionRevoker.revoke_impersonations
 
 
 async def _probe_route(request: web.Request) -> web.Response:
@@ -771,6 +790,73 @@ async def _probe_route(request: web.Request) -> web.Response:
     return web.json_response({"authenticated": authenticated, "user_id": user_id})
 
 
+async def _whoami_route(request: web.Request) -> web.Response:
+    """Echo the identity the handler sees."""
+    session = request.get(SESSION_OBJECT)
+    userdata = request.get("userdata") or {}
+    names = ("username", "email")
+    decoded = session.decode("user")
+    body = {
+        "authenticated": request.get("authenticated") is True,
+        "is_authenticated": bool(request.user.is_authenticated),
+        "id": getattr(request.user, "id", None),
+        "user": {name: getattr(request.user, name, None) for name in names},
+        "decoded": {name: getattr(decoded, name, None) for name in names},
+        "userinfo": session[AUTH_SESSION_OBJECT],
+        "impersonator": session.get("impersonator"),
+        "claims": {key: userdata.get(key) for key in ("act", "impersonation_id")},
+    }
+    return web.Response(text=json.dumps(body, default=str), content_type="application/json")
+
+
+async def _write_route(request: web.Request) -> web.Response:
+    """A handler that writes to whatever session the request carries."""
+    session = request[SESSION_OBJECT]
+    session["theme"] = "dark"
+    session.is_changed = True
+    return web.json_response({"theme": "dark"})
+
+
+@allow_entra_bearer
+async def _resource_route(request: web.Request) -> web.Response:
+    return web.json_response({"authenticated": request.get("authenticated") is True})
+
+
+async def _group_id(pool, name: str) -> tuple[int, bool]:
+    """Return (group_id, created) of the named group, creating it only when absent."""
+    async with await pool.acquire() as conn:
+        group_id = await conn.fetchval("SELECT group_id FROM auth.groups WHERE group_name = $1", name)
+        if group_id is not None:
+            return group_id, False
+        # Seeded groups can occupy IDs still ahead of the shared sequence.
+        for _ in range(3):
+            group_id = await conn.fetchval(
+                "INSERT INTO auth.groups (group_id, group_name, is_active) OVERRIDING SYSTEM VALUE "
+                "VALUES ($1, $2, true) ON CONFLICT (group_id) DO NOTHING RETURNING group_id",
+                1_000_000_000 + secrets.randbelow(1_000_000_000),
+                name,
+            )
+            if group_id is not None:
+                return group_id, True
+    pytest.fail(f"Could not create the group {name}")
+
+
+async def _join(pool, user_id: int, group_id: int) -> None:
+    async with await pool.acquire() as conn:
+        added = await conn.fetchval(
+            "INSERT INTO auth.user_groups (user_id, group_id) VALUES ($1, $2) RETURNING user_id", user_id, group_id
+        )
+    assert added == user_id
+
+
+async def _leave(pool, user_id: int, group_id: int) -> None:
+    async with await pool.acquire() as conn:
+        removed = await conn.fetchval(
+            "DELETE FROM auth.user_groups WHERE user_id = $1 AND group_id = $2 RETURNING user_id", user_id, group_id
+        )
+    assert removed == user_id
+
+
 def _password_hash(password: str) -> str:
     salt = secrets.token_hex(6)
     key = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 80000, 32)
@@ -778,24 +864,36 @@ def _password_hash(password: str) -> str:
 
 
 @pytest_asyncio.fixture
-async def live(monkeypatch):
-    """A started application with BasicAuth and TrocToken, one superuser and one normal user."""
+async def live(monkeypatch, request):
+    """A started application: a superuser, a normal user and a member of ``security_admin`` only.
+
+    Loads BasicAuth and TrocToken; a test may choose other backends (APIKeyAuth) by indirect parametrization.
+    """
     monkeypatch.setattr(conf, "TROCTOKEN_KEYRING", _keyring_document())
     monkeypatch.setattr(conf, "TROCTOKEN_ISSUE_BUDGET", 50)
+    monkeypatch.setattr(conf, "AUTH_DEVICE_API_KEY", "feat149-synthetic-device-key-032")
+    _keep_recovery_resources(monkeypatch)
     app = web.Application()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         # secure_cookies also turns the session cookie on.
-        auth = AuthHandler(
-            secure_cookies=True,
-            backends=("navigator_auth.backends.BasicAuth", "navigator_auth.backends.TrocToken"),
-        )
+        auth = AuthHandler(secure_cookies=True, backends=getattr(request, "param", _WITHOUT_APIKEY))
         auth.setup(app)
     app.router.add_get(_PROTECTED, _probe_route)
     app.router.add_get(_OPTIONAL, _probe_route)
+    app.router.add_get(_WHOAMI, _whoami_route)
+    app.router.add_get(_WRITE, _write_route)
+    app.router.add_get(_RESOURCE, _resource_route)
     auth.add_exclude_list(_OPTIONAL)
-    client = TestClient(TestServer(app))
-    cleanup = "DELETE FROM auth.users WHERE username IN ('feat146_actor', 'feat146_target')"
+    # A stuck request or teardown must fail with a traceback, not hang the run.
+    client = TestClient(TestServer(app), timeout=ClientTimeout(total=60))
+    names = f"('{_ACTOR_NAME}', '{_TARGET_NAME}', '{_ADMIN_NAME}')"
+    owned = f"(SELECT user_id FROM auth.users WHERE username IN {names})"
+    cleanup = (
+        f"DELETE FROM auth.user_groups WHERE user_id IN {owned}",
+        f"DELETE FROM auth.user_invitations WHERE user_id IN {owned}",
+        f"DELETE FROM auth.users WHERE username IN {names}",
+    )
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -803,8 +901,9 @@ async def live(monkeypatch):
         db_pool = app.get("authdb")
         if db_pool is None:
             pytest.skip("PostgreSQL pool ('authdb') was not created")
-        await db_pool.execute(cleanup)
-        for name, superuser in ((_ACTOR_NAME, "true"), (_TARGET_NAME, "false")):
+        for statement in cleanup:
+            await db_pool.execute(statement)
+        for name, superuser in ((_ACTOR_NAME, "true"), (_TARGET_NAME, "false"), (_ADMIN_NAME, "false")):
             await db_pool.execute(
                 "INSERT INTO auth.users (username, password, email, first_name, last_name, "
                 "is_active, is_superuser, is_new, is_staff) "
@@ -814,10 +913,12 @@ async def live(monkeypatch):
         for backend in auth.backends.values():
             backend._callbacks = None
 
-        actor = await _password_login(client, _ACTOR_NAME)
-        target_id = None
         async with await db_pool.acquire() as conn:
             target_id = await conn.fetchval("SELECT user_id FROM auth.users WHERE username = $1", _TARGET_NAME)
+            admin_id = await conn.fetchval("SELECT user_id FROM auth.users WHERE username = $1", _ADMIN_NAME)
+        group_id, group_created = await _group_id(db_pool, _ADMIN_GROUP)
+        await _join(db_pool, admin_id, group_id)
+        actor = await _password_login(client, _ACTOR_NAME)
         env = SimpleNamespace(
             client=client,
             auth=auth,
@@ -825,25 +926,54 @@ async def live(monkeypatch):
             actor=actor,
             actor_id=jwt.decode(actor["token"], options={"verify_signature": False})["user_id"],
             target_id=target_id,
+            admin=await _password_login(client, _ADMIN_NAME),
+            admin_id=admin_id,
         )
         try:
             yield env
         finally:
             await _purge(env)
-            await db_pool.execute(cleanup)
+            for statement in cleanup:
+                await db_pool.execute(statement)
+            if group_created:
+                await db_pool.execute(
+                    f"DELETE FROM auth.groups WHERE group_id = {int(group_id)} "
+                    f"AND NOT EXISTS (SELECT 1 FROM auth.user_groups WHERE group_id = {int(group_id)})"
+                )
     finally:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            await client.close()
+            try:
+                await asyncio.wait_for(client.close(), timeout=60)
+            finally:
+                await _close_recovery_pool()
+
+
+async def _close_recovery_pool() -> None:
+    """Disconnect the recovery pool this test built; the fixture starts every test without one."""
+    pool = session_module.PasswordRecoveryHandler._pool
+    if pool is not None:
+        await pool.disconnect()
+
+
+async def _require_free_connection(pool) -> None:
+    """Fail, instead of hanging the pool's close, when the single connection was not given back."""
+    try:
+        conn = await asyncio.wait_for(pool.acquire(), timeout=10)
+    except asyncio.TimeoutError:
+        pool._pool._pool.terminate()
+        pytest.fail("the single authdb connection was not released")
+    async with conn:
+        pass
 
 
 async def _purge(env) -> None:
-    """Remove the Redis keys of the two test users."""
-    ids = {env.actor_id, env.target_id}
+    """Remove the Redis keys and rows of the test users."""
+    ids = {env.actor_id, env.target_id, env.admin_id}
     request = SimpleNamespace(app=env.client.server.app)
     await SessionRevoker(env.storage._redis).purge_user_sessions(request, ids, [])
     async with _redis(env) as redis:
-        await redis.delete(f"user:{_ACTOR_NAME}", f"user:{_TARGET_NAME}")
+        await redis.delete(f"user:{_ACTOR_NAME}", f"user:{_TARGET_NAME}", f"user:{_ADMIN_NAME}")
         for uid in ids:
             await redis.delete(f"auth:impersonation:{uid}", f"auth:user:jti:{uid}")
     async with await env.client.server.app["authdb"].acquire() as conn:
@@ -1902,7 +2032,7 @@ async def revalidated(monkeypatch):
         username_attribute="email",
         user_from_id=AsyncMock(return_value={"user_id": TARGET_ID, "is_active": True}),
     )
-    auth.verify_exceptions = AsyncMock(side_effect=lambda request: request.path == _OPTIONAL)
+    auth.verify_exceptions = AsyncMock(side_effect=lambda request: request.path in (_OPTIONAL, "/api/v1/logout"))
     auth.bearer_challenge = lambda request: {}
     auth._token_is_revoked = AsyncMock(return_value=False)
     auth._device_token_revoked = AsyncMock(return_value=False)
@@ -1924,6 +2054,8 @@ async def revalidated(monkeypatch):
     app = web.Application(middlewares=[session_middleware(app=None, storage=storage), auth.auth_middleware])
     app.router.add_get(_PROTECTED, _probe_route)
     app.router.add_get(_OPTIONAL, _probe_route)
+    app.router.add_get("/api/v1/logout", auth.api_logout, name="api_logout")
+    app.router.add_post("/api/v1/logout", auth.api_logout, name="api_logout_post")
     async with TestClient(TestServer(app)) as client:
         env.client = client
         yield env
@@ -2011,3 +2143,791 @@ async def test_stubbed_missing_ticket_session_is_not_rebuilt(revalidated):
 
     assert _SID not in revalidated.storage.rows
     revalidated.auth._require_session_store.assert_awaited()
+
+
+# ---------------------------------------------------------------------------
+# FEAT-149: the spec's integration tests (PostgreSQL and Redis)
+# ---------------------------------------------------------------------------
+
+
+async def _send(env, method: str, url: str, **kwargs):
+    """One request with only the given credential."""
+    env.client.session.cookie_jar.clear()
+    response = await env.client.request(method, url, allow_redirects=False, **kwargs)
+    await response.read()
+    env.client.session.cookie_jar.clear()
+    return response
+
+
+async def _issue(env, *, target: int | None = None, duration: int = 900, **credential):
+    url = f"/api/v2/user/gen_token/{env.target_id if target is None else target}"
+    return await _send(env, "POST", url, json={"kind": "jwt", "duration": duration}, **credential)
+
+
+async def _jwt(env, issuer: dict | None = None, duration: int = 900) -> dict:
+    """Issue a dedicated JWT for the target with the issuer's bearer."""
+    response = await _issue(env, headers=_bearer(issuer or env.actor), duration=duration)
+    assert response.status == 200, await response.text()
+    return await response.json()
+
+
+async def _login(env, username: str) -> tuple[dict, dict]:
+    """A password login: (body with its bearer, session cookie)."""
+    env.client.session.cookie_jar.clear()
+    response = await env.client.post(
+        _LOGIN_URL, json={"username": username, "password": _PASSWORD}, headers={"X-Auth-Method": "BasicAuth"}
+    )
+    assert response.status == 200, await response.text()
+    name = env.storage.__name__
+    assert name in response.cookies
+    env.client.session.cookie_jar.clear()
+    return await response.json(), {name: response.cookies[name].value}
+
+
+async def _login_actor(env) -> dict:
+    """Log the actor in again, make that login the current one and return its session cookie.
+
+    A login reuses the session row and replaces its ``login_generation``: an earlier bearer can no longer issue.
+    """
+    env.actor, cookie = await _login(env, _ACTOR_NAME)
+    return cookie
+
+
+def _session_of(env, cookie: dict) -> str:
+    return env.storage._decoder(cookie[env.storage.__name__])["session_id"]
+
+
+def _with_csrf(env, cookie: dict) -> dict:
+    """The request arguments of a cookie caller that sends a valid CSRF token."""
+    csrf = generate_csrf_token(conf.SECRET_KEY, _session_of(env, cookie))
+    return {"cookies": {**cookie, conf.CSRF_COOKIE_NAME: csrf}, "headers": {conf.CSRF_HEADER_NAME: csrf}}
+
+
+async def _row_bytes(env, sid: str):
+    async with _redis(env) as redis:
+        return await redis.get(f"session:{sid}")
+
+
+def _claims_of(data: dict) -> dict:
+    return jwt.decode(data["token"], options={"verify_signature": False})
+
+
+def _forge(data: dict, **changes) -> dict:
+    """A correctly signed copy of a bearer with changed claims."""
+    claims = {**_claims_of(data), **changes}
+    return {"token": jwt.encode(claims, idp_module.SECRET_KEY, algorithm=idp_module.AUTH_JWT_ALGORITHM)}
+
+
+def _ended_events(publish: MagicMock, record_id: str) -> list:
+    events = [call.args[1] for call in publish.call_args_list]
+    return [e for e in events if isinstance(e, ImpersonationEnded) and e.impersonation_id == record_id]
+
+
+async def _record_of(env, record_id: str):
+    return await impersonation.get_impersonation(env.client.server.app, record_id)
+
+
+async def _credential(env, kind: str) -> tuple[dict, str]:
+    """(request arguments, record id) of a new impersonation: ``jwt``, ``troctoken`` bearer or ticket ``cookie``."""
+    if kind == "cookie":
+        cookie = await _cookie_of(env, await _ticket(env))
+        row = env.storage._decoder(await _row_bytes(env, _session_of(env, cookie)))
+        return {"cookies": cookie}, row["impersonation_id"]
+    data = await (_jwt(env) if kind == "jwt" else _impersonate(env))
+    return {"headers": _bearer(data)}, data["impersonation_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [_ALL_BACKENDS, _ALL_BACKENDS[:1]], ids=["all", "basic-only"], indirect=True)
+async def test_jwt_sees_what_the_user_sees(live):
+    own = await _password_login(live.client, _TARGET_NAME)
+    mine = await (await _send(live, "GET", _WHOAMI, headers=_bearer(own))).json()
+    data = await _jwt(live)
+
+    response = await _send(live, "GET", _WHOAMI, headers=_bearer(data))
+
+    assert response.status == 200, await response.text()
+    seen = await response.json()
+    assert seen["authenticated"] is True and seen["is_authenticated"] is True
+    assert seen["id"] == live.target_id
+    attribute = live.auth._impersonation_mapper().username_attribute
+    assert seen["user"][attribute] == seen["decoded"][attribute] == data["subject"]["username"]
+    # Identity and permissions are those of the target's own login.
+    mapped = (set(abstract.USER_MAPPING) | {"groups", "programs", "permissions"}) - {"password", "last_login"}
+    for key in mapped:
+        assert seen["userinfo"].get(key) == mine["userinfo"].get(key), key
+    assert seen["userinfo"]["user_id"] == live.target_id
+    # The actor appears as the actor only.
+    assert seen["impersonator"] == data["actor"]
+    assert seen["claims"] == {"act": {"sub": str(live.actor_id)}, "impersonation_id": data["impersonation_id"]}
+    for section in ("userinfo", "user", "decoded"):
+        assert _ACTOR_NAME not in json.dumps(seen[section])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [_ALL_BACKENDS], ids=["with-apikey"], indirect=True)
+async def test_administrative_credentials(live):
+    cookie = await _login_actor(live)  # before any bearer is taken from env.actor
+    existing = (await _jwt(live))["impersonation_id"]
+    end_url = f"/api/v2/user/gen_token/{existing}"
+    issue_url = f"/api/v2/user/gen_token/{live.target_id}"
+    dedicated = await _jwt(live)
+    ticket = await _impersonate(live)
+    ticket_cookie = await _cookie_of(live, await _ticket(live))
+    key = Cipher(conf.AUTH_DEVICE_API_KEY, type="AES").encode(
+        json.dumps({"user_id": live.actor_id, "device_id": IMP_ID})
+    )
+    signed = _with_csrf(live, cookie)
+    partner = jwt.encode({"name": "feat149", "partner": "feat149"}, "feat149-partner-key-of-32-bytes!!", "HS256")
+    oauth = _forge(live.actor, client_id="feat149-app", scope="read")
+    # What is refused below is otherwise usable; the actor's bearer and signed cookie succeed at the end.
+    for credential in (
+        {"headers": _bearer(live.actor)},
+        {"cookies": cookie},
+        {"headers": _bearer(ticket)},
+        {"cookies": ticket_cookie},
+        {"headers": _bearer(dedicated)},
+    ):
+        assert (await _probe(live, _PROTECTED, **credential))[0] == 200
+    assert live.auth.backends["APIKeyAuth"]._decode_key(key) == {"user_id": live.actor_id, "device_id": IMP_ID}
+
+    refused = [
+        ("no session", {}, (401,)),
+        ("cookie without CSRF", {"cookies": cookie}, (403,)),
+        ("api key", {"headers": {"X-API-KEY": key}}, (403,)),
+        ("api key with cookie", {**signed, "headers": {**signed["headers"], "X-API-KEY": key}}, (403,)),
+        ("api key in the query with a bearer", {"headers": _bearer(live.actor), "params": {"apikey": key}}, (403,)),
+        ("partner", {"headers": {"Authorization": f"Bearer tenant:{partner}"}}, (401, 403)),
+        ("oauth client", {"headers": _bearer(oauth)}, (401, 403)),
+        ("resource token", {"headers": _bearer(_forge(live.actor, aud="user", client_id="app"))}, (401, 403)),
+        ("conflicting actor", {"headers": _bearer(_forge(live.actor, user_id=live.admin_id))}, (403,)),
+        ("ticket bearer", {"headers": _bearer(ticket)}, (403,)),
+        ("ticket cookie", _with_csrf(live, ticket_cookie), (403,)),
+        ("dedicated jwt", {"headers": _bearer(dedicated)}, (403,)),
+    ]
+    for method, url in (("POST", issue_url), ("DELETE", end_url)):
+        for name, credential, statuses in refused:
+            response = await _send(live, method, url, **credential)
+            assert response.status in statuses, (method, name, response.status)
+    assert (await _record_of(live, existing)).live
+
+    for credential in ({"headers": _bearer(live.actor)}, signed):
+        issued = await _issue(live, **credential)
+        assert issued.status == 200, await issued.text()
+        record_id = (await issued.json())["impersonation_id"]
+        ended = await _send(live, "DELETE", f"/api/v2/user/gen_token/{record_id}", **credential)
+        assert ended.status == 200, await ended.text()
+
+
+class _GuardSession(dict):
+    def decode(self, key):
+        return None
+
+
+async def _guard_refuses(monkeypatch, names: list, *, groups: list, member_id: int) -> bool:
+    """Run the protected-group gate for actor 1 holding ``groups``, with the ABAC grant given."""
+
+    class Host(guards.OwnerOrSuperuserGuard):
+        def __init__(self) -> None:
+            self.request = make_mocked_request("POST", "/api/v1/user_groups")
+
+        def error(self, response=None, status=400, **kwargs):
+            raise web.HTTPForbidden() if status == 403 else web.HTTPUnauthorized()
+
+    session = _GuardSession({AUTH_SESSION_OBJECT: {"user_id": 1, "groups": groups}})
+    with monkeypatch.context() as patch:
+        patch.setattr(guards, "policy_allows", AsyncMock(return_value=(True, "allowed", None)))
+        patch.setattr(guards, "get_session", AsyncMock(return_value=session))
+        patch.setattr(Host, "audit_decision", AsyncMock())
+        try:
+            await Host().authorize_protected_group(names, member_id=member_id)
+        except web.HTTPForbidden:
+            return True
+    return False
+
+
+@pytest.mark.asyncio
+async def test_custom_issuer_groups(live, monkeypatch):
+    pool = live.client.server.app["authdb"]
+
+    async def status(bearer: dict, target: int) -> int:
+        return (await _issue(live, target=target, headers=_bearer(bearer))).status
+
+    # The default groups: a member of security_admin only may issue, and no issuer can be a target.
+    assert await status(live.admin, live.target_id) == 200
+    assert await status(live.actor, live.admin_id) == 403
+    with monkeypatch.context() as patch:
+        patch.setattr(conf, "AUTH_IMPERSONATION_GROUPS", frozenset({"superuser"}))
+        assert await status(live.admin, live.target_id) == 403
+        assert await status(live.actor, live.target_id) == 200
+
+    custom = "feat149_ops_" + secrets.token_hex(4)
+    group_id, _ = await _group_id(pool, custom)
+    try:
+        await _join(pool, live.admin_id, group_id)
+        monkeypatch.setattr(conf, "AUTH_IMPERSONATION_GROUPS", frozenset({custom}))
+        monkeypatch.setattr(guards, "AUTH_IMPERSONATION_GROUPS", frozenset({custom}))
+        assert await status(live.admin, live.target_id) == 200
+        assert await status(live.actor, live.target_id) == 403
+        await _join(pool, live.target_id, group_id)
+        assert await status(live.admin, live.target_id) == 403
+        await _leave(pool, live.target_id, group_id)
+
+        # Change, rename (old and new name) and self-add of the custom group stay guarded.
+        assert await _guard_refuses(monkeypatch, [custom], groups=[custom], member_id=99) is False
+        assert await _guard_refuses(monkeypatch, [custom], groups=[custom], member_id=1) is True
+        assert await _guard_refuses(monkeypatch, [custom, "renamed"], groups=[], member_id=99) is True
+        assert await _guard_refuses(monkeypatch, ["other", custom], groups=[], member_id=99) is True
+
+        # A grant the login still names but the store no longer holds authorizes nothing.
+        await _leave(pool, live.admin_id, group_id)
+        assert await status(live.admin, live.target_id) == 403
+    finally:
+        await pool.execute(f"DELETE FROM auth.user_groups WHERE group_id = {int(group_id)}")
+        await pool.execute(f"DELETE FROM auth.groups WHERE group_id = {int(group_id)}")
+
+
+_STORED_PATTERNS = ("session:*", "user:*", "auth:refresh_binding:*", "auth:impersonation:*", "auth:user:jti:*")
+
+
+async def _stored_state(env, sids: list) -> tuple:
+    """Every key and token index an issue could write, and the bytes of the given session rows."""
+    keys = [await _keys(env, pattern) for pattern in _STORED_PATTERNS]
+    index = env.auth._idp.access_token_storage.redis
+    jtis = [await index.smembers(f"auth:user:jti:{uid}") for uid in (env.actor_id, env.target_id)]
+    return keys, jtis, [await _row_bytes(env, sid) for sid in sids]
+
+
+def _state_changes(env, before: tuple, after: tuple, actor_ignored: frozenset = frozenset()) -> list[str]:
+    """Name every key, token index entry and session row field that differs between two stored states.
+
+    ``actor_ignored`` names fields of the actor's session row that may differ.
+    """
+    changes = [
+        f"keys {pattern}: {sorted(old ^ new)}"
+        for pattern, old, new in zip(_STORED_PATTERNS, before[0], after[0])
+        if old != new
+    ]
+    changes += [f"{who} token index" for who, old, new in zip(("actor", "target"), before[1], after[1]) if old != new]
+    for who, old, new in zip(("actor", "target"), before[2], after[2]):
+        if old == new:
+            continue
+        first, second = (env.storage._decoder(raw) if raw else {} for raw in (old, new))
+        fields = sorted(name for name in first.keys() | second.keys() if first.get(name) != second.get(name))
+        if who == "actor" and fields and set(fields) <= actor_ignored:
+            continue
+        fields = [name for name in fields if who != "actor" or name not in actor_ignored]
+        changes.append(f"{who} session row: {fields or 'bytes only'}")
+    return changes
+
+
+@pytest.mark.asyncio
+async def test_jwt_stores_nothing(live):
+    own = await _password_login(live.client, _TARGET_NAME)
+    sids = [_claims_of(live.actor)[SESSION_ID], _claims_of(own)[SESSION_ID]]
+    # The first authenticated request of a login may still complete its session row.
+    assert (await _send(live, "GET", _PROTECTED, headers=_bearer(live.actor))).status == 200
+    before = await _stored_state(live, sids)
+    assert all(before[2])
+
+    data = await _jwt(live)
+
+    issued = await _stored_state(live, sids)
+    for path in (_PROTECTED, _WRITE, _WHOAMI):
+        response = await _send(live, "GET", path, headers=_bearer(data))
+        assert response.status == 200, await response.text()
+        assert live.storage.__name__ not in response.cookies
+    used = await _stored_state(live, sids)
+    # The issue call is the actor's own authenticated request, and navigator-session (session_info) writes the
+    # request path into the session it loads. AC6 is about the JWT requests, which are compared byte for byte.
+    changes = {
+        "issue": _state_changes(live, before, issued, actor_ignored=frozenset({"path", "path_qs"})),
+        "jwt requests": _state_changes(live, issued, used),
+    }
+    assert changes == {"issue": [], "jwt requests": []}
+
+
+@pytest.mark.asyncio
+async def test_jwt_beside_admin_cookie(live):
+    cookie = await _login_actor(live)
+    sid = _session_of(live, cookie)
+    data = await _jwt(live)
+    # Taken after the issue, which is an authenticated request of the actor's own session.
+    row = await _row_bytes(live, sid)
+    assert row
+
+    for path in (_WHOAMI, _WRITE):
+        response = await _send(live, "GET", path, cookies=cookie, headers=_bearer(data))
+        assert response.status == 200, await response.text()
+        assert live.storage.__name__ not in response.cookies
+        if path == _WHOAMI:
+            assert (await response.json())["userinfo"]["user_id"] == live.target_id
+
+    assert await _row_bytes(live, sid) == row
+    status, _, body = await _probe(live, _PROTECTED, cookies=cookie)
+    assert (status, body["user_id"]) == (200, live.actor_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [_ALL_BACKENDS], ids=["with-apikey"], indirect=True)
+async def test_jwt_is_refused_where_ticket_sessions_are(live, monkeypatch):
+    monkeypatch.setattr(conf, "AUTH_SESSION_WRITABLE_KEYS", frozenset({"theme", "impersonator"}))
+    data = await _jwt(live)
+    headers = _bearer(data)
+
+    for method, url, body in (
+        ("PUT", "/api/v2/user/in_session", {"theme": "dark"}),
+        ("PUT", "/api/v2/user/in_session", {"impersonator": None}),
+        ("POST", f"/api/v2/user/gen_token/{live.target_id}", {"kind": "jwt"}),
+        ("POST", "/api/v1/users/sessions/revoke", {"user_ids": [live.target_id]}),
+        ("GET", "/api/v1/user/vault", None),
+        ("POST", "/api/v1/token/create", None),
+    ):
+        response = await _send(live, method, url, json=body, headers=headers)
+        assert response.status == 403, (method, url, response.status)
+    checked = await _send(live, "GET", "/auth/basic/check_credentials", headers=headers)
+    assert checked.status in (401, 403)
+
+    # APIKeyAuth declines it without setting an identity; the main middleware judges the token.
+    request = make_mocked_request("GET", _PROTECTED, headers=headers, app=live.client.server.app)
+    assert await live.auth.backends["APIKeyAuth"].check_credentials(request) is False
+    assert not request.get("authenticated")
+
+    # OAuth2 grants and consent, with the claims the middleware published for this token.
+    claims = (await (await _send(live, "GET", _WHOAMI, headers=headers)).json())["claims"]
+    provider = object.__new__(Oauth2Provider)
+    provider._error_response = lambda error, message, status: web.json_response({"message": message}, status=status)
+    provider.get_payload = AsyncMock(return_value={"action": "approve"})
+    for method, handler in (
+        ("GET", provider.list_grants),
+        ("DELETE", provider.revoke_grant),
+        ("POST", provider.consent),
+    ):
+        stub = make_mocked_request(method, "/oauth2/feat149")
+        stub["userdata"] = claims
+        assert (await handler(stub)).status == 403
+    assert (await _record_of(live, data["impersonation_id"])).live
+
+
+@pytest.mark.asyncio
+async def test_jwt_on_excluded_route(live, monkeypatch):
+    cookie = await _login_actor(live)
+    data = await _jwt(live)
+    bearer = {"headers": _bearer(data)}
+    assert await _probe(live, _OPTIONAL, **bearer) == (200, None, {"authenticated": True, "user_id": live.target_id})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(auth_module, "get_impersonation", AsyncMock(side_effect=SecurityStateError("down")))
+        assert (await _probe(live, _OPTIONAL, **bearer))[0] == 503
+
+    ended = await _delete_token(live, data["impersonation_id"], _bearer(live.actor))
+    assert ended.status == 200
+
+    assert await _probe(live, _OPTIONAL, **bearer) == (200, None, {"authenticated": False, "user_id": None})
+    # No fallback to the cookie sent along.
+    assert (await _probe(live, _OPTIONAL, cookies=cookie, **bearer))[0] == 401
+
+
+_ENDINGS = ("delete", "logout_v1", "logout_v2", "sessions_revoke_actor", "sessions_revoke_target", "expiry")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", _ENDINGS)
+@pytest.mark.parametrize("kind", ["jwt", "troctoken", "cookie"])
+async def test_every_ending_works_for_both_kinds(live, monkeypatch, kind, ending):
+    publish = MagicMock()
+    monkeypatch.setattr(impersonation, "publish", publish)
+    credential, record_id = await _credential(live, kind)
+    assert (await _probe(live, _PROTECTED, **credential))[0] == 200
+
+    async def end(actor: dict) -> int:
+        if ending == "delete":
+            return (await _delete_token(live, record_id, _bearer(actor))).status
+        if ending.startswith("logout"):
+            path = "/api/v1/logout" if ending == "logout_v1" else "/api/v2/user/logout"
+            response = await _send(live, "GET", path, **credential)
+            if kind == "cookie" and live.storage.__name__ in response.cookies:
+                assert _cookie_max_age(live, response) == 0
+            return response.status
+        uid = live.actor_id if ending.endswith("actor") else live.target_id
+        response = await _send(
+            live, "POST", "/api/v1/users/sessions/revoke", json={"user_ids": [uid]}, headers=_bearer(actor)
+        )
+        return response.status
+
+    if ending == "expiry":
+        async with await live.client.server.app["authdb"].acquire() as conn:
+            moved = await conn.fetchval(
+                "UPDATE auth.impersonations SET created_at = now() - interval '3 minutes', "
+                "started_at = now() - interval '2 minutes', expires_at = now() - interval '1 second' "
+                "WHERE id = $1::uuid RETURNING id",
+                record_id,
+            )
+        assert moved is not None
+        assert (await _probe(live, _PROTECTED, **credential))[0] == 401
+        record = await _record_of(live, record_id)
+        assert (record.ended_at, record.ended_by, record.end_reason) == (None, None, None)
+        assert _ended_events(publish, record_id) == []
+        return
+
+    expected = {"logout_v1": 202, "logout_v2": 302}.get(ending, 200)
+    assert await end(live.actor) == expected
+    assert (await _probe(live, _PROTECTED, **credential))[0] == 401
+    record = await _record_of(live, record_id)
+    reason = {"delete": "deleted", "logout_v1": "logout", "logout_v2": "logout"}.get(ending, "revoked")
+    assert (record.end_reason, record.ended_by, record.live) == (reason, live.actor_id, False)
+    assert len(_ended_events(publish, record_id)) == 1
+
+    # Repeating succeeds, except v2 logout, which is behind the auth gate (spec M6 amendment).
+    actor = live.actor
+    if ending == "sessions_revoke_actor":
+        actor = await _password_login(live.client, _ACTOR_NAME)
+    assert await end(actor) == (401 if ending == "logout_v2" else expected)
+    assert await _record_of(live, record_id) == record
+    assert len(_ended_events(publish, record_id)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["", "?end_session=true"])
+@pytest.mark.parametrize("kind", ["jwt", "troctoken"])
+async def test_logout_keeps_the_users_session(live, kind, query):
+    own, own_cookie = await _login(live, _TARGET_NAME)
+    admin_cookie = await _login_actor(live)
+    admin = live.actor
+    data = await (_jwt(live) if kind == "jwt" else _impersonate(live))
+    bindings = await _keys(live, "auth:refresh_binding:*")
+    head, body, signature = data["token"].split(".")
+    invalid = {"token": f"{head}.{body}.{signature[::-1]}"}
+    expired = _forge(data, exp=int(time.time()) - 120)
+
+    for credential in (invalid, expired, data, data):  # invalid, expired, valid, repeated
+        response = await _send(live, "GET", f"/api/v1/logout{query}", cookies=admin_cookie, headers=_bearer(credential))
+        assert response.status == 202
+        assert live.storage.__name__ not in response.cookies
+
+    assert (await _record_of(live, data["impersonation_id"])).end_reason == "logout"
+    assert await _keys(live, "auth:refresh_binding:*") == bindings
+    for bearer, cookie in ((own, own_cookie), (admin, admin_cookie)):
+        assert await _bearer_status(live, bearer) == 200
+        assert (await _probe(live, _PROTECTED, cookies=cookie))[0] == 200
+    refreshed = await _send(live, "POST", "/api/v1/auth/token", json={"refresh_token": own["refresh_token"]})
+    assert refreshed.status == 200, await refreshed.text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["troctoken", "cookie"])
+async def test_partial_end_retry(live, monkeypatch, kind):
+    publish = MagicMock()
+    monkeypatch.setattr(impersonation, "publish", publish)
+    credential, record_id = await _credential(live, kind)
+    sibling, sibling_id = await _credential(live, "troctoken")
+    before = await _keys(live, "session:*")
+    real_delete = SessionRevoker._delete_session_row
+    failures_left = [1]
+
+    async def flaky(self, redis, key, row, failures):
+        if failures_left:
+            failures_left.pop()
+            raise ConnectionError("redis down")
+        return await real_delete(self, redis, key, row, failures)
+
+    monkeypatch.setattr(SessionRevoker, "_delete_session_row", flaky)
+
+    assert (await _delete_token(live, record_id, _bearer(live.actor))).status == 503
+
+    first = await _record_of(live, record_id)
+    assert (first.end_reason, first.ended_by, first.live) == ("deleted", live.actor_id, False)
+    assert await _keys(live, "session:*") == before  # the delete failed: only the record denies
+    assert (await _probe(live, _PROTECTED, **credential))[0] == 401
+
+    # Another issuer retries: the attribution stays that of the first attempt.
+    assert (await _delete_token(live, record_id, _bearer(live.admin))).status == 200
+    assert await _record_of(live, record_id) == first
+    assert len(before - await _keys(live, "session:*")) == 1
+    assert len(_ended_events(publish, record_id)) == 1
+    assert (await _probe(live, _PROTECTED, **sibling))[0] == 200
+    assert (await _record_of(live, sibling_id)).live
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("ignore:Changing state of started or joined application:DeprecationWarning")
+@pytest.mark.parametrize("outcome", ["success", "rollback"])
+@pytest.mark.parametrize("side", ["actor", "target"])
+@pytest.mark.parametrize("transition", ["password_reset", "recovery", "invitation"])
+async def test_transition_revocation(
+    live, monkeypatch, single_connection_authdb, transition, side, outcome
+):  # noqa: F811
+    app = live.client.server.app
+    user_id = live.actor_id if side == "actor" else live.target_id
+    credentials = [await _credential(live, "jwt"), await _credential(live, "troctoken")]
+    log: list = []
+    monkeypatch.setattr(impersonation, "publish", lambda _app, event: log.append(event))
+    monkeypatch.setattr(User.Meta, "connection", None, raising=False)
+
+    def observed(real):
+        @contextlib.asynccontextmanager
+        async def committed(*args, **kwargs):
+            async with real(*args, **kwargs) as conn:
+                yield conn
+            log.append("committed")
+
+        return committed
+
+    for module in (session_module, recovery_handler, invitation_handler):
+        monkeypatch.setattr(module, "security_transition", observed(module.security_transition))
+    if outcome == "rollback":
+
+        async def failing(self, request, user, failures=None):
+            failures.append("jti_revoke")
+            return 0
+
+        # Fails after the records were ended inside the still open transaction.
+        monkeypatch.setattr(SessionRevoker, "_revoke_jtis", failing)
+
+    new = {"password": _NEW_PASSWORD, "confirm_password": _NEW_PASSWORD}
+    if transition == "password_reset":
+        url, success = f"/api/v2/user/password_reset/{user_id}", 202
+        arguments = {"json": {"password": _NEW_PASSWORD}, "headers": _bearer(live.actor)}
+    elif transition == "recovery":
+        # The anonymous recovery routes are not excluded by default; with cookies on they answer 401.
+        live.auth.add_exclude_list("/api/v1/password-recovery/*")
+        session_module.PasswordRecoveryHandler._ensure_resources()
+        async with await app["authdb"].acquire() as conn:
+            User.Meta.connection = conn
+            user = await User.get(user_id=user_id)
+            token, _ = await session_module.PasswordRecoveryHandler._store.issue_recovery(user)
+        confirm = await _send(live, "GET", f"/api/v1/password-recovery/{token}")
+        assert confirm.status == 200, await confirm.text()
+        url, success = "/api/v1/password-recovery/confirm", 202
+        arguments = {"json": {**new, "token": (await confirm.json())["token"]}}
+    else:
+        async with await app["authdb"].acquire() as conn:
+            await conn.transaction()
+            try:
+                token = await issue_invitation(conn, user_id, created_by=live.actor_id, ttl=600)
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+        url, success = f"/auth/welcome/{token}", 303
+        arguments = {"data": new}
+
+    single_connection_authdb.strict = True  # no second connection inside the user lock
+    with monkeypatch.context() as patch:
+        patch.setitem(app, "authdb", single_connection_authdb)
+        try:
+            response = await _send(live, "POST", url, **arguments)
+        finally:
+            await _require_free_connection(single_connection_authdb)
+    assert response.status == (success if outcome == "success" else 503), await response.text()
+    assert single_connection_authdb.acquires_inside_lock == []
+
+    ended = [event for event in log if isinstance(event, ImpersonationEnded)]
+    records = [await _record_of(live, record_id) for _, record_id in credentials]
+    if outcome == "rollback":
+        assert ended == [] and all(record.live for record in records)
+        # A dedicated JWT has no Redis session, which could not be rolled back.
+        assert (await _probe(live, _PROTECTED, **credentials[0][0]))[0] == 200
+        return
+    assert sorted(event.impersonation_id for event in ended) == sorted(record_id for _, record_id in credentials)
+    assert all(log.index("committed") < log.index(event) for event in ended)
+    assert [(record.end_reason, record.live) for record in records] == [("revoked", False)] * 2
+    for credential, _ in credentials:
+        assert (await _probe(live, _PROTECTED, **credential))[0] == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [_ALL_BACKENDS, _WITHOUT_APIKEY], ids=["with-apikey", "without"], indirect=True)
+async def test_unknown_issuer_is_still_401(live, monkeypatch):
+    lookup = AsyncMock()
+    monkeypatch.setattr(auth_module, "get_impersonation", lookup)
+    with_apikey = "APIKeyAuth" in live.auth.backends
+    cookie = await _login_actor(live)
+    # The claims the refused bearers copy are those of a usable one.
+    assert (await _probe(live, _PROTECTED, headers=_bearer(live.actor)))[0] == 200
+    unknown = {"headers": _bearer(_forge(live.actor, iss="urn:other", scope="read"))}
+    forged = {"headers": {"Authorization": "Bearer " + jwt.encode(_claims_of(live.actor), "x" * 40, "HS256")}}
+
+    for extra in ({}, {"cookies": cookie}):  # a refused bearer never falls back to the cookie
+        plain = await _send(live, "GET", _PROTECTED, **unknown, **extra)
+        other = await _send(live, "GET", _PROTECTED, **forged, **extra)
+        assert (plain.status, other.status) == (401, 401)
+        # The challenge is the one any other unusable bearer gets on this route.
+        assert plain.headers.get("WWW-Authenticate") == other.headers.get("WWW-Authenticate")
+        if not with_apikey:
+            assert plain.headers["X-AUTH-CODE"] == "invalid_issuer"
+
+        resource = await _send(live, "GET", _RESOURCE, **unknown, **extra)
+        assert (resource.status, resource.headers["X-AUTH-CODE"]) == (401, "invalid_issuer")
+        challenge = resource.headers["WWW-Authenticate"]
+        assert challenge.startswith("Bearer resource_metadata=") and "scope=" not in challenge
+
+    # An API key sent along decides first: the bearer is not looked at.
+    both = {"headers": {**unknown["headers"], "X-API-KEY": "not-a-key"}}
+    keyed = await _send(live, "GET", _RESOURCE, **both)
+    status, code = (403, "apikey_not_allowed") if with_apikey else (401, "apikey_invalid")
+    assert keyed.status == status and code in await keyed.text()
+    if with_apikey:
+        assert (await _send(live, "GET", _PROTECTED, **both)).status == 403
+    lookup.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# FEAT-149: the approved fixes of TASK-440
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_gen_token_responses_are_no_store(live):
+    _, cookie = await _login(live, _ACTOR_NAME)
+    for method, url in (
+        ("POST", f"/api/v2/user/gen_token/{live.target_id}"),
+        ("DELETE", f"/api/v2/user/gen_token/{IMP_ID}"),
+    ):
+        for credential, status in (({"cookies": cookie}, 403), ({}, 401)):
+            response = await _send(live, method, url, **credential)
+            assert (response.status, response.headers.get("Cache-Control")) == (status, "no-store")
+
+
+class _SetRedis:
+    """The few Redis commands of the ticket session cleanup, over dicts of bytes."""
+
+    def __init__(self, rows: dict, sets: dict) -> None:
+        self.rows, self.sets = rows, sets
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    @staticmethod
+    def _name(key) -> str:
+        return key.decode() if isinstance(key, bytes) else key
+
+    async def execute_command(self, command, key, *args, **kwargs):
+        if command == "SSCAN":
+            return 0, list(self.sets.get(key, ()))
+        return self.rows.get(self._name(key))
+
+    async def get(self, key):
+        return self.rows.get(self._name(key))
+
+    async def delete(self, key):
+        return int(self.rows.pop(self._name(key), None) is not None)
+
+    async def srem(self, key, member):
+        self.sets.get(key, set()).discard(member)
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("ignore:Changing state of started or joined application:DeprecationWarning")
+async def test_undecodable_session_is_incomplete_cleanup(stubbed, monkeypatch):
+    """A session row that cannot be read keeps its place in both sets and the DELETE answers 503."""
+    other = json.dumps({"impersonation_id": "00000000-0000-4000-8000-000000000000"}).encode()
+    rows = {"session:broken": b"not json", "session:other": other}
+    keys = [f"auth:impersonation:{ACTOR_ID}", f"auth:impersonation:{TARGET_ID}"]
+    sets = {key: {b"broken", b"other"} for key in keys}
+    monkeypatch.setattr(revoke_module.aioredis, "Redis", lambda **kwargs: _SetRedis(rows, sets))
+    monkeypatch.setattr(SessionRevoker, "revoke_impersonations", _REAL_REVOKE_IMPERSONATIONS)
+    ended = _row("troctoken", started_at=datetime.now(timezone.utc), live=False)
+    monkeypatch.setattr(impersonation, "get_impersonation", AsyncMock(return_value=ended))
+    monkeypatch.setattr(impersonation, "end_impersonations", AsyncMock(return_value=[]))
+
+    class _Pool:
+        async def acquire(self):
+            return _SetRedis({}, {})
+
+    stubbed.app["authdb"] = _Pool()
+    failures: list = []
+    request = SimpleNamespace(app=stubbed.app)
+    await SessionRevoker(None).revoke_impersonations(request, None, failures, impersonation_id=IMP_ID)
+    assert failures == ["session_delete"]
+
+    response = await stubbed.client.delete(f"/api/v2/user/gen_token/{IMP_ID}")
+
+    assert response.status == 503
+    assert rows == {"session:broken": b"not json", "session:other": other}
+    assert sets == {key: {b"broken", b"other"} for key in keys}
+
+    # Without the bad row the same cleanup completes: a readable row of another impersonation is skipped.
+    del rows["session:broken"]
+    assert (await stubbed.client.delete(f"/api/v2/user/gen_token/{IMP_ID}")).status == 200
+    assert "session:other" in rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stored, status",
+    [("read-fails", 503), ("row-missed", 503), ("absent", 202), ("undecodable", 202)],
+)
+async def test_cookie_logout_read_failure_is_not_success(stubbed, monkeypatch, stored, status):
+    """The storage reports a read error as "no session": logout must not call that success."""
+    values = {"row-missed": json.dumps(stubbed.storage.rows[_SID]), "undecodable": "not json"}
+    execute = AsyncMock(return_value=values.get(stored))
+    if stored == "read-fails":
+        execute.side_effect = ConnectionError("down")
+    auth = stubbed.app["auth"]
+    monkeypatch.setattr(auth, "_session_redis_client", lambda: SimpleNamespace(execute_command=execute))
+    monkeypatch.setattr(stubbed.storage, "load_session", AsyncMock(return_value=None))
+    # RedisStorage.forgot succeeds with nothing to delete when the session did not load.
+    forgot = AsyncMock()
+    monkeypatch.setattr(stubbed.storage, "forgot", forgot)
+
+    response = await _get(stubbed, "/api/v1/logout", cookies=stubbed.storage.cookie(_SID))
+
+    assert response.status == status
+    assert execute.await_args.args == ("GET", f"session:{_SID}")
+    stubbed.revoke.assert_not_awaited()
+    assert forgot.await_count == (1 if status == 202 else 0)
+    if status == 503:
+        assert _SID in stubbed.storage.rows
+        assert stubbed.storage.__name__ not in response.cookies
+
+
+def _unverified_bearer(**claims) -> str:
+    return jwt.encode(claims, "x" * 40, "HS256")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    ["ticket-ended", "ticket-expired", "ticket-revoked", "jwt-refused", "jwt-expired", "revocation-down"],
+)
+async def test_refused_impersonation_with_cookie_on_excluded_route(revalidated, monkeypatch, case):
+    """A refused impersonation bearer beside a session cookie never reaches the handler; v1 logout stays 202."""
+    monkeypatch.setattr(SessionRevoker, "revoke_impersonations", AsyncMock(return_value=0))
+    marks = {"act": {"sub": str(ACTOR_ID)}, "impersonation_id": IMP_ID}
+    ticket = _unverified_bearer(iss=conf.AUTH_TOKEN_ISSUER, **marks)
+    dedicated = _unverified_bearer(iss=conf.IMPERSONATION_ISSUER, **marks)
+    ordinary = _unverified_bearer(iss=conf.AUTH_TOKEN_ISSUER, user_id=TARGET_ID)
+    revalidated.claims[ticket] = dict(revalidated.claims["ticket"])
+
+    def decode_token(code=None, issuer=None):
+        if code == dedicated and case == "jwt-refused" and issuer is None:
+            raise InvalidIssuer("Invalid issuer")
+        if code in (dedicated, ordinary) or (code == ticket and case == "ticket-expired"):
+            raise InvalidAuth("Token Expired")
+        return None, revalidated.claims.get(code)
+
+    revalidated.auth._idp.decode_token = decode_token
+    expected = 401
+    if case == "ticket-ended":
+        revalidated.record.return_value = _row("troctoken", started_at=datetime.now(timezone.utc), live=False)
+    elif case == "ticket-revoked":
+        revalidated.auth._token_is_revoked.return_value = True
+    elif case == "revocation-down":
+        revalidated.auth._token_is_revoked.side_effect = web.HTTPServiceUnavailable
+        expected = 503
+    token = dedicated if case.startswith("jwt") else ticket
+    bearer = {"headers": {"Authorization": f"Bearer {token}"}}
+    cookie = {"cookies": revalidated.storage.cookie("own-sid")}
+    anonymous = (200, None, {"authenticated": False, "user_id": None})
+
+    assert (await _probe(revalidated, _OPTIONAL, **bearer, **cookie))[0] == expected
+    # Without a cookie, and for an ordinary invalid bearer, nothing changes.
+    assert await _probe(revalidated, _OPTIONAL, **bearer) == anonymous
+    assert await _probe(revalidated, _OPTIONAL, headers={"Authorization": f"Bearer {ordinary}"}, **cookie) == anonymous
+    for method in ("GET", "POST"):
+        response = await _send(revalidated, method, "/api/v1/logout", **bearer, **cookie)
+        assert response.status == 202

@@ -6,6 +6,7 @@ import math
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import jwt
@@ -21,15 +22,19 @@ from navigator_auth import auth as auth_module
 from navigator_auth import conf
 from navigator_auth.auth import AuthHandler
 from navigator_auth.backends import idp as idp_module
+from navigator_auth.backends.api import APIKeyAuth
 from navigator_auth.backends.basic import BasicAuth
 from navigator_auth.backends.idp import IdentityProvider
+from navigator_auth.backends.oauth2.backend import Oauth2Provider
 from navigator_auth.conf import AUTH_DB_SCHEMA, AUTH_GROUPS_TABLE
 from navigator_auth.mfa.migrations import render_sql
+from navigator_auth.middlewares import strategies
 from navigator_auth.migrations import catalog
-from navigator_auth.exceptions import IdentityStoreUnavailable, UserNotFound
-from navigator_auth.events.dispatcher import new_trace
-from navigator_auth.events.types import ImpersonationEnded, ImpersonationStarted
+from navigator_auth.exceptions import IdentityStoreUnavailable, InvalidAuth, InvalidIssuer, UserNotFound
+from navigator_auth.events.dispatcher import AuthEvents, new_trace
+from navigator_auth.events.types import ImpersonationEnded, ImpersonationStarted, UserCreated
 from navigator_auth.security_state import active, impersonation
+from navigator_auth.security_state import migrations as security_migrations
 from navigator_auth.security_state.migrations import (
     SQL_DIR,
     ensure_security_state_tables,
@@ -174,8 +179,22 @@ async def test_record_migration(store, monkeypatch):
                 result = await conn.execute(render_sql(sql))
                 assert not (isinstance(result, (tuple, list)) and len(result) == 2 and result[1])
             assert await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", f"{schema}.impersonations") is True
+            # Both partial indexes, in the configured schema and in the substituted one.
+            for owner in (AUTH_DB_SCHEMA, schema):
+                for column in ("actor", "target"):
+                    definition = await conn.fetchval(
+                        "SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = $2",
+                        owner,
+                        f"impersonations_{column}_open_idx",
+                    )
+                    assert f"({column}_user_id, expires_at)" in definition
+                    assert "WHERE (ended_at IS NULL)" in definition
         finally:
             await conn.rollback()
+
+    # The readiness probe needs the relation in the configured schema.
+    monkeypatch.setattr(security_migrations, "AUTH_DB_SCHEMA", "impersonation_absent_" + uuid.uuid4().hex)
+    assert await security_state_tables_present(store["authdb"]) is False
 
 
 def _deadline(seconds: int) -> datetime:
@@ -674,3 +693,126 @@ async def test_audit_listener(monkeypatch, caplog):
         configured = AuthHandler(enable_authdb=False, backends=("navigator_auth.backends.NoAuth",), authz_backends=())
         configured.setup(web.Application())
         assert configured.events._registry.has_subscribers(ImpersonationStarted) is enabled
+
+        # Through the dispatcher: one entry per event when auditing is on, none when it is off.
+        configured._auditlog = MagicMock(log=AsyncMock())
+        events = (
+            ImpersonationStarted(expires_at=_deadline(900), **common),
+            ImpersonationEnded(end_reason="logout", ended_by=17, **common),
+        )
+        for event in events:
+            configured.events.publish(event)
+        await configured.events.drain()
+        rules = sorted(entry.args[0].rule for entry in configured._auditlog.log.await_args_list)
+        assert rules == (["auth.impersonation.ended", "auth.impersonation.started"] if enabled else [])
+
+        # A failing audit backend does not reach the publisher, and nothing private is logged.
+        configured._auditlog.log.side_effect = RuntimeError("private-detail")
+        caplog.clear()
+        for event in events:
+            configured.events.publish(event)
+        await configured.events.drain()
+        assert "private-detail" not in caplog.text and "private-name" not in caplog.text
+
+
+_BUS_DELIVERED: list = []
+
+
+async def _configured_subscriber(event) -> None:
+    """The subscriber named in the attach-bus test's event configuration."""
+    _BUS_DELIVERED.append(type(event).__name__)
+
+
+@pytest.mark.asyncio
+async def test_attach_bus_ids_only():
+    """Both events reach the attached bus as ids and times only; a failing bus never fails the caller."""
+    events = AuthEvents()
+    handler = f"{__name__}:_configured_subscriber"
+    events.configure({"subscribers": [{"handler": handler, "events": ["ImpersonationEvent"], "forward_to_bus": True}]})
+    old, bus = MagicMock(emit=AsyncMock()), MagicMock(emit=AsyncMock())
+    events.attach_bus(old)
+    events.attach_bus(bus)  # replaces the destination, subscribes only once
+    record = _record()
+    app = {**_app(record.model_dump(mode="json")), "auth_events": events}
+    saved = list(_BUS_DELIVERED)
+    _BUS_DELIVERED.clear()
+    try:
+        user = {"username": "private-name", "email": "private@example.test"}
+        started = await impersonation.start_impersonation(app, record, deadline=_deadline(600), user=user)
+        ended = record.model_copy(update={"ended_at": _deadline(0), "ended_by": 7, "end_reason": "deleted"})
+        impersonation.publish_ended(app, [ended])
+        events.publish(UserCreated(trace_context=new_trace(), user_id=42, username="private-name"))
+        await events.drain()
+
+        base = {"impersonation_id": _RID, "kind": "jwt", "actor_user_id": 7, "user_id": 42}
+        sent = {call.args[0]: call.args[1] for call in bus.emit.await_args_list}
+        assert bus.emit.await_count == 2
+        assert sent == {
+            "auth.ImpersonationStarted": {**base, "expires_at": started.expires_at.isoformat()},
+            "auth.ImpersonationEnded": {**base, "end_reason": "deleted", "ended_by": 7},
+        }
+        assert "private" not in repr(sent)
+        old.emit.assert_not_awaited()
+        assert sorted(_BUS_DELIVERED) == ["ImpersonationEnded", "ImpersonationStarted"]
+
+        bus.emit.side_effect = RuntimeError("private-detail")
+        impersonation.publish_ended(app, [ended])
+        await events.drain()
+        assert bus.emit.await_count == 3
+    finally:
+        _BUS_DELIVERED[:] = saved
+
+
+def _alternate_token(kind: str) -> str:
+    """A signed impersonation bearer: the dedicated profile, or a ticket session token of the ordinary issuer."""
+    return _dedicated() if kind == "jwt" else _dedicated(iss=conf.AUTH_TOKEN_ISSUER, **{SESSION_ID: "ticket-sid"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["jwt", "troctoken"])
+async def test_alternate_consumers(monkeypatch, kind):
+    """No consumer outside the main middleware accepts an impersonation bearer."""
+    monkeypatch.setattr(idp_module, "SECRET_KEY", _SECRET)
+    monkeypatch.setattr(strategies, "SECRET_KEY", _SECRET)
+    token = _alternate_token(kind)
+    idp = IdentityProvider()
+    # A ticket session token carries a jti: answer "not revoked" without Redis.
+    idp.access_token_storage = SimpleNamespace(is_revoked=AsyncMock(return_value=False))
+    headers = {"Authorization": f"Bearer {token}"}
+
+    def bearer_request():
+        return make_mocked_request("GET", "/resource", headers=headers, app=web.Application())
+
+    # APIKeyAuth declines without installing an identity.
+    backend = object.__new__(APIKeyAuth)
+    backend.logger = logging.getLogger(__name__)
+    backend._idp, backend.scheme = idp, "Bearer"
+    request = bearer_request()
+    assert await backend.check_credentials(request) is False
+    assert not request.get("authenticated") and SESSION_OBJECT not in request
+
+    # The unified-middleware JWT strategy: Navigator's key, then a custom key with and without an issuer.
+    # Navigator's key requires the ordinary issuer, so a dedicated token fails before the marker check (400).
+    for options in ({}, {"secret_key": _SECRET}, {"secret_key": _SECRET, "issuer": conf.AUTH_TOKEN_ISSUER}):
+        if kind == "troctoken" and options:
+            continue  # with a custom key the issuer owner decides what its own claims mean
+        with pytest.raises((web.HTTPBadRequest, web.HTTPForbidden)):
+            await strategies.JWTStrategy(**options).validate(token, "Bearer", web.Application())
+
+    provider = object.__new__(Oauth2Provider)
+    provider.logger = logging.getLogger(__name__)
+    provider._idp = idp
+    provider._error_response = lambda error, message, status: web.json_response({"error": error}, status=status)
+    assert (await provider.userinfo(bearer_request())).status == 401
+
+    provider.get_payload = AsyncMock(return_value={"token": token, "client_id": "resource"})
+    provider._merge_basic_auth = lambda request, payload: payload
+    provider.client_storage = SimpleNamespace(get_client=AsyncMock(return_value=SimpleNamespace(client_secret="s")))
+    provider._is_public_client = lambda caller: False
+    provider._secret_matches = lambda stored, payload: True
+    response = await provider.introspect(make_mocked_request("POST", "/oauth2/introspect"))
+    assert (response.status, json.loads(response.body)) == (200, {"active": False})
+
+    # The resource-server fallback of the provider.
+    with pytest.raises((InvalidAuth, InvalidIssuer)):
+        await provider.authenticate(bearer_request())

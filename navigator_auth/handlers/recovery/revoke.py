@@ -48,6 +48,8 @@ REFRESH_EPOCH_TTL = 7776000  # the lifetime of a refresh binding
 _ROW_KINDS = {b"session:": "session", b"auth:refresh_binding:": "refresh_binding"}
 _SCAN_PAGE = 1000
 _FROM_REQUEST = object()
+# The one instance ``_decode_row`` returns for a value it cannot decode; never written to.
+_UNDECODABLE: dict = {}
 
 if TYPE_CHECKING:
     from navigator_auth.security_state.impersonation import Impersonation
@@ -300,6 +302,10 @@ class SessionRevoker:
                             expected_identity = f"impersonation:{sid_text}"
                             row = self._decode_row(raw, decoder) if raw is not None else {}
                             if raw is not None:
+                                if row is _UNDECODABLE:
+                                    # Not proof of a match, but incomplete cleanup: keep it for a retry.
+                                    self._record_delete_failure(failures, ValueError("undecodable session record"))
+                                    continue
                                 if row.get("impersonation_id") != str(record.id):
                                     continue
                                 if row.get(SESSION_KEY) != expected_identity:
@@ -552,7 +558,7 @@ class SessionRevoker:
 
     @staticmethod
     def _decode_row(raw: bytes, decoder: Callable[[str], Any]) -> dict:
-        """Return the stored object, or an empty dict when ``decoder`` cannot read it.
+        """Return the stored object, or ``_UNDECODABLE`` (an empty dict) when ``decoder`` cannot read it.
 
         The raw bytes are decoded to UTF-8 text inside the exception boundary.
         """
@@ -563,7 +569,7 @@ class SessionRevoker:
             row = None  # each decoder has its own error type
         if not isinstance(row, dict):
             logger.warning("SessionRevoker: skipping an undecodable session record")
-            return {}
+            return _UNDECODABLE
         return row
 
     @staticmethod
