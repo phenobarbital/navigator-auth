@@ -9,6 +9,17 @@
   and rotation grace. Run `navauth self upgrade` before deploying; identity
   migration `012` adds `auth.api_keys.jti`.
 
+## Fixes
+
+- **An API-key JWT is refused in `?apikey=` (FEAT-157).** It answers `401 apikey_invalid`; send it as a bearer, in
+  `X-API-KEY` or as the Basic password. Opaque keys are still accepted in the URL.
+- **`@allow_anonymous` no longer marks the request as authorized (FEAT-157).** The route stays open, but a downstream
+  enforcer that accepted the `authz_backend` stamp, such as QuerySource, now sees a request without authorization.
+- **Logout resolves bearer ownership from a decimal `user` claim (FEAT-157).** A valid bearer without `jti` uses
+  `user_id` first and then `user` to protect the caller's refresh binding.
+- **Session answers omit private keys (FEAT-157).** `AuthHandler.get_session` leaves underscore-prefixed markers out
+  of the response while retaining them in stored session data.
+
 # 1.2.1
 
 ## Fixes
