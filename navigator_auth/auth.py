@@ -1536,9 +1536,13 @@ class AuthHandler:
         """
         login_owner = userdata.pop(LOGIN_DEVICE_KEY, None) if isinstance(userdata, dict) else None
         device = userdata.pop(MFA_DEVICE_TOKEN_KEY, None) if isinstance(userdata, dict) else None
+        # The local account marker is session state: the client never receives it.
+        body = userdata
+        if isinstance(userdata, dict):
+            body = {key: value for key, value in userdata.items() if key != "local_user_resolved"}
         # at now: create the user-session
         try:
-            response = JSONResponse(userdata, status=200)
+            response = JSONResponse(body, status=200)
             await self._session.storage.load_session(request, userdata, response=response)
         except AuthException as err:
             raise self.Unauthorized(reason=f"Error Creating User Session: {err.message}", exception=err) from err
