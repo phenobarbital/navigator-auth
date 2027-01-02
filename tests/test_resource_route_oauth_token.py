@@ -7,6 +7,7 @@ test needs no server.
 
 import base64
 import json
+import re
 import secrets
 import time
 import warnings
@@ -295,6 +296,16 @@ async def env(monkeypatch):
     provider.access_token_storage = tokens
     provider.grant_storage = _MemoryGrantStorage()
     provider.client_access_storage = MemoryClientAccessStorage()
+    # Single-use consent reviews; the fake Redis above only serves sessions.
+    reviews: dict = {}
+
+    async def store_review(key, payload, ttl):
+        reviews[key] = payload
+
+    async def take_review(key):
+        return reviews.pop(key, None)
+
+    provider._flow_store = SimpleNamespace(set=store_review, getdel=take_review)
     provider._require_code_reuse_support()
     auth._idp.access_token_storage = tokens
     app["oauth2_access_token_storage"] = tokens
@@ -370,15 +381,31 @@ async def _issue(env, scope: str = SCOPE, resource: Optional[str] = None) -> dic
     location = response.headers.get("Location", "")
     assert response.status == 302 and "error" not in location, (response.status, location, await response.text())
 
-    csrf = generate_csrf_token(SECRET_KEY, session_id)
-    response = await env.client.post(
-        "/oauth2/consent",
-        data={**params, "action": "approve"},
-        headers={CSRF_HEADER_NAME: csrf, "Cookie": f"{cookie}; {CSRF_COOKIE_NAME}={csrf}"},
-        allow_redirects=False,
-    )
-    location = response.headers.get("Location", "")
-    assert response.status == 302, (response.status, await response.text())
+    # A repeated request is covered by the grant and goes straight to the callback.
+    if urlparse(location).path == "/oauth2/consent":
+        review = await env.client.get(location, headers={"Cookie": cookie}, allow_redirects=False)
+        page = await review.text()
+        assert review.status == 200, page
+        handle = re.search(r'name="approval_handle" value="([^"]+)"', page).group(1)
+
+        csrf = generate_csrf_token(SECRET_KEY, session_id)
+        approval = {**params, "action": "approve", "approval_handle": handle}
+        # A mismatched CSRF token is refused before the review is consumed.
+        response = await env.client.post(
+            "/oauth2/consent",
+            data=approval,
+            headers={CSRF_HEADER_NAME: "forged", "Cookie": f"{cookie}; {CSRF_COOKIE_NAME}={csrf}"},
+            allow_redirects=False,
+        )
+        assert response.status == 403
+        response = await env.client.post(
+            "/oauth2/consent",
+            data=approval,
+            headers={CSRF_HEADER_NAME: csrf, "Cookie": f"{cookie}; {CSRF_COOKIE_NAME}={csrf}"},
+            allow_redirects=False,
+        )
+        location = response.headers.get("Location", "")
+        assert response.status == 302, (response.status, await response.text())
     code = parse_qs(urlparse(location).query)["code"][0]
 
     response = await env.client.post(

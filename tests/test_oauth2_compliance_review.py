@@ -218,9 +218,44 @@ async def test_authorize_validates_target_before_redirecting(provider):
     response = await provider.authorize(post({**query, "redirect_uri": "https://other.test/"}))
     assert response.status == 400
     assert "Location" not in response.headers
+    reviews = {}
+
+    async def store(key, payload, ttl):
+        reviews[key] = payload
+
+    async def take(key):
+        return reviews.pop(key, None)
+
+    user = MagicMock(user_id=7)
+    provider._flow_store = MagicMock(set=store, getdel=take)
+    provider.check_session = AsyncMock(return_value={"user_id": 7})
+    provider._decode_session_user = MagicMock(return_value=user)
+    provider._resolve_resource_owner = AsyncMock(return_value=user)
+    provider._session_auth_context = AsyncMock(return_value={})
+    provider._parser = MagicMock(view=AsyncMock(return_value=web.Response(text="consent")))
+    session = MagicMock(session_id="sid-1")
+
+    def browser(data, method="POST"):
+        request = post(data) if method == "POST" else MagicMock(method="GET", query=data, content_type=FORM)
+        request.get = lambda key, default=None: session if key == "session" else default
+        return request
+
+    reviewed = {**query, "redirect_uri": CALLBACK, "code_challenge": "A" * 43, "code_challenge_method": "S256"}
+    assert (await provider.consent(browser(reviewed, "GET"))).status == 200
+    handle = provider._parser.view.await_args.kwargs["params"]["approval_handle"]
+    for extra in ({}, {"approval_handle": handle, "state": "altered"}):
+        response = await provider.consent(browser({**reviewed, "action": "approve", **extra}))
+        assert response.status == 400
+        assert "Location" not in response.headers
+    provider.code_storage.save_code.assert_not_awaited()
+
+    assert (await provider.consent(browser(reviewed, "GET"))).status == 200
     with pytest.raises(web.HTTPFound) as denied:
-        await provider.consent(post({**query, "action": "deny"}))
+        await provider.consent(browser({**query, "action": "deny"}))
     assert dict(URL(denied.value.location).query) == {"version": "1", "state": "a+b c", "error": "access_denied"}
+    response = await provider.consent(browser({**query, "action": "deny", "redirect_uri": "https://other.test/"}))
+    assert response.status == 400
+    assert "Location" not in response.headers
 
 
 async def test_can_only_omit_redirect_if_originally_omitted(provider):

@@ -18,7 +18,9 @@ no aiohttp server.  The provider methods under test are the real ones.
 """
 
 from contextlib import asynccontextmanager
+import html
 import json
+import re
 import secrets
 import time
 from datetime import datetime
@@ -38,6 +40,7 @@ from navigator_auth.backends.oauth2.metadata import (
 )
 from navigator_auth.backends.oauth2.models import OAuthClient
 from navigator_auth.backends.oauth2.pkce import generate_challenge
+from navigator_auth.templates import TEMPLATES_DIR, TemplateParser
 
 #: Access tokens are HS256-signed with the deployment's SECRET_KEY.  A short
 #: key in a local .env makes PyJWT emit InsecureKeyLengthWarning, which this
@@ -181,21 +184,33 @@ class _MemoryGrantStorage:
         self.grants = {}
 
     async def save_grant(self, grant):
-        self.grants[(grant.user_id, grant.client_id)] = grant
+        self.grants[(grant.user_id, grant.client_id, grant.resource)] = grant
         return True
 
-    async def get_grant(self, user_id, client_id):
-        return self.grants.get((user_id, client_id))
+    async def get_grant(self, user_id, client_id, *, resource=None):
+        return self.grants.get((user_id, client_id, resource))
 
     async def revoke_grant(self, user_id, client_id):
-        grant = self.grants.get((user_id, client_id))
-        if not grant:
-            return False
-        grant.revoked = True
-        return True
+        matching = [g for k, g in self.grants.items() if k[:2] == (user_id, client_id) and not g.revoked]
+        for grant in matching:
+            grant.revoked = True
+        return bool(matching)
 
     async def list_grants(self, user_id):
-        return [g for k, g in self.grants.items() if k[0] == user_id]
+        return [g for k, g in self.grants.items() if k[0] == user_id and not g.revoked]
+
+
+class _MemoryReviews:
+    """Single-use store of the browser consent reviews."""
+
+    def __init__(self):
+        self.records = {}
+
+    async def set(self, key, payload, ttl):
+        self.records[key] = json.loads(json.dumps(payload))
+
+    async def getdel(self, key):
+        return self.records.pop(key, None)
 
 
 # ---------------------------------------------------------------------------
@@ -288,6 +303,8 @@ def provider(monkeypatch):
     prov.refresh_token_storage = _MemoryRefreshStorage()
     prov.access_token_storage = _MemoryAccessTokenStorage()
     prov.grant_storage = _MemoryGrantStorage()
+    prov._flow_store = _MemoryReviews()
+    prov._parser = TemplateParser(directory=TEMPLATES_DIR)
     prov.client_access_storage = MemoryClientAccessStorage()
     # The real IdP mints/decodes the JWTs.
     from navigator_auth.backends.idp import IdentityProvider
@@ -439,10 +456,20 @@ async def _gate_allows(provider, client_uid) -> bool:
 
 
 async def _leg_consent(provider, params: dict):
-    """POST /oauth2/consent with action=approve — mints the code."""
-    payload = {**params, "action": "approve"}
+    """GET the rendered consent form, then submit exactly its fields — mints the code."""
+    session = MagicMock(session_id="browser-session")
+    provider.get_payload = AsyncMock(return_value=dict(params))
+    review = _Request(query=dict(params), app={})
+    review["session"] = session
+    page = await provider.consent(review)
+    assert page.status == 200, page.body
+    form = re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page.body.decode())
+    payload = {name: html.unescape(value) for name, value in form}
+    assert payload["approval_handle"]
+    payload["action"] = "approve"
     provider.get_payload = AsyncMock(return_value=payload)
     request = _Request(method="POST", form=payload, app={})
+    request["session"] = session
     with _Timer("consent"):
         try:
             return await provider.consent(request)
