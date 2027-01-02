@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-157 — Auth and API-key fixes from the ledger, second group
 **Spec**: `sdd/specs/navigator-auth-auth-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-472
@@ -204,10 +204,17 @@ async def test_get_session_hides_private_keys():
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-473
+- Feature: navigator-auth-auth-tech-debt-2
+- Implementation SHA: 3d9bbe03f3fce9dabf956c9cea92504ff7f336f8
+- Closed at (UTC): 2027-01-02T11:39:03+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| lint | engine autofix 1b32e5a7; navigator_auth/auth.py formatter pass skipped as out_of_scope |
+| reuse | R6, single-site edits in _mark_authz, verify_exceptions, get_session and api_create_token |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 225.8s · Tokens: 85965 total |

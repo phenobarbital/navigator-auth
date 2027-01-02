@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-157 — Auth and API-key fixes from the ledger, second group
 **Spec**: `sdd/specs/navigator-auth-auth-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-471, TASK-472, TASK-473
@@ -173,10 +173,15 @@ that needs a session or a stamp may still refuse it. On such a route:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-474
+- Feature: navigator-auth-auth-tech-debt-2
+- Implementation SHA: f5a14e530aefd9cff6322722ca9a649e38ed0164
+- Closed at (UTC): 2027-01-02T11:44:12+00:00
+- Fix commits: none
 
-**Completed by**:
-**Date**:
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| reuse | R6, edits to the two existing wiki pages and CHANGELOG.md |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 233.8s · Tokens: n/a |

@@ -479,9 +479,9 @@ class AuthHandler:
         every other token of the user untouched. Otherwise (cookie only, or a token
         without jti): delete the body refresh token of the caller, then forget the
         session. The caller is the session's user or the user of a valid bearer.
-        When neither names an owner (expired, invalid or no bearer, and no
-        session), possession of the body refresh token is the proof and it is
-        deleted.
+        When neither names an owner (expired, invalid or no bearer, no session,
+        or a valid bearer with neither ``user_id`` nor a decimal ``user``),
+        possession of the body refresh token is the proof and it is deleted.
 
         A bearer caller may ask for its session to be deleted as well with
         ``end_session``: ``?end_session=true`` on either method, or
@@ -524,6 +524,8 @@ class AuthHandler:
             # A valid bearer without jti identifies its caller too: it keeps the owner match.
             if owner is None and claims:
                 owner = claims.get("user_id")
+                if owner is None and str(claims.get("user")).isdecimal():
+                    owner = int(claims["user"])
             # Drop before forgetting: the session is what proves ownership on a retry.
             try:
                 if owner is not None:
@@ -651,7 +653,9 @@ class AuthHandler:
                     if not isinstance(row, dict):
                         return False
                     owner = claims.get("user_id")
-                    same_user = owner is not None and str(row.get("user_id")) == str(owner)
+                    # The raw top-level value stays accepted: a TROC session stores an email there.
+                    owners = (str(row.get("user_id")), str(row_owner_id(row)))
+                    same_user = owner is not None and str(owner) in owners
                     same_identity = identity is not None and row.get(SESSION_KEY) == identity
                     if not (same_user or same_identity):
                         return False
@@ -1184,9 +1188,9 @@ class AuthHandler:
         The outstanding refresh credential is deliberately left untouched.
         Non-Basic callers keep the existing ephemeral-token behavior.
 
-        A Basic proof whose session was recreated by the authentication
-        middleware, expired, deleted, belongs to another identity, or whose
-        account is disabled cannot renew and is rejected.
+        A Basic proof whose session has expired, was deleted, belongs to
+        another identity, or whose account is disabled cannot renew and is
+        rejected.
         A storage outage is reported as unavailable before that rejection.
         """
         if not request.get("authenticated", False):
@@ -1209,9 +1213,8 @@ class AuthHandler:
             generation = claims.get("login_generation")
             if generation is not None:
                 basic_proof = True
-                # The middleware may have synthesized a replacement when the
-                # stored session was gone/expired; only the original live
-                # session is renewable.
+                # The middleware refuses a Basic token whose session has ended.
+                # Fail closed all the same: only the original live session is renewable.
                 session = request.get(SESSION_OBJECT)
                 if session is None or getattr(session, "new", False):
                     await self._require_session_store()
@@ -1731,10 +1734,8 @@ class AuthHandler:
             # removed the session user, and the session middleware then saved the session
             # without it, so the next request that reads the session user found none.
             userdata = dict(session.session_data())
-        try:
-            del userdata["user"]
-        except (KeyError, TypeError):
-            pass
+        # The encoded user and the private ("_") markers are not part of the answer.
+        userdata = {key: value for key, value in userdata.items() if key != "user" and not str(key).startswith("_")}
         return JSONResponse(userdata, status=200)
 
     async def get_auth(self, request: web.Request) -> str:
@@ -2121,8 +2122,9 @@ class AuthHandler:
         This flag is strictly about **authorization**, not authentication: it
         records that navigator-auth let the request through even though no
         authentication happened (no user, no session) — e.g. a whitelisted IP,
-        allowed host/User-Agent, an excluded path or anonymous access. The
-        ``reason`` is the authorizing backend class name or a short tag.
+        allowed host/User-Agent or an excluded path. An ``@allow_anonymous``
+        route is not stamped: it is open, not authorized. The ``reason`` is the
+        authorizing backend class name or a short tag.
 
         Downstream, session-based enforcers (e.g. QuerySource PBAC) can read
         ``request[AUTHORIZED_KEY]`` / ``request[AUTHZ_BACKEND_KEY]`` to allow a
@@ -2177,7 +2179,7 @@ class AuthHandler:
 
         ### Allow Anonymous Access
         if getattr(request, "allow_anonymous", False) is True or route_marked(request, ANONYMOUS_MARKER):
-            self._mark_authz(request, "anonymous")
+            # Open, not authorized: a downstream enforcer must not take it for a grant.
             return True
 
         ## Already Authenticated: this request carries real authentication

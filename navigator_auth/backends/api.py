@@ -318,7 +318,8 @@ class APIKeyAuth(BaseAuthBackend):
             None when the request carries no API key; otherwise the userdata of the key owner.
 
         Raises:
-            InvalidAuth: 401 ``apikey_invalid`` — undecodable, unknown or revoked key.
+            InvalidAuth: 401 ``apikey_invalid`` — undecodable, unknown or revoked key, or an
+                API-key JWT presented in ``?apikey=``.
             AuthExpired: 401 ``apikey_expired``.
             FailedAuth: 403 ``user_disabled`` — user missing or not active.
             web.HTTPServiceUnavailable: the key or its user could not be read.
@@ -333,6 +334,9 @@ class APIKeyAuth(BaseAuthBackend):
         if payload is None:
             raise _coded(InvalidAuth("API Key: Invalid Token", status=401), "apikey_invalid")
         request[_APIKEY_ROW] = {**payload, "name": None}
+        if is_apikey_jwt(token) and self._explicit_key(request)[0] == "query":
+            # A URL ends up in access logs: the query takes opaque keys only.
+            raise _coded(InvalidAuth("API Key: Invalid Token", status=401), "apikey_invalid")
         try:
             row = await self._load_key_row(request, payload)
         except Exception as err:  # pylint: disable=W0703

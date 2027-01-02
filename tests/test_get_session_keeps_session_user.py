@@ -70,3 +70,18 @@ async def test_get_session_keeps_the_user_in_the_session():
     await _handler(_Storage(session)).get_session(request)
     assert "user" in session.session_data()
     assert session.is_changed is False  # nothing for the middleware to save
+
+
+@pytest.mark.asyncio
+async def test_get_session_hides_private_keys():
+    """Private markers stay in the session and out of the answer."""
+    session = _saved_session()
+    session.session_data()["_verified_non_password_login"] = True
+    session.is_changed = False
+    request = make_mocked_request("GET", "/api/v1/user/session")
+    response = await _handler(_Storage(session)).get_session(request)
+    body = json.loads(response.text)
+    assert not [key for key in body if key.startswith("_")]
+    assert body["user_id"] == 7
+    assert session.session_data()["_verified_non_password_login"] is True
+    assert session.is_changed is False

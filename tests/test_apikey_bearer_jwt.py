@@ -26,7 +26,7 @@ from tests.test_apikey_authorization import (  # noqa: F401 (fixtures are used b
     no_session,
     plain_handler,
 )
-from tests.test_apikey_basic_transport import KEY, _row, env, resource_app  # noqa: F401
+from tests.test_apikey_basic_transport import KEY, _basic, _row, env, resource_app  # noqa: F401
 from tests.test_apikey_rotation import OLD_ID, RotationStore, _key, _rotate
 
 pytestmark = [
@@ -278,6 +278,61 @@ async def test_other_bearers_unchanged(env, session_jwt):
     assert (response.status, (await response.json())["code"]) == (401, "device_token_disabled")
     assert env.app["calls"] == ["/res/header"]
     assert env.audit.records == []
+
+
+async def test_apikey_jwt_transports(env):
+    """The JWT is accepted as header, Basic password and bearer, and refused in the URL."""
+    env.store.row = _row(jti=JTI)
+    token = make_jwt()
+    for headers in ({"X-API-KEY": token}, _basic(token), bearer(token)):
+        response = await env.client.get("/res/both", headers=headers)
+        assert response.status == 200, headers
+    assert (await env.client.get("/res/both", params={"apikey": KEY})).status == 200
+
+    for path in ("/res/both", "/res/header"):
+        env.app["calls"].clear()
+        env.audit.records.clear()
+        response = await env.client.get(path, params={"apikey": token})
+        assert (response.status, (await response.json())["code"]) == (401, "apikey_invalid")
+        assert env.app["calls"] == []
+        (record,) = env.audit.records
+        assert "transport=query" in record and "outcome=invalid" in record and "user_id=7" in record
+        assert token not in record
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_device_jwt_refused_on_resource_routes(env, monkeypatch, revoked):
+    """The device JWT of an API-key row is refused regardless of row state."""
+    env.store.row = _row(revoked=revoked, expired=revoked)
+
+    async def fetchval(sql: str, *args: object):
+        """Report the API-key table and its row, which the fixture hides."""
+        if "to_regclass" in sql:
+            return args[0] if args[0] == "auth.api_keys" else None
+        if "auth.api_keys" not in sql:
+            return None
+        # Honour a revoked filter, so that adding one to the production query fails a case.
+        hidden = "revoked = FALSE" if revoked else "revoked = TRUE"
+        return None if hidden in sql else 1
+
+    monkeypatch.setattr(env.store, "fetchval", fetchval)
+    device_claims = {
+        "user_id": 7,
+        "device_id": DEVICE,
+        "iss": conf.AUTH_TOKEN_ISSUER,
+        "exp": datetime.now(timezone.utc) + timedelta(days=1),
+    }
+    device_jwt = jwt.encode(device_claims, conf.SECRET_KEY, algorithm="HS256")
+    for path, code in (
+        ("/res/basic", "token_revoked"),
+        ("/res/both", "token_revoked"),
+        ("/res/view", "token_revoked"),
+        ("/res/header", "device_token_disabled"),
+        ("/res/plain", "device_token_disabled"),
+    ):
+        response = await env.client.get(path, headers=bearer(device_jwt))
+        assert (response.status, (await response.json())["code"]) == (401, code)
+    assert env.app["calls"] == []
 
 
 @pytest.mark.asyncio(loop_scope="module")

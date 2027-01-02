@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2027-01-02T11:30:00Z",
-  "completed_at": null,
+  "completed_at": "2027-01-02T11:44:12+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -48,16 +48,17 @@
       "feature_id": "FEAT-157",
       "feature": "navigator-auth-auth-tech-debt-2",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: the only task that edits navigator_auth/backends/api.py and tests/test_apikey_bearer_jwt.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-471-apikey-query-jwt-device-tests.md"
+      "started_at": "2027-01-02T11:23:54+00:00",
+      "completed_at": "2027-01-02T11:32:09+00:00",
+      "file": "sdd/tasks/completed/TASK-471-apikey-query-jwt-device-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-472",
@@ -66,16 +67,17 @@
       "feature_id": "FEAT-157",
       "feature": "navigator-auth-auth-tech-debt-2",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: first edit of navigator_auth/auth.py (api_logout, _end_token_session).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-472-logout-owner-resolution.md"
+      "started_at": "2027-01-02T11:23:54+00:00",
+      "completed_at": "2027-01-02T11:32:32+00:00",
+      "file": "sdd/tasks/completed/TASK-472-logout-owner-resolution.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-473",
@@ -84,7 +86,7 @@
       "feature_id": "FEAT-157",
       "feature": "navigator-auth-auth-tech-debt-2",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -93,9 +95,10 @@
       "parallel": true,
       "parallelism_notes": "After TASK-472: both modify navigator_auth/auth.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-473-anonymous-stamp-session-answer.md"
+      "started_at": "2027-01-02T11:23:54+00:00",
+      "completed_at": "2027-01-02T11:39:03+00:00",
+      "file": "sdd/tasks/completed/TASK-473-anonymous-stamp-session-answer.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-474",
@@ -104,7 +107,7 @@
       "feature_id": "FEAT-157",
       "feature": "navigator-auth-auth-tech-debt-2",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -115,9 +118,10 @@
       "parallel": true,
       "parallelism_notes": "After TASK-471, TASK-472 and TASK-473: it documents the behaviour each of them changes.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-474-docs-apikeys-anonymous-logout.md"
+      "started_at": "2027-01-02T11:23:54+00:00",
+      "completed_at": "2027-01-02T11:44:12+00:00",
+      "file": "sdd/tasks/completed/TASK-474-docs-apikeys-anonymous-logout.md",
+      "verification": "verified"
     }
   ]
 }
