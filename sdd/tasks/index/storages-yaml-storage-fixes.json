@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2027-01-02T11:35:38Z",
-  "completed_at": null,
+  "completed_at": "2027-01-02T11:43:26+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -39,7 +39,7 @@
       "feature_id": "FEAT-159",
       "feature": "storages-yaml-storage-fixes",
       "spec": "sdd/specs/storages-yaml-storage-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -47,8 +47,9 @@
       "parallelism_notes": "Independent edits for Guard YAML tenant scope and verify strict pack reloads in navigator_auth/abac/storages/yaml_storage.py",
       "assigned_to": null,
       "started_at": "2027-01-02T11:38:08+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-478-yaml-pack-tenant-scope.md"
+      "completed_at": "2027-01-02T11:43:26+00:00",
+      "file": "sdd/tasks/completed/TASK-478-yaml-pack-tenant-scope.md",
+      "verification": "verified"
     }
   ]
 }
