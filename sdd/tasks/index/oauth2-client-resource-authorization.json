@@ -330,7 +330,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -344,8 +344,9 @@
       "parallelism_notes": "The three mint paths share a provider and must agree on proof and error handling. Evaluates authorize_resource under the transaction rules from TASK-446. Requires JTI and refresh index publication from TASK-448. Records issuance outcomes using the owner from TASK-449. Consumes the approved browser carrier from TASK-452. Moves polling consumption behind the device decision from TASK-453.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:51:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-454-oauth-target-mint.md"
+      "completed_at": "2027-01-02T01:36:17+00:00",
+      "file": "sdd/tasks/completed/TASK-454-oauth-target-mint.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-455",

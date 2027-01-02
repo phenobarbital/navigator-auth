@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-446, TASK-448, TASK-449, TASK-452, TASK-453
@@ -206,4 +206,16 @@ For code, device and refresh exercise omitted, duplicate, empty, changed, newly 
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-454
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: d778e3b6046953ce88022090ca170863966bcbc1
+- Closed at (UTC): 2027-01-02T01:36:17+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | live-service cases of the mint paths :: command=pytest tests/test_oauth2_code_reuse.py tests/test_oauth2_resource_storage.py -q :: prerequisite=live Redis and PostgreSQL settings |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet (gpt-6.2-sol made an empty attempt 1) · Attempts: 2 · Duration: 1087s · Tokens: 274674 |
