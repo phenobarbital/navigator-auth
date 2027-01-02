@@ -25,10 +25,12 @@ FEAT-094 changes (in task order):
   TASK-036 — device_code grant branch on POST /oauth2/token (RFC 8628 §3.4-3.5).
 """
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any, NoReturn, Optional
 from collections.abc import AsyncIterator, Awaitable, Mapping
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from types import SimpleNamespace
 import base64
 import hashlib
@@ -164,7 +166,8 @@ from .code_backend import (
     get_device_code_storage,
 )
 from .pkce import verify as pkce_verify
-from .resources import REASON_UNAVAILABLE, authorize_resource
+from . import resources as resource_policy
+from .resources import REASON_UNAVAILABLE, ResourceDecision, authorize_resource
 from .devicecode import generate_user_code, poll_decision as _poll_decision
 from .metadata import (
     WELL_KNOWN_AS_PATH,
@@ -394,6 +397,21 @@ def issuer_url(request: Optional[web.Request] = None) -> str:
 
 
 _DEVICE_USER_CODE_RE = re.compile(r"[A-Za-z0-9 -]{1,32}")
+
+
+#: Decision reasons that are not a policy denial.
+_POLICY_PASSED: frozenset = frozenset({"allowed", "owner_pending", "enforcement_off", "no_target"})
+#: Device polling answers that are progress, not a refused issuance.
+_POLLING_ERRORS: frozenset = frozenset({"authorization_pending", "slow_down"})
+#: Facts of the current token request, published once by ``token_request``.
+_MINT_AUDIT: ContextVar[Optional[dict]] = ContextVar("navigator_auth_oauth_mint_audit", default=None)
+
+
+def _note_mint(**facts: Any) -> None:
+    """Record server-resolved facts for the audit of the current token request."""
+    record = _MINT_AUDIT.get()
+    if record is not None:
+        record.update(facts)
 
 
 class Oauth2Provider(BaseAuthBackend):
@@ -3060,6 +3078,8 @@ class Oauth2Provider(BaseAuthBackend):
         payload = self._merge_basic_auth(request, payload)
         if isinstance(payload, web.Response):
             return payload
+        record: dict = {}
+        scope_token = _MINT_AUDIT.set(record)
         try:
             response = await self._dispatch_grant(payload, request)
         except (RuntimeError, aioredis.RedisError) as err:
@@ -3068,8 +3088,226 @@ class Oauth2Provider(BaseAuthBackend):
             response = self._error_response(
                 "temporarily_unavailable", "Token issuance temporarily unavailable.", status=503
             )
+        finally:
+            _MINT_AUDIT.reset(scope_token)
+        # Published here only, after every lock of the grant handler was released.
+        await self._audit_mint(request, payload.get("grant_type"), record, response)
         response.headers.update({"Cache-Control": "no-store", "Pragma": "no-cache"})
         return response
+
+    async def _audit_mint(self, request: web.Request, grant_type: Any, record: dict, response: web.Response) -> None:
+        """Publish the outcome of one token request. Never changes that outcome."""
+        try:
+            app = getattr(request, "app", None)
+            client = record.get("client")
+            tenant_id = getattr(client, "tenant_id", None)
+            decision = record.get("decision")
+            base = {
+                "client_uid": getattr(client, "client_id", None),
+                "grant_type": grant_type,
+                "resource_id": getattr(decision, "resource_id", None),
+                "resource": record.get("resource"),
+            }
+            reason = record.get("would_refuse")
+            if decision is not None and decision.reason not in _POLICY_PASSED:
+                reason = decision.reason
+            if reason == REASON_UNAVAILABLE:
+                await self._audit_dcr_event(
+                    app, "oauth.policy.lookup_unavailable", tenant_id, {**base, "reason": reason, "outcome": "failed"}
+                )
+            elif reason and resource_policy.OAUTH_RESOURCE_ENFORCEMENT == "audit":
+                await self._audit_dcr_event(
+                    app, "oauth.policy.would_refuse", tenant_id, {**base, "reason": reason, "outcome": "refused"}
+                )
+            if response.status == 200:
+                if record.get("jti"):
+                    await self._audit_dcr_event(
+                        app,
+                        "oauth.token.issued",
+                        tenant_id,
+                        {
+                            **base,
+                            "user_id": record.get("user_id"),
+                            "scopes": record.get("scopes"),
+                            "jti": record.get("jti"),
+                            "mode": resource_policy.OAUTH_RESOURCE_ENFORCEMENT,
+                            "outcome": "success",
+                        },
+                    )
+                return
+            error = json.loads(response.body).get("error")
+            if error in _POLLING_ERRORS:
+                return
+            await self._audit_dcr_event(
+                app,
+                "oauth.token.refused",
+                tenant_id,
+                {**base, "reason": reason or error, "outcome": "failed" if response.status >= 500 else "refused"},
+            )
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.warning(f"Oauth2: token audit failed: {type(err).__name__}")
+
+    # ------------------------------------------------------------------
+    # Mint-time resource policy
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _apply_resource_proof(token_data: dict, decision: Optional[ResourceDecision]) -> None:
+        """Discard untrusted evidence before applying a fresh server decision."""
+        token_data.pop("resource_authorization", None)
+        if (
+            decision is not None
+            and decision.allowed
+            and decision.checked
+            and decision.resource is not None
+            and type(decision.tenant_id) is int
+            and decision.tenant_id > 0
+        ):
+            token_data["resource_authorization"] = {
+                "tenant_id": decision.tenant_id,
+                "resource": decision.resource,
+            }
+
+    def _supplied_target(self, payload: Mapping) -> tuple[Optional[str], Optional[web.Response]]:
+        """Read the requested target. Omitted differs from empty, which enforce mode refuses."""
+        if "resource" not in payload:
+            return None, None
+        value = payload.get("resource")
+        if value == "" and resource_policy.OAUTH_RESOURCE_ENFORCEMENT != "enforce":
+            return None, None
+        if not validate_resource_uri(value):
+            return None, self._error_response(
+                "invalid_target", "The 'resource' parameter must be an absolute URI without a fragment."
+            )
+        return value, None
+
+    def _provenance_refusal(self, grant: Any, client: Any) -> Optional[web.Response]:
+        """Refuse a targeted grant without consent for this tenant (enforce mode).
+
+        The old grant is never upgraded by a registry lookup.
+        """
+        if grant.resource_consent and grant.tenant_id is not None and grant.tenant_id == client.tenant_id:
+            return None
+        if resource_policy.OAUTH_RESOURCE_ENFORCEMENT != "enforce":
+            _note_mint(would_refuse="missing_provenance")
+            return None
+        return self._error_response("invalid_grant", "Fresh authorization is required for this resource.")
+
+    def _decision_refusal(self, decision: Optional[ResourceDecision]) -> Optional[web.Response]:
+        """Map a refusing mint decision to its token-endpoint error."""
+        _note_mint(decision=decision)
+        if decision is None or decision.allowed:
+            return None
+        if decision.reason == REASON_UNAVAILABLE:
+            return self._error_response(
+                "temporarily_unavailable", "Token issuance temporarily unavailable.", status=503
+            )
+        self.logger.warning(f"OAuth2 resource policy refused client {decision.client_uid}: {decision.reason}")
+        if decision.reason in ("gate_denied", "owner_required"):
+            return self._error_response("invalid_grant", "Access for this user has been withdrawn.")
+        return self._error_response("invalid_target", "The 'resource' is not available to this client.")
+
+    @asynccontextmanager
+    async def _machine_decision(
+        self, request: web.Request, client: Any, resource: Optional[str]
+    ) -> AsyncIterator[Optional[ResourceDecision]]:
+        """Decide a machine grant in a bounded auth-pool transaction held until the caller ends.
+
+        Without a connection the policy itself decides: audit keeps issuance
+        open and enforce refuses as unavailable. No user lock is taken.
+        """
+        if resource is None:
+            yield None
+            return
+        arguments = {"resource": resource, "user_id": None, "device": False, "stage": "machine"}
+        holder = conn = None
+        if resource_policy.OAUTH_RESOURCE_ENFORCEMENT != "off":
+            try:
+                pool = self._auth_pool(request)
+                holder = await asyncio.wait_for(pool.acquire(), timeout=auth_conf.AUTH_MFA_LOCK_TIMEOUT)
+                conn = await holder.__aenter__()
+                await conn.transaction()
+                limit = f"{max(int(auth_conf.AUTH_MFA_LOCK_TIMEOUT * 1000), 1)}ms"
+                await conn.fetchval("SELECT set_config('lock_timeout', $1, true)", limit)
+            except Exception as err:  # pylint: disable=W0703
+                self.logger.warning(f"Oauth2: resource policy connection unavailable: {type(err).__name__}")
+                if conn is not None:
+                    await self._close_machine_connection(holder, conn)
+                elif holder is not None:
+                    await self._close_machine_connection(holder, None)
+                holder = conn = None
+        try:
+            yield await authorize_resource(conn, client, **arguments)
+        finally:
+            if holder is not None:
+                await self._close_machine_connection(holder, conn)
+
+    async def _close_machine_connection(self, holder: Any, conn: Any) -> None:
+        """End the read-only policy transaction, releasing its locks, and return the connection."""
+        try:
+            if conn is not None:
+                await conn.rollback()
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.warning(f"Oauth2: cannot end the policy transaction: {type(err).__name__}")
+        finally:
+            try:
+                await holder.__aexit__(None, None, None)
+            except Exception as err:  # pylint: disable=W0703
+                self.logger.warning(f"Oauth2: cannot release the policy connection: {type(err).__name__}")
+
+    async def _discard_minted(self, refresh_token: Optional[str] = None, jti: Optional[str] = None) -> None:
+        """Best-effort invalidation of credentials written before a failed issuance."""
+        writes = []
+        if refresh_token:
+            writes.append((getattr(self.refresh_token_storage, "revoke_token", None), (refresh_token, "cascade")))
+        if jti:
+            writes.append((getattr(self.access_token_storage, "revoke", None), (jti,)))
+        for write, args in writes:
+            if write is None:
+                continue
+            try:
+                await write(*args)
+            except Exception as err:  # pylint: disable=W0703
+                self.logger.error(f"Oauth2: cannot invalidate a partial issuance: {type(err).__name__}")
+
+    def _device_state_refusal(self, current: Any, reviewed: Any) -> Optional[web.Response]:
+        """Refuse a finished device record, or one whose verified target or owner changed."""
+        from .models import DeviceCodeStatus
+
+        if current is None:
+            return JSONResponse({"error": "expired_token"}, status=400)
+        if current.status == DeviceCodeStatus.DENIED:
+            return JSONResponse({"error": "access_denied"}, status=400)
+        if current.status == DeviceCodeStatus.CONSUMED:
+            return JSONResponse({"error": "expired_token"}, status=400)
+        fields = ("client_id", "tenant_id", "resource", "user_id", "auth_code")
+        if any(getattr(current, name) != getattr(reviewed, name) for name in fields):
+            return self._error_response("invalid_grant", "Invalid device authorization carrier.")
+        return None
+
+    async def _claim_device(self, dc: Any) -> Optional[web.Response]:
+        """Consume the approved device by CAS. ``None`` means this poll won."""
+        from .models import DeviceCodeStatus
+
+        unavailable = ("temporarily_unavailable", "Device polling temporarily unavailable.")
+        current = dc
+        for _ in range(3):
+            replacement = current.model_copy(deep=True)
+            replacement.status = DeviceCodeStatus.CONSUMED
+            replacement.last_polled_at = _now()
+            try:
+                claimed = await self.device_code_storage.compare_and_set_device(current, replacement)
+            except Exception:  # pylint: disable=W0703
+                return self._error_response(*unavailable, status=503)
+            if claimed:
+                return None
+            current = await self.device_code_storage.get_by_device_code(dc.device_code)
+            refusal = self._device_state_refusal(current, dc)
+            if refusal is not None:
+                return refusal
+            if current.status != DeviceCodeStatus.APPROVED:
+                return JSONResponse({"error": "expired_token"}, status=400)
+        return self._error_response(*unavailable, status=503)
 
     async def _dispatch_grant(self, payload: dict, request: web.Request) -> web.Response:
         """Handle a single validated token request."""
@@ -3115,7 +3353,7 @@ class Oauth2Provider(BaseAuthBackend):
             return "PKCE required for public clients."
         return None
 
-    async def _handle_authorization_code(self, payload, request, *, device_origin: bool = False):
+    async def _handle_authorization_code(self, payload, request, *, device_origin: bool = False, device: Any = None):
         """Handle authorization_code grant.
 
         B1: expires_in is int seconds.
@@ -3124,6 +3362,9 @@ class Oauth2Provider(BaseAuthBackend):
         B5: single-use code enforcement.
         TASK-025 PKCE: verify code_verifier.
         TASK-027: jti mint + AccessTokenRecord persist.
+
+        ``device`` is the approved device record of a device-code poll. It is
+        consumed here, after every check and before the carrier.
         """
         code = payload.get("code")
         if not code:
@@ -3169,6 +3410,7 @@ class Oauth2Provider(BaseAuthBackend):
         client = await self.client_storage.get_client(client_id, request=request)
         if not client:
             return self._invalid_client(request, "Unknown client.")
+        _note_mint(client=client)
 
         # B2: authenticate the client (confidential clients must present
         # their secret; an empty stored secret never authenticates).
@@ -3196,22 +3438,25 @@ class Oauth2Provider(BaseAuthBackend):
         # match the one the code was issued for; otherwise fall back to the
         # code's own value.  Downgrading silently would let a client swap the
         # audience after consent.
-        requested_resource = payload.get("resource")
-        if requested_resource:
-            if not validate_resource_uri(requested_resource):
-                return self._error_response(
-                    "invalid_target",
-                    "The 'resource' parameter must be an absolute URI " "without a fragment.",
-                )
-            code_resource = getattr(auth_code, "resource", None)
-            if code_resource and requested_resource != code_resource:
+        enforce = resource_policy.OAUTH_RESOURCE_ENFORCEMENT == "enforce"
+        requested_resource, rejected = self._supplied_target(payload)
+        if rejected is not None:
+            return rejected
+        code_resource = auth_code.resource or None
+        resource = code_resource or requested_resource
+        _note_mint(resource=resource)
+        if requested_resource and requested_resource != code_resource:
+            if code_resource or enforce:
                 return self._error_response(
                     "invalid_target",
                     "The 'resource' does not match the authorization request.",
                 )
-            resource = requested_resource
-        else:
-            resource = getattr(auth_code, "resource", None)
+            # Compatibility only: an introduced target never inherits consent.
+            _note_mint(would_refuse="target_introduced")
+        if code_resource:
+            rejected = self._provenance_refusal(auth_code, client)
+            if rejected is not None:
+                return rejected
 
         # TASK-024: user_id comes from the auth code, never from client.user.
         user_id = auth_code.user_id
@@ -3220,6 +3465,26 @@ class Oauth2Provider(BaseAuthBackend):
                 if auth_code.generation != generation:
                     await self.code_storage.delete_code(code)
                     return self._error_response("invalid_grant", "Authorization code is no longer valid.")
+                if device is not None:
+                    current = await self.device_code_storage.get_by_device_code(device.device_code)
+                    rejected = self._device_state_refusal(current, device)
+                    if rejected is not None:
+                        return rejected
+                # Decided on the lock connection, before anything is consumed. The shared
+                # resource locks it takes are held until the credentials are indexed.
+                decision = None
+                if resource is not None:
+                    decision = await authorize_resource(
+                        conn,
+                        client,
+                        resource=resource,
+                        user_id=user_id,
+                        device=device_origin,
+                        stage="exchange",
+                    )
+                    rejected = self._decision_refusal(decision)
+                    if rejected is not None:
+                        return rejected
                 # FEAT-108: resolve the owner before consuming the code.  A
                 # transient identity-store outage therefore leaves it retryable.
                 # ``claim_code``/``release_claim`` are optional storage
@@ -3260,6 +3525,12 @@ class Oauth2Provider(BaseAuthBackend):
                 # Device carriers keep their private path and have no lineage.
                 issuance_id = None if device_origin else secrets.token_urlsafe(24)
                 try:
+                    if device is not None:
+                        rejected = await self._claim_device(device)
+                        if rejected is not None:
+                            if release is not None:
+                                await release(code)
+                            return rejected
                     if device_origin:
                         consumed = await self.code_storage.mark_used(code)
                     else:
@@ -3294,6 +3565,7 @@ class Oauth2Provider(BaseAuthBackend):
                         resource,
                         device_origin=device_origin,
                         issuance_id=issuance_id,
+                        decision=decision,
                     )
                 except Exception as err:  # pylint: disable=W0703
                     # The code is consumed: release no token, keep the receipt, drop partial descendants.
@@ -3322,7 +3594,15 @@ class Oauth2Provider(BaseAuthBackend):
         return JSONResponse(response, status=200)
 
     async def _issue_code_tokens(
-        self, client, auth_code, session_claims: dict, resource: Optional[str], *, device_origin: bool, issuance_id
+        self,
+        client,
+        auth_code,
+        session_claims: dict,
+        resource: Optional[str],
+        *,
+        device_origin: bool,
+        issuance_id,
+        decision: Optional[ResourceDecision] = None,
     ) -> dict:
         """Mint and index the tokens of one consumed code. Nothing is returned before it is indexed."""
         user_id = auth_code.user_id
@@ -3347,6 +3627,7 @@ class Oauth2Provider(BaseAuthBackend):
         if auth_code.mfa and auth_code.amr:
             token_data["mfa"] = True
             token_data["amr"] = list(auth_code.amr)
+        self._apply_resource_proof(token_data, decision)
 
         # TASK-029: audience = 'user' for 3LO tokens; TASK-044 appends the
         # canonical resource when one was requested (list-valued aud).
@@ -3383,6 +3664,10 @@ class Oauth2Provider(BaseAuthBackend):
             rt = OauthRefreshToken(
                 public_device=public_device,
                 resource=resource,
+                tenant_id=client.tenant_id,
+                # Only the consented target of this code; an introduced one has none.
+                resource_consent=bool(resource and auth_code.resource == resource and auth_code.resource_consent),
+                device_origin=device_origin,
                 client=client,
                 user_id=user_id,
                 refresh_token=refresh_token_str,
@@ -3406,11 +3691,21 @@ class Oauth2Provider(BaseAuthBackend):
                 client_id=client.client_id,
                 client_pk=client.client_pk,
                 scope=scope,
+                tenant_id=client.tenant_id,
+                resource=resource,
+                device_origin=device_origin,
                 issued_at=_now(),
                 expires_at=datetime.fromtimestamp(exp_abs),
                 issuance_id=issuance_id,
             )
-            await self._save_grant_token(rec)
+            try:
+                await self._save_grant_token(rec)
+            except BaseException:
+                # With a lineage the caller revokes the whole family; a device grant has none.
+                if not issuance_id:
+                    await self._discard_minted(refresh_token=refresh_token_str)
+                raise
+        _note_mint(jti=jti, user_id=user_id, scopes=scope)
 
         response = {
             "access_token": access_token,
@@ -3519,6 +3814,7 @@ class Oauth2Provider(BaseAuthBackend):
         client = await self.client_storage.get_client(client_id, request=request)
         if not client:
             return self._invalid_client(request, "Unknown client.")
+        _note_mint(client=client)
 
         # RFC 6749 §4.4: this grant MUST only be used by confidential clients.
         # A public client cannot authenticate, so it can never be the subject
@@ -3548,36 +3844,46 @@ class Oauth2Provider(BaseAuthBackend):
 
         # FEAT-095 TASK-044 (RFC 8707): client_credentials may also target a
         # resource; there is no code to carry it, so it comes off the request.
-        cc_resource = payload.get("resource")
-        if cc_resource and not validate_resource_uri(cc_resource):
-            return self._error_response(
-                "invalid_target",
-                "The 'resource' parameter must be an absolute URI " "without a fragment.",
+        cc_resource, rejected = self._supplied_target(payload)
+        if rejected is not None:
+            return rejected
+        _note_mint(resource=cc_resource)
+
+        # The policy transaction stays open until the token is indexed.
+        async with self._machine_decision(request, client, cc_resource) as decision:
+            rejected = self._decision_refusal(decision)
+            if rejected is not None:
+                return rejected
+            self._apply_resource_proof(token_data, decision)
+
+            # TASK-029: audience = 'app' for 2LO tokens; TASK-044 appends the
+            # canonical resource when one was requested (list-valued aud).
+            access_token, _, exp_abs, scheme = self._idp.create_token(
+                token_data,
+                expiration=OAUTH_ACCESS_TOKEN_TTL,
+                audience=self._resource_audience("app", cc_resource),
             )
+            jti = self._signed_jti(access_token, jti)
 
-        # TASK-029: audience = 'app' for 2LO tokens; TASK-044 appends the
-        # canonical resource when one was requested (list-valued aud).
-        access_token, _, exp_abs, scheme = self._idp.create_token(
-            token_data,
-            expiration=OAUTH_ACCESS_TOKEN_TTL,
-            audience=self._resource_audience("app", cc_resource),
-        )
+            now_utc = _now_utc()
+            expires_in = int(exp_abs - now_utc.timestamp())
 
-        now_utc = _now_utc()
-        expires_in = int(exp_abs - now_utc.timestamp())
-
-        # TASK-027: persist jti record (user_id = None for machine-to-machine).
-        if self.access_token_storage:
-            rec = OauthAccessTokenRecord(
-                jti=self._signed_jti(access_token, jti),
-                user_id=None,
-                client_id=client.client_id,
-                client_pk=client.client_pk,
-                scope=scope,
-                issued_at=_now(),
-                expires_at=datetime.fromtimestamp(exp_abs),
-            )
-            await self.access_token_storage.save(rec)
+            # TASK-027: persist jti record (user_id = None for machine-to-machine).
+            if self.access_token_storage:
+                rec = OauthAccessTokenRecord(
+                    jti=jti,
+                    user_id=None,
+                    client_id=client.client_id,
+                    client_pk=client.client_pk,
+                    scope=scope,
+                    tenant_id=client.tenant_id,
+                    resource=cc_resource,
+                    issued_at=_now(),
+                    expires_at=datetime.fromtimestamp(exp_abs),
+                )
+                if await self.access_token_storage.save(rec) is False:
+                    raise RuntimeError("Access token indexing failed")
+        _note_mint(jti=jti, scopes=scope)
 
         return JSONResponse(
             {"access_token": access_token, "token_type": scheme, "expires_in": expires_in, "scope": scope},
@@ -3609,6 +3915,7 @@ class Oauth2Provider(BaseAuthBackend):
         client = await self.client_storage.get_client(client_id, request=request)
         if not client:
             return self._invalid_client(request, "Unknown client.")
+        _note_mint(client=client)
 
         # B2: confidential client must verify secret.
         rejected = self._public_client_refused(client) or self._authenticate_client(client, payload, request)
@@ -3683,6 +3990,34 @@ class Oauth2Provider(BaseAuthBackend):
                 if set(scope.split()) - set(rt.scope.split()):
                     return self._error_response("invalid_scope", "Cannot widen scope during refresh.")
 
+                # The audience is the stored one; a refresh can never change it.
+                resource = rt.resource or None
+                device_origin = rt.device_origin is True or rt.public_device is True
+                _note_mint(resource=resource)
+                if "resource" in payload and (not resource or payload.get("resource") != resource):
+                    if resource_policy.OAUTH_RESOURCE_ENFORCEMENT == "enforce":
+                        return self._error_response(
+                            "invalid_target", "The 'resource' does not match the original grant."
+                        )
+                    _note_mint(would_refuse="target_changed")
+                decision = None
+                if resource is not None:
+                    rejected = self._provenance_refusal(rt, client)
+                    if rejected is not None:
+                        return rejected
+                    # Current permission, before rotation and held until it is published.
+                    decision = await authorize_resource(
+                        conn,
+                        client,
+                        resource=resource,
+                        user_id=user_id,
+                        device=device_origin,
+                        stage="refresh",
+                    )
+                    rejected = self._decision_refusal(decision)
+                    if rejected is not None:
+                        return rejected
+
                 # FEAT-108 (D6): check the owner before rotation. A confirmed
                 # missing or disabled owner revokes its chain; an outage does not.
                 try:
@@ -3710,6 +4045,8 @@ class Oauth2Provider(BaseAuthBackend):
                     token_data["mfa"] = True
                     token_data["amr"] = list(rt.amr)
 
+                self._apply_resource_proof(token_data, decision)
+
                 token_ttl = min(OAUTH_ACCESS_TOKEN_TTL, 600) if rt.public_device else OAUTH_ACCESS_TOKEN_TTL
                 access_token, _, exp_abs, scheme = self._idp.create_token(
                     token_data,
@@ -3728,6 +4065,9 @@ class Oauth2Provider(BaseAuthBackend):
                         client_id=client.client_id,
                         client_pk=client.client_pk,
                         scope=scope,
+                        tenant_id=client.tenant_id,
+                        resource=resource,
+                        device_origin=device_origin,
                         issued_at=now,
                         expires_at=datetime.fromtimestamp(exp_abs),
                         issuance_id=rt.issuance_id,
@@ -3751,6 +4091,9 @@ class Oauth2Provider(BaseAuthBackend):
                     new_rt = OauthRefreshToken(
                         public_device=rt.public_device,
                         resource=rt.resource,
+                        tenant_id=client.tenant_id,
+                        resource_consent=rt.resource_consent is True,
+                        device_origin=device_origin,
                         client=client,
                         user_id=user_id,
                         refresh_token=new_refresh_token,
@@ -3764,14 +4107,20 @@ class Oauth2Provider(BaseAuthBackend):
                         generation=rt.generation,
                         issuance_id=rt.issuance_id,
                     )
-                    if await self.refresh_token_storage.save_token(new_rt) is False:
-                        raise RuntimeError("Refresh token rotation failed")
-                    # Mark old token as rotated.
-                    if await self.refresh_token_storage.revoke_token(refresh_token, "rotated") is False:
-                        raise RuntimeError("Parent refresh token revocation failed")
+                    try:
+                        if await self.refresh_token_storage.save_token(new_rt) is False:
+                            raise RuntimeError("Refresh token rotation failed")
+                        # Mark old token as rotated.
+                        if await self.refresh_token_storage.revoke_token(refresh_token, "rotated") is False:
+                            raise RuntimeError("Parent refresh token revocation failed")
+                    except BaseException:
+                        # The new refresh value was never disclosed; the signed token is revoked.
+                        await self._discard_minted(jti=jti)
+                        raise
                     response["refresh_token"] = new_refresh_token
                 else:
                     response["refresh_token"] = refresh_token
+                _note_mint(jti=jti, user_id=user_id, scopes=scope)
         except (SecurityStateError, MfaStorageError) as err:
             self.logger.error(f"Oauth2: token refresh unavailable: {type(err).__name__}")
             return self._error_response("temporarily_unavailable", "Token refresh temporarily unavailable.", status=503)
@@ -3808,6 +4157,7 @@ class Oauth2Provider(BaseAuthBackend):
         client = await self.client_storage.get_client(client_id, request=request)
         if not client:
             return self._invalid_client(request, "Unknown client.")
+        _note_mint(client=client)
         rejected = self._public_client_refused(client) or self._authenticate_client(client, payload, request)
         if rejected is not None:
             return rejected
@@ -3867,6 +4217,13 @@ class Oauth2Provider(BaseAuthBackend):
         carrier = await self.code_storage.get_code(dc.auth_code)
         if not carrier or carrier.response_type != "device_code" or carrier.client.client_id != dc.client_id:
             return self._error_response("invalid_grant", "Invalid device authorization carrier.", status=400)
+        # The carrier is bound to the reviewed target and owner.
+        if isinstance(carrier.resource, str) or isinstance(dc.resource, str):
+            bound = (carrier.resource, carrier.tenant_id, carrier.user_id) == (dc.resource, dc.tenant_id, dc.user_id)
+        else:
+            bound = not isinstance(dc.user_id, int) or carrier.user_id == dc.user_id
+        if not bound:
+            return self._error_response("invalid_grant", "Invalid device authorization carrier.", status=400)
         requested_resource = payload.get("resource")
         if requested_resource:
             if not validate_resource_uri(requested_resource) or requested_resource != getattr(
@@ -3888,37 +4245,13 @@ class Oauth2Provider(BaseAuthBackend):
             if not pkce_verify(code_verifier, dc.code_challenge, dc.code_challenge_method or "S256"):
                 return self._error_response("invalid_grant", "PKCE verification failed.", status=400)
 
-        # Atomically claim the approved device before delegating.  A losing
-        # concurrent poll never gets the private carrier exchange path.
-        for _ in range(3):
-            replacement = dc.model_copy(deep=True)
-            replacement.status = DeviceCodeStatus.CONSUMED
-            replacement.last_polled_at = _now()
-            try:
-                claimed = await self.device_code_storage.compare_and_set_device(dc, replacement)
-            except Exception:
-                return self._error_response(
-                    "temporarily_unavailable", "Device polling temporarily unavailable.", status=503
-                )
-            if claimed:
-                break
-            dc = await self.device_code_storage.get_by_device_code(device_code_str)
-            if not dc:
-                return JSONResponse({"error": "expired_token"}, status=400)
-            if dc.status == DeviceCodeStatus.DENIED:
-                return JSONResponse({"error": "access_denied"}, status=400)
-            if dc.status != DeviceCodeStatus.APPROVED:
-                return JSONResponse({"error": "expired_token"}, status=400)
-        else:
-            return self._error_response(
-                "temporarily_unavailable", "Device polling temporarily unavailable.", status=503
-            )
-
         # Only the internal device_origin flag exempts this carrier from redirect matching.
         injected_payload = dict(payload)
         injected_payload["grant_type"] = "authorization_code"
         injected_payload["code"] = dc.auth_code
-        return await self._handle_authorization_code(injected_payload, request, device_origin=True)
+        # The exchange claims the approved device after its last check, under the
+        # owner lock; a losing concurrent poll never consumes the carrier.
+        return await self._handle_authorization_code(injected_payload, request, device_origin=True, device=dc)
 
     # ------------------------------------------------------------------
     # userinfo (TASK-028)
