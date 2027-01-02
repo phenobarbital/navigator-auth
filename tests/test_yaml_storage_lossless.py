@@ -13,6 +13,7 @@ from navigator_auth.abac.policies.adapter import PolicyAdapter
 from navigator_auth.abac.policies.evaluator import PolicyEvaluator
 from navigator_auth.abac.policies.resources import ResourceType
 from navigator_auth.abac.storages.yaml_storage import YAMLStorage
+from navigator_auth.exceptions import ConfigError
 
 BASE = {"name": "p", "effect": "allow", "resources": ["uri:/a"], "actions": ["uri:read"]}
 
@@ -43,11 +44,30 @@ def _allowed(policy, username: str, groups=(), roles=()) -> bool:
     """Ask the real engine whether the user may read uri:/a."""
     evaluator = PolicyEvaluator()
     evaluator.load_policies([policy])
+    return _decision(evaluator, username, groups, roles).allowed
+
+
+def _decision(
+    evaluator: PolicyEvaluator,
+    username: str,
+    groups=(),
+    roles=(),
+    *,
+    resource: str = "/a",
+    org_id: int = 1,
+    client_id: int = 1,
+):
+    """Evaluate one URI read for a user and tenant."""
     userinfo = {"username": username, "groups": list(groups), "roles": list(roles)}
-    ctx = SimpleNamespace(userinfo=userinfo, store={"userinfo": userinfo}, org_id=1, client_id=1)
+    ctx = SimpleNamespace(
+        userinfo=userinfo,
+        store={"userinfo": userinfo},
+        org_id=org_id,
+        client_id=client_id,
+    )
     return evaluator.check_access(
-        ctx=ctx, resource_type=ResourceType.URI, resource_name="/a", action="uri:read"
-    ).allowed
+        ctx, ResourceType.URI, resource, "uri:read", org_id=org_id, client_id=client_id
+    )
 
 
 @pytest.mark.parametrize("policy_type", ["policy", "file", "resource"])
@@ -111,12 +131,64 @@ def test_yaml_tenant_is_kept(tmp_path, policy_type):
     assert (result.policy.org_id, result.policy.client_id) == (5, 3)
 
 
+@pytest.mark.parametrize("policy_type", ["policy", "resource"])
+@pytest.mark.parametrize(
+    ("tenant_key", "other_key"), [("org_id", "client_id"), ("client_id", "org_id")]
+)
+@pytest.mark.parametrize("scope", ["null", "omitted", "present"])
+@pytest.mark.parametrize("effect", ["allow", "deny"])
+def test_yaml_tenant_scope(tmp_path, policy_type, tenant_key, other_key, scope, effect):
+    """Check parsed and enforced scope during strict reload and tolerant startup."""
+    entry = {**BASE, "policy_type": policy_type, "effect": effect, other_key: 7}
+    if scope != "omitted":
+        entry[tenant_key] = 5 if scope == "present" else None
+    path = tmp_path / "tenant.yaml"
+    path.write_text(yaml.safe_dump({"policies": [entry]}))
+
+    errors = []
+    strict_rows = YAMLStorage._parse_file(path, errors)
+    startup_rows = YAMLStorage._parse_file(path)
+    if scope == "null":
+        assert strict_rows == []
+        assert errors == [f"{path}: policy entry 1: Tenant IDs cannot be null"]
+        if effect == "allow":
+            assert startup_rows == []
+            return
+    else:
+        assert errors == []
+        assert strict_rows == startup_rows
+
+    (row,) = startup_rows
+    assert row[other_key] == 7
+    if scope == "present":
+        assert row[tenant_key] == 5
+    else:
+        assert tenant_key not in row
+
+    result = PolicyAdapter.adapt(row)
+    assert not result.skipped
+    assert getattr(result.policy, other_key) == 7
+    assert getattr(result.policy, tenant_key) == (5 if scope == "present" else 1)
+
+    evaluator = PolicyEvaluator()
+    evaluator.load_policies([result.policy])
+    matching = {tenant_key: 5, other_key: 7}
+    decision = _decision(evaluator, "alice", **matching)
+    assert decision.matched_policy == BASE["name"]
+    assert decision.allowed == (effect == "allow")
+    outside_other_axis = _decision(evaluator, "alice", **{**matching, other_key: 8})
+    assert outside_other_axis.matched_policy is None
+    other_tenant = _decision(evaluator, "alice", **{**matching, tenant_key: 6})
+    assert other_tenant.matched_policy == (None if scope == "present" else BASE["name"])
+
+
 @pytest.mark.parametrize(
     "extra",
     [
         {"subjects": {"user": ["bob"]}},
         {"subjects": {"groups": None}},
         {"groups": None},
+        {"exclude_users": None},
         {"subjects": "bob"},
         {"subjects": ["bob"]},
         {"conditions": {"environment": {"hour": [9]}}, "environment": {"dow": [1]}},
@@ -244,6 +316,42 @@ async def test_save_policy_rejects_unreadable_values(tmp_path):
     with pytest.raises(yaml.YAMLError):
         await storage.save_policy({**BASE, "effect": PolicyEffect.ALLOW})
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_yaml_null_tenant_reload_keeps_cache_and_decisions(tmp_path):
+    """Keep the published pack until every file passes strict reload."""
+    current = tmp_path / "current.yaml"
+    current.write_text(yaml.safe_dump({"policies": [BASE]}))
+    storage = YAMLStorage(tmp_path)
+    pdp = PDP(storage=None, yaml_storage=storage)
+    assert await pdp.reload_policies() == 1
+    cached = list(storage._policies)
+
+    replacement = {**BASE, "name": "replacement", "resources": ["uri:/c"]}
+    current.write_text(yaml.safe_dump({"policies": [replacement]}))
+    new_path = tmp_path / "new.yaml"
+    new_policy = {**BASE, "name": "new", "resources": ["uri:/b"], "org_id": None}
+    new_path.write_text(yaml.safe_dump({"policies": [new_policy]}))
+
+    with pytest.raises(
+        Exception, match=r"YAML storage: .*new\.yaml:.*Tenant IDs cannot be null"
+    ) as error:
+        await pdp.reload_policies()
+
+    assert isinstance(error.value.__cause__, ConfigError)
+    assert storage._policies == cached
+    assert _decision(pdp.evaluator, "alice").allowed
+    assert not _decision(pdp.evaluator, "alice", resource="/b").allowed
+    assert not _decision(pdp.evaluator, "alice", resource="/c").allowed
+
+    new_path.write_text(yaml.safe_dump({"policies": [{**new_policy, "org_id": 5}]}))
+    assert await pdp.reload_policies() == 2
+    assert [row["name"] for row in storage._policies] == ["replacement", "new"]
+    assert not _decision(pdp.evaluator, "alice").allowed
+    assert _decision(pdp.evaluator, "alice", resource="/b", org_id=5).allowed
+    assert not _decision(pdp.evaluator, "alice", resource="/b", org_id=6).allowed
+    assert _decision(pdp.evaluator, "alice", resource="/c").allowed
 
 
 @pytest.mark.asyncio
