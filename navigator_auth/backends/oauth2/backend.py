@@ -4551,6 +4551,24 @@ class Oauth2Provider(BaseAuthBackend):
                     status=400,
                 )
 
+        # Requested target (RFC 8707). Only the client and target are checked here:
+        # the owner, and therefore the owner gate, is unknown until verification.
+        resource = payload.get("resource")
+        if "resource" in payload and not isinstance(resource, str):
+            return self._invalid_target()
+        if resource and not self._displayable_resource(resource):
+            return self._invalid_target()
+        decision = await self._device_request_decision(request, client, resource)
+        if not decision.allowed:
+            if decision.reason == REASON_UNAVAILABLE:
+                return self._error_response(
+                    "temporarily_unavailable", "Authorization temporarily unavailable.", status=503
+                )
+            self.logger.warning(f"OAuth2 resource policy refused client {decision.client_uid}: {decision.reason}")
+            return self._invalid_target()
+        # Compatibility modes: an empty target is no target.
+        resource = resource or None
+
         # Generate device_code + user_code (regenerate on collision).
         device_code_str = secrets.token_urlsafe(32)
         alphabet = OAUTH_DEVICE_USER_CODE_ALPHABET
@@ -4577,6 +4595,8 @@ class Oauth2Provider(BaseAuthBackend):
             client_id=client.client_id,
             client_pk=client.client_pk,
             scopes=scopes,
+            tenant_id=client.tenant_id,
+            resource=resource,
             code_challenge=code_challenge,
             code_challenge_method=code_challenge_method if code_challenge else None,
             interval=interval,
@@ -4605,6 +4625,24 @@ class Oauth2Provider(BaseAuthBackend):
             },
             status=200,
         )
+
+    async def _device_request_decision(self, request: web.Request, client, resource: Optional[str]):
+        """Ask the resource policy for a device request, before any owner is known.
+
+        A missing connection is left to the policy: audit keeps issuance open
+        and enforce refuses as unavailable.
+        """
+        arguments = {"resource": resource, "user_id": None, "device": True, "stage": "device_request"}
+        decision = None
+        if resource:
+            try:
+                async with await self._auth_pool(request).acquire() as conn:
+                    decision = await authorize_resource(conn, client, **arguments)
+            except Exception as err:  # pylint: disable=W0703
+                self.logger.warning(f"Oauth2: resource policy connection unavailable: {type(err).__name__}")
+        if decision is None:
+            decision = await authorize_resource(None, client, **arguments)
+        return decision
 
     # ------------------------------------------------------------------
     # device_verification (FEAT-094 TASK-035, RFC 8628 §3.3)
@@ -4757,8 +4795,22 @@ class Oauth2Provider(BaseAuthBackend):
         if not set(scopes).issubset(set(allowed_scopes)):
             return await device_error(403, "Device review is no longer permitted.", typed_code)
 
+        # The stored target belongs to one tenant and is approved only as it was
+        # requested; a target a person cannot read in full is never approved.
+        if (dc.tenant_id is not None and dc.tenant_id != client.tenant_id) or (
+            dc.resource is not None
+            and (dc.tenant_id != client.tenant_id or not self._displayable_resource(dc.resource))
+        ):
+            return await device_error(403, "Device review is no longer permitted.", typed_code)
+
         binding = await session_binding(session_user)
         if action == "review":
+            policy = await self._resource_decision(request, client, dc.resource, user_obj.user_id, "approval")
+            if not policy.allowed:
+                if policy.reason == REASON_UNAVAILABLE:
+                    return await device_error(503, "Device review is temporarily unavailable.", typed_code)
+                self.logger.warning(f"OAuth2 resource policy refused client {policy.client_uid}: {policy.reason}")
+                return await device_error(403, "Device review is no longer permitted.", typed_code)
             nonce = secrets.token_urlsafe(32)
             nonce_key = self._device_nonce_key(nonce)
             ttl = max(int((dc.expires_at - _now()).total_seconds()), 1)
@@ -4771,6 +4823,8 @@ class Oauth2Provider(BaseAuthBackend):
                         "session_binding": binding,
                         "client_id": client.client_id,
                         "scopes": list(scopes),
+                        "tenant": dc.tenant_id,
+                        "resource": dc.resource,
                     },
                     ttl,
                 )
@@ -4781,6 +4835,8 @@ class Oauth2Provider(BaseAuthBackend):
                         "client_name": client.client_name,
                         "account_label": user_obj.email or user_obj.username,
                         "scopes": scopes,
+                        "resource": dc.resource,
+                        "resource_name": policy.name,
                         "user_code": raw_user_code,
                         "decision_nonce": nonce,
                     },
@@ -4806,10 +4862,11 @@ class Oauth2Provider(BaseAuthBackend):
             "session_binding": binding,
             "client_id": client.client_id,
             "scopes": list(scopes),
+            "tenant": dc.tenant_id,
+            "resource": dc.resource,
         }
-        if not isinstance(decision, dict) or any(
-            not hmac.compare_digest(str(decision.get(key, "")), str(value)) for key, value in expected_decision.items()
-        ):
+        # Exact equality: a missing key or another type is a different review.
+        if decision != expected_decision:
             return await device_error(403, "Device decision was rejected.", typed_code)
 
         if action == "deny":
@@ -4873,13 +4930,58 @@ class Oauth2Provider(BaseAuthBackend):
             pass
 
     async def _approve_device_code(self, dc, user_obj, scopes, client, request):
-        """Publish a durable candidate before recording grant history."""
+        """Publish only the winning approved carrier and its consent bucket.
+
+        Policy is rechecked, the carrier staged, the decision published and the
+        consent saved under one user lock. A losing carrier is discarded; if
+        consent cannot be saved, the published approval is made unusable.
+        """
         from .models import OauthAuthorizationCode, DeviceCodeStatus, OauthGrant
+
+        def unavailable() -> web.Response:
+            return self._error_response(
+                "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
+            )
+
+        def rejected() -> web.Response:
+            return self._error_response("access_denied", "Device decision was rejected.", status=403)
+
+        async def discard(code: str) -> bool:
+            try:
+                await self.code_storage.delete_code(code)
+            except Exception:  # pylint: disable=W0703
+                self.logger.error("Oauth2: unable to discard unpublished device carrier")
+                return False
+            return True
+
+        async def withdraw(approved, code: str) -> None:
+            """Kill a published approval: a terminal device state and no carrier."""
+            consumed = approved.model_copy(deep=True)
+            consumed.status = DeviceCodeStatus.CONSUMED
+            try:
+                await self.device_code_storage.compare_and_set_device(approved, consumed)
+            except Exception as err:  # pylint: disable=W0703
+                self.logger.error(f"Oauth2: cannot withdraw device approval: {type(err).__name__}")
+            await discard(code)
+
+        # The reviewed request; a record that no longer matches it is never approved.
+        reviewed = (dc.client_id, dc.tenant_id, dc.resource, list(dc.scopes))
         for _ in range(3):
             auth_code_str = secrets.token_urlsafe(32)
             now = _now()
+            approved = False
             try:
-                async with self._user_generation(request, user_obj.user_id) as (_conn, generation):
+                async with self._user_generation(request, user_obj.user_id) as (conn, generation):
+                    policy = await self._resource_decision(
+                        request, client, dc.resource, user_obj.user_id, "approval", conn=conn
+                    )
+                    if not policy.allowed:
+                        if policy.reason == REASON_UNAVAILABLE:
+                            return unavailable()
+                        self.logger.warning(
+                            f"OAuth2 resource policy refused client {policy.client_uid}: {policy.reason}"
+                        )
+                        return rejected()
                     carrier = OauthAuthorizationCode(
                         client=client,
                         user_id=user_obj.user_id,
@@ -4890,70 +4992,94 @@ class Oauth2Provider(BaseAuthBackend):
                         response_type="device_code",
                         code_challenge=dc.code_challenge,
                         code_challenge_method=dc.code_challenge_method,
+                        tenant_id=dc.tenant_id,
+                        resource=dc.resource,
+                        resource_consent=dc.resource is not None,
+                        device_origin=True,
                         expires_at=min(now + timedelta(seconds=OAUTH_DEVICE_CODE_TTL), dc.expires_at),
                         **await self._session_auth_context(request),
                         generation=generation,
                     )
                     if not await self.code_storage.save_code(carrier):
-                        return self._error_response(
-                            "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
-                        )
+                        return unavailable()
+                    replacement = dc.model_copy(deep=True)
+                    replacement.status = DeviceCodeStatus.APPROVED
+                    replacement.user_id = user_obj.user_id
+                    replacement.granted_scopes = list(scopes)
+                    replacement.auth_code = auth_code_str
+                    try:
+                        published = await self.device_code_storage.compare_and_set_device(dc, replacement)
+                    except BaseException as err:
+                        # The write may have landed (also on cancellation): leave nothing usable behind.
+                        self.logger.error(f"Oauth2: cannot publish device decision: {type(err).__name__}")
+                        await withdraw(replacement, auth_code_str)
+                        if not isinstance(err, Exception):
+                            raise
+                        return unavailable()
+                    if published:
+                        if self.grant_storage:
+                            saved = False
+                            try:
+                                saved = await self.grant_storage.save_grant(
+                                    OauthGrant(
+                                        user_id=user_obj.user_id,
+                                        client_id=client.client_id,
+                                        scopes=scopes,
+                                        tenant_id=client.tenant_id,
+                                        resource=dc.resource,
+                                    )
+                                )
+                            except Exception as err:  # pylint: disable=W0703
+                                self.logger.error(f"Oauth2: unable to save device consent: {type(err).__name__}")
+                            finally:
+                                # Also on cancellation: no approval without its consent.
+                                if saved is False:
+                                    await withdraw(replacement, auth_code_str)
+                            if saved is False:
+                                return unavailable()
+                        approved = True
+                    elif not await discard(auth_code_str):
+                        return unavailable()
             except (SecurityStateError, MfaStorageError) as err:
                 self.logger.error(f"Oauth2: cannot read the credential generation: {type(err).__name__}")
-                return self._error_response(
-                    "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
-                )
-            except Exception as err:
+                # A lock that fails to close after a complete approval does not undo it.
+                if not approved:
+                    await discard(auth_code_str)
+                    return unavailable()
+            except Exception as err:  # pylint: disable=W0703
                 self.logger.error(f"Oauth2: cannot persist device carrier: {type(err).__name__}")
-                return self._error_response(
-                    "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
-                )
-            replacement = dc.model_copy(deep=True)
-            replacement.status = DeviceCodeStatus.APPROVED
-            replacement.user_id = user_obj.user_id
-            replacement.granted_scopes = list(scopes)
-            replacement.auth_code = auth_code_str
-            try:
-                published = await self.device_code_storage.compare_and_set_device(dc, replacement)
-            except Exception as err:
-                self.logger.error(f"Oauth2: cannot publish device decision: {type(err).__name__}")
-                try:
-                    await self.code_storage.delete_code(auth_code_str)
-                except Exception:
-                    self.logger.error("Oauth2: unable to discard unpublished device carrier")
-                return self._error_response(
-                    "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
-                )
-            if published:
+                if not approved:
+                    await discard(auth_code_str)
+                    return unavailable()
+            if approved:
                 if self.grant_storage:
-                    try:
-                        await self.grant_storage.save_grant(
-                            OauthGrant(user_id=user_obj.user_id, client_id=client.client_id, scopes=scopes)
-                        )
-                    except Exception as err:
-                        self.logger.error(f"Oauth2: unable to save device grant history: {type(err).__name__}")
+                    # Published after the lock is released.
+                    await self._audit_consent(
+                        request,
+                        "oauth.consent.granted",
+                        client,
+                        user_id=user_obj.user_id,
+                        outcome="success",
+                        scopes=list(scopes),
+                        resource=dc.resource,
+                    )
                 try:
                     return self._device_headers(
                         await self._parser.view(filename="oauth/device_approved.html", params={})
                     )
-                except Exception:
+                except Exception:  # pylint: disable=W0703
                     return self._device_headers(
-                        web.Response(
-                            status=200,
-                            text="Authorization approved. You may close this window.",
-                        )
+                        web.Response(status=200, text="Authorization approved. You may close this window.")
                     )
-            try:
-                await self.code_storage.delete_code(auth_code_str)
-            except Exception:
-                self.logger.error("Oauth2: unable to discard losing device carrier")
-                return self._error_response(
-                    "temporarily_unavailable", "Device approval temporarily unavailable.", status=503
-                )
             dc = await self.device_code_storage.get_by_device_code(dc.device_code)
-            if not dc or dc.status != DeviceCodeStatus.PENDING or _now() >= dc.expires_at:
-                return self._error_response("access_denied", "Device decision was rejected.", status=403)
-        return self._error_response("temporarily_unavailable", "Device approval temporarily unavailable.", status=503)
+            if (
+                not dc
+                or dc.status != DeviceCodeStatus.PENDING
+                or _now() >= dc.expires_at
+                or (dc.client_id, dc.tenant_id, dc.resource, list(dc.scopes)) != reviewed
+            ):
+                return rejected()
+        return unavailable()
 
     def _get_request_user_id(self, request) -> Optional[int]:
         """Extract user_id from the authenticated request.

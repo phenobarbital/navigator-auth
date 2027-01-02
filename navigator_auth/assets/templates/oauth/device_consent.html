@@ -6,6 +6,11 @@
 <p>Application: <strong>{{ client_name|e }}</strong></p>
 <p>Compare this code with the one in your panel</p>
 <strong class="device-code">{{ user_code|e }}</strong>
+{% if resource is defined and resource is not none %}
+<p><strong>Target:</strong></p>
+<p>{% if resource_name %}{{ resource_name|e }}{% else %}Unregistered resource{% endif %}
+  <code style="overflow-wrap: anywhere;">{{ resource|e }}</code></p>
+{% endif %}
 <h2>Requested access</h2>
 <ul>
   {% for scope in scopes %}<li>{{ scope|e }}</li>{% endfor %}
