@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-159 — YAML policy reload and tenant scope
 **Spec**: `sdd/specs/storages-yaml-storage-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -140,3 +140,17 @@ Parameterize both tenant keys and policy shapes for null, omitted and present va
 ## Dependencies
 
 Independent edits for Guard YAML tenant scope and verify strict pack reloads in navigator_auth/abac/storages/yaml_storage.py.
+
+## Completion Note
+
+- Task: TASK-478
+- Feature: storages-yaml-storage-fixes
+- Implementation SHA: 782b95665ab826d2d8f6b30d10414f1eefd0a41c
+- Closed at (UTC): 2027-01-02T11:43:25+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 209.661s · Tokens: n/a |
