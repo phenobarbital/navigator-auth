@@ -1929,9 +1929,7 @@ class Oauth2Provider(BaseAuthBackend):
         if not callable(audit):
             return
         try:
-            projected = project_oauth_event(
-                event, tenant_id, fields, fingerprint_key=OAUTH_AUDIT_FINGERPRINT_KEY
-            )
+            projected = project_oauth_event(event, tenant_id, fields, fingerprint_key=OAUTH_AUDIT_FINGERPRINT_KEY)
             await audit(app, projected)
         except Exception as exc:
             self.logger.warning("OAuth2 DCR audit failed: %s", type(exc).__name__)
@@ -1966,7 +1964,9 @@ class Oauth2Provider(BaseAuthBackend):
         async def _on_removed(client_uid, tenant_id, age_seconds):
             app = self._app if self._app is not None else getattr(request, "app", None)
             await self._audit_dcr_event(
-                app, "oauth.client.reaped", tenant_id,
+                app,
+                "oauth.client.reaped",
+                tenant_id,
                 {"outcome": "success", "client_uid": client_uid, "age_seconds": age_seconds},
             )
 

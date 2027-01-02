@@ -140,22 +140,20 @@ async def test_save_client_without_tenant_is_refused(monkeypatch: pytest.MonkeyP
 async def test_reaper_targets_oauth_clients() -> None:
     """Inspect executed SQL and bound TTL through a fake pool."""
     conn = MagicMock()
-    conn.fetch_all = AsyncMock(return_value=[
-        {"client_uid": "one", "client_id": 1, "age_seconds": 91},
-        {"client_uid": "two", "client_id": 2, "age_seconds": 120},
-    ])
+    conn.fetch_all = AsyncMock(
+        return_value=[
+            {"client_uid": "one", "client_id": 1, "age_seconds": 91},
+            {"client_uid": "two", "client_id": 2, "age_seconds": 120},
+        ]
+    )
     request = MagicMock()
     request.app = {"authdb": _pool(conn)}
     on_removed = AsyncMock()
 
-    removed = await PostgresClientStorage().reap_unused_dcr_clients(
-        90, request=request, on_removed=on_removed
-    )
+    removed = await PostgresClientStorage().reap_unused_dcr_clients(90, request=request, on_removed=on_removed)
 
     assert removed == 2
-    assert [call.args for call in on_removed.await_args_list] == [
-        ("one", 1, 91), ("two", 2, 120)
-    ]
+    assert [call.args for call in on_removed.await_args_list] == [("one", 1, 91), ("two", 2, 120)]
     sql, ttl = conn.fetch_all.await_args.args
     assert 'DELETE FROM "auth"."oauth_clients" c' in sql
     assert "WHERE t.client_id = c.oauth_client_id" in sql
@@ -181,11 +179,13 @@ async def test_registration_audit_only_after_save(monkeypatch: pytest.MonkeyPatc
     owner.audit_oauth = AsyncMock()
     request = MagicMock()
     request.app = {"auth": owner}
-    request.json = AsyncMock(return_value={
-        "redirect_uris": ["https://client.example/cb?secret=canary"],
-        "tenant_id": 999,
-        "resources": ["https://untrusted.example"],
-    })
+    request.json = AsyncMock(
+        return_value={
+            "redirect_uris": ["https://client.example/cb?secret=canary"],
+            "tenant_id": 999,
+            "resources": ["https://untrusted.example"],
+        }
+    )
 
     assert (await provider.register(request)).status == 201
     client = provider.client_storage.save_client.await_args.args[0]
@@ -231,9 +231,11 @@ async def test_scheduled_postgres_reaper_uses_application_database() -> None:
     provider = Oauth2Provider(user_model=MagicMock(), identity=MagicMock())
     provider.client_storage = PostgresClientStorage()
     conn = MagicMock()
-    conn.fetch_all = AsyncMock(return_value=[
-        {"client_uid": "deleted", "client_id": 9, "age_seconds": 100},
-    ])
+    conn.fetch_all = AsyncMock(
+        return_value=[
+            {"client_uid": "deleted", "client_id": 9, "age_seconds": 100},
+        ]
+    )
     owner = MagicMock()
     owner.audit_oauth = AsyncMock()
     provider._app = {"auth": owner, "authdb": _pool(conn)}

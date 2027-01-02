@@ -121,7 +121,11 @@ class MemoryClientStorage(ClientStorage):
             self._clients.pop(uid)
             removed += 1
             if on_removed:
-                await on_removed(uid, client.tenant_id, max(0, int((datetime.now() - client.created_at).total_seconds())) if client.created_at else 0)
+                await on_removed(
+                    uid,
+                    client.tenant_id,
+                    max(0, int((datetime.now() - client.created_at).total_seconds())) if client.created_at else 0,
+                )
         return removed
 
 
@@ -180,7 +184,15 @@ class RedisClientStorage(ClientStorage):
                 if await self.redis.delete(key):
                     removed += 1
                     if on_removed:
-                        await on_removed(client.client_id, client.tenant_id, max(0, int((datetime.now() - client.created_at).total_seconds())) if client.created_at else 0)
+                        await on_removed(
+                            client.client_id,
+                            client.tenant_id,
+                            (
+                                max(0, int((datetime.now() - client.created_at).total_seconds()))
+                                if client.created_at
+                                else 0
+                            ),
+                        )
         except Exception as e:
             logging.error("Error reaping unused DCR clients from Redis: %s", type(e).__name__)
         return removed
