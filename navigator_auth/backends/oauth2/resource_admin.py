@@ -29,9 +29,7 @@ _SINGLE_TARGET = frozenset(
     {("resource", "create"), ("resource", "deactivate"), ("client", "bind-resource"), ("client", "unbind-resource")}
 )
 _SELECTS_CLIENT = frozenset({"show", "deactivate", "bind-resource", "unbind-resource"})
-_CLIENT_COLUMNS = (
-    "client_uid, client_name, client_type, registration_source, is_active, enforce_access_gate"
-)
+_CLIENT_COLUMNS = "client_uid, client_name, client_type, registration_source, is_active, enforce_access_gate"
 _CLIENT_DETAIL = (
     "redirect_uris::text AS redirect_uris, default_scopes::text AS default_scopes, "
     "allowed_grant_types::text AS allowed_grant_types, token_endpoint_auth_method"
@@ -138,9 +136,7 @@ async def _drain(tenant_id: int, resource: str, client_uid: str | None) -> tuple
 
 
 def _report_pending(error: Exception) -> None:
-    _say_error(
-        f"cleanup pending ({type(error).__name__}); the denial stays in force, repeat the command to retry"
-    )
+    _say_error(f"cleanup pending ({type(error).__name__}); the denial stays in force, repeat the command to retry")
 
 
 # ---------------------------------------------------------------------------
@@ -178,9 +174,7 @@ async def _resource_list(conn: Any, args: argparse.Namespace, audit: _Audit) -> 
         args.tenant,
     )
     for row in rows:
-        _print_record(
-            {key: row[key] for key in ("uri", "name", "is_active", "allow_device", "cleanup_pending")}
-        )
+        _print_record({key: row[key] for key in ("uri", "name", "is_active", "allow_device", "cleanup_pending")})
     return _OK
 
 
@@ -438,8 +432,7 @@ async def _client_unbind(conn: Any, args: argparse.Namespace, audit: _Audit) -> 
             if status is None:
                 # A concurrent retry of the same withdrawal may have finished it.
                 status = await conn.fetchval(
-                    f"SELECT status FROM {table} "
-                    "WHERE tenant_id = $1 AND oauth_client_id = $2 AND resource_id = $3",
+                    f"SELECT status FROM {table} " "WHERE tenant_id = $1 AND oauth_client_id = $2 AND resource_id = $3",
                     *pair,
                 )
         if status != "denied":
