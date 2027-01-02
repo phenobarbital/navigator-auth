@@ -8,7 +8,6 @@ from aiohttp import web
 
 from .conf import AUTH_EXCLUDE_LIST_KEY, AUTH_EXCLUDE_METHODS_KEY
 
-
 #: Set by ``@allow_anonymous`` on the function or view method it wraps.
 ANONYMOUS_MARKER = "__allow_anonymous__"
 
