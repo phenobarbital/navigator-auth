@@ -119,6 +119,19 @@ def _params():
     }
 
 
+class _Reviews:
+    """Dict-backed consent review store with single-use reads."""
+
+    def __init__(self):
+        self.records = {}
+
+    async def set(self, key, payload, ttl):
+        self.records[key] = dict(payload)
+
+    async def getdel(self, key):
+        return self.records.pop(key, None)
+
+
 class _Codes:
     def __init__(self):
         self.codes = {}
@@ -148,16 +161,26 @@ async def _wired(provider, user_from_id, params=None, action=None):
     provider.check_session = AsyncMock(return_value={"user_id": OWNER_ID})
     provider._decode_session_user = MagicMock(return_value=session_user)
     provider._session_auth_context = AsyncMock(return_value=None)
-    provider._idp.user_from_id = user_from_id
+    provider._flow_store = _Reviews()
     payload = dict(params or _params())
-    if action:
-        payload["action"] = action
     provider.get_payload = AsyncMock(return_value=payload)
     app = web.Application()
     app.router.add_route("*", "/oauth2/login", _noop, name="nav_oauth2_login")
     request = MagicMock()
     request.app = app
-    request.method = "POST" if action else "GET"
+    request.method = "GET"
+    session = MagicMock(session_id="sid-1")
+    request.get = lambda key, default=None: session if key == "session" else default
+    if action:
+        # Review while the owner still resolves; it disappears only afterwards.
+        provider._idp.user_from_id = AsyncMock(return_value=_owner_user())
+        provider._parser = MagicMock()
+        provider._parser.view = AsyncMock(return_value=web.Response(text="consent"))
+        assert (await provider.consent(request)).status == 200
+        handle = provider._parser.view.await_args.kwargs["params"]["approval_handle"]
+        provider.get_payload = AsyncMock(return_value={**payload, "action": action, "approval_handle": handle})
+        request.method = "POST"
+    provider._idp.user_from_id = user_from_id
     return request
 
 
@@ -254,6 +277,8 @@ class TestConsentUnknownOwner:
         assert body["error"] == "access_denied"
         assert body["error_description"] == "Unknown or disabled resource owner."
         assert provider.code_storage.codes == {}
+        # Refused before consumption, so the review stays retryable.
+        assert len(provider._flow_store.records) == 1
 
     @pytest.mark.asyncio
     async def test_consent_outage_is_503(self, provider):

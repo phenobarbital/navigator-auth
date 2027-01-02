@@ -8,12 +8,13 @@ Covers:
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 from types import SimpleNamespace
 
 from navigator_auth.backends.abstract import BaseAuthBackend
 from navigator_auth.backends.oauth2.backend import Oauth2Provider
+from navigator_auth.backends.oauth2.models import OAuthClient
 from navigator_auth.conf import (
     AUTH_MECHANISM_KEY,
     AUTH_MECHANISM_COOKIE,
@@ -447,8 +448,23 @@ async def test_consent_get_renders_csrf_token():
     request[csrf_module.SESSION_ID] = SESSION_ID
     provider = object.__new__(Oauth2Provider)
     provider._parser = SimpleNamespace(view=AsyncMock(return_value=web.Response(text="consent")))
-    client = SimpleNamespace(client_name="Client One", redirect_uris=[], default_scopes=["default"])
+    client = OAuthClient(
+        client_id="client-1",
+        client_name="Client One",
+        client_type="confidential",
+        client_secret="secret",
+        redirect_uris=["https://app.example.com/cb"],
+    )
     provider.client_storage = SimpleNamespace(get_client=AsyncMock(return_value=client))
+    # The review needs an authenticated browser session and its one-use store.
+    user = SimpleNamespace(user_id=7)
+    provider.logger = MagicMock()
+    provider.check_session = AsyncMock(return_value={"user_id": 7})
+    provider._decode_session_user = MagicMock(return_value=user)
+    provider._resolve_resource_owner = AsyncMock(return_value=user)
+    provider._session_auth_context = AsyncMock(return_value={})
+    provider._flow_store = SimpleNamespace(set=AsyncMock())
+    request["session"] = SimpleNamespace(session_id=SESSION_ID)
 
     response = await provider.consent(request)
 
@@ -458,3 +474,5 @@ async def test_consent_get_renders_csrf_token():
     assert params["csrf_token"] != "attacker-value"
     assert verify_csrf_token(SECRET, SESSION_ID, params["csrf_token"])
     assert params["csrf_token"] == request[csrf_module.CSRF_REQUEST_KEY]
+    assert params["approval_handle"]
+    assert provider._flow_store.set.await_args.args[1]["owner"] == 7

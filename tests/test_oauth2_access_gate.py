@@ -7,6 +7,7 @@ Covers spec §4:
 """
 
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -65,6 +66,39 @@ def _request():
     request = MagicMock()
     request.app = {}
     return request
+
+
+class _Reviews:
+    """Dict-backed consent review store with single-use reads."""
+
+    def __init__(self):
+        self.records = {}
+
+    async def set(self, key, payload, ttl):
+        assert 0 < ttl <= 600
+        self.records[key] = dict(payload)
+
+    async def getdel(self, key):
+        return self.records.pop(key, None)
+
+
+def _browser_session(request, session_id="sid-1"):
+    session = SimpleNamespace(session_id=session_id)
+    request.get = lambda key, default=None: session if key == "session" else default
+
+
+async def _review(provider, request):
+    """GET the review of the pending approval and put its handle in the POST."""
+    approval = provider.get_payload.return_value
+    provider.get_payload.return_value = {k: v for k, v in approval.items() if k != "action"}
+    provider._parser = SimpleNamespace(view=AsyncMock(return_value=web.Response(text="consent")))
+    request.method = "GET"
+    response = await provider.consent(request)
+    assert response.status == 200, response.body
+    params = provider._parser.view.await_args.kwargs["params"]
+    provider.get_payload.return_value = {**approval, "approval_handle": params["approval_handle"]}
+    request.method = "POST"
+    return params
 
 
 # ---------------------------------------------------------------------------
@@ -324,8 +358,10 @@ class TestConsentEndpointIsGated:
                 "code_challenge_method": "S256",
             }
         )
+        provider._flow_store = getattr(provider, "_flow_store", None) or _Reviews()
         request = MagicMock()
         request.method = "POST"
+        _browser_session(request)
         return request
 
     @pytest.fixture
@@ -348,11 +384,11 @@ class TestConsentEndpointIsGated:
                 self.grants = {}
 
             async def save_grant(self, grant):
-                self.grants[(grant.user_id, grant.client_id)] = grant
+                self.grants[(grant.user_id, grant.client_id, grant.resource)] = grant
                 return True
 
-            async def get_grant(self, user_id, client_id):
-                return self.grants.get((user_id, client_id))
+            async def get_grant(self, user_id, client_id, *, resource=None):
+                return self.grants.get((user_id, client_id, resource))
 
         provider.client_storage = MemoryClientStorage()
         provider.code_storage = _Codes()
@@ -361,8 +397,11 @@ class TestConsentEndpointIsGated:
 
     @pytest.mark.asyncio
     async def test_consent_denies_a_non_activated_user(self, consent_provider):
-        await consent_provider.client_storage.save_client(_client(gated=True))
+        # Genuine review first, so only the gate can be what refuses the approval.
+        await consent_provider.client_storage.save_client(_client(gated=False))
         request = self._consent_provider(consent_provider)
+        await _review(consent_provider, request)
+        await consent_provider.client_storage.save_client(_client(gated=True))
 
         response = await consent_provider.consent(request)
 
@@ -376,8 +415,11 @@ class TestConsentEndpointIsGated:
 
     @pytest.mark.asyncio
     async def test_consent_queues_the_denied_attempt(self, consent_provider):
+        await consent_provider.client_storage.save_client(_client(gated=False))
+        request = self._consent_provider(consent_provider)
+        await _review(consent_provider, request)
         await consent_provider.client_storage.save_client(_client(gated=True))
-        await consent_provider.consent(self._consent_provider(consent_provider))
+        await consent_provider.consent(request)
 
         pending = await consent_provider.client_access_storage.list_pending(CLIENT_UID)
         assert [p.user_id for p in pending] == [USER_ID]
@@ -387,9 +429,11 @@ class TestConsentEndpointIsGated:
         await consent_provider.client_storage.save_client(_client(gated=True))
         await consent_provider.client_access_storage.grant(USER_ID, CLIENT_UID, 1)
 
+        request = self._consent_provider(consent_provider)
+        await _review(consent_provider, request)
         # A successful issuance redirects by raising HTTPFound.
         with pytest.raises(web.HTTPFound) as issued:
-            await consent_provider.consent(self._consent_provider(consent_provider))
+            await consent_provider.consent(request)
 
         assert len(consent_provider.code_storage.codes) == 1
         assert "code=" in issued.value.location
@@ -401,9 +445,11 @@ class TestConsentEndpointIsGated:
             False,
         )
         await consent_provider.client_storage.save_client(_client(gated=False))
+        request = self._consent_provider(consent_provider)
+        await _review(consent_provider, request)
 
         with pytest.raises(web.HTTPFound):
-            await consent_provider.consent(self._consent_provider(consent_provider))
+            await consent_provider.consent(request)
 
         assert len(consent_provider.code_storage.codes) == 1
 
@@ -847,8 +893,186 @@ class TestConsentValidatesTheClientRequest:
     async def test_deny_redirects_to_the_registered_uri(self, consent_provider):
         await consent_provider.client_storage.save_client(_client(gated=False))
 
+        request = self._request(consent_provider)
+        await _review(consent_provider, request)
+        consent_provider.get_payload.return_value["action"] = "deny"
+
         with pytest.raises(web.HTTPFound) as denied:
-            await consent_provider.consent(self._request(consent_provider, action="deny"))
+            await consent_provider.consent(request)
 
         assert denied.value.location.startswith(REDIRECT_URI)
         assert "error=access_denied" in denied.value.location
+
+
+class TestConsentReviewIsBound:
+    """An approval mints only for the exact review shown, once."""
+
+    @pytest.fixture
+    def consent_provider(self, provider):
+        return TestConsentEndpointIsGated.consent_provider.__wrapped__(self, provider)
+
+    async def _reviewed(self, consent_provider, **overrides):
+        await consent_provider.client_storage.save_client(_client(gated=False))
+        request = TestConsentEndpointIsGated._consent_provider(consent_provider)
+        consent_provider.get_payload.return_value.update(overrides)
+        params = await _review(consent_provider, request)
+        return request, params
+
+    @staticmethod
+    def _assert_refused(consent_provider, response):
+        assert response.status == 400
+        assert "Location" not in response.headers
+        assert consent_provider.code_storage.codes == {}
+        assert consent_provider.grant_storage.grants == {}
+
+    async def _approve(self, consent_provider, request):
+        with pytest.raises(web.HTTPFound):
+            await consent_provider.consent(request)
+
+    @pytest.mark.asyncio
+    async def test_direct_post_without_a_review_is_refused(self, consent_provider):
+        await consent_provider.client_storage.save_client(_client(gated=False))
+        request = TestConsentEndpointIsGated._consent_provider(consent_provider)
+        self._assert_refused(consent_provider, await consent_provider.consent(request))
+
+    @pytest.mark.asyncio
+    async def test_review_is_single_use(self, consent_provider):
+        request, _ = await self._reviewed(consent_provider)
+        await self._approve(consent_provider, request)
+        response = await consent_provider.consent(request)
+        assert response.status == 400
+        assert len(consent_provider.code_storage.codes) == 1
+
+    @pytest.mark.asyncio
+    async def test_expired_review_is_refused(self, consent_provider):
+        request, _ = await self._reviewed(consent_provider)
+        consent_provider._flow_store.records.clear()
+        self._assert_refused(consent_provider, await consent_provider.consent(request))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            {"approval_handle": "forged"},
+            {"scope": "default extra"},
+            {"state": "other"},
+            {"nonce": "added"},
+            {"response_type": "code"},
+            {"code_challenge": "A" * 43},
+            {"resource": "https://api.example/x"},
+            {"resource": ""},
+        ],
+        ids=["handle", "scope", "state", "nonce", "response_type", "pkce", "new_target", "empty_target"],
+    )
+    async def test_changed_submission_is_refused(self, consent_provider, changed):
+        client = _client(gated=False)
+        client.default_scopes = ["default", "extra"]
+        request = TestConsentEndpointIsGated._consent_provider(consent_provider)
+        await consent_provider.client_storage.save_client(client)
+        await _review(consent_provider, request)
+        consent_provider.get_payload.return_value.update(changed)
+        self._assert_refused(consent_provider, await consent_provider.consent(request))
+
+    @pytest.mark.asyncio
+    async def test_dropped_target_is_refused(self, consent_provider):
+        request, _ = await self._reviewed(consent_provider, resource="https://api.example/x")
+        del consent_provider.get_payload.return_value["resource"]
+        self._assert_refused(consent_provider, await consent_provider.consent(request))
+
+    @pytest.mark.asyncio
+    async def test_other_session_cannot_use_the_review(self, consent_provider):
+        request, _ = await self._reviewed(consent_provider)
+        _browser_session(request, "sid-2")
+        self._assert_refused(consent_provider, await consent_provider.consent(request))
+
+    @pytest.mark.asyncio
+    async def test_other_owner_cannot_use_the_review(self, consent_provider):
+        request, _ = await self._reviewed(consent_provider)
+        consent_provider._decode_session_user.return_value = MagicMock(user_id=USER_ID + 1)
+        self._assert_refused(consent_provider, await consent_provider.consent(request))
+
+    @pytest.mark.asyncio
+    async def test_missing_session_id_fails_closed(self, consent_provider):
+        request, _ = await self._reviewed(consent_provider)
+        request.get = lambda key, default=None: SimpleNamespace() if key == "session" else default
+        self._assert_refused(consent_provider, await consent_provider.consent(request))
+
+    @pytest.mark.asyncio
+    async def test_two_tabs_keep_distinct_reviews(self, consent_provider):
+        request, first = await self._reviewed(consent_provider)
+        approval = dict(consent_provider.get_payload.return_value)
+        consent_provider.get_payload.return_value = {**approval, "state": "tab-2"}
+        second = await _review(consent_provider, request)
+        assert first["approval_handle"] != second["approval_handle"]
+        await self._approve(consent_provider, request)
+        consent_provider.get_payload.return_value = approval
+        await self._approve(consent_provider, request)
+        assert len(consent_provider.code_storage.codes) == 2
+
+    @pytest.mark.asyncio
+    async def test_target_is_bound_to_grant_and_code(self, consent_provider):
+        target = "https://api.example/x"
+        request, params = await self._reviewed(consent_provider, resource=target)
+        assert params["resource"] == target
+        assert params["resource_name"] is None
+        await self._approve(consent_provider, request)
+        assert list(consent_provider.grant_storage.grants) == [(USER_ID, CLIENT_UID, target)]
+        (code,) = consent_provider.code_storage.codes.values()
+        assert code.resource == target
+        assert code.resource_consent is True
+
+    @pytest.mark.asyncio
+    async def test_omitted_target_renders_no_field(self, consent_provider):
+        request, params = await self._reviewed(consent_provider)
+        assert params["resource"] is None
+        await self._approve(consent_provider, request)
+        (code,) = consent_provider.code_storage.codes.values()
+        assert code.resource is None
+        assert code.resource_consent is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("target", ["https://api.example/a b", "https://api.example/\u202e", "not-a-uri"])
+    async def test_unreadable_target_is_never_reviewed(self, consent_provider, target):
+        await consent_provider.client_storage.save_client(_client(gated=False))
+        request = TestConsentEndpointIsGated._consent_provider(consent_provider)
+        request.method = "GET"
+        consent_provider.get_payload.return_value["resource"] = target
+        self._assert_refused(consent_provider, await consent_provider.consent(request))
+        assert consent_provider._flow_store.records == {}
+
+    @pytest.mark.asyncio
+    async def test_template_shows_target_and_omits_absent_one(self):
+        from navigator_auth.templates import TEMPLATES_DIR, TemplateParser
+
+        parser = TemplateParser(directory=TEMPLATES_DIR)
+        base = {"client_name": "c", "scope": "default", "approval_handle": "h", "csrf_token": "t"}
+        absent = await parser.render_async("oauth/consent.html", {**base, "resource": None})
+        assert 'name="resource"' not in absent
+        assert 'name="approval_handle" value="h"' in absent
+        target = "https://api.example/?a=<b>"
+        shown = await parser.render_async("oauth/consent.html", {**base, "resource": target, "resource_name": None})
+        assert "Unregistered resource" in shown
+        assert "https://api.example/?a=&lt;b&gt;</code>" in shown
+        assert target not in shown
+
+    @pytest.mark.asyncio
+    async def test_cleanup_disconnects_the_flow_store_pool(self, provider):
+        """An open flow-store pool would hang event-loop shutdown against Redis."""
+        pool = SimpleNamespace(disconnect=AsyncMock())
+        provider._flow_store = SimpleNamespace(_pool=pool)
+
+        await provider.on_cleanup(app=MagicMock())
+
+        pool.disconnect.assert_awaited_once()
+        assert provider._flow_store is None
+
+    @pytest.mark.asyncio
+    async def test_cleanup_tolerates_a_flow_store_that_cannot_close(self, provider):
+        pool = SimpleNamespace(disconnect=AsyncMock(side_effect=RuntimeError("boom")))
+        provider._flow_store = SimpleNamespace(_pool=pool)
+        await provider.on_cleanup(app=MagicMock())
+        assert provider._flow_store is None
+
+        provider._flow_store = _Reviews()
+        await provider.on_cleanup(app=MagicMock())
+        assert provider._flow_store is None

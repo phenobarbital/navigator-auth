@@ -140,6 +140,13 @@ def _consent_csrf_token(page: str) -> str:
     return match.group(1)
 
 
+def _consent_approval_handle(page: str) -> str:
+    """Extract the one-use review handle from a consent page."""
+    match = re.search(r'<input type="hidden" name="approval_handle" value="([^"]+)">', page)
+    assert match is not None
+    return match.group(1)
+
+
 async def _login_and_get_tokens(client: TestClient, example: ModuleType) -> dict:
     """Drive login, authorization, consent, and a PKCE token exchange."""
     verifier = secrets.token_urlsafe(48)
@@ -164,12 +171,18 @@ async def _login_and_get_tokens(client: TestClient, example: ModuleType) -> dict
 
     consent_page = await client.get(authorize_response.headers["Location"])
     assert consent_page.status == 200
-    csrf_token = _consent_csrf_token(await consent_page.text())
+    page = await consent_page.text()
+    csrf_token = _consent_csrf_token(page)
     assert csrf_token
 
     approved = await client.post(
         "/oauth2/consent",
-        data={"action": "approve", "csrf_token": csrf_token, **consent},
+        data={
+            "action": "approve",
+            "csrf_token": csrf_token,
+            "approval_handle": _consent_approval_handle(page),
+            **consent,
+        },
         allow_redirects=False,
     )
     assert approved.status == 302
