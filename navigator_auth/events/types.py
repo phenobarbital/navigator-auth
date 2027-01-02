@@ -379,7 +379,7 @@ def project_oauth_event(
         projected["redirect_fingerprints"] = _encode([digest for digest in digests if digest is not None])
 
     tenant = _positive(tenant_id)
-    return OAuthAuditEvent(
+    return OAuthAuditEvent(  # pylint: disable=E1123
         trace_context=TraceContext.new_root(),
         event=str(event),
         tenant_id=tenant,
