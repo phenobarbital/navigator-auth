@@ -309,7 +309,11 @@ async def test_device_jwt_refused_on_resource_routes(env, monkeypatch, revoked):
         """Report the API-key table and its row, which the fixture hides."""
         if "to_regclass" in sql:
             return args[0] if args[0] == "auth.api_keys" else None
-        return 1 if "auth.api_keys" in sql else None
+        if "auth.api_keys" not in sql:
+            return None
+        # Honour a revoked filter, so that adding one to the production query fails a case.
+        hidden = "revoked = FALSE" if revoked else "revoked = TRUE"
+        return None if hidden in sql else 1
 
     monkeypatch.setattr(env.store, "fetchval", fetchval)
     device_claims = {

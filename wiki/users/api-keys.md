@@ -148,7 +148,7 @@ sent there.
 | The key store failed during rotation; nothing changed | 503 | none | `API key store unavailable` |
 | A key is revoked, expired, or already has a successor when rotated | 409 | `apikey_not_rotatable` | `{"error":"apikey_not_rotatable"}` |
 | A key is sent to `/api/v1/login` | 403 | none in the response | `Access Denied`; with `X-Auth-Method: APIKeyAuth`, `API Keys cannot be used to log in` |
-| The device JWT of an API-key row, live or revoked, is used as a bearer token | 401 | `device_token_disabled`; a route marked with `@allow_basic_apikeys()` or `@allow_entra_bearer()` answers `401 token_revoked` instead | `Device tokens are no longer accepted` |
+| The device JWT of an API-key row, live or revoked, is used as a bearer token | 401 | `device_token_disabled`; a route marked with `@allow_basic_apikeys()` or `@allow_entra_bearer()` answers `401 token_revoked` instead | `Device tokens are no longer accepted`; `Token has been revoked` with `token_revoked` |
 | An API-key JWT is forged, has another `jti` than its row, its row has no JWT, or it is sent in `?apikey=` | 401 | `apikey_invalid` | `API Key: Invalid Token` |
 
 | Route | Verb | Result |
