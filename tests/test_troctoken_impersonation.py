@@ -1057,7 +1057,7 @@ def _cookie_max_age(env, response) -> int:
 
 _OWNER_ID = re.compile(r'"user_id\\*"\s*:\s*"?(\d+)')
 _OWNER_IN_KEY = re.compile(r"auth:(?:impersonation|user:jti):(\d+)")
-_TEST_USER_KEY = re.compile(r"user:feat\d+_")
+_TEST_USER_KEY = re.compile(r"user:(?:feat\d+|test|mfa)_")
 
 
 def _names_another_user(env, key: str, value: Optional[str]) -> bool:
@@ -1072,15 +1072,19 @@ async def _keys(env, pattern: str) -> set:
     """The keys matching the pattern, without those of users other runs are working with.
 
     Only a key that names another owner is dropped. One that names nobody is kept, so a
-    row leaked without an identity still shows up in a comparison.
+    row leaked without an identity still shows up in a comparison. A key deleted while
+    the snapshot is taken is not part of it.
     """
 
     async def read(redis, keys: list) -> dict:
         async with redis.pipeline(transaction=False) as pipe:
             for key in keys:
                 pipe.get(key)
-            values = await pipe.execute(raise_on_error=False)  # a set answers WRONGTYPE: its name has the owner
-        return {key: value if isinstance(value, str) else None for key, value in zip(keys, values)}
+            values = await pipe.execute(raise_on_error=False)
+        # None: deleted since the scan. A set answers WRONGTYPE: its name has the owner.
+        return {
+            key: value if isinstance(value, str) else "" for key, value in zip(keys, values) if value is not None
+        }
 
     async with _redis(env) as redis:
         values = await read(redis, [key async for key in redis.scan_iter(pattern, count=1000)])
