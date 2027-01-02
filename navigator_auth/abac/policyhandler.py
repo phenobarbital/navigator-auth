@@ -41,6 +41,7 @@ class PolicyHandler(OwnerOrSuperuserGuard, ModelHandler):
         try:
             data = await self.json_data()
         except Exception:  # pylint: disable=W0703
+            # Every JSON parse failure maps to the same 400 as a non-object body.
             data = None
         if not isinstance(data, dict):
             self.error(response={"error": "A JSON object body is required"}, status=400)

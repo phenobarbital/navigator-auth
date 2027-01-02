@@ -411,14 +411,16 @@ class PDP:
         when the cache is full.  Global scope ``(1, 1)`` is served by the shared
         evaluator directly (no separate entry).
 
-        Falls back to the shared evaluator on any DB error (fail-open in the
-        conservative Phase-1 direction).
+        Builds filter the committed snapshot after publication. A build crossed
+        by a publication is retried up to three builds per lookup; exhaustion
+        returns the current shared evaluator without caching a stale result.
+        Ordinary build errors also fall back to the shared evaluator.
         """
         if org_id == 1 and client_id == 1:
             return self._evaluator
 
         key = (org_id, client_id)
-        while True:
+        for attempt in range(3):
             if key in self._tenant_evaluators:
                 # LRU: move to end (most recently used)
                 self._tenant_evaluators.move_to_end(key)
@@ -432,7 +434,7 @@ class PDP:
             except Exception as exc:
                 if generation != self._generation:
                     continue
-                self.logger.warning("Tenant build failed: %s", exc)
+                self.logger.warning("Tenant build failed for (%s, %s): %s", org_id, client_id, exc)
                 return self._evaluator
             if generation != self._generation:
                 continue
@@ -443,6 +445,9 @@ class PDP:
 
             self._tenant_evaluators[key] = tenant_ev
             return tenant_ev
+
+        self.logger.warning("Tenant build superseded for (%s, %s)", org_id, client_id)
+        return self._evaluator
 
     async def _build_tenant_evaluator(self, org_id: int, client_id: int) -> PolicyEvaluator:
         """Filter the published index or use lazy storage before publication."""
@@ -627,7 +632,7 @@ class PDP:
                 )
             except asyncio.CancelledError:
                 reader.cancel()
-                with contextlib.suppress(BaseException):
+                with contextlib.suppress(asyncio.CancelledError, Exception):
                     await reader
                 raise
             except CredentialSubjectError as exc:
@@ -966,9 +971,9 @@ class PDP:
             effect=result.effect, response=result.reason, rule=result.matched_policy or "default", actions=[action]
         )
         audited = ctx.user if user is _CTX_USER else user
-        self._debug_authorization(request, audited, action, f"{resource_type}:{resource_name}", result)
+        resource_value = resource_type.value if isinstance(resource_type, ResourceType) else resource_type
+        self._debug_authorization(request, audited, action, f"{resource_value}:{resource_name}", result)
         try:
-            resource_value = resource_type.value if isinstance(resource_type, ResourceType) else resource_type
             resource_id = None if resource_value == ResourceType.URI.value else resource_name
             context = _audit_context(
                 request,

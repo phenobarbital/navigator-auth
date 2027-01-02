@@ -292,6 +292,88 @@ async def test_tenant_build_crosses_publication(
     assert evaluator is pdp._tenant_evaluators[(7, 9)]
 
 
+async def test_tenant_build_retries_stale_failure_and_success(
+    aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discard crossed failures and results before caching the committed snapshot."""
+    storage = _storage([_row("old", org_id=7, client_id=9)])
+    pdp, _ = await _started(aiohttp_client, tmp_path, storage)
+    pdp._tenant_evaluators.clear()
+    original = pdp._build_tenant_evaluator
+    calls = 0
+
+    async def crossed_build(org_id: int, client_id: int):
+        nonlocal calls
+        calls += 1
+        result = await original(org_id, client_id)
+        if calls < 3:
+            storage.load_policies.return_value = [_row(f"generation_{calls}", org_id=7, client_id=9)]
+            await pdp.reload_policies()
+            if calls == 1:
+                raise RuntimeError("stale failure")
+        return result
+
+    monkeypatch.setattr(pdp, "_build_tenant_evaluator", crossed_build)
+    evaluator = await asyncio.wait_for(pdp._get_tenant_evaluator(7, 9), timeout=1)
+    assert calls == 3
+    assert "generation_2" in [policy.name for policy in evaluator._index.all()]
+    assert evaluator is pdp._tenant_evaluators[(7, 9)]
+
+
+async def test_tenant_build_exhaustion_denies_strict_callers(
+    aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Churn exhausts three builds and strict calls reject the shared fallback."""
+    storage = _storage([_row("old", org_id=7, client_id=9)])
+    pdp, _ = await _started(aiohttp_client, tmp_path, storage)
+    pdp._tenant_evaluators.clear()
+    original = pdp._build_tenant_evaluator
+    calls = 0
+
+    async def crossed_build(org_id: int, client_id: int):
+        nonlocal calls
+        calls += 1
+        result = await original(org_id, client_id)
+        await pdp.reload_policies()
+        return result
+
+    logger = MagicMock()
+    monkeypatch.setattr(pdp, "logger", logger)
+    monkeypatch.setattr(pdp, "_build_tenant_evaluator", crossed_build)
+    evaluator = await asyncio.wait_for(pdp._get_tenant_evaluator(7, 9), timeout=1)
+    assert evaluator is pdp.evaluator
+    assert calls == 3
+    assert (7, 9) not in pdp._tenant_evaluators
+    logger.warning.assert_called_with("Tenant build superseded for (%s, %s)", 7, 9)
+
+    monkeypatch.setattr("navigator_auth.abac.pdp.ABAC_TENANT_SQL_FILTERING", True)
+    ctx = MagicMock(org_id=7, client_id=9)
+    with pytest.raises(web.HTTPForbidden):
+        await asyncio.wait_for(
+            pdp.evaluate_resource(None, ctx, "uri", "/atomic", "uri:read", require_tenant_evaluator=True),
+            timeout=1,
+        )
+    assert calls == 6
+    assert (7, 9) not in pdp._tenant_evaluators
+
+
+async def test_tenant_build_failure_warns_with_tenant(
+    aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ordinary build failure returns shared state without caching it."""
+    pdp, _ = await _started(aiohttp_client, tmp_path, _storage())
+    failure = RuntimeError("build failed")
+    build = AsyncMock(side_effect=failure)
+    logger = MagicMock()
+    monkeypatch.setattr(pdp, "_build_tenant_evaluator", build)
+    monkeypatch.setattr(pdp, "logger", logger)
+
+    assert await pdp._get_tenant_evaluator(7, 9) is pdp.evaluator
+    build.assert_awaited_once_with(7, 9)
+    assert (7, 9) not in pdp._tenant_evaluators
+    logger.warning.assert_called_once_with("Tenant build failed for (%s, %s): %s", 7, 9, failure)
+
+
 @pytest.mark.parametrize("failure", ["adapt", "finalize", "serialize"])
 async def test_index_build_failure_keeps_generation(
     aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
@@ -413,6 +495,48 @@ async def test_reload_cancellation(aiohttp_client, tmp_path: Path, monkeypatch: 
     storage.load_policies.side_effect = None
     storage.load_policies.return_value = [_row("after")]
     assert await asyncio.wait_for(pdp.reload_policies(), timeout=1) > 0
+
+
+@pytest.mark.parametrize("exceptional", [False, True])
+async def test_reload_reader_cleanup_failure(aiohttp_client, tmp_path: Path, exceptional: bool) -> None:
+    """Drain failed readers without suppressing process-level exceptions."""
+    class ReaderExit(BaseException):
+        """Distinguish cleanup failure from ordinary source errors."""
+
+    storage = _storage([_row("prior")])
+    pdp, _ = await _started(aiohttp_client, tmp_path, storage)
+    before = _snapshot(pdp)
+    status = pdp.reload_status
+    entered = asyncio.Event()
+    drained = asyncio.Event()
+    failure = ReaderExit("cleanup") if exceptional else RuntimeError("cleanup")
+
+    async def failing_fetch():
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise failure
+        finally:
+            drained.set()
+
+    storage.load_policies.side_effect = failing_fetch
+    reading = asyncio.create_task(pdp.reload_policies())
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    reading.cancel()
+    with pytest.raises(ReaderExit if exceptional else asyncio.CancelledError) as error:
+        await reading
+    if exceptional:
+        assert error.value is failure
+    assert drained.is_set()
+    assert pdp.reload_status == status
+    assert _snapshot(pdp) == before
+    assert not pdp._reload_lock.locked()
+
+    storage.load_policies.side_effect = None
+    storage.load_policies.return_value = [_row("after")]
+    assert await asyncio.wait_for(pdp.reload_policies(), timeout=1) > 0
+    assert "after" in _names(pdp)
 
 
 @pytest.mark.parametrize("result,error", [([], None), (None, "Data was not found")])

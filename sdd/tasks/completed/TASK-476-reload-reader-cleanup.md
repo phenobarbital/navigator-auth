@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-158 — Tenant policy reload and decision diagnostics
 **Spec**: `sdd/specs/abac-pdp-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: M
 **Depends-on**: TASK-475
@@ -140,3 +140,17 @@ Add a controlled reader cleanup failure using a custom BaseException, verify ord
 ## Dependencies
 
 Shares navigator_auth/abac/pdp.py with TASK-475.
+
+## Completion Note
+
+- Task: TASK-476
+- Feature: abac-pdp-tech-debt-2
+- Implementation SHA: b7e183b5b8c1f737556a43ca84cfaac42fd7df0a
+- Closed at (UTC): 2027-01-02T11:40:52+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 78.848s · Tokens: n/a |

@@ -44,6 +44,7 @@ async def test_is_allowed_delegates(monkeypatch: pytest.MonkeyPatch) -> None:
     pdp = _pdp(monkeypatch)
     request = make_mocked_request("GET", "/items/4")
     pdp.evaluate_resource = AsyncMock(wraps=pdp.evaluate_resource)
+    pdp._debug_authorization = MagicMock()
 
     response = await pdp.is_allowed(
         request,
@@ -54,6 +55,10 @@ async def test_is_allowed_delegates(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert response.effect is PolicyEffect.ALLOW
     assert pdp.evaluate_resource.await_count == 1
+    assert pdp.evaluate_resource.await_args.kwargs["user"] is USERINFO
+    assert pdp._debug_authorization.call_args.args[1] is USERINFO
+    assert pdp._debug_authorization.call_args.args[3] == "uri:/items/4"
+    assert pdp.auditlog.await_args.args[1] is USERINFO
     assert pdp.auditlog.await_count == 1
 
 
@@ -75,6 +80,26 @@ async def test_returns_deciding_evaluator(monkeypatch: pytest.MonkeyPatch, filte
     assert pdp._build_tenant_evaluator.await_count == int(filtering)
     assert pdp.auditlog.await_args.args[1] is ctx.user
     assert pdp.auditlog.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_debug_label_preserves_custom_resource_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Debug labels normalize enums while preserving custom resource types."""
+    pdp = _pdp(monkeypatch)
+    request = make_mocked_request("GET", "/items/4")
+    pdp._debug_authorization = MagicMock()
+    ctx = _context(request)
+
+    enum_response, _ = await pdp.evaluate_resource(request, ctx, ResourceType.URI, "/items/4", "item:read")
+    custom_response, _ = await pdp.evaluate_resource(request, ctx, "document", "42", "item:read")
+
+    assert enum_response.effect is PolicyEffect.ALLOW
+    assert custom_response.effect is PolicyEffect.DENY
+    assert [call.args[3] for call in pdp._debug_authorization.call_args_list] == [
+        "uri:/items/4",
+        "document:42",
+    ]
+    assert pdp.auditlog.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -124,3 +149,4 @@ async def test_is_allowed_audits_the_user_it_resolved(monkeypatch: pytest.Monkey
     await pdp.is_allowed(request, resource="uri:/items/4", action="item:read")
 
     assert pdp.auditlog.await_args.args[1] is None
+    assert pdp.auditlog.await_count == 1
