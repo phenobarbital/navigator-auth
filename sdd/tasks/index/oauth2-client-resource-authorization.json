@@ -281,7 +281,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -294,8 +294,9 @@
       "parallelism_notes": "All browser sessions and tab handles are local to the test. Calls authorize_resource from TASK-446. Uses exact get_grant and client-wide revoke_grant from TASK-447. Publishes consent decisions via the owner in TASK-449. Follows register and reaper edits in backend.py by TASK-450.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:51:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-452-oauth-browser-review.md"
+      "completed_at": "2027-01-02T01:02:12+00:00",
+      "file": "sdd/tasks/completed/TASK-452-oauth-browser-review.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-453",
