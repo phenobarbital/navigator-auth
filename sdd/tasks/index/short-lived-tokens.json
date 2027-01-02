@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-29T00:51:05.695Z",
-  "completed_at": null,
+  "completed_at": "2027-01-02T02:09:03+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -356,7 +356,7 @@
       "feature_id": "FEAT-149",
       "feature": "short-lived-tokens",
       "spec": "sdd/specs/short-lived-tokens.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -366,8 +366,9 @@
       "parallelism_notes": "Documents the finished behaviour, so it follows TASK-440 (which depends on every task that creates a documented symbol: gen_token kinds, end_token, ImpersonationStarted/ImpersonationEnded, attach_bus, AUTH_IMPERSONATION_GROUPS). Touches only four files under wiki/; wiki/users/session-invalidation.md is also edited by FEAT-148 TASK-421, a different feature branch — expect a merge there.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:55:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-441-docs-impersonation-pages.md"
+      "completed_at": "2027-01-02T02:09:03+00:00",
+      "file": "sdd/tasks/completed/TASK-441-docs-impersonation-pages.md",
+      "verification": "verified"
     }
   ]
 }
