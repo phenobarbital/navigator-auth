@@ -26,7 +26,22 @@ defect of an earlier task and is reported, not patched around.
 - Extend the `live` fixture: `APIKeyAuth` backend, a third user who is only in `security_admin`, and cleanup of every row the fixture owns.
 - The integration tests of spec §4 that no earlier task wrote (list in the Test Specification).
 
-**NOT in scope**: any change under `navigator_auth/`. If a test cannot pass without one, stop and report which acceptance criterion fails and where.
+**SCOPE ADDITION (owner approved 2027-01-02; overrides every "no production code" statement in this file, for these
+two fixes only)**:
+
+1. `navigator_auth/handlers/recovery/revoke.py`, `SessionRevoker._drop_ticket_sessions`: a candidate whose `session:`
+   value exists but `_decode_row` cannot decode is not proof of a match, but it is incomplete cleanup (spec §3 M7).
+   Record it with `_record_delete_failure` and keep it: do not delete it and do not `SREM` it from either owner set.
+   A decodable row of another impersonation is still skipped silently. Accepted consequence: `DELETE` of another
+   impersonation sharing an owner set also answers 503 until the bad row is gone.
+   Test in `tests/test_impersonation_tokens.py` or `tests/test_troctoken_impersonation.py`:
+   `test_undecodable_session_is_incomplete_cleanup` (failure recorded, DELETE 503, sid kept in both sets).
+2. `navigator_auth/handlers/__init__.py`: every response of `/api/v2/user/gen_token/{...}` (POST and DELETE), including
+   middleware rejections (CSRF 403, auth 401), carries `Cache-Control: no-store` (spec §2, AC12). Use an
+   `app.on_response_prepare` hook limited to those paths, beside `apply_invitation_headers`. Test:
+   `test_gen_token_responses_are_no_store` (live: CSRF 403 and unauthenticated 401, both verbs).
+
+**NOT in scope**: any other change under `navigator_auth/`. If a test cannot pass without one, stop and report which acceptance criterion fails and where.
 
 ---
 
@@ -36,6 +51,8 @@ defect of an earlier task and is reported, not patched around.
 |---|---|---|
 | `tests/test_troctoken_impersonation.py` | MODIFY | fixture extension and live tests |
 | `tests/test_impersonation_tokens.py` | MODIFY | bus and audit integration tests |
+| `navigator_auth/handlers/recovery/revoke.py` | MODIFY | report undecodable ticket sessions (scope addition 1) |
+| `navigator_auth/handlers/__init__.py` | MODIFY | no-store on both gen_token routes (scope addition 2) |
 
 ---
 
@@ -104,7 +121,7 @@ async def _cookie_of(env, ticket) -> dict
 ```
 
 ### Does NOT Exist
-- ~~a fix in `navigator_auth/` made from this task~~ — report the failing criterion instead
+- ~~a fix in `navigator_auth/` beyond the two of the scope addition~~ — report the failing criterion instead
 - ~~`pytest --timeout`~~ — the plugin is not installed; bound a run with the shell `timeout` command
 - ~~deleting rows the fixture did not create~~ — clean up by the fixture's own user ids and usernames only
 - ~~a real message broker~~ — `attach_bus` is tested with an in-process object that has an async `emit(event_type, payload)`
@@ -124,6 +141,14 @@ async def _cookie_of(env, ticket) -> dict
     },
     {
       "path": "tests/test_impersonation_tokens.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "navigator_auth/handlers/recovery/revoke.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "navigator_auth/handlers/__init__.py",
       "action": "MODIFY"
     }
   ],
@@ -242,7 +267,7 @@ async def _cookie_of(env, ticket) -> dict
 
 - [ ] Every integration test named in spec §4 exists and passes, or its failure is reported with the criterion and the task it belongs to
 - [ ] The fixture leaves no user, group membership, impersonation row or Redis key behind
-- [ ] No file under `navigator_auth/` is changed by this task
+- [ ] Under `navigator_auth/` only the two files of the scope addition change, each with its test
 - [ ] The FEAT-146 tests of `tests/test_troctoken_impersonation.py` pass unchanged
 - [ ] Every Validation Command below passes (or reports a skip for a missing live service)
 - [ ] No public symbol, file or dependency beyond the "Files to Create / Modify" table
