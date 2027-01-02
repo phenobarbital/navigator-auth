@@ -17,7 +17,9 @@ import asyncio
 import hashlib
 import json
 import logging
+import random
 from typing import Any, Optional
+from weakref import WeakValueDictionary
 
 from ...exceptions import ConfigError
 from ...conf import REDIS_URL, OAUTH_CODE_TTL, OAUTH_CODE_CLAIM_TTL, OAUTH_ACCESS_TOKEN_TTL
@@ -38,7 +40,10 @@ ISSUANCE_INDEX_GRACE = 3600
 #: Grant fields that envelope version 3 added to version 2.
 _PROVENANCE_FIELDS = ("tenant_id", "resource_consent", "device_origin")
 
-_TARGET_ATTEMPTS = 3
+#: Optimistic attempts on the target indexes, which every publisher of one resource writes.
+_TARGET_ATTEMPTS = 24
+#: One publication per resource at a time inside this process.
+_PUBLISH_LOCKS: "WeakValueDictionary[str, asyncio.Lock]" = WeakValueDictionary()
 _TARGET_BATCH_SIZE = 32
 # The bearer verifier allows 30 seconds of leeway.
 _JTI_EXPIRY_BUFFER_MS = 31_000
@@ -69,7 +74,24 @@ async def _confirm_target_writes(pipe) -> None:
         raise RuntimeError("OAuth target writes were not confirmed")
 
 
+async def _target_backoff(attempt: int) -> None:
+    """Spread out writers that lost an optimistic race, so they do not collide again."""
+    await asyncio.sleep(random.uniform(0, min(0.001 * 2**attempt, 0.05)))
+
+
 async def _publish_target(
+    redis_client, target: tuple[int, str], client_uid: str, *args, **kwargs
+) -> bool:
+    """Commit a targeted record and its indexes, queueing behind local writers of the same resource."""
+    pairs = _target_key(*target)
+    lock = _PUBLISH_LOCKS.get(pairs)
+    if lock is None:
+        lock = _PUBLISH_LOCKS[pairs] = asyncio.Lock()
+    async with lock:
+        return await _commit_target(redis_client, target, client_uid, *args, **kwargs)
+
+
+async def _commit_target(
     redis_client,
     target: tuple[int, str],
     client_uid: str,
@@ -85,7 +107,7 @@ async def _publish_target(
     """Commit a targeted record, its indexes and any existing indexes together."""
     pairs = _target_key(*target)
     index = f"{_target_key(*target, client_uid)}:{family}"
-    for _ in range(_TARGET_ATTEMPTS):
+    for attempt in range(_TARGET_ATTEMPTS):
         try:
             async with redis_client.pipeline(transaction=True) as pipe:
                 await pipe.watch(key, pairs, index, *(legacy_key for legacy_key, _ in legacy_keys))
@@ -116,7 +138,7 @@ async def _publish_target(
                 await _confirm_target_writes(pipe)
                 return True
         except redis.WatchError:
-            continue
+            await _target_backoff(attempt)
         except (redis.RedisError, ValueError, OverflowError):
             raise RuntimeError("OAuth target publication failed") from None
     raise RuntimeError("OAuth target publication did not commit")
@@ -490,7 +512,7 @@ class RefreshTokenStorage:
         """Retain the indexed lifetime and any concurrent resource withdrawal."""
         from .models import OauthRefreshToken
 
-        for _ in range(_TARGET_ATTEMPTS):
+        for attempt in range(_TARGET_ATTEMPTS):
             try:
                 async with self.redis.pipeline(transaction=True) as pipe:
                     await pipe.watch(key)
@@ -505,7 +527,7 @@ class RefreshTokenStorage:
                     await _confirm_target_writes(pipe)
                     return True
             except redis.WatchError:
-                continue
+                await _target_backoff(attempt)
             except redis.RedisError:
                 raise RuntimeError("OAuth refresh revocation failed") from None
         raise RuntimeError("OAuth refresh revocation did not commit")
@@ -937,10 +959,11 @@ class AccessTokenStorage:
         indexes = (f"{base}:jtis", f"{base}:refresh")
         totals = [0, 0]
         while True:
-            for _ in range(_TARGET_ATTEMPTS):
+            for attempt in range(_TARGET_ATTEMPTS):
                 try:
                     async with self.redis.pipeline(transaction=True) as pipe:
-                        await pipe.watch(pairs, *indexes)
+                        # Not ``pairs``: a publication of this owner also writes its indexes.
+                        await pipe.watch(*indexes)
                         rows = [await pipe.zrange(key, 0, _TARGET_BATCH_SIZE - 1, withscores=True) for key in indexes]
                         member_deadline = await pipe.zscore(pairs, client_uid)
                         if not any(rows):
@@ -968,6 +991,7 @@ class AccessTokenStorage:
                     # a partial EXEC. The confirmed writes are idempotent on a later retry.
                     complete = await self._advance_target_batch(pairs, client_uid, indexes, rows)
                 except redis.WatchError:
+                    await _target_backoff(attempt)
                     continue
                 for family, count in enumerate(confirmed):
                     totals[family] += count
@@ -1033,7 +1057,7 @@ class AccessTokenStorage:
     async def _advance_target_batch(self, pairs: str, owner: str, indexes, rows) -> bool:
         """Advance only a confirmed batch and retire its pair when both indexes are drained."""
         async with self.redis.pipeline(transaction=True) as pipe:
-            await pipe.watch(pairs, *indexes)
+            await pipe.watch(*indexes)
             complete = True
             for key, entries in zip(indexes, rows):
                 if entries != await pipe.zrange(key, 0, _TARGET_BATCH_SIZE - 1, withscores=True):

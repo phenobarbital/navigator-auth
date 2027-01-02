@@ -246,7 +246,9 @@ async def test_device_nonce_race() -> None:
     await provider.device_code_storage.save(dc)
     assert (await _stored(provider, dc)).status == DeviceCodeStatus.PENDING
     assert not grants and not provider.code_storage._codes
-    app.audit.assert_not_awaited()
+    # Refused device requests are audited; no consent was recorded.
+    assert {call.args[1].event for call in app.audit.await_args_list} == {"oauth.token.refused"}
+    app.audit.reset_mock()
 
     # Competing approvals: one winner, one carrier, one consent, one event.
     nonces = [await _device_review(provider, app, dc) for _ in range(2)]

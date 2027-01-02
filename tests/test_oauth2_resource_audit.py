@@ -485,3 +485,48 @@ async def test_transport_failure_and_stuck_shutdown(logs, monkeypatch) -> None:
     assert stuck.oauth_stats()["timeouts"] == 1
     assert CANARY not in repr(logs)
     assert any("OAuth audit undelivered" in line for line in logs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode,allowed,expected",
+    [
+        ("enforce", False, ["oauth.token.refused"]),
+        ("audit", True, ["oauth.policy.would_refuse"]),
+    ],
+)
+async def test_policy_refusals_outside_the_token_endpoint(monkeypatch, mode, allowed, expected) -> None:
+    """Browser and device handlers publish each refusal once, and declined consent."""
+    from types import SimpleNamespace
+
+    from navigator_auth.backends.oauth2 import backend, resources
+    from navigator_auth.backends.oauth2.resources import ResourceDecision
+
+    monkeypatch.setattr(resources, "OAUTH_RESOURCE_ENFORCEMENT", mode)
+    published: list = []
+
+    class Provider(backend.Oauth2Provider):
+        async def _audit_dcr_event(self, app, event, tenant_id, fields):
+            published.append((event, fields["reason"]))
+
+    client = SimpleNamespace(client_id="client", tenant_id=1)
+    decision = ResourceDecision(
+        tenant_id=1,
+        client_uid="client",
+        resource="https://service.example/api",
+        allowed=allowed,
+        checked=False,
+        reason="not_granted",
+        resource_id=None,
+        name=None,
+    )
+
+    @backend._audited_policy("authorization_code")
+    async def handler(self, request):
+        backend._note_policy(client, decision.resource, decision)
+        backend._note_policy(client, decision.resource, decision)
+        backend._note_policy(client, decision.resource, reason="access_denied")
+        return "done"
+
+    assert await handler(Provider.__new__(Provider), SimpleNamespace(app={})) == "done"
+    assert published == [(name, "not_granted") for name in expected] + [("oauth.token.refused", "access_denied")]

@@ -298,3 +298,35 @@ async def test_publication_prunes_expired_rows_and_checks_index_type(store) -> N
     assert await redis.zrange(pair, 0, -1) == [uid]
     assert await redis.zrange(index, 0, -1) == [str(record.jti)]
     assert await access.revoke_resource_tokens(tenant, TARGET, client_uid=None) == (1, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [True, False], ids=["one-process", "many-processes"])
+async def test_concurrent_publishers_of_one_resource(store, monkeypatch, queued) -> None:
+    """Every publisher of a popular resource commits, whether or not a local queue helps it."""
+    redis, access, _, uid = store
+    tenant = int(uid[:7], 16) + 1
+    real_now = code_backend._redis_now_ms
+
+    async def slow_now(pipe) -> int:
+        await asyncio.sleep(0)  # let the other writers in between WATCH and EXEC
+        return await real_now(pipe)
+
+    monkeypatch.setattr(code_backend, "_redis_now_ms", slow_now)
+    if not queued:
+        monkeypatch.setattr(code_backend, "_PUBLISH_LOCKS", _NoQueue())
+    expires_at = datetime.now() + timedelta(minutes=2)
+    records = [_access_record(f"{uid}-{i % 3}", tenant, expires_at) for i in range(12)]
+    assert all(await asyncio.gather(*(access.save(record) for record in records)))
+    for record in records:
+        assert await access.get(record.jti) == record
+
+
+class _NoQueue(dict):
+    """Give every publisher its own lock, as separate worker processes would."""
+
+    def get(self, key, default=None):
+        return None
+
+    def __setitem__(self, key, value) -> None:
+        pass

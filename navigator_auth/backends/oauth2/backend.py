@@ -26,6 +26,7 @@ FEAT-094 changes (in task order):
 """
 
 import asyncio
+import functools
 from datetime import datetime, timedelta, timezone
 from typing import Any, NoReturn, Optional
 from collections.abc import AsyncIterator, Awaitable, Mapping
@@ -140,7 +141,7 @@ from ...mfa.login import SecondFactorGate, VerifyRefused
 from ...mfa.services import mfa_services_lease
 from ...mfa.types import TRUSTED_COOKIE, trusted_cookie_kwargs
 from ...mfa.exceptions import MfaStorageError
-from ...mfa.security import advisory_user_lock
+from ...mfa.security import acquire_bounded, advisory_user_lock
 from ...security_state.store import (
     SecurityStateError,
     current_generation,
@@ -405,6 +406,37 @@ _POLICY_PASSED: frozenset = frozenset({"allowed", "owner_pending", "enforcement_
 _POLLING_ERRORS: frozenset = frozenset({"authorization_pending", "slow_down"})
 #: Facts of the current token request, published once by ``token_request``.
 _MINT_AUDIT: ContextVar[Optional[dict]] = ContextVar("navigator_auth_oauth_mint_audit", default=None)
+
+
+#: Policy decisions of the current browser or device request, audited when its handler ends.
+_POLICY_AUDIT: ContextVar[Optional[list]] = ContextVar("navigator_auth_oauth_policy_audit", default=None)
+_DEVICE_GRANT: str = "urn:ietf:params:oauth:grant-type:device_code"
+
+
+def _note_policy(client: Any, resource: Optional[str], decision: Any = None, reason: Optional[str] = None) -> None:
+    """Record a policy decision, or an owner's refusal (``reason``), of the current request."""
+    notes = _POLICY_AUDIT.get()
+    if notes is not None:
+        notes.append((client, resource, decision, reason))
+
+
+def _audited_policy(grant_type: str):
+    """Publish a handler's policy refusals after it returns, outside every lock it held."""
+
+    def wrap(handler):
+        @functools.wraps(handler)
+        async def run(self, request):
+            notes: list = []
+            token = _POLICY_AUDIT.set(notes)
+            try:
+                return await handler(self, request)
+            finally:
+                _POLICY_AUDIT.reset(token)
+                await self._audit_policy(request, grant_type, notes)
+
+        return run
+
+    return wrap
 
 
 def _note_mint(**facts: Any) -> None:
@@ -1947,6 +1979,7 @@ class Oauth2Provider(BaseAuthBackend):
                 "grant_types": client.allowed_grant_types,
                 "scopes": self._registered_scopes(client),
                 "redirect_uris": client.redirect_uris,
+                "source_ip": self._client_source_ip(request),
             },
         )
         self.logger.info(
@@ -2028,6 +2061,7 @@ class Oauth2Provider(BaseAuthBackend):
     # authorize
     # ------------------------------------------------------------------
 
+    @_audited_policy("authorization_code")
     async def authorize(self, request: web.Request):
         """Start a Oauth2 Authorization Code Flow.
 
@@ -2216,13 +2250,53 @@ class Oauth2Provider(BaseAuthBackend):
         open and enforce refuses as unavailable.
         """
         arguments = {"resource": resource, "user_id": user_id, "device": False, "stage": stage}
+        decision = None
         if conn is None and resource is not None:
             try:
                 async with self._user_generation(request, user_id) as (locked, _generation):
-                    return await authorize_resource(locked, client, **arguments)
+                    decision = await authorize_resource(locked, client, **arguments)
             except (SecurityStateError, MfaStorageError) as err:
                 self.logger.warning(f"Oauth2: resource policy connection unavailable: {type(err).__name__}")
-        return await authorize_resource(conn, client, **arguments)
+        if decision is None:
+            decision = await authorize_resource(conn, client, **arguments)
+        _note_policy(client, resource, decision)
+        return decision
+
+    async def _audit_policy(self, request: web.Request, grant_type: str, notes: list) -> None:
+        """Publish each distinct refusal, would-refusal or lookup failure once."""
+        app = getattr(request, "app", None)
+        seen: set = set()
+        for client, resource, decision, reason in notes:
+            events = []
+            if reason is not None:
+                events.append(("oauth.token.refused", reason, "refused"))
+            elif decision.reason not in _POLICY_PASSED:
+                reason = decision.reason
+                if reason == REASON_UNAVAILABLE:
+                    events.append(("oauth.policy.lookup_unavailable", reason, "failed"))
+                elif resource_policy.OAUTH_RESOURCE_ENFORCEMENT == "audit":
+                    events.append(("oauth.policy.would_refuse", reason, "refused"))
+                if not decision.allowed:
+                    outcome = "failed" if reason == REASON_UNAVAILABLE else "refused"
+                    events.append(("oauth.token.refused", reason, outcome))
+            for event, why, outcome in events:
+                key = (event, getattr(client, "client_id", None), resource, why)
+                if key in seen:
+                    continue
+                seen.add(key)
+                await self._audit_dcr_event(
+                    app,
+                    event,
+                    getattr(client, "tenant_id", None),
+                    {
+                        "client_uid": getattr(client, "client_id", None),
+                        "grant_type": grant_type,
+                        "resource_id": getattr(decision, "resource_id", None),
+                        "resource": resource,
+                        "reason": why,
+                        "outcome": outcome,
+                    },
+                )
 
     def _policy_refusal(self, request: web.Request, decision, redirect_uri: str, state: str):
         """Map a refusing decision to its response; ``None`` when the request may continue.
@@ -2354,6 +2428,7 @@ class Oauth2Provider(BaseAuthBackend):
     # consent
     # ------------------------------------------------------------------
 
+    @_audited_policy("authorization_code")
     async def consent(self, request: web.Request):
         """Show one bound review (GET) and act on its decision (POST).
 
@@ -2385,6 +2460,7 @@ class Oauth2Provider(BaseAuthBackend):
                 params = {"error": "access_denied"}
                 if state:
                     params["state"] = state
+                _note_policy(client, data.get("resource") or None, reason="access_denied")
                 uri = self.prepare_url(redirect_uri, params=params)
                 self.redirect(uri)
 
@@ -3224,7 +3300,7 @@ class Oauth2Provider(BaseAuthBackend):
         if resource_policy.OAUTH_RESOURCE_ENFORCEMENT != "off":
             try:
                 pool = self._auth_pool(request)
-                holder = await asyncio.wait_for(pool.acquire(), timeout=auth_conf.AUTH_MFA_LOCK_TIMEOUT)
+                holder = await acquire_bounded(pool, auth_conf.AUTH_MFA_LOCK_TIMEOUT)
                 conn = await holder.__aenter__()
                 await conn.transaction()
                 limit = f"{max(int(auth_conf.AUTH_MFA_LOCK_TIMEOUT * 1000), 1)}ms"
@@ -4637,7 +4713,7 @@ class Oauth2Provider(BaseAuthBackend):
                     return False
                 await self._resolve_resource_owner(user_id)
             pool = self._auth_pool(request)
-            holder = await asyncio.wait_for(pool.acquire(), timeout=auth_conf.AUTH_MFA_LOCK_TIMEOUT)
+            holder = await acquire_bounded(pool, auth_conf.AUTH_MFA_LOCK_TIMEOUT)
             async with holder as conn:
                 decision = await authorize_resource(
                     conn,
@@ -4952,6 +5028,7 @@ class Oauth2Provider(BaseAuthBackend):
     # device_authorization (FEAT-094 TASK-034, RFC 8628 §3.1-3.2)
     # ------------------------------------------------------------------
 
+    @_audited_policy(_DEVICE_GRANT)
     async def device_authorization(self, request: web.Request):
         """POST /oauth2/device_authorization — RFC 8628 §3.1/§3.2.
 
@@ -5098,18 +5175,21 @@ class Oauth2Provider(BaseAuthBackend):
         decision = None
         if resource:
             try:
-                async with await self._auth_pool(request).acquire() as conn:
+                holder = await acquire_bounded(self._auth_pool(request), auth_conf.AUTH_MFA_LOCK_TIMEOUT)
+                async with holder as conn:
                     decision = await authorize_resource(conn, client, **arguments)
             except Exception as err:  # pylint: disable=W0703
                 self.logger.warning(f"Oauth2: resource policy connection unavailable: {type(err).__name__}")
         if decision is None:
             decision = await authorize_resource(None, client, **arguments)
+        _note_policy(client, resource, decision)
         return decision
 
     # ------------------------------------------------------------------
     # device_verification (FEAT-094 TASK-035, RFC 8628 §3.3)
     # ------------------------------------------------------------------
 
+    @_audited_policy(_DEVICE_GRANT)
     async def device_verification(self, request: web.Request):
         """Review or decide a live device. Validate session, owner, nonce and permissions."""
 
@@ -5340,6 +5420,7 @@ class Oauth2Provider(BaseAuthBackend):
                 except Exception:
                     return await device_error(503, "Device decision is temporarily unavailable.", typed_code)
                 if published:
+                    _note_policy(client, dc.resource, reason="access_denied")
                     try:
                         return await render("oauth/device_denied.html", {})
                     except Exception:
