@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-157 — Auth and API-key fixes from the ledger, second group
 **Spec**: `sdd/specs/navigator-auth-auth-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -198,10 +198,16 @@ that is not so in practice, log in again for the second case.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-472
+- Feature: navigator-auth-auth-tech-debt-2
+- Implementation SHA: 7d1f89be1f0aabf595f9cc9aa828c640eae4e828
+- Closed at (UTC): 2027-01-02T11:32:32+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| reuse | R6, two expressions in navigator_auth/auth.py reusing row_owner_id |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 294.5s · Tokens: n/a |
