@@ -27,7 +27,7 @@ defect of an earlier task and is reported, not patched around.
 - The integration tests of spec §4 that no earlier task wrote (list in the Test Specification).
 
 **SCOPE ADDITION (owner approved 2027-01-02; overrides every "no production code" statement in this file, for these
-two fixes only)**:
+four fixes only)**:
 
 1. `navigator_auth/handlers/recovery/revoke.py`, `SessionRevoker._drop_ticket_sessions`: a candidate whose `session:`
    value exists but `_decode_row` cannot decode is not proof of a match, but it is incomplete cleanup (spec §3 M7).
@@ -40,6 +40,21 @@ two fixes only)**:
    middleware rejections (CSRF 403, auth 401), carries `Cache-Control: no-store` (spec §2, AC12). Use an
    `app.on_response_prepare` hook limited to those paths, beside `apply_invitation_headers`. Test:
    `test_gen_token_responses_are_no_store` (live: CSRF 403 and unauthenticated 401, both verbs).
+
+3. `navigator_auth/auth.py`, `_logout_impersonation`, cookie-only path (AC9; owner approved 2027-01-02): the storage
+   swallows Redis read errors, so a session that did not load is not proof there is none. When a session cookie is
+   present (`_cookie_session_id`) and `get_session` raised or returned nothing, read `session:{sid}` directly with
+   `_session_redis_client()`. Raise `web.HTTPServiceUnavailable` if that read fails, or if it finds a readable
+   (decodable mapping) row the normal load missed. An absent or undecodable row keeps today's behaviour.
+   Test: `test_cookie_logout_read_failure_is_not_success` (503, record not ended, cookie session kept).
+4. `navigator_auth/auth.py`, `_auth_middleware`, excluded-route branch (spec §3 M6; owner approved 2027-01-02): when a
+   presented impersonation credential (dedicated JWT, or ticket bearer with `act`/`impersonation_id`) is refused,
+   whatever the reason, and the request carries a session cookie, answer `web.HTTPUnauthorized` instead of running
+   the handler. The ticket branch sits inside `except Exception: pass`, so raise outside it, as `outage` is. Without a
+   cookie, and for ordinary invalid bearers, behaviour is unchanged. EXCEPT the v1 logout route (`/api/v1/logout`,
+   GET and POST): it keeps its 202 no-op for invalid credentials (spec §3 M6) and must not answer 401 here.
+   Test: `test_refused_impersonation_with_cookie_on_excluded_route` (401 for both kinds; v1 logout still 202).
+   If an existing test asserts the old fallback, update it and report it.
 
 **Test text corrections (under the owner rule, from a read-only audit; these override the Blueprint)**:
 - `test_transition_revocation`: `end_reason` is always `revoked` (the CHECK constraint has no transition names).
@@ -63,6 +78,7 @@ two fixes only)**:
 | `tests/test_impersonation_tokens.py` | MODIFY | bus and audit integration tests |
 | `navigator_auth/handlers/recovery/revoke.py` | MODIFY | report undecodable ticket sessions (scope addition 1) |
 | `navigator_auth/handlers/__init__.py` | MODIFY | no-store on both gen_token routes (scope addition 2) |
+| `navigator_auth/auth.py` | MODIFY | logout read failure and refused token on excluded routes (scope additions 3, 4) |
 
 ---
 
@@ -131,7 +147,7 @@ async def _cookie_of(env, ticket) -> dict
 ```
 
 ### Does NOT Exist
-- ~~a fix in `navigator_auth/` beyond the two of the scope addition~~ — report the failing criterion instead
+- ~~a fix in `navigator_auth/` beyond the four of the scope addition~~ — report the failing criterion instead
 - ~~`pytest --timeout`~~ — the plugin is not installed; bound a run with the shell `timeout` command
 - ~~deleting rows the fixture did not create~~ — clean up by the fixture's own user ids and usernames only
 - ~~a real message broker~~ — `attach_bus` is tested with an in-process object that has an async `emit(event_type, payload)`
@@ -159,6 +175,10 @@ async def _cookie_of(env, ticket) -> dict
     },
     {
       "path": "navigator_auth/handlers/__init__.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "navigator_auth/auth.py",
       "action": "MODIFY"
     }
   ],
@@ -277,7 +297,7 @@ async def _cookie_of(env, ticket) -> dict
 
 - [ ] Every integration test named in spec §4 exists and passes, or its failure is reported with the criterion and the task it belongs to
 - [ ] The fixture leaves no user, group membership, impersonation row or Redis key behind
-- [ ] Under `navigator_auth/` only the two files of the scope addition change, each with its test
+- [ ] Under `navigator_auth/` only the three files of the scope addition change, each fix with its test
 - [ ] The FEAT-146 tests of `tests/test_troctoken_impersonation.py` pass unchanged
 - [ ] Every Validation Command below passes (or reports a skip for a missing live service)
 - [ ] No public symbol, file or dependency beyond the "Files to Create / Modify" table
