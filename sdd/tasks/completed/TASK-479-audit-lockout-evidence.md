@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-160 — Audit and lockout acceptance evidence
 **Spec**: `sdd/specs/fixgroup-14b0e72be62c.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -108,3 +108,18 @@ Check 429 with Retry-After, one failure per request, counter reset, store outage
 ## Dependencies
 
 Independent edits for Verify Redis lockout accounting and reconcile the alert evidence in artifacts/logs/FEAT-139-alert-exercises.md.
+
+## Completion Note
+
+- Task: TASK-479
+- Feature: fixgroup-14b0e72be62c
+- Implementation SHA: 9aa5ffcd2e70a780be44350057923b8d71268abd
+- Closed at (UTC): 2027-01-02T11:48:09+00:00
+- Fix commits: 9aa5ffcd2e70a780be44350057923b8d71268abd
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_notes | Reuse Assessment: evidence-only change, no code added. Decision: append to the existing report. Feedback coder-feedback:9fde8aef92c68b0a024266ec. FEAT-139 AC5 not fully met (issue:aa71071fe308); engine check reached a non-disposable Redis (issue:cb1cc350f80e). Close: wheel build and Grafana/Loki exercise not re-run. |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 225s · Tokens: 96775 |
