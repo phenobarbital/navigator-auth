@@ -58,7 +58,7 @@
       "feature_id": "FEAT-158",
       "feature": "abac-pdp-tech-debt-2",
       "spec": "sdd/specs/abac-pdp-tech-debt-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "M",
       "depends_on": [
@@ -68,8 +68,9 @@
       "parallelism_notes": "Shares navigator_auth/abac/pdp.py with TASK-475",
       "assigned_to": null,
       "started_at": "2027-01-02T11:35:02+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-476-reload-reader-cleanup.md"
+      "completed_at": "2027-01-02T11:40:52+00:00",
+      "file": "sdd/tasks/completed/TASK-476-reload-reader-cleanup.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-477",
