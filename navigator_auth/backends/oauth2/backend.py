@@ -3199,7 +3199,9 @@ class Oauth2Provider(BaseAuthBackend):
         if decision is None or decision.allowed:
             return None
         if decision.reason == REASON_UNAVAILABLE:
-            return self._error_response("temporarily_unavailable", "Token issuance temporarily unavailable.", status=503)
+            return self._error_response(
+                "temporarily_unavailable", "Token issuance temporarily unavailable.", status=503
+            )
         self.logger.warning(f"OAuth2 resource policy refused client {decision.client_uid}: {decision.reason}")
         if decision.reason in ("gate_denied", "owner_required"):
             return self._error_response("invalid_grant", "Access for this user has been withdrawn.")
@@ -3351,9 +3353,7 @@ class Oauth2Provider(BaseAuthBackend):
             return "PKCE required for public clients."
         return None
 
-    async def _handle_authorization_code(
-        self, payload, request, *, device_origin: bool = False, device: Any = None
-    ):
+    async def _handle_authorization_code(self, payload, request, *, device_origin: bool = False, device: Any = None):
         """Handle authorization_code grant.
 
         B1: expires_in is int seconds.
