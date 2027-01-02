@@ -41,6 +41,16 @@ two fixes only)**:
    `app.on_response_prepare` hook limited to those paths, beside `apply_invitation_headers`. Test:
    `test_gen_token_responses_are_no_store` (live: CSRF 403 and unauthenticated 401, both verbs).
 
+**Test text corrections (under the owner rule, from a read-only audit; these override the Blueprint)**:
+- `test_transition_revocation`: `end_reason` is always `revoked` (the CHECK constraint has no transition names).
+- `test_jwt_sees_what_the_user_sees`: assert the fields `USER_MAPPING` maps; assert `groups` only if the fixture maps it.
+- `test_jwt_is_refused_where_ticket_sessions_are`: for `APIKeyAuth.check_credentials` assert the decline described above.
+- Write every row to the full spec §4 wording, including: BasicAuth alone as well as with the other backends,
+  `session.decode("user")` and permissions; POST and DELETE, API key with cookie, partner and conflicting actor;
+  unknown issuer with and without APIKeyAuth, resource routes, challenge, scope and precedence; sibling
+  impersonations surviving a partial end; bus replacement, channels, delivery counts and unrelated forwarding
+  flags; failing audit and no secrets in logs.
+
 **NOT in scope**: any other change under `navigator_auth/`. If a test cannot pass without one, stop and report which acceptance criterion fails and where.
 
 ---
