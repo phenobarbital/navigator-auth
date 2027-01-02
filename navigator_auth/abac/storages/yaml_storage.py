@@ -104,6 +104,11 @@ class YAMLStorage(AbstractStorage):
     async def reload(self) -> list[dict]:
         """Stage every YAML file and report all failures together.
 
+        Each document must be a mapping with a ``policies`` list. An explicit
+        ``policies: []`` clears that file's policies. Empty documents, missing
+        or malformed lists, and explicit null tenant IDs reject the reload and
+        leave the cached policies in place.
+
         Returns:
             Freshly loaded list of policy dicts.
 
@@ -268,8 +273,8 @@ class YAMLStorage(AbstractStorage):
             errors: Optional accumulator enabling strict reload validation.
 
         Returns:
-            Parsed policy dictionaries. Invalid entries are omitted only in
-            tolerant startup mode.
+            Parsed policy dictionaries. Invalid entries are reported to the
+            accumulator during strict reload, which discards the staged rows.
         """
         strict = errors is not None
         try:
@@ -316,6 +321,14 @@ class YAMLStorage(AbstractStorage):
                     raise ValueError("policy entry must have a name")
                 effect_str = policy_data.get('effect', default_effect)
                 effect = 'ALLOW' if effect_str.lower() == 'allow' else 'DENY'
+
+                tenant_keys = ("org_id", "client_id")
+                null_scope = any(
+                    key in policy_data and policy_data[key] is None
+                    for key in tenant_keys
+                )
+                if null_scope and (strict or effect == "ALLOW"):
+                    raise ValueError("Tenant IDs cannot be null")
 
                 raw_subjects = raw_subjects_value or {}
                 unreadable_subjects = None
@@ -386,9 +399,14 @@ class YAMLStorage(AbstractStorage):
                     policy_dict.update(
                         {key: policy_data[key] for key in ('objects', 'type') if policy_data.get(key)}
                     )
-                # Tenant scope: without it the adapter makes the policy global.
+                # Tolerant startup keeps a DENY across the null axis while
+                # retaining any explicit scope on the other axis.
                 policy_dict.update(
-                    {key: policy_data[key] for key in ('org_id', 'client_id') if key in policy_data}
+                    {
+                        key: policy_data[key]
+                        for key in tenant_keys
+                        if policy_data.get(key) is not None
+                    }
                 )
                 # PolicyAdapter decides what to do with restrictions the engine
                 # cannot enforce, so every one of them must reach it.
@@ -401,7 +419,8 @@ class YAMLStorage(AbstractStorage):
                 # A subject field nobody reads, or a second context/environment that
                 # differs, is a restriction that would be lost: report it as a condition, so
                 # the adapter skips an ALLOW and keeps a DENY.
-                # A blank field with nobody else included would mean "everyone".
+                # A blank subject field, including exclude_users, is a lost
+                # restriction when there are no positive subjects.
                 included = subjects['groups'] or subjects['users'] or subjects['roles']
                 recognized_subject_keys = set(YAMLStorage._SUBJECT_KEYS)
                 if constrained:
