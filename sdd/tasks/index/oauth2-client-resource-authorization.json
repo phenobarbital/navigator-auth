@@ -305,7 +305,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -319,8 +319,9 @@
       "parallelism_notes": "Race approvals in isolated sessions and device stores. Relies on device CAS and v3 carriers from TASK-443. Uses device policy in authorize_resource from TASK-446. Uses exact consent buckets from TASK-447. Uses safe gate and consent events wired by TASK-449. Shares backend.py and exercises browser approval from TASK-452.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:51:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-453-oauth-device-review.md"
+      "completed_at": "2027-01-02T01:14:00+00:00",
+      "file": "sdd/tasks/completed/TASK-453-oauth-device-review.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-454",

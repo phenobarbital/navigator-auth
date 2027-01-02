@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-443, TASK-446, TASK-447, TASK-449, TASK-452
@@ -312,4 +312,15 @@ Verify per-target scope subsets and prompt, concurrent tabs, missing or tampered
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-453
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: 1b3635d7a1cac5b03792d22b3c7bdd888349c797
+- Closed at (UTC): 2027-01-02T01:14:00+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet (gpt-6.2-sol made an empty attempt 1) · Attempts: 2 · Duration: 504s · Tokens: 187287 |
