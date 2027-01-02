@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-155 — BasicAuth ended-session enforcement in middleware and credential check
 **Spec**: `sdd/specs/backends-basic-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-467
@@ -201,4 +201,14 @@ async def test_check_credentials_keeps_multi_device_basic_logins(live_app: TestC
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented directly by the worker (commit `fe92a20a`), outside the sdd-coder engine, with the owner's explicit approval.
+
+- Reuse Assessment | fallback-row rejection | `b5468209` | sole caller `BasicAuth.check_credentials`.
+- Decision | R6 | `_live_session` predicate, one clause added at the existing site.
+- **Host verification pending**: `tests/test_basic_auth.py` and `tests/test_troctoken_impersonation.py`, including the two new
+  `test_check_credentials_*` tests; prerequisite: PostgreSQL (with Redis).
+- **Lint**: no errors; formatting of `basic.py` skipped (`out_of_scope`), Ruff not configured.
+- Close | nothing omitted | new tests not run | mixed password then passkey/token-exchange login, `issue:9ee62bdec35b`.
+- **Host verification (supersedes "pending" above)**: run by the owner outside the sandbox, with live services, on the feature
+  worktree after the review fix: `test_basic_auth` 204 passed 1 skipped, `test_auth_middleware_exempt_userdata` 2 passed,
+  `test_mfa_review_fixes_oauth2` 17 passed, `test_troctoken_impersonation` 69 passed, `test_session_invalidation` 34 passed.

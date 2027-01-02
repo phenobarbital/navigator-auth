@@ -767,6 +767,9 @@ class BasicAuth(BaseAuthBackend):
     async def _live_session(self, request: web.Request, claims: dict) -> Optional[SessionData]:
         """Return the stored session a token names, or None when it ended or is not that token's.
 
+        Preserves multi-device logins sharing a ``session_id`` while rejecting
+        fallback rows that carry no ``login_generation`` when ``claims`` has one.
+
         Args:
             request: The credential check request.
             claims: The verified claims of its bearer token.

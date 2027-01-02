@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2027-01-01T02:30:00Z",
-  "completed_at": null,
+  "completed_at": "2027-01-01T22:39:34+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -40,16 +40,17 @@
       "feature_id": "FEAT-155",
       "feature": "backends-basic-fixes-2",
       "spec": "sdd/specs/backends-basic-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: modifies navigator_auth/auth.py and appends middleware integration tests to tests/test_basic_auth.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-467-middleware-ended-session-guard.md"
+      "started_at": "2027-01-01T04:20:34+00:00",
+      "completed_at": "2027-01-01T22:38:42+00:00",
+      "file": "sdd/tasks/completed/TASK-467-middleware-ended-session-guard.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-468",
@@ -58,7 +59,7 @@
       "feature_id": "FEAT-155",
       "feature": "backends-basic-fixes-2",
       "spec": "sdd/specs/backends-basic-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -67,9 +68,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-467: serialized because both TASK-467 and TASK-468 append tests to tests/test_basic_auth.py; no code-symbol dependency between navigator_auth/auth.py and navigator_auth/backends/basic.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-468-basic-live-session-fallback-guard.md"
+      "started_at": "2027-01-01T04:20:34+00:00",
+      "completed_at": "2027-01-01T22:39:24+00:00",
+      "file": "sdd/tasks/completed/TASK-468-basic-live-session-fallback-guard.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-469",
@@ -78,7 +80,7 @@
       "feature_id": "FEAT-155",
       "feature": "backends-basic-fixes-2",
       "spec": "sdd/specs/backends-basic-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -88,9 +90,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-467: documents the 401 session_ended refusal and fresh fallback session id in navigator_auth/auth.py. TASK-468: documents the login_generation presence check in navigator_auth/backends/basic.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-469-session-invalidation-documentation.md"
+      "started_at": "2027-01-01T04:20:34+00:00",
+      "completed_at": "2027-01-01T22:39:34+00:00",
+      "file": "sdd/tasks/completed/TASK-469-session-invalidation-documentation.md",
+      "verification": "verified"
     }
   ]
 }

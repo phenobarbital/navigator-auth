@@ -2492,6 +2492,124 @@ async def test_login_answers_429_when_login_codes_are_limited(live_app: TestClie
     assert (await response.json())["error"] == "rate_limited"
 
 
+async def test_middleware_refuses_basic_token_after_cookie_logout(live_app: TestClient, monkeypatch):
+    """After cookie logout, an unrevoked Basic bearer cannot revive the session."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    old_sid = data[SESSION_ID]
+
+    logout_resp = await live_app.post("/api/v1/logout", json={}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert logout_resp.status == 202, await logout_resp.text()
+
+    resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(data["token"]))
+    assert resp.status == 401, await resp.text()
+    assert (await resp.json()).get("code") == "session_ended"
+    assert not await conn.exists(f"session:{old_sid}")
+
+
+async def test_middleware_refuses_basic_token_after_session_deleted(live_app: TestClient):
+    """Deleting a Basic session makes protected routes refuse the bearer."""
+    data = await _login(live_app)
+    conn = await _session_redis(live_app)
+    sid = data[SESSION_ID]
+    await conn.delete(f"session:{sid}")
+
+    live_app.session.cookie_jar.clear()
+    resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(data["token"]))
+    assert resp.status == 401, await resp.text()
+    assert (await resp.json()).get("code") == "session_ended"
+    assert not await conn.exists(f"session:{sid}")
+
+
+@pytest.mark.parametrize("failure", ["read", "ping"])
+async def test_middleware_basic_token_session_store_outage_is_503(live_app: TestClient, monkeypatch, failure: str):
+    """Either a session read exception or a failed Redis probe returns 503."""
+    import redis.asyncio as aioredis
+
+    data = await _login(live_app)
+    conn = await _session_redis(live_app)
+    await conn.delete(f"session:{data[SESSION_ID]}")
+
+    if failure == "read":
+        monkeypatch.setattr("navigator_auth.auth.get_session", AsyncMock(side_effect=RuntimeError("simulated outage")))
+    else:
+        monkeypatch.setattr(aioredis.Redis, "ping", AsyncMock(side_effect=RuntimeError("simulated outage")))
+
+    live_app.session.cookie_jar.clear()
+    resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(data["token"]))
+    assert resp.status == 503, await resp.text()
+    assert resp.reason == "Session storage unavailable"
+
+
+async def test_middleware_fallback_session_never_reuses_ended_session_id(live_app: TestClient, monkeypatch):
+    """A non-Basic bearer creates a fresh fallback session and keeps its claims."""
+    auth = live_app.server.app["auth"]
+    login = await _login(live_app)
+    conn = await _session_redis(live_app)
+    old_sid = f"ended-{secrets.token_hex(8)}"
+    claims = {
+        "user": login["user_id"],
+        "username": TEST_USERNAME,
+        "user_id": login["user_id"],
+        SESSION_KEY: TEST_USERNAME,
+        SESSION_ID: old_sid,
+    }
+    token, _, _, _ = auth._idp.create_token(data=claims)
+    _, original_payload = auth._idp.decode_token(code=token)
+    storage = auth.session.storage
+    get_session = AsyncMock(wraps=storage.get_session)
+    monkeypatch.setattr(storage, "get_session", get_session)
+    # The user keeps a live session, indexed under their identity: the fallback must not attach to it.
+    live_sid = login[SESSION_ID]
+    assert await conn.exists(f"user:{TEST_USERNAME}")
+    live_row = await conn.get(f"session:{live_sid}")
+
+    live_app.session.cookie_jar.clear()
+    resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(token))
+    assert resp.status == 200, await resp.text()
+    body = await resp.json()
+    new_sid = body.get(SESSION_ID)
+    assert new_sid and new_sid not in (old_sid, live_sid)
+    assert await conn.get(f"session:{live_sid}") == live_row
+
+    live_app.session.cookie_jar.clear()
+    again = await live_app.get(SESSION_INFO_URL, headers=_bearer(token))
+    assert again.status == 200, await again.text()
+    assert (await again.json()).get(SESSION_ID) == new_sid
+    try:
+        assert not await conn.exists(f"session:{old_sid}")
+        stored = storage._decoder(await conn.get(f"session:{new_sid}"))
+        assert "login_generation" not in stored
+        request = get_session.await_args.args[0]
+        assert request["userdata"] == original_payload
+    finally:
+        await conn.delete(f"session:{new_sid}")
+
+
+async def test_check_credentials_rejects_fallback_row_without_login_generation(live_app: TestClient):
+    """A stored row matching identity and sid but lacking login_generation is rejected for a Basic token."""
+    login = await _login(live_app)
+    redis = await _session_redis(live_app)
+    storage = live_app.server.app["auth"].session.storage
+    key = f"session:{login[SESSION_ID]}"
+    row = storage._decoder(await redis.get(key))
+    row.pop("login_generation", None)
+    await redis.set(key, storage._encoder(row), ex=60)
+
+    assert (await _check_credentials(live_app, login["token"])).status == 401
+    await redis.delete(key)
+
+
+async def test_check_credentials_keeps_multi_device_basic_logins(live_app: TestClient):
+    """A second Basic login on the shared session_id does not invalidate the first device on check_credentials."""
+    first = await _login(live_app)
+    second = await _login(live_app)
+    assert first[SESSION_ID] == second[SESSION_ID]
+    assert first["login_generation"] != second["login_generation"]
+
+    assert (await _check_credentials(live_app, first["token"])).status == 200
+    assert (await _check_credentials(live_app, second["token"])).status == 200
 # ---------------------------------------------------------------------------
 # FEAT-154 TASK-463 — possession logout and one owner rule
 # ---------------------------------------------------------------------------
