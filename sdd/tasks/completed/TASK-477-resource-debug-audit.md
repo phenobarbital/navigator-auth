@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-158 — Tenant policy reload and decision diagnostics
 **Spec**: `sdd/specs/abac-pdp-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-476
@@ -127,3 +127,17 @@ Spy on _debug_authorization and auditlog in the existing local PDP fixture. Asse
 ## Dependencies
 
 Shares navigator_auth/abac/pdp.py with TASK-476.
+
+## Completion Note
+
+- Task: TASK-477
+- Feature: abac-pdp-tech-debt-2
+- Implementation SHA: 0b21fe1ae8e9c61e0bb5dfb40232269576553648
+- Closed at (UTC): 2027-01-02T11:44:20+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 139.635s · Tokens: n/a |
