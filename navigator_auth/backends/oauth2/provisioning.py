@@ -111,6 +111,11 @@ def build_static_client(
 async def insert_oauth_client(conn: Any, client: OAuthClient) -> int:
     """Insert ``client`` into oauth_clients on a raw asyncpg connection.
 
+    Nothing is committed here: the caller's transaction also holds the bindings.
+
+    Returns:
+        The registration primary key, ``oauth_client_id``.
+
     Raises:
         ClientProvisioningError: the tenant or the user does not exist.
     """
@@ -156,3 +161,27 @@ async def insert_oauth_client(conn: Any, client: OAuthClient) -> int:
     if result is None:
         raise ClientProvisioningError("client insertion did not return an id")
     return int(result)
+
+
+async def insert_client_bindings(
+    conn: Any, tenant_id: int, oauth_client_id: int, resource_ids: Sequence[int], actor: str
+) -> None:
+    """Grant validated resources to a new registration inside the caller's transaction.
+
+    Args:
+        conn: The connection that inserted the registration.
+        tenant_id: Tenant that owns the registration and every resource.
+        oauth_client_id: Key returned by :func:`insert_oauth_client`.
+        resource_ids: Resources already checked and locked by the caller.
+        actor: Authenticated database principal.
+    """
+    table = qualified(AUTH_DB_SCHEMA, "oauth_client_resources")
+    for resource_id in resource_ids:
+        await conn.execute(
+            f"INSERT INTO {table} (tenant_id, oauth_client_id, resource_id, status, actor) "
+            "VALUES ($1, $2, $3, 'granted', $4)",
+            tenant_id,
+            oauth_client_id,
+            resource_id,
+            actor,
+        )
