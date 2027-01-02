@@ -56,6 +56,20 @@ four fixes only)**:
    Test: `test_refused_impersonation_with_cookie_on_excluded_route` (401 for both kinds; v1 logout still 202).
    If an existing test asserts the old fallback, update it and report it.
 
+**Repair after the live run (372/381 passed; owner approved 2027-01-02)**:
+- `session:` ids are reused per user (`user:{identity}` in navigator-session), so a second login of the same user
+  replaces the row and its `login_generation`; the earlier bearer is then correctly refused with 403 by
+  `_impersonation_issuer`. Every test that logs the actor in again must issue and end with the CURRENT login's
+  bearer (or log in before taking it). This also applies to refusal matrices that currently pass only because the
+  bearer is stale: each refusal must be shown with a credential whose valid counterpart succeeds.
+- `test_jwt_stores_nothing`: the actor's stored row changed across the issue call; cause unknown. Make one ordinary
+  authenticated request with the actor's bearer before taking the baseline, keep the comparison across the issue
+  and across the JWT requests, and make the assertion message name the changed keys/fields. Do not drop either
+  comparison. If it still differs, that is a finding to report, not something to adapt the test to.
+- `tests/test_session_invalidation.py::test_revoke_one_impersonation`: with scope addition 1 the successful retry
+  reports `failures == ["session_delete"]` because of the undecodable candidate. Assert that, and that the
+  undecodable sid stays in both owner sets; keep every other assertion. Change nothing else in that file.
+
 **Test text corrections (under the owner rule, from a read-only audit; these override the Blueprint)**:
 - `test_transition_revocation`: `end_reason` is always `revoked` (the CHECK constraint has no transition names).
 - `test_jwt_sees_what_the_user_sees`: assert the fields `USER_MAPPING` maps; assert `groups` only if the fixture maps it.
@@ -79,6 +93,7 @@ four fixes only)**:
 | `navigator_auth/handlers/recovery/revoke.py` | MODIFY | report undecodable ticket sessions (scope addition 1) |
 | `navigator_auth/handlers/__init__.py` | MODIFY | no-store on both gen_token routes (scope addition 2) |
 | `navigator_auth/auth.py` | MODIFY | logout read failure and refused token on excluded routes (scope additions 3, 4) |
+| `tests/test_session_invalidation.py` | MODIFY | only `test_revoke_one_impersonation` (owner approved 2027-01-02) |
 
 ---
 
@@ -179,6 +194,10 @@ async def _cookie_of(env, ticket) -> dict
     },
     {
       "path": "navigator_auth/auth.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/test_session_invalidation.py",
       "action": "MODIFY"
     }
   ],
