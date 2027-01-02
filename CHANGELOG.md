@@ -1,3 +1,14 @@
+# Unreleased
+
+## Features
+
+- **An API key can be sent as `Authorization: Bearer` (FEAT-153).** Creating or
+  rotating a key now also returns a `jwt`. It is accepted on the same opted-in
+  API-key resource routes as the header and query forms, uses a signing key
+  derived from `AUTH_DEVICE_API_KEY`, and follows the key's expiry, revocation,
+  and rotation grace. Run `navauth self upgrade` before deploying; identity
+  migration `012` adds `auth.api_keys.jti`.
+
 # 1.2.1
 
 ## Fixes

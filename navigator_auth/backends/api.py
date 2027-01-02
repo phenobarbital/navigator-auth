@@ -18,6 +18,7 @@ import orjson
 from aiohttp import web
 from navigator_session import get_session
 from ..authorizations._client_ip import get_client_ip, parse_proxies
+from ..libs.apikey_jwt import decode_apikey_jwt, is_apikey_jwt
 from ..libs.cipher import Cipher
 from ..libs.json import json_encoder
 from ..exclusions import route_marked
@@ -150,15 +151,20 @@ class APIKeyAuth(BaseAuthBackend):
 
     @staticmethod
     def _explicit_key(request: web.Request) -> tuple[str | None, str | None]:
-        """Return (transport, key) of ``X-API-KEY``, else of ``?apikey=``; (None, None) without either."""
+        """Select an API key from ``X-API-KEY``, ``?apikey=``, or a typed bearer, in that order."""
         if "X-API-KEY" in request.headers:
             return "header", request.headers.get("X-API-KEY")
         if "apikey" in request.rel_url.query:
             return "query", request.rel_url.query["apikey"]
+        authorization = request.headers.getall(hdrs.AUTHORIZATION, [])
+        if len(authorization) == 1:
+            words = authorization[0].split(None, 1)
+            if len(words) == 2 and words[0].lower() == "bearer" and is_apikey_jwt(words[1].strip()):
+                return "bearer", words[1].strip()
         return None, None
 
     def resource_key(self, request: web.Request, *, basic: bool) -> tuple[str | None, str | None]:
-        """Return (transport, key) for a resource route: "header", "query" or "basic"; (None, None) when absent.
+        """Return the resource key and its header, query, bearer or Basic transport as (transport, key).
 
         Raises:
             web.HTTPUnauthorized: Duplicate headers, an empty explicit key, a repeated query key,
@@ -276,7 +282,10 @@ class APIKeyAuth(BaseAuthBackend):
         )
 
     def _decode_key(self, token: str) -> Optional[dict]:
-        """Return {"user_id", "device_id"} from an API key, or None when it is not one."""
+        """Decode an opaque key or verify a typed bearer JWT, returning claims or None."""
+        if is_apikey_jwt(token):
+            # A typed token is verified as a JWT or refused.
+            return decode_apikey_jwt(token)
         try:
             payload = orjson.loads(self.cipher.decode(token))
             return {"user_id": int(payload["user_id"]), "device_id": str(UUID(str(payload["device_id"])))}
@@ -290,7 +299,7 @@ class APIKeyAuth(BaseAuthBackend):
         """
         live = "" if any_state else " AND revoked = FALSE"
         sql = f"""
-         SELECT user_id, name, device_id, api_key, duration_days, expires_at,
+         SELECT user_id, name, device_id, api_key, jti, duration_days, expires_at,
                 (expires_at <= now()) AS expired
          FROM auth.api_keys WHERE user_id = $1 AND device_id = $2{live}
         """
@@ -331,10 +340,16 @@ class APIKeyAuth(BaseAuthBackend):
             raise self._refusal(503, "unavailable", "Authentication temporarily unavailable") from err
         # Decrypting to a live row is not enough: the key must be the issued one, when the row stores it.
         stored = row.pop("api_key", None) if row else None
-        if row is None or (stored and not hmac.compare_digest(stored.encode(), token.encode())):
+        stored_jti = row.pop("jti", None) if row else None
+        if "jti" in payload:
+            # A JWT must match the jti issued with the row.
+            issued = bool(stored_jti) and hmac.compare_digest(stored_jti.encode(), payload["jti"].encode())
+        else:
+            issued = not stored or hmac.compare_digest(stored.encode(), token.encode())
+        if row is None or not issued:
             raise _coded(InvalidAuth("API Key: Invalid Token", status=401), "apikey_invalid")
         request[_APIKEY_ROW]["name"] = row["name"]
-        if row["expired"]:
+        if row["expired"] or payload.get("expired"):
             raise _coded(AuthExpired("API Key expired", status=401), "apikey_expired")
         try:
             user = await self.validate_user(userid=row["user_id"])

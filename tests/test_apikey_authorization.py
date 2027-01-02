@@ -498,9 +498,10 @@ _KEY_COLUMNS = (
     "revoked",
     "duration_days",
     "expires_at",
+    "jti",
 )
 #: The RETURNING list of the endpoint: every column except the credentials.
-_RETURNED_COLUMNS = tuple(column for column in _KEY_COLUMNS if column not in ("token", "api_key"))
+_RETURNED_COLUMNS = tuple(column for column in _KEY_COLUMNS if column not in ("token", "api_key", "jti"))
 _OWNER_USER_ID = 7
 _OWNER_RECORD = {
     "user_id": _OWNER_USER_ID,
@@ -577,6 +578,7 @@ class FakeKeyStore:
                 "expires_at": row["expires_at"],
                 "expired": row["expires_at"] <= datetime.now(timezone.utc),
                 "api_key": row["api_key"],
+                "jti": row.get("jti"),
             }
         if "WHERE device_id = $1" in sql:
             row = self.rows.get(str(args[0]))

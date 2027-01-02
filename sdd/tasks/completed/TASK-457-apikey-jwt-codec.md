@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-153 — API key as a Bearer JWT
 **Spec**: `sdd/specs/apikey-bearer-jwt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -343,10 +343,15 @@ The scaffold is the `tests/test_apikey_jwt_codec.py` block of the blueprint.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-457
+- Feature: apikey-bearer-jwt
+- Implementation SHA: 2db4562b51f6fdb913b05899e6f3945c74a5e340
+- Closed at (UTC): 2026-12-31T19:12:23+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 116s · Tokens: n/a |

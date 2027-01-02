@@ -6,6 +6,7 @@
   "issue_tracker": "none",
   "jira_host": null,
   "reviewer": "none",
+  "fix_max_workers": 4,
   "test_command": null,
   "projects": null,
   "techwiki": null

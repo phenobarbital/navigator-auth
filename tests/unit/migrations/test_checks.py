@@ -390,6 +390,35 @@ async def test_api_keys_rotation_postcondition(fake_conn):
     await check_postconditions(configured({"attnotnull": False}, good_index), file)
 
 
+def test_api_keys_jti_migration_sql():
+    """Identity 012 guards the absent table, then the column."""
+    text = (set_dir("identity") / "012_api_keys_jti.sql").read_text()
+    assert "to_regclass('auth.api_keys') IS NULL" in text
+    assert "attname = 'jti'" in text
+    assert "ADD COLUMN jti text" in text
+
+
+@pytest.mark.asyncio
+async def test_api_keys_jti_postcondition(fake_conn):
+    """Identity 012 fails only when the table exists without jti."""
+    file = _file("identity", "012_api_keys_jti.sql")
+
+    # Table present, column absent: the file stays pending with a clear error.
+    fake_conn.relations = {"auth.api_keys"}
+    with pytest.raises(MigrationError, match="auth.api_keys.jti is missing"):
+        await check_postconditions(fake_conn, file)
+
+    # Table absent: a completed no-op, the table belongs to the platform.
+    fake_conn = type(fake_conn)()
+    await check_postconditions(fake_conn, file)
+
+    # Table present with the column: passes.
+    fake_conn = type(fake_conn)()
+    fake_conn.relations = {"auth.api_keys"}
+    fake_conn.respond("pg_attribute", {"attnotnull": False})
+    await check_postconditions(fake_conn, file)
+
+
 @pytest.mark.asyncio
 async def test_azure_identity_tenant_postcondition(fake_conn):
     """Identity 011 fails when the column or the lookup index is missing."""
