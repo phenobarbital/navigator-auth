@@ -3,6 +3,7 @@ type: feature
 base_branch: dev
 projects: [navigator-auth]
 tags: [basic-auth, sessions, passkey, token-exchange, ledger-fix]
+discovered_from: [issue:64c8607e7aa2]
 docs:
   policy: none
 ---
@@ -42,8 +43,9 @@ dependencies or the FEAT-155 worktree. No closure of other ledger issues.
 
 Use a private boolean on the stored row to distinguish a completed passkey or
 token-exchange login from a fallback. Derive it only in `BasicAuth.open_session`
-from the trusted method or external origin supplied by the backend. Exclude all
-other methods. Keep it out of JWTs and returned login data. Never take its value
+from the trusted method or external origin supplied by the backend. Logins of the
+other backends that replace the same row are marked by `mark_verified_login`
+(amendment below). Exclude all other methods. Keep it out of JWTs and returned login data. Never take its value
 from a request, a JWT, arbitrary user data or an extra field of the same name.
 
 In `_live_session`, keep the identity and SID check mandatory. For a bearer with
@@ -52,6 +54,20 @@ set to boolean true. Preserve generation-less bearer behavior. Never compare two
 password generations here. Never copy or issue a password generation to a
 non-password login. Cookie renewal reads the stored generation directly in
 `navigator_auth/auth.py:1177`, and refresh checks it at line 859.
+
+### Amendment: other login backends (`issue:64c8607e7aa2`)
+
+OAuth2 indexes its session by username, and ADFS, TROC and other external backends
+index theirs by a value that can equal it. Their login replaces the row at the shared
+SID, so the earlier password bearer answered 401 where dev answers 200. Reproduced
+with real stored rows for OAuth2, ADFS and TROC.
+
+`mark_verified_login(userdata, identity, user)` in `navigator_auth/backends/abstract.py`
+sets the marker in `ExternalAuth.validate_user_info`, `TrocToken.authenticate` and
+`Oauth2Provider._create_user_session`. It requires the session identity to equal the
+username of the local user that the backend resolved, and discards a supplied marker.
+Not marked: partner tokens (the name is not a local user), Django sessions and
+impersonations (own identity), and provider account ids.
 
 ## 3. Module Breakdown
 
@@ -97,6 +113,7 @@ markers: none
 - AC2. Missing, mismatched and unmarked generation-free rows refuse that bearer, including rows with method claims alone.
 - AC3. Neither later login acquires Basic renewal rights. The old password refresh cannot renew the replaced row. No private marker leaks into login results or tokens.
 - AC4. Password-to-password checks still support both devices. Existing refusal and outage behavior is unchanged.
+- AC5. A login through OAuth2, or through ADFS or TROC with the username as identity, preserves the 200 response of the earlier password bearer. A row whose identity equals the username of a different local user does not.
 
 ## 6. Codebase Contract
 
