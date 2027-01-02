@@ -29,6 +29,8 @@ from navigator_auth.conf import (
     AUTH_MECHANISM_BEARER,
     AUTH_MECHANISM_COOKIE,
     AUTH_MECHANISM_KEY,
+    AUTHORIZED_KEY,
+    AUTHZ_BACKEND_KEY,
     CSRF_COOKIE_NAME,
     CSRF_HEADER_NAME,
     SECRET_KEY,
@@ -67,12 +69,15 @@ async def _serve_app(secure_cookies: bool):
 
     storage = auth.session.storage
 
+    def _stamped(request: web.Request) -> bool:
+        return AUTHORIZED_KEY in request or AUTHZ_BACKEND_KEY in request
+
     async def _create_session(request: web.Request):
         request[SESSION_KEY] = TEST_IDENTITY
         session = await storage.new_session(request, {SESSION_KEY: TEST_IDENTITY})
         user = AuthUser(id=TEST_IDENTITY, username=TEST_IDENTITY, email=TEST_EMAIL, data={"user_id": 7})
         await session.save_encoded_data(request, "user", user)
-        return web.json_response({"session_id": request[SESSION_ID]})
+        return web.json_response({"session_id": request[SESSION_ID], "stamped": _stamped(request)})
 
     async def _whoami(request: web.Request):
         user = getattr(request, "user", None)
@@ -87,7 +92,7 @@ async def _serve_app(secure_cookies: bool):
 
     @allow_anonymous
     async def _anonymous(request: web.Request):
-        return web.json_response({"authenticated": request.get("authenticated", False)})
+        return web.json_response({"authenticated": request.get("authenticated", False), "stamped": _stamped(request)})
 
     class _AnonymousRead(web.View):
         """Only ``GET`` is anonymous."""
@@ -376,6 +381,16 @@ async def test_allow_anonymous_on_one_method_leaves_the_others_closed(served_app
     client, _ = served_app
     resp = await client.post("/_test/anonymous_read")
     assert resp.status == 401, await resp.text()
+
+
+@pytest.mark.parametrize("served_app", ["mechanism_app", "open_cookie_app"], indirect=True)
+async def test_allow_anonymous_does_not_stamp_authorization(served_app):
+    """An anonymous route is open, not authorized; an excluded route keeps its stamp."""
+    client, _ = served_app
+    resp = await client.get("/_test/anonymous")
+    assert (resp.status, (await resp.json())["stamped"]) == (200, False)
+    resp = await client.post("/_test/session")
+    assert (resp.status, (await resp.json())["stamped"]) == (200, True)
 
 
 async def test_allow_anonymous_identifies_a_cookie_session(mechanism_app, session_id):
