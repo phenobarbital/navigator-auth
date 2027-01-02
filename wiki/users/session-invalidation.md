@@ -244,7 +244,7 @@ The user's own logout (`/api/v1/logout`, `GET` or `POST`) is narrower than the i
 - With only a session cookie, it deletes the session and, when a `POST` body
   supplies `refresh_token`, deletes that refresh binding if it belongs to the
   session's user. A token belonging to another user is ignored.
-- A missing, expired or invalid bearer is treated as "no bearer": the answer is `202`, never `401`.
+- A missing bearer permits cookie-only logout. An invalid, expired or malformed bearer on v1 logout returns `202` as a no-op and does not forget or expire an unrelated cookie session.
 - It answers `503` when the revocation cannot be stored; repeat the call.
 
 A token issued before the upgrade has no link to its refresh token, so the client must send `refresh_token` in a `POST` body to end it.
@@ -253,15 +253,24 @@ The body `refresh_token` is deleted only when the request also identifies its ow
 
 ```bash
 curl -X POST https://example.com/api/v1/logout \
-  -H "Authorization: Bearer eyJhbGciOi...access" \
+  -H "Authorization: Bearer <access-token>" \
   -H "Content-Type: application/json" \
-  -d '{"refresh_token": "3f9c1e...refresh"}'
+  -d '{"refresh_token": "<refresh-token>"}'
 # 202 {"message": "Logout successful", "state": 202}
 ```
 
 OAuth2 refresh tokens are not touched here; `/oauth2/revoke` owns them. External logins (SSO with a provider-capped session) get no exchangeable refresh token, so there is nothing more to delete for them.
 
+## Impersonations
+
+Invalidation and security transitions select by user: they end every impersonation in which that user is actor or target. DELETE selects one impersonation by id; impersonation logout also ends only the selected record. For a ticket, logout cleans its isolated session and expires only a matching cookie. Dedicated JWT logout does not touch stored sessions, refresh bindings or an unrelated cookie. V2 logout is protected: it refuses an ended, expired or no-longer-eligible credential with `401`; use v1 logout or DELETE for cleanup retries.
+
+The database record ends before ticket-session cleanup. If cleanup fails, `503` means the operation is not fully confirmed; retry to finish it. A committed ended record denies the next request even if Redis still holds the session. An undecodable ticket session can prevent cleanup by id, including for another impersonation sharing the actor or target, until that session is removed. Cookie-only logout returns `503` when the session store cannot be read.
+
 ## Related
+
+- [User impersonation](impersonation.md) — ending individual impersonations.
+- [TrocToken v2](troctoken-v2.md) — ticket sessions and redemption.
 
 - [BasicAuth token and session renewal](basic-session-renewal.md) — how BasicAuth sessions and tokens are renewed.
 - [First-access invitation](first-access-invitation.md) — welcome mail and password-reset links.

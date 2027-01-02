@@ -180,54 +180,35 @@ The path is a placeholder for a route your deployment protects; navigator-auth d
 
 ## Impersonation
 
-A superuser can act as one active user for a fixed time. There is no separate endpoint for this: `gen_token` issues an impersonation ticket, and redeeming it at `/api/v1/login` opens the session. Nothing in the settings changes the default or the maximum duration.
+`gen_token` issues a single-use ticket for an isolated, audited impersonation session. For the dedicated API bearer kind, see [User impersonation](impersonation.md).
 
 ### Issuing
 
-- The caller needs a session whose user info has `superuser` true. A request that comes from an OAuth2 client token or from an impersonated session gets `403`.
-- The optional JSON body has one field, `duration`, an integer number of seconds from `60` to `28800`. The default is `3600`.
-- The target must exist, be active and not be a superuser. Otherwise the answer is `403`.
-- The response carries `token`, `expires_at` (when the ticket expires) and `duration` (the session length requested).
+An active first-party caller must belong to `AUTH_IMPERSONATION_GROUPS` in stored state (default `superuser,security_admin`). The target must be distinct, active, and neither a superuser nor a member of an issuer group. The optional JSON body accepts `kind: "troctoken"` and integer `duration` from 60 to 28800 seconds (default 3600). A record is committed before the ticket is minted. The response includes `impersonation_id`, `token`, `token_type`, `expires_at`, `duration`, `actor` and `subject`; `expires_at` is the ticket's short redemption deadline, not the later session deadline. Responses are `no-store`.
 
 ### Redeeming
 
-`GET` or `POST /api/v1/login` with the ticket opens the session, over the same transports as any login ticket (`?auth=`, the `Authorization: TrocToken` header on `POST`, and `redirect_uri`). The session deadline is `duration` seconds from the moment the ticket is redeemed. It is never longer than the session store's maximum age, so the shorter of the two applies. The target's own session, if any, is not read, changed or shortened.
-
-Before the session is opened, the actor is checked again: it must still be an active superuser at redemption, and the target must still be active and not a superuser. A failed check answers `401` and the ticket is not spent.
+`GET` or `POST /api/v1/login` accepts the ticket through the documented login transports. Its `imp` claim binds it to its record, which can start only once. Actor and target eligibility is rechecked. The session deadline is fixed at redemption from the requested duration, capped by the session store's maximum age. The target's own session is not changed.
 
 ### What the session and token carry
 
-- The session key (`session["id"]` under the default `SESSION_KEY`) is `impersonation:{sid}`, where `sid` is a new random id. It is not the username. The session id is `sid`.
-- `session["impersonator"]` is `{"user_id": <actor id>, "username": <actor username>}`, and `session["auth_method"]` is `"impersonation"`.
-- The JWT carries the target's `user_id` and username. Its `act` claim is `{"sub": "<actor id>"}`, and its lifetime is the session deadline.
-- No refresh token is issued. The impersonated login does not load the target's vault and gets no refresh binding.
+The isolated session has `impersonation:{sid}` as its identity, an `impersonator` actor, `auth_method` set to `impersonation`, and `impersonation_id`. The derived bearer has the target identity, `act` and `impersonation_id`; its lifetime is capped by the same fixed deadline. The session and bearer must match the record. No refresh token or target vault is issued.
 
 ### What is refused
 
-- Every endpoint that uses `first_party_only` answers `403` to an impersonated request, with the reason "Not available while impersonating".
-- The OAuth2 `authorize`, consent and device verification endpoints answer `403` to an impersonated request.
-- The OAuth2 grant list and revoke endpoints, SAML assertion issuing and `PUT /api/v2/user/in_session` answer `403` to an impersonated request. `GET /auth/basic/check_credentials` answers `401` to an impersonation token and to a revoked one. `in_session` also refuses OAuth2 client tokens. `in_session` also accepts, for every session, only the keys listed in `AUTH_SESSION_WRITABLE_KEYS` (comma separated, empty by default); keys that carry identity or authorization and keys starting with `_` are refused even when listed.
-- Superusers cannot be targets. `gen_token` answers `403` and redemption answers `401`.
-- Endpoints that do not use `first_party_only` do not refuse impersonation. Applications must check `session["impersonator"]` (or the `act` claim) themselves before any sensitive action of their own, and must read the target's identity from `user_id` and username, not from `session["id"]`.
-
-**Superuser detection is limited.** A user counts as a superuser when the user data has `superuser` or `is_superuser` set to `true`, or a `groups` list that contains `superuser`. A target is also refused when the user table has `is_superuser` or `auth.user_groups` makes it a member of the active `superuser` group, whatever the mapping; if that lookup fails, the request gets `503`. The actor checks read only the user data of the session or login. The default `AUTH_USER_MAPPING` in `navigator_auth/conf.py` maps `superuser` from `is_superuser` and has no `groups` key, so with the default mapping an actor needs the flag. The `gen_token` caller check reads only the `superuser` key, so a caller who is a superuser only through `is_superuser` or `groups` is refused at issuance.
+Impersonated requests cannot use `first_party_only` endpoints or OAuth2 authorization, consent and device verification. Other sensitive paths also refuse impersonation; see [User impersonation](impersonation.md). Applications must enforce their own restrictions for sensitive endpoints. Record and eligibility checks run on each authenticated impersonation request; a refusal with a session cookie on a public route is `401`.
 
 ### Ending the session
 
-- At its deadline the session expires and the bearer token stops working. A bearer token whose session is gone answers `401` with the code `session_ended`.
-- `POST /api/v1/logout` with the impersonation session cookie deletes the session.
-- With a bearer token, logout revokes that token and keeps the session. Send `end_session=true` (query string or body) to delete the session as well.
-- `POST /api/v1/users/sessions/revoke` for either the target or the actor deletes the impersonation session.
+`DELETE /api/v2/user/gen_token/{impersonation_id}`, logout, and invalidation by actor or target end the record. Logout ends the selected impersonation, including its ticket session; it does not end unrelated sessions. An ended record denies the next request even if session cleanup failed. A `503` means cleanup is incomplete or unconfirmed; retry. See [Invalidate user sessions](session-invalidation.md) for scope and failure handling.
 
 ### Audit
 
-- Issuance is logged with the actor, the target and the duration.
-- A successful redemption is logged as "impersonation opened" with the same three values. A refused redemption is logged as a warning naming the actor and the target.
-- A `UserImpersonated` event is published on success. It carries `actor_user_id`, `duration` and the target's allow-listed user fields. A failure to publish is only logged, so the event is not a guarantee.
+`ImpersonationStarted` and `ImpersonationEnded` replace `UserImpersonated`. Events are best-effort after commit; the record is authoritative. See [Auth lifecycle events](../events/auth-events.md).
 
 ### Behaviour change
 
-Before this release, every `gen_token` ticket opened an ordinary login. The session had the store's normal lifetime (`SESSION_TIMEOUT`), and the login response carried a refresh token. Now every ticket opens an impersonation session: it ends at its deadline, it has no refresh token, and it names the superuser as its actor. Any consumer that used these tickets as normal logins must change. The response also gained the `duration` field.
+Apply and verify the `auth.impersonations` migration before enabling issuance, upgrade ticket consumers to validate records, and migrate subscriptions from `UserImpersonated` to the new events. Drain old consumers and expire or invalidate their untracked tickets and sessions before resuming; never roll back to unaware validators with live credentials.
 
 ## Operations
 
@@ -305,5 +286,8 @@ If a gate fails, keep the affected traffic closed.
 - **Display claims only.** Only `firstName`, `lastName` and `timestamp` reach the session, and only when allowed. A claim never grants a role or permission.
 
 ## Related
+
+- [User impersonation](impersonation.md) — issuance and lifecycle.
+- [Auth lifecycle events](../events/auth-events.md) — transition events.
 
 - [Invalidate user sessions](session-invalidation.md) — revokes sessions and derived credentials.
