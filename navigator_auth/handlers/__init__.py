@@ -24,6 +24,22 @@ from .session_invalidation import SessionInvalidationHandler
 from .mfa import setup_mfa_routes
 
 
+_GEN_TOKEN_PATH = "/api/v2/user/gen_token/"
+
+
+async def apply_gen_token_headers(request: web.Request, response: web.StreamResponse) -> None:
+    """Forbid caching of every response of the impersonation token routes.
+
+    Registered on ``app.on_response_prepare`` so middleware refusals (CSRF, authentication) carry it too.
+
+    Args:
+        request: Current request.
+        response: Response about to be sent.
+    """
+    if request.path.startswith(_GEN_TOKEN_PATH):
+        response.headers["Cache-Control"] = "no-store"
+
+
 ## TODO migration of login/logout handlers:
 def setup_handlers(app: web.Application, router: web.RouteDef) -> None:
     ### Model permissions:
@@ -100,6 +116,7 @@ def setup_handlers(app: web.Application, router: web.RouteDef) -> None:
     router.add_post(r"/api/v2/user/invitation/{userid:\d+}", usr.invitation_resend)
     router.add_post("/api/v2/user/gen_token/{userid:.*}", usr.gen_token)
     router.add_delete("/api/v2/user/gen_token/{impersonation_id}", usr.end_token)
+    app.on_response_prepare.append(apply_gen_token_headers)
 
     ## Password Recovery (FEAT-098): three-step, HMAC-signed flow.
     # The literal /confirm segment must be registered before {token}, or

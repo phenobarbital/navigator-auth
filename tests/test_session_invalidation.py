@@ -1180,7 +1180,8 @@ async def test_revoke_one_impersonation(live, monkeypatch):
             )
             == 1
         )
-        assert failures == []
+        # The undecodable candidates are incomplete cleanup: reported, and kept for a retry.
+        assert failures == ["session_delete"]
         assert await conn.get(f"session:{sids[0]}") is None
         assert await conn.get(f"session:{sids[1]}") is not None
         assert await conn.get(f"session:{undecodable}") is not None
@@ -1188,6 +1189,8 @@ async def test_revoke_one_impersonation(live, monkeypatch):
         assert not await conn.sismember(owner_keys[0], sids[0])
         assert not await conn.sismember(owner_keys[1], sids[0])
         assert await conn.sismember(owner_keys[0], sids[1])
+        assert await conn.sismember(owner_keys[0], undecodable)
+        assert await conn.sismember(owner_keys[1], undecodable)
         assert (
             await revoker.revoke_impersonations(
                 request,

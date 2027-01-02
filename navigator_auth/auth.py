@@ -21,8 +21,10 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 import math
 from types import SimpleNamespace
 from uuid import UUID
+from redis.client import NEVER_DECODE
 from redis.exceptions import WatchError
 import importlib
+import jwt
 import orjson
 from orjson import JSONDecodeError
 from aiohttp import hdrs, web
@@ -104,6 +106,7 @@ from .conf import (
     AUTHZ_DEBUG,
     AUTH_SESSION_OBJECT,
     IMPERSONATION_ISSUER,
+    AUTH_TOKEN_ISSUER,
     USER_ATTRIBUTES,
     default_dsn,
     REDIS_AUTH_URL,
@@ -561,6 +564,9 @@ class AuthHandler:
                 session = await get_session(request, None, new=False, ignore_cookie=False)
             except Exception as err:  # pylint: disable=W0703
                 self.logger.warning(f"Logout: session could not be read: {type(err).__name__}")
+                session = None
+            if session is None:
+                await self._confirm_no_cookie_session(request)
                 return False
             impersonation_id = session.get("impersonation_id") if session else None
             if not impersonation_id:
@@ -619,6 +625,38 @@ class AuthHandler:
             raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
         self.logger.info(f"Logout: impersonation ended: id={record.id}")
         return True
+
+    async def _confirm_no_cookie_session(self, request: web.Request) -> None:
+        """Make sure a session cookie whose session did not load names no stored session.
+
+        The session storage reports a Redis read error as "no session", so that
+        answer is not proof for a logout. The row is read directly; an absent or
+        undecodable one keeps the ordinary logout.
+
+        Args:
+            request: The logout request.
+
+        Raises:
+            web.HTTPServiceUnavailable: The row could not be read, or it is readable
+                and the normal load missed it.
+        """
+        sid = self._cookie_session_id(request)
+        if not sid:
+            return
+        try:
+            raw = await self._session_redis_client().execute_command("GET", f"session:{sid}", **{NEVER_DECODE: True})
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.error(f"Logout: session row could not be read: {type(err).__name__}")
+            raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
+        if raw is None:
+            return
+        try:
+            row = self._session.storage._decoder(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+        except Exception:  # pylint: disable=W0703
+            return  # each decoder has its own error type: not a usable session
+        if isinstance(row, Mapping):
+            self.logger.error("Logout: a stored session could not be loaded")
+            raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable")
 
     def _cookie_session_id(self, request: web.Request) -> Optional[str]:
         """Return the session id named by the caller's session cookie, or None."""
@@ -2826,6 +2864,57 @@ class AuthHandler:
                     exc.headers[header] = value
             raise
 
+    @staticmethod
+    def _is_impersonation_token(token: Optional[str], payload: Optional[dict] = None) -> bool:
+        """Tell whether a presented bearer is an impersonation credential, accepted or not.
+
+        A token that could not be verified is classified by its unverified claims.
+        The answer only ever makes a request stricter, it grants nothing.
+
+        Args:
+            token: The presented bearer, optionally prefixed with ``<tenant>:``.
+            payload: Its verified claims, when it could be decoded.
+
+        Returns:
+            True for a dedicated impersonation JWT or a ticket bearer.
+        """
+        claims = payload
+        if not claims and token:
+            try:
+                claims = jwt.decode(token.split(":")[-1], options={"verify_signature": False})
+            except Exception:  # pylint: disable=W0703
+                return False
+        if not claims:
+            return False
+        if claims.get("iss") == IMPERSONATION_ISSUER:
+            return True
+        # A token of another issuer is an ordinary invalid bearer, whatever it claims.
+        ours = claims.get("iss") in (None, AUTH_TOKEN_ISSUER)
+        return ours and bool(claims.get("act") or claims.get("impersonation_id"))
+
+    def _refuse_beside_cookie(self, request: web.Request, outage: Optional[web.HTTPException] = None) -> None:
+        """Stop an excluded route from acting on the cookie sent with a refused impersonation.
+
+        The v1 logout is exempt: it answers its own 202 no-op for a credential it
+        cannot use.
+
+        Args:
+            request: The request on the excluded route.
+            outage: A store failure met while judging the credential.
+
+        Raises:
+            web.HTTPUnauthorized: The request carries a session cookie.
+            web.HTTPServiceUnavailable: The same, but the credential could not be judged.
+        """
+        if not request.cookies or self._cookie_session_id(request) is None:
+            return
+        if getattr(request.match_info.route, "name", None) in ("api_logout", "api_logout_post"):
+            return
+        self._detach_impersonation(request)
+        if outage is not None:
+            raise outage
+        raise self.Unauthorized(reason="Impersonation session has ended", code="session_ended")
+
     async def _auth_middleware(
         self,
         request: web.Request,
@@ -2847,7 +2936,8 @@ class AuthHandler:
             # so downstream middlewares (e.g. ABAC) see authenticated=True.
             # An API-key request keeps its identity: a bearer sent along must not replace it.
             if hdrs.AUTHORIZATION in request.headers and request.get(AUTH_MECHANISM_KEY) != AUTH_MECHANISM_APIKEY:
-                dedicated = outage = None
+                dedicated = outage = token = payload = swallowed = None
+                accepted = False
                 try:
                     token = await self._idp.get_payload(request)
                     try:
@@ -2888,12 +2978,17 @@ class AuthHandler:
                                 request["authenticated"] = True
                                 request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_BEARER
                                 request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims(payload)
+                                accepted = True
+                except web.HTTPServiceUnavailable as err:
+                    swallowed = err
                 except Exception:
                     pass  # Best-effort: if token is invalid, proceed unauthenticated
                 if outage is not None:
                     # A storage failure is never swallowed for an impersonation.
                     self._detach_impersonation(request)
                     raise outage
+                if dedicated is None and not accepted and self._is_impersonation_token(token, payload):
+                    self._refuse_beside_cookie(request, swallowed)
                 if dedicated is not None:
                     installed = False
                     try:
@@ -2904,6 +2999,8 @@ class AuthHandler:
                     except Exception as err:  # pylint: disable=W0703
                         # Optional authentication: refused means unauthenticated, never another session.
                         self.logger.debug(f"Impersonation token ignored on excluded route: {type(err).__name__}")
+                        if self._is_impersonation_token(dedicated):
+                            self._refuse_beside_cookie(request)
                     try:
                         return await handler(request)
                     finally:
