@@ -155,4 +155,6 @@ def test_allow_anonymous_does_not_open_inherited_methods():
         request = _make_request(app, method, "/anything")
         request.match_info.handler = Public
         assert route_marked(request, ANONYMOUS_MARKER) is expected, method
+    # Not wrapped either: the wrapper's request flag would skip a guard the base method carries.
+    assert Public.delete is Base.delete
 

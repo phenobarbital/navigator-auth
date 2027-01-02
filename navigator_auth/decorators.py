@@ -133,16 +133,16 @@ def allow_anonymous(handler: F = None) -> F:
         return wrapped_method
 
     def _decorate(handler: F) -> F:
-        # Read before wrapping: wrapping writes inherited methods onto the class too.
-        own = set(vars(handler)) if inspect.isclass(handler) else set()
-        wrapped = _apply_decorator(handler, _func_wrapper, _method_wrapper)
         if not inspect.isclass(handler):
+            wrapped = _func_wrapper(handler)
             setattr(wrapped, ANONYMOUS_MARKER, True)
             return wrapped
-        # Only methods the class defines are opened: an inherited one keeps its base class's protection.
-        for name in own & {method.lower() for method in hdrs.METH_ALL}:
-            setattr(getattr(wrapped, name), ANONYMOUS_MARKER, True)
-        return wrapped
+        # Only methods the class defines: an inherited one keeps its base class's protection.
+        for name in {method.lower() for method in hdrs.METH_ALL} & set(vars(handler)):
+            wrapped = _method_wrapper(getattr(handler, name))
+            setattr(wrapped, ANONYMOUS_MARKER, True)
+            setattr(handler, name, wrapped)
+        return handler
 
     # bare usage (@allow_anonymous) decorates now; factory usage
     # (@allow_anonymous()) gets the decorator back to apply itself.
