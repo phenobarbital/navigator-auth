@@ -84,7 +84,10 @@ async def _cookie_of(env, ticket) -> dict
 #   * `test_record_migration` (line 132) and `test_audit_listener` (line 632) ALREADY EXIST in
 #     tests/test_impersonation_tokens.py. Extend those two in place with the missing assertions listed below; never
 #     append a second function with the same name, and keep their current assertions.
-#   * The session echo route is /api/v2/user/session, not /api/v1/user/session.
+#   * Both /api/v1/user/session (auth.py:2138, used by `_bearer_status`) and /api/v2/user/session exist; either is
+#     fine. (An earlier correction here wrongly said v1 does not exist.)
+#   * Coder sandboxes cannot reach PostgreSQL or Redis, so live tests erroring at fixture setup there is expected and
+#     is not a reason to stop: write the tests; the engine's merge-tier validation runs them live.
 #   * Line numbers of the `live` fixture and its helpers have moved (fixture now at line 781, cleanup statement at
 #     798). Find them by name. Adding 'feat149_admin' to that cleanup statement is correct: it is a username only
 #     this fixture creates, like 'feat146_actor' and 'feat146_target'.
