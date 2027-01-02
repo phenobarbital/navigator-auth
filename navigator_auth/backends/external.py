@@ -48,7 +48,7 @@ from ..conf import (
     USER_MAPPING,
     REDIS_AUTH_URL,
 )
-from .abstract import BaseAuthBackend
+from .abstract import BaseAuthBackend, mark_verified_login
 from ..libs.expiry import expiry_fields
 from . import jwksutils
 
@@ -1414,7 +1414,9 @@ class ExternalAuth(BaseAuthBackend):
             userdata.pop(AUTH_SESSION_OBJECT, None)
             userinfo = {**strip_local_identity(userinfo), **userdata, **trusted}
             userinfo[AUTH_SESSION_OBJECT] = {**local, **trusted}
+            local_user = user
             user = await self.create_user(userinfo)
+            mark_verified_login(userinfo, user_id, local_user)
             try:
                 user.username = userdata[self.username_attribute]
             except KeyError:

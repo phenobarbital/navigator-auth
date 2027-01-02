@@ -17,7 +17,7 @@ from redis.exceptions import RedisError
 # Authenticated Entity
 from .. import conf as auth_conf
 from ..conf import AUTH_EXCLUDE_LIST_KEY, BASIC_USER_MAPPING
-from .abstract import BaseAuthBackend, user_is_active
+from .abstract import VERIFIED_LOGIN_KEY, BaseAuthBackend, user_is_active
 from .oauth2.code_backend import AccessTokenStorage
 from .oauth2.dcr import parse_rate_limit
 from ..exceptions import (
@@ -520,6 +520,14 @@ class BasicAuth(BaseAuthBackend):
             userdata[AUTH_SESSION_OBJECT].update(trusted)
             for key, value in trusted.items():
                 usr.set(key, value)
+        # Only the trusted backend-supplied method can establish provenance.
+        userdata.pop(VERIFIED_LOGIN_KEY, None)
+        userdata[AUTH_SESSION_OBJECT].pop(VERIFIED_LOGIN_KEY, None)
+        login_extra = extra or {}
+        if login_extra.get("auth_method") == "passkey" or (
+            login_extra.get("auth_method") == "basic" and login_extra.get("auth_origin")
+        ):
+            userdata[VERIFIED_LOGIN_KEY] = True
         # FEAT-126 TASK-266 — a fresh random generation per eligible login is
         # bound to the session and the bearer proof, so a later refresh can
         # tell separate logins apart even when storage reuses a SID.
@@ -530,6 +538,8 @@ class BasicAuth(BaseAuthBackend):
             userdata[AUTH_SESSION_OBJECT]["login_generation"] = generation
         ### saving User data into session:
         session = await self.remember(request, username, userdata, usr, record=user)
+        userdata = {**userdata}
+        userdata.pop(VERIFIED_LOGIN_KEY, None)
         if generation is not None:
             session["login_generation"] = generation
         payload = {
@@ -769,6 +779,9 @@ class BasicAuth(BaseAuthBackend):
     async def _live_session(self, request: web.Request, claims: dict) -> Optional[SessionData]:
         """Return the stored session a token names, or None when it ended or is not that token's.
 
+        Preserves multi-device logins sharing a ``session_id`` while rejecting
+        fallback rows that carry no ``login_generation`` when ``claims`` has one.
+
         Args:
             request: The credential check request.
             claims: The verified claims of its bearer token.
@@ -789,4 +802,7 @@ class BasicAuth(BaseAuthBackend):
             return None
         # The request may already hold another session, e.g. the one of a cookie.
         same = session.get(SESSION_KEY) == claims.get(SESSION_KEY) and session.session_id == claims.get(SESSION_ID)
+        # Credential checks accept another completed login; renewal requires the matching generation.
+        if claims.get("login_generation") is not None:
+            same = same and (bool(session.get("login_generation")) or session.get(VERIFIED_LOGIN_KEY) is True)
         return session if same else None

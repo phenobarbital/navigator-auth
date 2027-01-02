@@ -81,8 +81,8 @@ Basic keeps its ordinary login behavior instead of being read as an API key.
 ### Rotating a key
 
 Rotate a live key with a cookie or first-party bearer session. The endpoint
-creates a successor for the same owner and returns its `api_key` only in this
-`201` response. The optional JSON body accepts:
+creates a successor for the same owner and returns its `api_key` and `jwt` only
+in this `201` response. The optional JSON body accepts:
 
 | Field | Range | Default |
 |---|---|---|
@@ -101,7 +101,7 @@ Content-Type: application/json
 {"name": "reporting-next", "grace_hours": 24}
 ```
 
-The response includes the new `device_id`, `rotated_from`, `api_key`, and
+The response includes the new `device_id`, `rotated_from`, `api_key`, `jwt`, and
 `previous_expires_at`. During a nonzero grace period, the predecessor works
 until the earlier of its existing expiry and the grace deadline. With
 `grace_hours: 0`, the predecessor is revoked immediately. A predecessor is
@@ -112,6 +112,23 @@ credential. Device-specific policies or inventories must be updated for the
 new device ID. If the response is lost, do not retry the predecessor: it may
 already have a successor and returns `409 apikey_not_rotatable`. Rotate the
 successor instead.
+
+### API key as a Bearer JWT
+
+An API key can be sent as `Authorization: Bearer <jwt>` for clients that cannot
+send a custom header or query parameter. Create and rotate responses return the
+`jwt` beside `api_key`; each is shown only in that response.
+The JWT is checked against the same API-key row and uses the same route opt-in
+and refusal codes. Its usage record has `transport=bearer`.
+`X-API-KEY` takes precedence over `?apikey=`, which takes precedence over the
+bearer JWT when a request presents more than one form.
+The token's `exp` is the row's `expires_at`; revocation and rotation grace also
+apply to it. The row stores the `jti`, not the JWT itself.
+
+| Part | Value |
+|---|---|
+| Header | `alg` `HS256`, `typ` `apikey+jwt` |
+| Claims | `user_id`, `device_id`, `jti`, `exp`, `aud` `apikey` |
 
 ### Responses and routes
 
@@ -128,11 +145,12 @@ successor instead.
 | A key is revoked, expired, or already has a successor when rotated | 409 | `apikey_not_rotatable` | `{"error":"apikey_not_rotatable"}` |
 | A key is sent to `/api/v1/login` | 403 | none in the response | `Access Denied`; with `X-Auth-Method: APIKeyAuth`, `API Keys cannot be used to log in` |
 | The device JWT of an API-key row, live or revoked, is used as a bearer token | 401 | `device_token_disabled` | `Device tokens are no longer accepted` |
+| An API-key JWT is forged, has another `jti` than its row, or its row has no JWT | 401 | `apikey_invalid` | `API Key: Invalid Token` |
 
 | Route | Verb | Result |
 |---|---|---|
 | `/api/v1/api_keys` | `GET` | Lists the caller's keys, or a superuser's selected `?user_id=` keys, without credential columns. |
-| `/api/v1/api_keys` | `PUT`, `POST` | Creates a key; `api_key` is returned only in the `201` response. |
+| `/api/v1/api_keys` | `PUT`, `POST` | Creates a key; `api_key` and `jwt` are returned only in the `201` response. |
 | `/api/v1/api_keys/{device_id}` | `GET` | Returns one key without credential columns. |
 | `/api/v1/api_keys/{device_id}` | `DELETE` | Marks the key revoked; the row remains. |
 | `/api/v1/api_keys/{device_id}` | `PATCH` | Returns `405`; key lifetime and other fields are immutable. |
@@ -192,6 +210,15 @@ curl https://auth.example.test/reports \
 `?apikey=<api_key>` is also accepted where query parameters are available, but
 the header is preferred because URLs commonly end up in proxy logs.
 
+The same opted-in resource can accept the returned JWT as a bearer credential:
+
+```bash
+curl https://auth.example.test/reports \
+  -H 'Authorization: Bearer <jwt>'
+```
+
+The route needs the same `@allow_apikeys()` or `AllowAPIKeysMixin` opt-in.
+
 Revoke the key when it is no longer needed. Revocation takes effect on the
 next request:
 
@@ -202,7 +229,8 @@ Authorization: Bearer <session-or-bearer-token>
 
 ## Gotchas
 
-- API keys no longer log in, return a session cookie, or return a bearer token.
+- API keys no longer log in or return a session cookie. The bearer JWT is a
+  resource credential, not a login token.
 - An API key no longer opens every route. Mark each allowed function or view
   with `@allow_apikeys()` or `AllowAPIKeysMixin`; `@apikey_required()` also
   marks its handler. A subclass of an opened view is open too.
@@ -215,6 +243,12 @@ Authorization: Bearer <session-or-bearer-token>
 - Keys expire after their configured lifetime; existing keys receive the
   180-day upgrade lifetime. Create a replacement instead of attempting to
   extend a key.
+- Keys created before this release have no JWT. Rotate a key to get one.
+- Run `navauth self upgrade` before deploying this release: it adds
+  `auth.api_keys.jti`. Without the column every API-key request, in any form,
+  fails closed with `503`.
+- The JWT is signed with a key derived from `AUTH_DEVICE_API_KEY`; changing
+  that setting invalidates every JWT together with every key.
 - Never delete rows from `auth.api_keys`; use the `DELETE` endpoint, which
   sets `revoked` and preserves the audit trail.
 - Put `@allow_apikeys()` outermost, unless decorators above it preserve

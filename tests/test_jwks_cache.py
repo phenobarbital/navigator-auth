@@ -192,3 +192,20 @@ def test_jwks_empty_object_preserves_cached_document(clock, monkeypatch):
     assert jwksutils.get_jwk("known", jwks_url=JWKS_URL) == key
     clock.t += jwksutils.JWKS_CACHE_TTL + 1
     assert jwksutils.get_jwk("known", jwks_url=JWKS_URL) == key
+
+
+def test_get_jwk_skips_encryption_key_with_same_kid(clock, monkeypatch):
+    enc = {"kid": "k", "use": "enc"}
+    sig = {"kid": "k", "use": "sig"}
+    keys = [enc, sig]
+    monkeypatch.setattr(jwksutils.requests, "get", lambda url, *, timeout: _Response({"keys": keys}))
+
+    assert jwksutils.get_jwk("k", jwks_url=JWKS_URL) == sig
+
+    jwksutils.clear_jwks_cache()
+    keys = [enc]
+    with pytest.raises(jwksutils.InvalidToken, match="Unknown kid"):
+        jwksutils.get_jwk("k", jwks_url=JWKS_URL)
+    # A lookup against the warm cache also rejects the encryption key after refresh.
+    with pytest.raises(jwksutils.InvalidToken, match="Unknown kid"):
+        jwksutils.get_jwk("k", jwks_url=JWKS_URL)

@@ -36,7 +36,7 @@ from ..libs.expiry import expiry_fields
 from ..libs.token_replay import claim_jti
 from ..libs.troc_keys import ACCESS, LOGIN, TrocKeyRing
 from ..libs.troctoken import _IMPERSONATION_PREFIX, _MAX_DURATION, TrocTokenCodec
-from .abstract import BaseAuthBackend, user_is_active
+from .abstract import VERIFIED_LOGIN_KEY, BaseAuthBackend, mark_verified_login, user_is_active
 from .basic import BasicUser
 
 #: Claims read by the backend itself or already known from the user record;
@@ -269,7 +269,10 @@ class TrocToken(BaseAuthBackend):
             usr.id = uid
             usr.set(self.username_attribute, username)
             self._bind_subject(userdata, usr, userid)
+            mark_verified_login(userdata, username, user)
             session = await self.remember(request, username, userdata, usr)
+            # The mark stays in the stored row: it is not part of the login answer.
+            userdata.pop(VERIFIED_LOGIN_KEY, None)
             payload = {
                 self.user_property: user[self.userid_attribute],
                 self.username_attribute: username,

@@ -134,7 +134,7 @@ from ...libs.login_attempts import Admission, LoginAttemptGuard, LoginProof, is_
 from ...libs.login_device import set_device_cookie
 from ...responses import JSONResponse, RedirectResponse
 from ...scopes import enforce_baseline, scope_exempt
-from ..abstract import BaseAuthBackend, user_is_active
+from ..abstract import BaseAuthBackend, mark_verified_login, user_is_active
 from ... import conf as auth_conf
 from ...exceptions import MFARefused
 from ...mfa.login import SecondFactorGate, VerifyRefused
@@ -983,6 +983,7 @@ class Oauth2Provider(BaseAuthBackend):
                 except (AttributeError, TypeError, ValueError):
                     pass
         session_data["user"] = jsonpickle.encode(user)
+        mark_verified_login(session_data, identity, user)
         try:
             session = await storage.new_session(request, session_data, response=response)
         except TypeError:

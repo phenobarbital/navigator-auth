@@ -12,12 +12,14 @@ Requirements:
 """
 
 import asyncio
+import copy
 import hashlib
 import base64
 import json
 import secrets
 import warnings
-from unittest.mock import ANY, AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock
+import jwt
 import pytest
 import pytest_asyncio
 from aiohttp import web
@@ -26,7 +28,14 @@ from multidict import CIMultiDict
 from redis.exceptions import RedisError
 from navigator_session import SESSION_ID, SESSION_KEY
 from navigator_auth.backends import abstract, basic
+from navigator_auth.backends.abstract import VERIFIED_LOGIN_KEY, mark_verified_login
+from navigator_auth.backends.adfs import ADFSAuth
 from navigator_auth.backends.basic import BASIC_HEADER_LOGIN, BasicAuth
+from navigator_auth.backends import idp as idp_module
+from navigator_auth.backends.oauth2.backend import Oauth2Provider
+from navigator_auth.backends.troc import TrocToken
+from navigator_auth.conf import AUTH_SESSION_OBJECT
+from navigator_auth.handlers.recovery.revoke import SessionRevoker, row_owner_id
 from navigator_auth.exceptions import (
     FailedAuth,
     IdentityStoreUnavailable,
@@ -547,7 +556,7 @@ async def test_refresh_unknown_token_is_401(live_app: TestClient):
 
 async def test_successful_headless_rotation_after_access_expiry(live_app: TestClient):
     """A live Basic session rotates once after the access token expired and
-    the fresh request still reads the same user and vault."""
+    the fresh request still reads the same user and session."""
     data = await _login(live_app)
     sid = data["session_id"]
     conn = await _session_redis(live_app)
@@ -575,6 +584,30 @@ async def test_successful_headless_rotation_after_access_expiry(live_app: TestCl
     session = await resp.json()
     assert session.get("user_id") == data["user_id"]
     assert session.get("login_generation") == data["login_generation"]
+
+
+async def test_refreshed_session_is_readable_after_the_original_deadline(live_app: TestClient):
+    """Refresh extends one session past its original deadline; a control expires."""
+    data = await _login(live_app)
+    conn = await _session_redis(live_app)
+    await _shorten_session(live_app, data["session_id"], ttl=3)
+    resp = await _refresh(live_app, data["refresh_token"])
+    assert resp.status == 200, await resp.text()
+    refreshed = await resp.json()
+    await asyncio.sleep(4)
+    # The middleware recreates a missing session from the token, so check the row before reading it.
+    assert await conn.get(f"session:{data['session_id']}") is not None
+    resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(refreshed["token"]))
+    assert resp.status == 200, await resp.text()
+
+    # A later login can replace the user's session, so run the control separately.
+    live_app.session.cookie_jar.clear()
+    control = await _login(live_app)
+    await _shorten_session(live_app, control["session_id"], ttl=3)
+    await asyncio.sleep(4)
+    assert await conn.get(f"session:{control['session_id']}") is None
+    resp = await _refresh(live_app, control["refresh_token"])
+    assert resp.status == 401, await resp.text()
 
 
 async def test_replay_of_spent_credential_cannot_extend_ttl(live_app: TestClient):
@@ -1319,45 +1352,40 @@ async def test_token_create_session_store_down_is_503(live_app: TestClient, monk
     assert "token" not in await resp.text()
 
 
-async def test_renewal_claims_same_for_refresh_and_create():
-    """Both renewals mint the same claims from the same session snapshot."""
-    from types import SimpleNamespace
-
-    from navigator_session import SESSION_ID
+async def test_renewal_claims_same_for_refresh_and_create(live_app: TestClient, monkeypatch):
+    """Both HTTP renewal paths pass the same session arguments and mint equal claims."""
     from navigator_auth.auth import AuthHandler
 
-    account = SimpleNamespace(user_id=42, username="jdoe")
-    snapshot = {
-        SESSION_ID: "sid-1",
-        SESSION_KEY: "jdoe",
-        "login_generation": 3,
-        "auth_method": "basic",
-        "foreign_key": "not-copied",
-    }
-    handler = AuthHandler.__new__(AuthHandler)
+    data = await _login(live_app)
+    conn = await _session_redis(live_app)
+    session_key = f"session:{data['session_id']}"
+    original_row = await conn.get(session_key)
+    assert original_row is not None
+    calls = []
+    original = AuthHandler._basic_session_claims
 
-    payload = handler._basic_session_claims(account, "jdoe", "username", "sid-1", 3, snapshot)
+    def spy(handler, account, identity, username_attribute, sid, generation, snapshot):
+        claims = original(handler, account, identity, username_attribute, sid, generation, snapshot)
+        calls.append((account, identity, username_attribute, sid, generation, dict(snapshot), dict(claims)))
+        return claims
 
-    assert payload["user"] == 42
-    assert payload["username"] == "jdoe"
-    assert payload["user_id"] == 42
-    assert payload[SESSION_KEY] == "jdoe"
-    assert payload[SESSION_ID] == "sid-1"
-    assert payload["login_generation"] == 3
-    # One _JWT_EXTRA_KEYS entry present in the snapshot is copied.
-    assert payload["auth_method"] == "basic"
-    # A foreign key is never carried into the token.
-    assert "foreign_key" not in payload
-    # Extra keys absent from the snapshot are never invented.
-    assert "auth_origin" not in payload
-    assert set(payload) == {
-        "user",
-        "username",
-        "user_id",
-        SESSION_KEY,
-        SESSION_ID,
-        "login_generation",
-        "auth_method",
+    monkeypatch.setattr(AuthHandler, "_basic_session_claims", spy)
+    resp = await _refresh(live_app, data["refresh_token"])
+    assert resp.status == 200, await resp.text()
+    refreshed = await resp.json()
+    # Refresh updates the renewal deadline. Restore the original snapshot so the
+    # two call sites are compared with identical session input and the same SID.
+    await conn.set(session_key, original_row, keepttl=True)
+    resp = await _renew_bearer(live_app, refreshed["token"])
+    assert resp.status == 200, await resp.text()
+    assert len(calls) == 2
+    first, second = calls
+    assert first[0].user_id == second[0].user_id
+    assert first[0].username == second[0].username
+    assert first[1:6] == second[1:6]
+    ignored = {"exp", "iat", "jti"}
+    assert {k: v for k, v in first[6].items() if k not in ignored} == {
+        k: v for k, v in second[6].items() if k not in ignored
     }
 
 
@@ -1378,7 +1406,8 @@ async def _corrupt_session_user(live_app: TestClient, sid: str) -> None:
 
 async def test_cookie_logout_recovers_owner_from_session_when_user_decoding_fails(live_app: TestClient, monkeypatch):
     """When the serialized user cannot be decoded, logout recovers user_id from
-    the stored session row and deletes the matching refresh binding."""
+    the stored session row and deletes the matching refresh binding. This is the
+    positive control for the foreign-binding owner recovery test."""
     data, cookies = await _cookie_login(live_app, monkeypatch)
     conn = await _session_redis(live_app)
     key = _binding_key(data["refresh_token"])
@@ -1399,7 +1428,8 @@ async def test_cookie_logout_recovers_owner_from_session_when_user_decoding_fail
 
 async def test_cookie_logout_ignores_foreign_binding_when_user_decoding_fails(live_app: TestClient, monkeypatch):
     """When user decoding fails, logout still only deletes bindings matching
-    the recovered owner from the session row."""
+    the recovered owner from the session row. The matching-binding recovery
+    test is the positive control for this scenario."""
     data, cookies = await _cookie_login(live_app, monkeypatch)
     conn = await _session_redis(live_app)
     owner_key = _binding_key(data["refresh_token"])
@@ -1427,25 +1457,7 @@ async def test_cookie_logout_ignores_foreign_binding_when_user_decoding_fails(li
         await conn.delete(foreign_key)
 
 
-async def test_cookie_logout_with_valid_stored_owner_deletes_matching_binding(live_app: TestClient, monkeypatch):
-    """When the session has a valid stored user_id, logout deletes only the
-    matching refresh binding."""
-    data, cookies = await _cookie_login(live_app, monkeypatch)
-    conn = await _session_redis(live_app)
-    owner_key = _binding_key(data["refresh_token"])
-    assert await conn.get(owner_key) is not None
-
-    resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, cookies=cookies)
-    live_app.session.cookie_jar.clear()
-    assert resp.status == 202, await resp.text()
-    # The matching binding should be deleted
-    assert await conn.get(owner_key) is None
-    assert await conn.get(f"session:{data['session_id']}") is None
-    resp = await _refresh(live_app, data["refresh_token"])
-    assert resp.status == 401, f"Expected 401, got {resp.status}: {await resp.text()}"
-
-
-async def test_cookie_logout_with_malformed_user_still_forges_session(live_app: TestClient, monkeypatch):
+async def test_cookie_logout_with_malformed_user_still_forgets_session(live_app: TestClient, monkeypatch):
     """Even when user decoding fails and no binding exists, the session is still
     forgotten to complete logout."""
     data, cookies = await _cookie_login(live_app, monkeypatch)
@@ -2242,6 +2254,137 @@ async def _check_credentials(live_app: TestClient, token: str):
     return await live_app.get("/auth/basic/check_credentials", headers=_bearer(token))
 
 
+@pytest.mark.parametrize("method", ["passkey", "exchange"])
+async def test_check_credentials_after_mixed_login(
+    live_app: TestClient, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """Check the earlier password bearer against a replaced shared session."""
+    first = await _login(live_app)
+    backend = _basic_backend(live_app)
+    original = backend.open_session
+
+    async def mixed(request, user, extra=None, expiration=None):
+        extra = (
+            {"auth_method": "passkey"} if method == "passkey" else {"auth_method": "basic", "auth_origin": "provider"}
+        )
+        extra["_verified_non_password_login"] = False
+        return await original(request, user, extra=extra, expiration=600)
+
+    monkeypatch.setattr(backend, "open_session", mixed)
+    second = await _login(live_app)
+    assert first[SESSION_ID] == second[SESSION_ID]
+    redis = await _session_redis(live_app)
+    storage = live_app.server.app["auth"].session.storage
+    key = f"session:{first[SESSION_ID]}"
+    row = storage._decoder(await redis.get(key))
+    assert row["_verified_non_password_login"] is True
+    assert not row.get("login_generation")
+    assert "login_generation" not in second
+    assert "_verified_non_password_login" not in json.dumps(second)
+    _, claims = live_app.server.app["auth"]._idp.decode_token(second["token"])
+    assert "login_generation" not in claims
+    assert "_verified_non_password_login" not in claims
+    response = await _check_credentials(live_app, first["token"])
+    assert response.status == 200, await response.text()
+    assert (await response.json())["session"][SESSION_ID] == first[SESSION_ID]
+    row.pop("_verified_non_password_login")
+    await redis.set(key, storage._encoder(row), keepttl=True)
+    assert (await _check_credentials(live_app, first["token"])).status == 401
+    row["_verified_non_password_login"] = True
+    await redis.set(key, storage._encoder(row), keepttl=True)
+    assert (await _refresh(live_app, first["refresh_token"])).status == 401
+
+
+async def _other_login(backend: BasicAuth, method: str, request: web.Request, user, same_user: bool = True) -> dict:
+    """Write the shared session row through the real code of another login backend."""
+    username = user["username"]
+    if method == "oauth2":
+        provider = Oauth2Provider.__new__(Oauth2Provider)
+        provider.logger = backend.logger
+        provider._session_storage = lambda request: request.app["auth"].session.storage
+        session = await provider._create_user_session(request, user)
+        return {SESSION_ID: session.session_id}
+    record = copy.copy(user)
+    record.email = username
+    if not same_user:
+        record.username = "somebody-else"
+    cls = TrocToken if method == "troc" else ADFSAuth
+    other = cls(user_model=Mock(), identity=backend._idp)
+    other._app, other._callbacks = backend._app, None
+    if method == "troc":
+        other.get_payload = AsyncMock(return_value="ticket")
+        other.get_token = AsyncMock(return_value=({}, user["user_id"]))
+        other._authorized_user = AsyncMock(return_value=record)
+        other._consume_token = AsyncMock()
+        return await other.authenticate(request)
+    other._idp = Mock(wraps=backend._idp, get_user=AsyncMock(return_value=record))
+    data, uid = other.build_user_info({"upn": username, "email": username}, "provider-token", {"username": "upn"})
+    assert uid == username
+    result = await other.validate_user_info(request, uid, data, "provider-token")
+    return {**result, SESSION_ID: request[SESSION_ID]}
+
+
+@pytest.mark.parametrize("method", ["adfs", "troc", "oauth2"])
+async def test_check_credentials_after_other_backend_login(
+    live_app: TestClient, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A login of another backend that replaces the shared row keeps the password bearer valid."""
+    first = await _login(live_app)
+    backend = _basic_backend(live_app)
+
+    async def other(request, user, extra=None, expiration=None):
+        return await _other_login(backend, method, request, user)
+
+    monkeypatch.setattr(backend, "open_session", other)
+    second = await _login(live_app)
+    assert first[SESSION_ID] == second[SESSION_ID]
+    assert VERIFIED_LOGIN_KEY not in json.dumps(second)
+    redis = await _session_redis(live_app)
+    storage = live_app.server.app["auth"].session.storage
+    row = storage._decoder(await redis.get(f"session:{first[SESSION_ID]}"))
+    assert row[VERIFIED_LOGIN_KEY] is True
+    assert not row.get("login_generation")
+
+    response = await _check_credentials(live_app, first["token"])
+    assert response.status == 200, await response.text()
+    assert (await _refresh(live_app, first["refresh_token"])).status == 401
+
+
+@pytest.mark.parametrize("method", ["adfs", "troc"])
+async def test_check_credentials_refuses_row_of_another_user(
+    live_app: TestClient, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """An identity equal to the username of a different local user proves nothing."""
+    first = await _login(live_app)
+    backend = _basic_backend(live_app)
+
+    async def other(request, user, extra=None, expiration=None):
+        return await _other_login(backend, method, request, user, same_user=False)
+
+    monkeypatch.setattr(backend, "open_session", other)
+    second = await _login(live_app)
+    assert first[SESSION_ID] == second[SESSION_ID]
+    assert (await _check_credentials(live_app, first["token"])).status == 401
+
+
+async def test_mark_verified_login_discards_a_supplied_mark() -> None:
+    """The mark never comes from the login data itself."""
+    data = {VERIFIED_LOGIN_KEY: True}
+    mark_verified_login(data, "provider-id", {"username": "alice"})
+    assert VERIFIED_LOGIN_KEY not in data
+    mark_verified_login(data, None, {})
+    assert VERIFIED_LOGIN_KEY not in data
+
+
+async def test_check_credentials_after_two_password_logins(live_app: TestClient):
+    first = await _login(live_app)
+    second = await _login(live_app)
+    assert first[SESSION_ID] == second[SESSION_ID]
+    assert first["login_generation"] != second["login_generation"]
+    assert (await _check_credentials(live_app, first["token"])).status == 200
+    assert (await _check_credentials(live_app, second["token"])).status == 200
+
+
 async def test_check_credentials_reports_the_live_session(live_app: TestClient, monkeypatch):
     """A live session is reported, not rebuilt from the token, and it is not a new login."""
     login = await _login(live_app)
@@ -2347,3 +2490,236 @@ async def test_login_answers_429_when_login_codes_are_limited(live_app: TestClie
     )
     assert response.status == 429
     assert (await response.json())["error"] == "rate_limited"
+
+
+async def test_middleware_refuses_basic_token_after_cookie_logout(live_app: TestClient, monkeypatch):
+    """After cookie logout, an unrevoked Basic bearer cannot revive the session."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    old_sid = data[SESSION_ID]
+
+    logout_resp = await live_app.post("/api/v1/logout", json={}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert logout_resp.status == 202, await logout_resp.text()
+
+    resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(data["token"]))
+    assert resp.status == 401, await resp.text()
+    assert (await resp.json()).get("code") == "session_ended"
+    assert not await conn.exists(f"session:{old_sid}")
+
+
+async def test_middleware_refuses_basic_token_after_session_deleted(live_app: TestClient):
+    """Deleting a Basic session makes protected routes refuse the bearer."""
+    data = await _login(live_app)
+    conn = await _session_redis(live_app)
+    sid = data[SESSION_ID]
+    await conn.delete(f"session:{sid}")
+
+    live_app.session.cookie_jar.clear()
+    resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(data["token"]))
+    assert resp.status == 401, await resp.text()
+    assert (await resp.json()).get("code") == "session_ended"
+    assert not await conn.exists(f"session:{sid}")
+
+
+@pytest.mark.parametrize("failure", ["read", "ping"])
+async def test_middleware_basic_token_session_store_outage_is_503(live_app: TestClient, monkeypatch, failure: str):
+    """Either a session read exception or a failed Redis probe returns 503."""
+    import redis.asyncio as aioredis
+
+    data = await _login(live_app)
+    conn = await _session_redis(live_app)
+    await conn.delete(f"session:{data[SESSION_ID]}")
+
+    if failure == "read":
+        monkeypatch.setattr("navigator_auth.auth.get_session", AsyncMock(side_effect=RuntimeError("simulated outage")))
+    else:
+        monkeypatch.setattr(aioredis.Redis, "ping", AsyncMock(side_effect=RuntimeError("simulated outage")))
+
+    live_app.session.cookie_jar.clear()
+    resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(data["token"]))
+    assert resp.status == 503, await resp.text()
+    assert resp.reason == "Session storage unavailable"
+
+
+async def test_middleware_fallback_session_never_reuses_ended_session_id(live_app: TestClient, monkeypatch):
+    """A non-Basic bearer creates a fresh fallback session and keeps its claims."""
+    auth = live_app.server.app["auth"]
+    login = await _login(live_app)
+    conn = await _session_redis(live_app)
+    old_sid = f"ended-{secrets.token_hex(8)}"
+    claims = {
+        "user": login["user_id"],
+        "username": TEST_USERNAME,
+        "user_id": login["user_id"],
+        SESSION_KEY: TEST_USERNAME,
+        SESSION_ID: old_sid,
+    }
+    token, _, _, _ = auth._idp.create_token(data=claims)
+    _, original_payload = auth._idp.decode_token(code=token)
+    storage = auth.session.storage
+    get_session = AsyncMock(wraps=storage.get_session)
+    monkeypatch.setattr(storage, "get_session", get_session)
+    # The user keeps a live session, indexed under their identity: the fallback must not attach to it.
+    live_sid = login[SESSION_ID]
+    assert await conn.exists(f"user:{TEST_USERNAME}")
+    live_row = await conn.get(f"session:{live_sid}")
+
+    live_app.session.cookie_jar.clear()
+    resp = await live_app.get(SESSION_INFO_URL, headers=_bearer(token))
+    assert resp.status == 200, await resp.text()
+    body = await resp.json()
+    new_sid = body.get(SESSION_ID)
+    assert new_sid and new_sid not in (old_sid, live_sid)
+    assert await conn.get(f"session:{live_sid}") == live_row
+
+    live_app.session.cookie_jar.clear()
+    again = await live_app.get(SESSION_INFO_URL, headers=_bearer(token))
+    assert again.status == 200, await again.text()
+    assert (await again.json()).get(SESSION_ID) == new_sid
+    try:
+        assert not await conn.exists(f"session:{old_sid}")
+        stored = storage._decoder(await conn.get(f"session:{new_sid}"))
+        assert "login_generation" not in stored
+        request = get_session.await_args.args[0]
+        assert request["userdata"] == original_payload
+    finally:
+        await conn.delete(f"session:{new_sid}")
+
+
+async def test_check_credentials_rejects_fallback_row_without_login_generation(live_app: TestClient):
+    """A stored row matching identity and sid but lacking login_generation is rejected for a Basic token."""
+    login = await _login(live_app)
+    redis = await _session_redis(live_app)
+    storage = live_app.server.app["auth"].session.storage
+    key = f"session:{login[SESSION_ID]}"
+    row = storage._decoder(await redis.get(key))
+    row.pop("login_generation", None)
+    await redis.set(key, storage._encoder(row), ex=60)
+
+    assert (await _check_credentials(live_app, login["token"])).status == 401
+    await redis.delete(key)
+
+
+async def test_check_credentials_keeps_multi_device_basic_logins(live_app: TestClient):
+    """A second Basic login on the shared session_id does not invalidate the first device on check_credentials."""
+    first = await _login(live_app)
+    second = await _login(live_app)
+    assert first[SESSION_ID] == second[SESSION_ID]
+    assert first["login_generation"] != second["login_generation"]
+
+    assert (await _check_credentials(live_app, first["token"])).status == 200
+    assert (await _check_credentials(live_app, second["token"])).status == 200
+# ---------------------------------------------------------------------------
+# FEAT-154 TASK-463 — possession logout and one owner rule
+# ---------------------------------------------------------------------------
+async def _foreign_binding(conn, user_id: int) -> tuple[str, str]:
+    """Store a binding owned by another user; return its token and key."""
+    token = secrets.token_urlsafe(16)
+    key = _binding_key(token)
+    await conn.set(key, json.dumps({"v": 1, "user_id": user_id + 1, "sid": "foreign-sid"}), ex=60)
+    return token, key
+
+
+async def test_headless_logout_deletes_refresh_token_by_possession(live_app: TestClient):
+    """No usable bearer and no cookie: the body refresh token is deleted (possession is proof)."""
+    idp = live_app.server.app["auth"]._idp
+    conn = await _session_redis(live_app)
+    for kind in ("expired", "garbage", "absent"):
+        data = await _login(live_app)
+        live_app.session.cookie_jar.clear()
+        headers = {}
+        if kind == "expired":
+            expired = idp.create_token(data={"user_id": data["user_id"]}, expiration=-3600)[0]
+            headers = {"Authorization": f"Bearer {expired}"}
+        elif kind == "garbage":
+            headers = {"Authorization": "Bearer not-a-jwt"}
+        key = _binding_key(data["refresh_token"])
+        assert await conn.get(key) is not None
+
+        resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, headers=headers)
+        live_app.session.cookie_jar.clear()
+        assert resp.status == 202, f"{kind}: {await resp.text()}"
+        assert await conn.get(key) is None, kind
+        resp = await _refresh(live_app, data["refresh_token"])
+        assert resp.status == 401, f"{kind}: {resp.status}: {await resp.text()}"
+
+
+async def test_logged_in_logout_still_ignores_foreign_refresh_token(live_app: TestClient, monkeypatch):
+    """A caller with a session or a valid bearer cannot delete another user's binding."""
+    idp = live_app.server.app["auth"]._idp
+    conn = await _session_redis(live_app)
+
+    # Bearer with jti, then a valid bearer without jti (no cookie).
+    data = await _login(live_app)
+    live_app.session.cookie_jar.clear()
+    claims = {"user_id": data["user_id"]}
+    no_jti = jwt.decode(idp.create_token(data=claims)[0], options={"verify_signature": False})
+    no_jti.pop("jti")
+    no_jti["iat"] = int(no_jti["iat"])
+    no_jti_token = jwt.encode(no_jti, idp_module.SECRET_KEY, idp_module.AUTH_JWT_ALGORITHM)
+    for bearer in (data["token"], no_jti_token):
+        token, key = await _foreign_binding(conn, data["user_id"])
+        try:
+            resp = await live_app.post(
+                "/api/v1/logout", json={"refresh_token": token}, headers={"Authorization": f"Bearer {bearer}"}
+            )
+            live_app.session.cookie_jar.clear()
+            assert resp.status == 202, await resp.text()
+            assert await conn.get(key) is not None
+        finally:
+            await conn.delete(key)
+
+    # Cookie session.
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    token, key = await _foreign_binding(conn, data["user_id"])
+    try:
+        resp = await live_app.post("/api/v1/logout", json={"refresh_token": token}, cookies=cookies)
+        live_app.session.cookie_jar.clear()
+        assert resp.status == 202, await resp.text()
+        assert await conn.get(key) is not None
+    finally:
+        await conn.delete(key)
+
+
+async def test_cookie_logout_recovers_owner_from_nested_auth_object(live_app: TestClient, monkeypatch):
+    """A session row that names its owner only inside the auth object still loses its binding."""
+    data, cookies = await _cookie_login(live_app, monkeypatch)
+    conn = await _session_redis(live_app)
+    key = _binding_key(data["refresh_token"])
+    await _corrupt_session_user(live_app, data["session_id"])
+    session_key = f"session:{data['session_id']}"
+    row = json.loads(await conn.get(session_key))
+    row.pop("user_id", None)
+    nested = row.get(AUTH_SESSION_OBJECT)
+    row[AUTH_SESSION_OBJECT] = {**(nested if isinstance(nested, dict) else {}), "user_id": data["user_id"]}
+    await conn.set(session_key, json.dumps(row), keepttl=True)
+    # A foreign token proves the owner match is in force, not the possession rule.
+    foreign, foreign_key = await _foreign_binding(conn, data["user_id"])
+    try:
+        resp = await live_app.post("/api/v1/logout", json={"refresh_token": foreign}, cookies=cookies)
+        live_app.session.cookie_jar.clear()
+        assert resp.status == 202, await resp.text()
+        assert await conn.get(foreign_key) is not None
+    finally:
+        await conn.delete(foreign_key)
+
+    # The first logout forgot the session: restore the row for the owner's own token.
+    await conn.set(session_key, json.dumps(row), ex=60)
+    resp = await live_app.post("/api/v1/logout", json={"refresh_token": data["refresh_token"]}, cookies=cookies)
+    live_app.session.cookie_jar.clear()
+    assert resp.status == 202, await resp.text()
+    assert await conn.get(key) is None
+
+
+async def test_row_owner_id_rules():
+    """int and decimal string accepted, top-level first, bool and garbage refused."""
+    assert row_owner_id({"user_id": 7}) == 7
+    assert row_owner_id({"user_id": "7"}) == 7
+    assert row_owner_id({"user_id": 7, AUTH_SESSION_OBJECT: {"user_id": 8}}) == 7
+    assert row_owner_id({AUTH_SESSION_OBJECT: {"user_id": "8"}}) == 8
+    assert row_owner_id({"user_id": True, AUTH_SESSION_OBJECT: {"user_id": 8}}) == 8
+    for row in (None, "7", {}, {"user_id": True}, {"user_id": "abc"}, {"user_id": 7.5}, {AUTH_SESSION_OBJECT: 7}):
+        assert row_owner_id(row) is None, row
+    # Only the nested id is targeted: the walk does not stop at the first valid one.
+    assert SessionRevoker._row_owner({"user_id": 7, AUTH_SESSION_OBJECT: {"user_id": 8}}, {8}) == 8

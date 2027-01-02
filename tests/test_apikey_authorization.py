@@ -27,6 +27,7 @@ from navigator_auth.backends.api import _APIKEY_ROW, BEARER_CHALLENGE_KEY, APIKe
 from navigator_auth.conf import (
     AUTH_API_KEY_IDENTITY_KEY,
     AUTH_MECHANISM_APIKEY,
+    AUTH_MECHANISM_BEARER,
     AUTH_MECHANISM_KEY,
     AUTH_SESSION_OBJECT,
 )
@@ -497,9 +498,10 @@ _KEY_COLUMNS = (
     "revoked",
     "duration_days",
     "expires_at",
+    "jti",
 )
 #: The RETURNING list of the endpoint: every column except the credentials.
-_RETURNED_COLUMNS = tuple(column for column in _KEY_COLUMNS if column not in ("token", "api_key"))
+_RETURNED_COLUMNS = tuple(column for column in _KEY_COLUMNS if column not in ("token", "api_key", "jti"))
 _OWNER_USER_ID = 7
 _OWNER_RECORD = {
     "user_id": _OWNER_USER_ID,
@@ -576,6 +578,7 @@ class FakeKeyStore:
                 "expires_at": row["expires_at"],
                 "expired": row["expires_at"] <= datetime.now(timezone.utc),
                 "api_key": row["api_key"],
+                "jti": row.get("jti"),
             }
         if "WHERE device_id = $1" in sql:
             row = self.rows.get(str(args[0]))
@@ -617,6 +620,7 @@ async def apikey_app():
     async def owner_session(request, handler):
         if request.cookies.get("test_session") == "owner":
             request["authenticated"] = True
+            request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_BEARER  # not a cookie session: no CSRF token is due
         return await handler(request)
 
     app = web.Application()
@@ -625,7 +629,8 @@ async def apikey_app():
         warnings.simplefilter("ignore")
         auth = AuthHandler(secure_cookies=False, enable_authdb=False, backends=("navigator_auth.backends.APIKeyAuth",))
         auth.setup(app)
-    app.middlewares.append(owner_session)
+    # Before the auth middleware, which refuses a request that carries no identity.
+    app.middlewares.insert(app.middlewares.index(auth.auth_middleware), owner_session)
     app.router.add_get("/apikey/marked", allow_apikeys(marked))
     app.router.add_get("/apikey/plain", plain)
     app.router.add_view(r"/api/v1/api_keys/{id:.*}", APIKeyHandler)

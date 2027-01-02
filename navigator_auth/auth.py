@@ -15,10 +15,12 @@ import hashlib
 import json
 import random
 import time
+import uuid
 from datetime import datetime
 from typing import Any, Optional, Tuple, Union
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from redis.exceptions import WatchError
+import redis.asyncio as aioredis
 import importlib
 import orjson
 from orjson import JSONDecodeError
@@ -61,7 +63,7 @@ from .backends.oauth2 import Oauth2Provider
 from .backends.oauth2.models import is_oauth_user_token, OauthAccessTokenRecord
 from .scopes import enforce_baseline
 from .security_state.store import SecurityStateError, generation_matches, generation_of
-from .exclusions import exclude_methods, is_excluded
+from .exclusions import ANONYMOUS_MARKER, exclude_methods, is_excluded
 from .libs.expiry import expiry_fields
 from .libs.hmac_keys import warn_short_hmac_keys
 from .libs.sanitize import header_safe
@@ -122,7 +124,7 @@ from .exceptions import (
     TooManyAttempts,
 )
 from .handlers import setup_handlers
-from .handlers.recovery.revoke import REFRESH_EPOCH_PREFIX
+from .handlers.recovery.revoke import REFRESH_EPOCH_PREFIX, row_owner_id
 
 ## Responses
 from .libs.json import JSONContent
@@ -475,8 +477,11 @@ class AuthHandler:
         With a valid bearer JWT that carries a jti: revoke that jti until the token
         expires, delete the refresh binding issued with it, and leave the session and
         every other token of the user untouched. Otherwise (cookie only, or a token
-        without jti): delete the body refresh token of the session's user, then
-        forget the session.
+        without jti): delete the body refresh token of the caller, then forget the
+        session. The caller is the session's user or the user of a valid bearer.
+        When neither names an owner (expired, invalid or no bearer, and no
+        session), possession of the body refresh token is the proof and it is
+        deleted.
 
         A bearer caller may ask for its session to be deleted as well with
         ``end_session``: ``?end_session=true`` on either method, or
@@ -513,18 +518,23 @@ class AuthHandler:
                 if owner is None:
                     # Recover ownership from the stored session row when user decoding fails
                     try:
-                        session_data = session.session_data()
-                        if isinstance(session_data, dict):
-                            owner = session_data.get("user_id")
-                    except Exception:  # pylint: disable=W0703
-                        pass
+                        owner = row_owner_id(session.session_data())
+                    except Exception as err:  # pylint: disable=W0703
+                        self.logger.warning(f"Logout: session row could not be read: {type(err).__name__}")
+            # A valid bearer without jti identifies its caller too: it keeps the owner match.
+            if owner is None and claims:
+                owner = claims.get("user_id")
             # Drop before forgetting: the session is what proves ownership on a retry.
-            if owner is not None:
-                try:
+            try:
+                if owner is not None:
                     await self._drop_refresh_bindings(request, {"user_id": owner})
-                except Exception as err:
-                    self.logger.error(f"Logout: refresh binding could not be deleted: {type(err).__name__}")
-                    raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
+                elif getattr(self._session.storage, "_redis", None) is not None:
+                    # No owner can be established: presenting the refresh token is the proof (FEAT-154).
+                    # Without a Redis pool there are no bindings to delete.
+                    await self._drop_refresh_bindings(request, {}, by_possession=True)
+            except Exception as err:
+                self.logger.error(f"Logout: refresh binding could not be deleted: {type(err).__name__}")
+                raise web.HTTPServiceUnavailable(reason="Logout temporarily unavailable") from err
             try:
                 # ``forgot`` keeps the ``user:`` index: the next login would reuse this
                 # session id and bring the tokens of this session back to life.
@@ -661,9 +671,7 @@ class AuthHandler:
     def _session_redis_client(self) -> Any:
         """Return a Redis client backed by the session storage pool.
 
-        The import stays local so importing :mod:`navigator_auth.auth` does
-        not require the Redis client package. The caller owns the returned
-        client's lifecycle, exactly as before this helper was extracted.
+        The caller owns the returned client's lifecycle.
 
         Raises:
             RuntimeError: the session storage has no Redis pool.
@@ -671,17 +679,17 @@ class AuthHandler:
         pool = getattr(self._session.storage, "_redis", None)
         if pool is None:
             raise RuntimeError("session storage has no Redis connection pool")
-        import redis.asyncio as aioredis
-
         return aioredis.Redis(connection_pool=pool)
 
-    async def _drop_refresh_bindings(self, request: web.Request, claims: dict) -> None:
+    async def _drop_refresh_bindings(self, request: web.Request, claims: dict, *, by_possession: bool = False) -> None:
         """Delete the refresh binding issued with a token, and one sent in the body.
 
         Args:
             request: The logout request; a POST may carry {"refresh_token": "..."}.
             claims: Needs user_id. jti is optional; without it only the body
                 refresh token is considered.
+            by_possession: Delete the body refresh token's binding whoever owns
+                it. Only for a caller with no identity at all.
 
         Raises:
             RuntimeError: the session storage has no Redis pool.
@@ -711,9 +719,11 @@ class AuthHandler:
                 binding = json.loads(raw) if raw else None
             except (TypeError, ValueError):
                 binding = None
-            # The route is public: only the owner's refresh token may be deleted.
+            # The route is public: only the owner's refresh token may be deleted, unless the caller has
+            # no identity at all and proves the right by presenting the token itself.
             owner = claims.get("user_id")
-            if isinstance(binding, dict) and owner is not None and str(binding.get("user_id")) == str(owner):
+            owned = isinstance(binding, dict) and owner is not None and str(binding.get("user_id")) == str(owner)
+            if (by_possession and raw) or owned:
                 if body_key not in keys:
                     keys.append(body_key)
         if keys:
@@ -2162,7 +2172,7 @@ class AuthHandler:
                 return True
 
         ### Allow Anonymous Access
-        if getattr(request, "allow_anonymous", False) is True:
+        if getattr(request, "allow_anonymous", False) is True or route_marked(request, ANONYMOUS_MARKER):
             self._mark_authz(request, "anonymous")
             return True
 
@@ -2322,7 +2332,11 @@ class AuthHandler:
             except web.HTTPUnauthorized as error:
                 scheme = request.headers.get(hdrs.AUTHORIZATION, "").split(None, 1)[:1]
                 transport = "basic" if [word.lower() for word in scheme] == ["basic"] else "header"
-                await backend._record_usage(request, "invalid", None, error.status, transport=transport)
+                if entra_marked and not basic_marked and APIKeyAuth._explicit_key(request)[0] is None:
+                    # No key was presented on an Entra-only route: the refusal belongs to the Entra rule.
+                    await self._audit_entra_resource(request, "invalid", error.status)
+                else:
+                    await backend._record_usage(request, "invalid", None, error.status, transport=transport)
                 raise
             if transport is not None:
 
@@ -2424,7 +2438,7 @@ class AuthHandler:
         return audience[1] in RESOURCE_ROUTE_AUDIENCES
 
     async def _bearer_user(self, payload: dict) -> Any:
-        """Load the user a bearer payload names: username claim, else numeric user id, else email.
+        """Load the user a bearer payload names: username, else numeric user id (or ``user`` claim), else email.
 
         A numeric user id is never looked up as a username: another account may be named that number.
         """
@@ -2433,6 +2447,8 @@ class AuthHandler:
         user_id = payload.get(self._idp.userid_attribute)
         if str(user_id).isdecimal():
             return await self._idp.user_from_id(int(user_id))
+        if user_id is None and str(payload.get("user")).isdecimal():
+            return await self._idp.user_from_id(int(payload["user"]))
         if uid := user_id or payload.get("email"):
             return await self._idp.get_user(str(uid))
         return None
@@ -2501,6 +2517,18 @@ class AuthHandler:
                     exc.headers[header] = value
             raise
 
+    async def _identify_cookie_caller(self, request: web.Request) -> None:
+        """Identify the session-cookie user of an ``@allow_anonymous`` route, never refusing the request."""
+        try:
+            session = await get_session(request, None, new=False, ignore_cookie=False)
+            user = await self.get_session_user(session) if session else None
+            if user and await self._user_enabled(request, user=user):
+                request.user = user
+                request["authenticated"] = True
+                request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_COOKIE
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.warning(f"Anonymous route: session cookie ignored: {type(err).__name__}")
+
     async def _auth_middleware(
         self,
         request: web.Request,
@@ -2510,8 +2538,10 @@ class AuthHandler:
         Basic Auth Middleware.
         Description: Basic Authentication for Basic, Token and Django.
 
-        A missing session is recreated from the token claims, except for an
-        impersonation token (``act`` claim), which answers 401.
+        A missing session is recreated with a fresh session id from the token
+        claims. Impersonation tokens (``act`` claim) and Basic login tokens
+        (``login_generation`` claim) receive 401 ``session_ended`` instead.
+        Basic login tokens receive 503 when session storage is unavailable.
         """
         if request.get(RESOURCE_AUTH_DONE) is True:
             return await handler(request)
@@ -2543,6 +2573,13 @@ class AuthHandler:
                                 request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims(payload)
                 except Exception:
                     pass  # Best-effort: if token is invalid, proceed unauthenticated
+            if (
+                self.secure_cookies is True
+                and request.get("authenticated") is not True
+                and route_marked(request, ANONYMOUS_MARKER)
+            ):
+                # A public handler still sees a logged-in browser, and CSRF stays enforced for it.
+                await self._identify_cookie_caller(request)
             return await handler(request)
         self.logger.debug(":: AUTH MIDDLEWARE ::")
         try:
@@ -2582,19 +2619,33 @@ class AuthHandler:
             if payload:
                 ## check if user has a session:
                 # load session information
+                session_error = None
                 try:
                     session = await get_session(request, payload, new=False)
                 except Exception as err:
-                    self.logger.error(str(err))
+                    self.logger.error(f"Session lookup failed: {type(err).__name__}")
                     session = None
+                    session_error = err
 
                 if not session:
                     if payload.get("act"):
                         # Rebuilding it would drop the deadline and undo a logout.
                         raise self.Unauthorized(reason="Impersonation session has ended", code="session_ended")
+                    if payload.get("login_generation") is not None:
+                        # Basic login tokens are bound to their live session.
+                        if session_error is not None:
+                            raise web.HTTPServiceUnavailable(reason="Session storage unavailable") from session_error
+                        storage = getattr(getattr(self, "_session", None), "storage", None)
+                        if getattr(storage, "_redis", None) is not None:
+                            await self._require_session_store()
+                        raise self.Unauthorized(reason="Session has ended", code="session_ended")
                     self.logger.warning("Session Missing or Expired, recreating from Token")
                     try:
-                        session = await get_session(request, payload, new=True)
+                        fallback = {k: v for k, v in payload.items() if k not in (SESSION_ID, "login_generation")}
+                        # Without an id the storage would pick the user's live session from its index.
+                        # Derived from the token, so that its requests share one row.
+                        fallback[SESSION_ID] = uuid.uuid5(uuid.NAMESPACE_OID, str(payload.get("jti") or token)).hex
+                        session = await get_session(request, fallback, new=True)
 
                         user = None
                         try:
@@ -2704,6 +2755,9 @@ class AuthHandler:
                 secret or authentication failed.",
                 exception=err,
             )
+        if not payload and request.get("authenticated") is not True:
+            # Fail closed: no bearer and no identity from an earlier backend, whatever secure_cookies is.
+            raise self.Unauthorized(reason="There is no Session or Authentication is missing")
         # An OAuth2 access token is a delegated credential: authenticated is
         # not enough. Handlers that declare scopes check them themselves; the
         # rest need the baseline (navigator_auth.scopes).

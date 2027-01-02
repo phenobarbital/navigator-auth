@@ -484,6 +484,13 @@ async def _identity_010_unmet(conn: Any) -> list[str]:
     return unmet
 
 
+async def _identity_012_unmet(conn: Any) -> list[str]:
+    """Return what migration 012 left undone on an existing ``auth.api_keys``."""
+    if await column_not_null(conn, "auth", "api_keys", "jti") is None:
+        return ["auth.api_keys.jti is missing"]
+    return []
+
+
 async def _identity_011_unmet(conn: Any) -> list[str]:
     """Return what migration 011 left undone on ``auth.user_identities``."""
     unmet: list[str] = []
@@ -539,6 +546,10 @@ async def check_postconditions(conn: Any, file: MigrationFile) -> None:
             and await column_not_null(conn, "auth", "api_keys", "expires_at") is None
         ):
             unmet = ["auth.api_keys.expires_at is missing"]
+    elif key == ("identity", "012_api_keys_jti.sql"):
+        # An absent table is fine: it belongs to the platform and is optional.
+        if await relation_exists(conn, "auth", "api_keys"):
+            unmet = await _identity_012_unmet(conn)
     elif key == ("identity", "011_azure_identity_tenant.sql"):
         unmet = await _identity_011_unmet(conn)
     elif key == ("identity", "010_api_keys_rotation.sql"):

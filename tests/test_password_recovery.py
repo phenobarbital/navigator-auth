@@ -1142,6 +1142,8 @@ async def recovery_app():
     # Generous: many tests in this class hit step 1 for the same address.
     handler_module.AUTH_RECOVERY_RATE_EMAIL = "1000/hour"
     handler_module.AUTH_RECOVERY_RATE_IP = "1000/hour"
+    # An earlier test file may have built the limiters with the default rates: build them again.
+    handler_module.PasswordRecoveryHandler._pool = None
 
     from navigator_auth import AuthHandler
 
@@ -1243,6 +1245,7 @@ async def recovery_app():
     handler_module.AUTH_RECOVERY_URL_TEMPLATE = original_template
     handler_module.AUTH_RECOVERY_RATE_EMAIL = original_rate_email
     handler_module.AUTH_RECOVERY_RATE_IP = original_rate_ip
+    handler_module.PasswordRecoveryHandler._pool = None  # drop the generous limiters built here
 
 
 class TestRecoveryEndpoints:
