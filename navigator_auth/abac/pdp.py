@@ -971,9 +971,9 @@ class PDP:
             effect=result.effect, response=result.reason, rule=result.matched_policy or "default", actions=[action]
         )
         audited = ctx.user if user is _CTX_USER else user
-        self._debug_authorization(request, audited, action, f"{resource_type}:{resource_name}", result)
+        resource_value = resource_type.value if isinstance(resource_type, ResourceType) else resource_type
+        self._debug_authorization(request, audited, action, f"{resource_value}:{resource_name}", result)
         try:
-            resource_value = resource_type.value if isinstance(resource_type, ResourceType) else resource_type
             resource_id = None if resource_value == ResourceType.URI.value else resource_name
             context = _audit_context(
                 request,
