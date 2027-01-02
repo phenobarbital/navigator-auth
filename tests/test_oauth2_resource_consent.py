@@ -204,9 +204,7 @@ async def test_browser_session_and_replay() -> None:
 
     # An unknown target is refused in enforce mode and never reaches a review.
     rendered = len(provider.rendered_params)
-    response = await provider.consent(
-        _request(app, _approval(resource="https://unknown.example/api"), method="GET")
-    )
+    response = await provider.consent(_request(app, _approval(resource="https://unknown.example/api"), method="GET"))
     assert response.status in (302, 400, 403)
     assert len(provider.rendered_params) == rendered
 
