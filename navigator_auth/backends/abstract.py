@@ -30,7 +30,7 @@ from ..conf import (
     PREFERRED_AUTH_SCHEME,
     AUTH_REDIRECT_URI,
 )
-from ..exclusions import is_excluded
+from ..exclusions import ANONYMOUS_MARKER, is_excluded, route_marked
 from ..libs.json import json_encoder
 from ..libs.sanitize import sanitize_request
 from ..libs.redirect import safe_redirect_url, is_safe_redirect
@@ -514,6 +514,10 @@ class BaseAuthBackend(ABC):
                 return True
         except Exception:  # pylint: disable=W0703
             pass
+
+        # A handler marked ``@allow_anonymous`` needs no credentials
+        if route_marked(request, ANONYMOUS_MARKER):
+            return True
 
         ## Already Authenticated
         if request.get("authenticated", False) is True:

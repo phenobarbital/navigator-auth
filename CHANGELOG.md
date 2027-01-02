@@ -13,6 +13,20 @@
 
 ## Fixes
 
+- **`@allow_anonymous` now opens its route (FEAT-154).** The authentication middlewares refused the request
+  before the decorator could run, so such a handler answered `401` without credentials. It is now served, **also
+  with `secure_cookies=True`**: review the handlers that carry the decorator before upgrading. On a class, only
+  the methods that class defines are opened. A logged-in cookie user is still identified there.
+- **A request without credentials is now refused on protected routes when `secure_cookies` is False
+  (FEAT-154).** Until now `AuthHandler(secure_cookies=False)` let such a request reach the handler. It now
+  answers `401`, as it already did with `secure_cookies=True`. Excluded routes are unchanged.
+- **Logout with only a refresh token now revokes it (FEAT-154).** `POST /api/v1/logout` with an expired,
+  invalid or missing bearer, no session cookie and `refresh_token` in the body used to answer `202` and
+  leave the token exchangeable. The token is now deleted: presenting it is the proof of ownership. A caller
+  that is identified (bearer or cookie) can still delete only its own refresh token.
+- **Password recovery is reachable without credentials (FEAT-154).** `/api/v1/password-recovery` and its
+  sub-routes answered `401` to an anonymous caller when `secure_cookies` is True. They are now excluded from
+  authentication, as `/api/v1/forgot-password` and `/api/v1/reset-password` already were.
 - A JWKS response containing an empty key object (`{"keys": [{}]}`) is now
   rejected, so it can no longer replace the last usable cached signing keys.
 - **Conditions of a registered `ResourcePolicy` are now enforced by the primary decision (FEAT-150).**

@@ -8,7 +8,6 @@ import asyncio
 import base64
 import binascii
 import hmac
-import inspect
 import re
 from aiohttp import hdrs
 from collections.abc import Callable, Awaitable
@@ -17,10 +16,12 @@ from typing import Any, Optional
 from uuid import UUID
 import orjson
 from aiohttp import web
+from navigator_session import get_session
 from ..authorizations._client_ip import get_client_ip, parse_proxies
 from ..libs.apikey_jwt import decode_apikey_jwt, is_apikey_jwt
 from ..libs.cipher import Cipher
 from ..libs.json import json_encoder
+from ..exclusions import route_marked
 from ..libs.sanitize import header_safe
 from ..exceptions import AuthException, InvalidAuth, FailedAuth, AuthExpired, UserNotFound
 from ..conf import (
@@ -75,14 +76,22 @@ def resource_identity(request: web.Request) -> Optional[dict]:
     return None
 
 
-def route_marked(request: web.Request, marker: str) -> bool:
-    """Tell whether the handler serving ``request``, or its view method, carries ``marker``."""
-    handler = getattr(request.match_info, "handler", None)
-    if getattr(handler, marker, False):
-        return True
-    if not inspect.isclass(handler):
-        return False
-    return bool(getattr(getattr(handler, request.method.lower(), None), marker, False))
+async def identity_or_session(
+    request: web.Request, *, reader: Optional[Callable[..., Awaitable[Any]]] = None, **session_kwargs: Any
+) -> Any:
+    """Return the resource identity of the request, else its session.
+
+    An API-key or Entra credential has no session, so its identity always wins, even beside a cookie.
+
+    Args:
+        request: The current request.
+        reader: Session reader of the calling module; ``get_session`` when omitted.
+        **session_kwargs: Passed to the reader when there is no resource identity.
+    """
+    identity = resource_identity(request)
+    if identity is not None:
+        return identity
+    return await (reader or get_session)(request, **session_kwargs)
 
 
 def _coded(err: AuthException, code: str) -> AuthException:

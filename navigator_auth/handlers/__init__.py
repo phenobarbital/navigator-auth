@@ -109,6 +109,8 @@ def setup_handlers(app: web.Application, router: web.RouteDef) -> None:
         r"/api/v1/password-recovery/{token}", PasswordRecoveryHandler, name="api_password_recovery_validate"
     )
     router.add_view("/api/v1/password-recovery", PasswordRecoveryHandler, name="api_password_recovery_request")
+    # Anonymous by design: the caller has lost the password. The legacy aliases are in the default exclude list.
+    app.setdefault(AUTH_EXCLUDE_LIST_KEY, []).extend(("/api/v1/password-recovery", "/api/v1/password-recovery/*"))
     # Legacy aliases: /forgot-password -> step 1, /reset-password -> step 3.
     router.add_view(r"/api/v1/forgot-password", PasswordRecoveryHandler, name="api_forgot_password")
     router.add_view(r"/api/v1/reset-password", PasswordRecoveryHandler, name="api_reset_password")

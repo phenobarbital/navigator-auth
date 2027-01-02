@@ -226,7 +226,7 @@ def get_jwk(
     discovery_url: str | None = None,
     jwks_url: str | None = None,
 ) -> dict:
-    """Resolve a signing key or raise InvalidToken."""
+    """Resolve a signing key, skipping ``"use": "enc"`` keys, or raise InvalidToken."""
     uri = jwks_url or get_jwks_uri(tenant_id, discovery_url)
     now = _now()
     with _guard:
@@ -235,13 +235,13 @@ def get_jwk(
 
     document = get_jwks(tenant_id, discovery_url, uri)
     for jwk in document["keys"]:
-        if jwk.get("kid") == kid:
+        if jwk.get("kid") == kid and jwk.get("use") != "enc":
             return jwk
 
     if kid and warm:
         document = get_jwks(tenant_id, discovery_url, uri, force=True)
         for jwk in document["keys"]:
-            if jwk.get("kid") == kid:
+            if jwk.get("kid") == kid and jwk.get("use") != "enc":
                 return jwk
     raise InvalidToken("Unknown kid")
 
