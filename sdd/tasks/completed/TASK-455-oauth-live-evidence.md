@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-446, TASK-448, TASK-449, TASK-451, TASK-454
@@ -251,4 +251,16 @@ pytest -q tests/test_oauth2_resource_policy.py \
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-455
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: e91c8776942440be199549f300b14ccc782fd6f0
+- Closed at (UTC): 2027-01-02T01:49:17+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_oauth2_resource_evidence.py::test_withdrawal_under_load (never executed) :: command=pytest tests/test_oauth2_resource_evidence.py -q :: prerequisite=NAVAUTH_MIGRATIONS_TEST_DSN and OAUTH_TEST_REDIS_URL |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet (gpt-6.2-sol made an empty attempt 1) · Attempts: 2 · Duration: 529s · Tokens: 266298 |
