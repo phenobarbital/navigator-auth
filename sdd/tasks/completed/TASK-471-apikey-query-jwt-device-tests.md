@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-157 — Auth and API-key fixes from the ledger, second group
 **Spec**: `sdd/specs/navigator-auth-auth-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -205,10 +205,18 @@ its proof.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-471
+- Feature: navigator-auth-auth-tech-debt-2
+- Implementation SHA: 4177fc4ccbcf2e3423d1ed0d59ec129fe2243c05
+- Closed at (UTC): 2027-01-02T11:32:09+00:00
+- Fix commits: 4177fc4ccbcf2e3423d1ed0d59ec129fe2243c05
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| device_jwt_test | Passes without a production change |
+| reuse | R6, one edit in APIKeyAuth.authorize reusing is_apikey_jwt and _explicit_key |
+| review_fix | Delivery lacked the ?apikey= refusal and test_apikey_jwt_transports; added by the reviewer in 4177fc4c (feedback coder-feedback:ca149f719d6521d59b8b9537) |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 81.7s · Tokens: n/a |
