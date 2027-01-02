@@ -86,7 +86,7 @@
       "feature_id": "FEAT-157",
       "feature": "navigator-auth-auth-tech-debt-2",
       "spec": "sdd/specs/navigator-auth-auth-tech-debt-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -96,8 +96,9 @@
       "parallelism_notes": "After TASK-472: both modify navigator_auth/auth.py.",
       "assigned_to": null,
       "started_at": "2027-01-02T11:23:54+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-473-anonymous-stamp-session-answer.md"
+      "completed_at": "2027-01-02T11:39:03+00:00",
+      "file": "sdd/tasks/completed/TASK-473-anonymous-stamp-session-answer.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-474",
