@@ -2712,6 +2712,73 @@ async def test_cookie_logout_recovers_owner_from_nested_auth_object(live_app: Te
     assert await conn.get(key) is None
 
 
+async def test_logout_user_claim_keeps_the_owner_match(live_app: TestClient):
+    """A valid bearer that names its user only in ``user`` deletes its own refresh token, never another user's."""
+    idp = live_app.server.app["auth"]._idp
+    conn = await _session_redis(live_app)
+    data = await _login(live_app)
+    live_app.session.cookie_jar.clear()
+    claims = {"user_id": data["user_id"]}
+    no_jti = jwt.decode(idp.create_token(data=claims)[0], options={"verify_signature": False})
+    no_jti.pop("jti")
+    no_jti.pop("user_id")
+    no_jti["user"] = data["user_id"]
+    no_jti["iat"] = int(no_jti["iat"])
+    no_jti_token = jwt.encode(no_jti, idp_module.SECRET_KEY, idp_module.AUTH_JWT_ALGORITHM)
+
+    foreign, foreign_key = await _foreign_binding(conn, data["user_id"])
+    try:
+        resp = await live_app.post(
+            "/api/v1/logout",
+            json={"refresh_token": foreign},
+            headers={"Authorization": f"Bearer {no_jti_token}"},
+        )
+        live_app.session.cookie_jar.clear()
+        assert resp.status == 202, await resp.text()
+        assert await conn.get(foreign_key) is not None
+    finally:
+        await conn.delete(foreign_key)
+
+    key = _binding_key(data["refresh_token"])
+    assert await conn.get(key) is not None
+    resp = await live_app.post(
+        "/api/v1/logout",
+        json={"refresh_token": data["refresh_token"]},
+        headers={"Authorization": f"Bearer {no_jti_token}"},
+    )
+    live_app.session.cookie_jar.clear()
+    assert resp.status == 202, await resp.text()
+    assert await conn.get(key) is None
+
+
+async def test_end_session_matches_the_nested_owner(live_app: TestClient):
+    """``end_session`` finds the owner of a row that names it only in the auth object."""
+    data = await _login(live_app)
+    live_app.session.cookie_jar.clear()
+    conn = await _session_redis(live_app)
+    key = f"session:{data['session_id']}"
+    original = json.loads(await conn.get(key))
+    try:
+        for nested, survives in ((-1, 1), (data["user_id"], 0)):
+            row = copy.deepcopy(original)
+            row.pop("user_id", None)
+            row[SESSION_KEY] = "someone-else"
+            auth_session = row.get(AUTH_SESSION_OBJECT)
+            row[AUTH_SESSION_OBJECT] = {
+                **(auth_session if isinstance(auth_session, dict) else {}),
+                "user_id": nested,
+            }
+            await conn.set(key, json.dumps(row), ex=60)
+
+            resp = await live_app.get("/api/v1/logout?end_session=true", headers=_bearer(data["token"]))
+            live_app.session.cookie_jar.clear()
+            assert resp.status == 202, await resp.text()
+            assert await conn.exists(key) == survives
+    finally:
+        live_app.session.cookie_jar.clear()
+        await conn.delete(key)
+
+
 async def test_row_owner_id_rules():
     """int and decimal string accepted, top-level first, bool and garbage refused."""
     assert row_owner_id({"user_id": 7}) == 7
