@@ -196,7 +196,13 @@ The isolated session has `impersonation:{sid}` as its identity, an `impersonator
 
 ### What is refused
 
-Impersonated requests cannot use `first_party_only` endpoints or OAuth2 authorization, consent and device verification. Other sensitive paths also refuse impersonation; see [User impersonation](impersonation.md). Applications must enforce their own restrictions for sensitive endpoints. Record and eligibility checks run on each authenticated impersonation request; a refusal with a session cookie on a public route is `401`.
+- Every endpoint that uses `first_party_only` answers `403` to an impersonated request, with the reason "Not available while impersonating".
+- The OAuth2 `authorize`, consent and device verification endpoints answer `403` to an impersonated request, and so do the OAuth2 grant list and revoke endpoints and SAML assertion issuing.
+- `GET /auth/basic/check_credentials` answers `401` to an impersonation token and to a revoked one.
+- `PUT /api/v2/user/in_session` answers `403` to an impersonated request and to OAuth2 client tokens. For every session it accepts only the keys listed in `AUTH_SESSION_WRITABLE_KEYS` (comma separated, empty by default); keys that carry identity or authorization and keys starting with `_` are refused even when listed.
+- Endpoints that do not use `first_party_only` do not otherwise refuse impersonation. Applications must check `session["impersonator"]` (or the `act` claim) before any sensitive action of their own, and read the target's identity from `user_id` and username, not from `session["id"]`.
+
+Record and eligibility checks run on each authenticated impersonation request. A refused impersonation credential sent with a session cookie to a public route answers `401`.
 
 ### Ending the session
 
