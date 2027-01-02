@@ -4571,11 +4571,115 @@ class Oauth2Provider(BaseAuthBackend):
             return None
         return resource
 
+    async def check_resource_token(
+        self, request: web.Request, claims: Mapping[str, Any], *, tenant_id: int, resource: str
+    ) -> bool:
+        """Check that an already validated token is still permitted for a tenant's resource.
+
+        The caller has verified signature, issuer, expiry, token kind and scope; raw JWT
+        input must never be passed here. The signed evidence, the indexed JTI record, the
+        revocation marker, the current registration and owner, and the current resource
+        policy (binding, ceiling, gate, device permission) must all agree. The policy must
+        actually be evaluated: with enforcement off no token passes.
+
+        Args:
+            request: The current request; supplies the auth database pool.
+            claims: The validated claims of the access token.
+            tenant_id: The tenant the resource server is configured for.
+            resource: The exact resource URI the resource server is configured for.
+
+        Returns:
+            True only when every check passed. False on mismatch, revocation, missing
+            state or an unavailable store or policy.
+        """
+        from ...abac.context import (
+            bearer_context_from_claims,
+        )  # noqa: PLC0415 — lazy: oauth2 must not import abac at load
+
+        try:
+            evidence = bearer_context_from_claims(claims)
+            if (
+                not evidence["resource_authorized"]
+                or type(tenant_id) is not int
+                or evidence["tenant_id"] != tenant_id
+                or evidence["resource"] != resource
+                or not claims["exp"] > _now_utc().timestamp()
+            ):
+                return False
+            jti, client_id, user_id = claims["jti"], claims["client_id"], claims.get("user_id")
+            if await self.access_token_storage.is_revoked(jti):
+                return False
+            record = await self.access_token_storage.get(jti)
+            if (
+                record is None
+                or record.revoked
+                or record.expires_at <= _now()
+                or str(record.jti) != jti
+                or record.client_id != client_id
+                or (record.user_id is None) != (user_id is None)
+                or (user_id is not None and str(record.user_id) != str(user_id))
+                or record.tenant_id != tenant_id
+                or record.resource != resource
+                or record.scope != claims.get("scope", "")
+            ):
+                return False
+            client = await self.client_storage.get_client(client_id, request=request)
+            if (
+                not client
+                or client.client_id != client_id
+                or type(client.tenant_id) is not int
+                or client.tenant_id != tenant_id
+                or (self._is_public_client(client) and (user_id is None or not OAUTH_ALLOW_PUBLIC_CLIENTS))
+            ):
+                return False
+            if user_id is not None:
+                if not await self._generation_ok(request, int(user_id), generation_of(claims)):
+                    return False
+                await self._resolve_resource_owner(user_id)
+            pool = self._auth_pool(request)
+            holder = await asyncio.wait_for(pool.acquire(), timeout=auth_conf.AUTH_MFA_LOCK_TIMEOUT)
+            async with holder as conn:
+                decision = await authorize_resource(
+                    conn,
+                    client,
+                    resource=resource,
+                    user_id=None if user_id is None else int(user_id),
+                    device=record.device_origin,
+                    stage="live",
+                )
+            # Audit mode leaves ``checked`` false; the reason names a policy that really passed.
+            return decision.allowed and decision.reason == "allowed"
+        except Exception as err:  # pylint: disable=W0703
+            # Class name only: store and driver messages can echo credentials.
+            self.logger.warning(f"OAuth2 live resource check unavailable: {type(err).__name__}")
+            return False
+
+    async def _audit_introspection(
+        self, request: web.Request, caller: OAuthClient, token_client_uid: str, outcome: str
+    ) -> None:
+        """Audit one foreign introspection answer: caller, target and result, never token data."""
+        tenant_id, resource = getattr(self, "_introspection_resources", {}).get(
+            str(caller.client_id), (caller.tenant_id, None)
+        )
+        await self._audit_dcr_event(
+            getattr(request, "app", None),
+            "oauth.introspection.foreign",
+            tenant_id,
+            {
+                "caller_uid": str(caller.client_id),
+                "token_client_uid": str(token_client_uid) or None,
+                "resource": resource,
+                "outcome": outcome,
+            },
+        )
+
     async def introspect(self, request: web.Request):
         """POST /oauth2/introspect — RFC 7662 token introspection.
 
         Caller authentication: confidential client (client_id + client_secret).
         Foreign access: disabled unless the caller is a registered resource for the exact audience.
+        A foreign token that carries resource evidence, and every foreign token under enforce
+        mode, must also pass check_resource_token.
         Revocation truth is real-time (no cache).
 
         Response:
@@ -4668,10 +4772,6 @@ class Oauth2Provider(BaseAuthBackend):
             except (SecurityStateError, ValueError, TypeError):
                 active = False
 
-        if not active:
-            return JSONResponse({"active": False}, status=200)
-
-        # --- Caller authorization boundary (RFC 7662 §2.2) ---
         # For opaque refresh tokens, derive client_id from the stored record.
         if token_payload:
             token_client_id = token_payload.get("client_id", "")
@@ -4679,7 +4779,16 @@ class Oauth2Provider(BaseAuthBackend):
             token_client_id = str(rt.client.client_id) if getattr(rt, "client", None) else ""
         else:
             token_client_id = ""
-        if not hmac.compare_digest(str(caller.client_id), str(token_client_id)):
+        foreign = not hmac.compare_digest(str(caller.client_id), str(token_client_id))
+
+        if not active:
+            # An unknown token names no client, so it is not known to be foreign.
+            if foreign and token_client_id:
+                await self._audit_introspection(request, caller, token_client_id, "refused")
+            return JSONResponse({"active": False}, status=200)
+
+        # --- Caller authorization boundary (RFC 7662 §2.2) ---
+        if foreign:
             inactive = JSONResponse({"active": False}, status=200)
             if not (is_access and token_payload):
                 self.logger.info(
@@ -4687,6 +4796,7 @@ class Oauth2Provider(BaseAuthBackend):
                     caller.client_id,
                     token_client_id,
                 )
+                await self._audit_introspection(request, caller, token_client_id, "refused")
                 return inactive
             resource = await self._authorized_resource(request, caller, token_payload)
             if resource is None:
@@ -4695,6 +4805,7 @@ class Oauth2Provider(BaseAuthBackend):
                     caller.client_id,
                     token_client_id,
                 )
+                await self._audit_introspection(request, caller, token_client_id, "refused")
                 return inactive
 
             try:
@@ -4712,6 +4823,7 @@ class Oauth2Provider(BaseAuthBackend):
                         caller.client_id,
                         token_client_id,
                     )
+                    await self._audit_introspection(request, caller, token_client_id, "refused")
                     return inactive
             except Exception as exc:  # pylint: disable=W0703
                 self.logger.warning(
@@ -4722,6 +4834,7 @@ class Oauth2Provider(BaseAuthBackend):
                     type(exc).__name__,
                     getattr(exc, "code", "unknown"),
                 )
+                await self._audit_introspection(request, caller, token_client_id, "refused")
                 return inactive
 
             try:
@@ -4735,14 +4848,30 @@ class Oauth2Provider(BaseAuthBackend):
                     type(exc).__name__,
                     getattr(exc, "code", "unknown"),
                 )
+                await self._audit_introspection(request, caller, token_client_id, "refused")
                 return inactive
 
             tenant_id = getattr(self, "_introspection_resources", {})[str(caller.client_id)][0]
+            # Signed evidence is only as good as the current permission behind it.
+            proof_required = (
+                "resource_authorization" in token_payload or resource_policy.OAUTH_RESOURCE_ENFORCEMENT == "enforce"
+            )
+            if proof_required and not await self.check_resource_token(
+                request, token_payload, tenant_id=tenant_id, resource=resource
+            ):
+                self.logger.info(
+                    "OAuth2 foreign introspection outcome=inactive caller=%s token_client=%s",
+                    caller.client_id,
+                    token_client_id,
+                )
+                await self._audit_introspection(request, caller, token_client_id, "refused")
+                return inactive
             self.logger.info(
                 "OAuth2 foreign introspection outcome=active caller=%s token_client=%s",
                 caller.client_id,
                 token_client_id,
             )
+            await self._audit_introspection(request, caller, token_client_id, "success")
             return JSONResponse(
                 {
                     "active": True,

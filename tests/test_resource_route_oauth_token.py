@@ -28,6 +28,7 @@ from datamodel import BaseModel, Column
 from navigator_session import SESSION_ID
 
 from navigator_auth import AuthHandler, conf
+from navigator_auth.backends.oauth2 import resources
 from navigator_auth.backends.oauth2.client_access import MemoryClientAccessStorage
 from navigator_auth.backends.oauth2.client_backend import MemoryClientStorage
 from navigator_auth.backends.oauth2.models import OAuthClient
@@ -45,6 +46,7 @@ from tests.test_oauth2_mcp_conformance import (
     _MemoryGrantStorage,
     _MemoryRefreshStorage,
 )
+from tests.test_oauth2_resource_policy import FakeConn
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore::aiohttp.web_exceptions.NotAppKeyWarning"),
@@ -55,6 +57,7 @@ pytestmark = [
 RESOURCE = "https://reports.example.com/api"
 CALLBACK = "https://powerbi.example.com/callback"
 CLIENT_ID = "powerbi_connector"
+SECOND_CLIENT_ID = "excel_connector"
 SERVICE_ID = "service_client"
 SERVICE_SECRET = "service-secret-0123456789"
 KEY_SECRET = "0123456789abcdef0123456789abcdef"
@@ -154,6 +157,17 @@ class _AuthDB:
 
     def __init__(self, key: str) -> None:
         self.key = key
+        # The tenant resource registry: both public clients are bound to RESOURCE.
+        self.policy = FakeConn()
+        self.policy.registrations = {
+            (CLIENT_ID, 1): {"pk": 10, "source": "static", "gate": False},
+            (SECOND_CLIENT_ID, 1): {"pk": 11, "source": "static", "gate": False},
+        }
+        self.policy.targets = {(1, RESOURCE): FakeConn.target(100)}
+        self.policy.bindings = {(1, 10, 100): "granted", (1, 11, 100): "granted"}
+
+    def is_in_transaction(self) -> bool:
+        return True
 
     async def acquire(self):
         return self
@@ -176,7 +190,10 @@ class _AuthDB:
     async def execute(self, *args):
         return None
 
-    async def fetchval(self, *args):
+    async def fetchval(self, sql: str, *args):
+        registry = ("oauth_clients", "oauth_resources", "oauth_client_resources", "client_access", "xact_lock_shared")
+        if any(marker in sql for marker in registry):
+            return await self.policy.fetchval(sql, *args)
         return None
 
     async def fetch_all(self, *args):
@@ -206,6 +223,7 @@ def _resource(scope: Optional[str] = None, first_party: bool = True):
                 "userdata_user_id": (request.get("userdata") or {}).get("user_id"),
                 "scopes": sorted(context["scopes"]) if context.get("scopes") is not None else None,
                 "mechanism": request.get(AUTH_MECHANISM_KEY),
+                "evidence": [context.get(name) for name in ("resource_authorized", "tenant_id", "resource")],
             }
         )
 
@@ -310,18 +328,21 @@ async def env(monkeypatch):
     auth._idp.access_token_storage = tokens
     app["oauth2_access_token_storage"] = tokens
 
-    await provider.client_storage.save_client(
-        OAuthClient(
-            client_id=CLIENT_ID,
-            client_name="Power BI",
-            client_type="public",
-            redirect_uris=[CALLBACK],
-            default_scopes=["default", "offline_access", READ],
-            allowed_grant_types=["authorization_code", "refresh_token"],
-            registration_source="static",
-            enforce_access_gate=False,
+    for public_id, client_pk, name in ((CLIENT_ID, 10, "Power BI"), (SECOND_CLIENT_ID, 11, "Excel")):
+        await provider.client_storage.save_client(
+            OAuthClient(
+                client_id=public_id,
+                client_pk=client_pk,
+                client_name=name,
+                client_type="public",
+                tenant_id=1,
+                redirect_uris=[CALLBACK],
+                default_scopes=["default", "offline_access", READ],
+                allowed_grant_types=["authorization_code", "refresh_token"],
+                registration_source="static",
+                enforce_access_gate=False,
+            )
         )
-    )
     await provider.client_storage.save_client(
         OAuthClient(
             client_id=SERVICE_ID,
@@ -343,7 +364,16 @@ async def env(monkeypatch):
     backend._auditlog = SimpleNamespace(log=AsyncMock())
 
     try:
-        yield SimpleNamespace(client=client, auth=auth, provider=provider, users=users, tokens=tokens, key=key)
+        yield SimpleNamespace(
+            client=client,
+            auth=auth,
+            provider=provider,
+            users=users,
+            tokens=tokens,
+            key=key,
+            app=app,
+            policy=app["authdb"].policy,
+        )
     finally:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -360,13 +390,18 @@ async def _browser(env, user_id: int) -> tuple[str, str]:
     return await response.text(), "; ".join(f"{name}={morsel.coded_value}" for name, morsel in cookie.items())
 
 
-async def _issue(env, scope: str = SCOPE, resource: Optional[str] = None) -> dict:
-    """Authorization code with PKCE S256: authorize, consent, token."""
+async def _issue(
+    env, scope: str = SCOPE, resource: Optional[str] = None, client_id: str = CLIENT_ID, consent: bool = False
+) -> dict:
+    """Authorization code with PKCE S256: authorize, rendered consent, token.
+
+    ``consent=True`` requires the approval screen; otherwise a stored grant may skip it.
+    """
     session_id, cookie = await _browser(env, 1)
     verifier = secrets.token_urlsafe(48)
     params = {
         "response_type": "code",
-        "client_id": CLIENT_ID,
+        "client_id": client_id,
         "redirect_uri": CALLBACK,
         "scope": scope,
         "state": "state-1",
@@ -381,6 +416,8 @@ async def _issue(env, scope: str = SCOPE, resource: Optional[str] = None) -> dic
     location = response.headers.get("Location", "")
     assert response.status == 302 and "error" not in location, (response.status, location, await response.text())
 
+    if consent:
+        assert urlparse(location).path == "/oauth2/consent", location
     # A repeated request is covered by the grant and goes straight to the callback.
     if urlparse(location).path == "/oauth2/consent":
         review = await env.client.get(location, headers={"Cookie": cookie}, allow_redirects=False)
@@ -414,7 +451,7 @@ async def _issue(env, scope: str = SCOPE, resource: Optional[str] = None) -> dic
             "grant_type": "authorization_code",
             "code": code,
             "redirect_uri": CALLBACK,
-            "client_id": CLIENT_ID,
+            "client_id": client_id,
             "code_verifier": verifier,
         },
     )
@@ -567,3 +604,51 @@ async def test_resource_route_oauth_token(env, monkeypatch):
     response = await env.client.post("/oauth2/token", data=form)
     assert response.status == 400
     assert (await response.json())["error"] == "invalid_grant"
+
+
+@pytest.mark.asyncio
+async def test_resource_route_signed_evidence_for_two_clients(env, monkeypatch):
+    """Rendered consent gives each client signed proof; the proof never widens route authorization."""
+    monkeypatch.setattr(resources, "OAUTH_RESOURCE_ENFORCEMENT", "enforce")
+    monkeypatch.setattr(resources, "OAUTH_DCR_ALLOWED_RESOURCES", frozenset())
+    monkeypatch.setattr(resources, "OAUTH_ACCESS_GATE_ENABLED", False)
+    proof = {"tenant_id": 1, "resource": RESOURCE}
+    request = SimpleNamespace(app=env.app)
+
+    async def live(claims: dict) -> bool:
+        return await env.provider.check_resource_token(request, claims, tenant_id=1, resource=RESOURCE)
+
+    issued = {}
+    for client_id in (CLIENT_ID, SECOND_CLIENT_ID):
+        body = await _issue(env, resource=RESOURCE, client_id=client_id, consent=True)
+        _, claims = env.auth._idp.decode_token(body["access_token"])
+        assert (claims["client_id"], claims["aud"]) == (client_id, ["user", RESOURCE])
+        assert claims["resource_authorization"] == proof
+        status, answer = await _get(env, body["access_token"])
+        assert status == 200 and answer["evidence"] == [True, 1, RESOURCE], answer
+        assert (await _get(env, body["access_token"], "/res/write"))[0] == 403
+        with patch("navigator_auth.auth.RESOURCE_ROUTE_AUDIENCES", []):
+            assert (await _get(env, body["access_token"]))[0] == 401
+        assert await live(claims)
+        issued[client_id] = (body, claims)
+
+    # A targetless token carries no evidence, whatever the caller asks for.
+    plain = (await _issue(env))["access_token"]
+    status, answer = await _get(env, plain, **{"X-Tenant-Id": "1", "X-Resource": RESOURCE})
+    assert status == 200 and answer["evidence"] == [False, None, None]
+
+    # Refresh keeps the proof; withdrawing one binding fails that client only.
+    body, _ = issued[CLIENT_ID]
+    form = {"grant_type": "refresh_token", "client_id": CLIENT_ID, "refresh_token": body["refresh_token"]}
+    response = await env.client.post("/oauth2/token", data=form)
+    rotated = await response.json()
+    assert response.status == 200, rotated
+    _, claims = env.auth._idp.decode_token(rotated["access_token"])
+    assert claims["resource_authorization"] == proof and await live(claims)
+
+    env.policy.bindings[(1, 10, 100)] = "denied"
+    assert not await live(claims) and not await live(issued[CLIENT_ID][1])
+    assert await live(issued[SECOND_CLIENT_ID][1])
+    form["refresh_token"] = rotated["refresh_token"]
+    response = await env.client.post("/oauth2/token", data=form)
+    assert response.status == 400 and (await response.json())["error"] == "invalid_target"
