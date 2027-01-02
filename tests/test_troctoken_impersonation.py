@@ -7,11 +7,13 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import time
 import warnings
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from typing import Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import jwt
@@ -765,12 +767,14 @@ def test_impersonation_event_is_registered():
 # Redemption: live application (PostgreSQL and Redis)
 # ---------------------------------------------------------------------------
 
-_ACTOR_NAME, _TARGET_NAME = "feat146_actor", "feat146_target"
+# Runs share one database: names unique to this process keep concurrent runs off each other's users.
+_RUN = secrets.token_hex(4)
+_ACTOR_NAME, _TARGET_NAME = f"feat146_actor_{_RUN}", f"feat146_target_{_RUN}"
 _PASSWORD = "Feat146P@ss1234"
 _LOGIN_URL = "/api/v1/login"
 _PROTECTED, _OPTIONAL = "/feat149/protected", "/feat149/optional"
 _WHOAMI, _WRITE, _RESOURCE = "/feat149/whoami", "/feat149/write", "/feat149/resource"
-_ADMIN_NAME, _ADMIN_GROUP = "feat149_admin", "security_admin"
+_ADMIN_NAME, _ADMIN_GROUP = f"feat149_admin_{_RUN}", "security_admin"
 _ALL_BACKENDS = (
     "navigator_auth.backends.BasicAuth",
     "navigator_auth.backends.TrocToken",
@@ -849,6 +853,17 @@ async def _join(pool, user_id: int, group_id: int) -> None:
     assert added == user_id
 
 
+@contextlib.asynccontextmanager
+async def _admin_group_lock(pool):
+    """Serialize runs that create, join or drop the shared admin group."""
+    async with await pool.acquire() as conn:
+        await conn.fetchval("SELECT pg_advisory_lock(hashtext($1))::text", f"tests:{_ADMIN_GROUP}")
+        try:
+            yield
+        finally:
+            await conn.fetchval("SELECT pg_advisory_unlock(hashtext($1))", f"tests:{_ADMIN_GROUP}")
+
+
 async def _leave(pool, user_id: int, group_id: int) -> None:
     async with await pool.acquire() as conn:
         removed = await conn.fetchval(
@@ -888,11 +903,16 @@ async def live(monkeypatch, request):
     # A stuck request or teardown must fail with a traceback, not hang the run.
     client = TestClient(TestServer(app), timeout=ClientTimeout(total=60))
     names = f"('{_ACTOR_NAME}', '{_TARGET_NAME}', '{_ADMIN_NAME}')"
-    owned = f"(SELECT user_id FROM auth.users WHERE username IN {names})"
+    # Also sweep the users a killed run left behind; a live run is never a day old.
+    mine = (
+        f"(username IN {names} OR (username ~ '^feat14(6_actor|6_target|9_admin)_[0-9a-f]{{8}}$' "
+        "AND created_at < now() - interval '1 day'))"
+    )
+    owned = f"(SELECT user_id FROM auth.users WHERE {mine})"
     cleanup = (
         f"DELETE FROM auth.user_groups WHERE user_id IN {owned}",
         f"DELETE FROM auth.user_invitations WHERE user_id IN {owned}",
-        f"DELETE FROM auth.users WHERE username IN {names}",
+        f"DELETE FROM auth.users WHERE {mine}",
     )
     try:
         with warnings.catch_warnings():
@@ -916,8 +936,9 @@ async def live(monkeypatch, request):
         async with await db_pool.acquire() as conn:
             target_id = await conn.fetchval("SELECT user_id FROM auth.users WHERE username = $1", _TARGET_NAME)
             admin_id = await conn.fetchval("SELECT user_id FROM auth.users WHERE username = $1", _ADMIN_NAME)
-        group_id, group_created = await _group_id(db_pool, _ADMIN_GROUP)
-        await _join(db_pool, admin_id, group_id)
+        async with _admin_group_lock(db_pool):
+            group_id, group_created = await _group_id(db_pool, _ADMIN_GROUP)
+            await _join(db_pool, admin_id, group_id)
         actor = await _password_login(client, _ACTOR_NAME)
         env = SimpleNamespace(
             client=client,
@@ -936,10 +957,11 @@ async def live(monkeypatch, request):
             for statement in cleanup:
                 await db_pool.execute(statement)
             if group_created:
-                await db_pool.execute(
-                    f"DELETE FROM auth.groups WHERE group_id = {int(group_id)} "
-                    f"AND NOT EXISTS (SELECT 1 FROM auth.user_groups WHERE group_id = {int(group_id)})"
-                )
+                async with _admin_group_lock(db_pool):
+                    await db_pool.execute(
+                        f"DELETE FROM auth.groups WHERE group_id = {int(group_id)} "
+                        f"AND NOT EXISTS (SELECT 1 FROM auth.user_groups WHERE group_id = {int(group_id)})"
+                    )
     finally:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -1033,9 +1055,65 @@ def _cookie_max_age(env, response) -> int:
     return int(response.cookies[env.storage.__name__]["max-age"])
 
 
+_OWNER_ID = re.compile(r'"user_id\\*"\s*:\s*"?(\d+)')
+_OWNER_IN_KEY = re.compile(r"auth:(?:impersonation|user:jti):(\d+)")
+_TEST_USER_KEY = re.compile(r"user:feat\d+_")
+
+
+def _names_another_user(env, key: str, value: Optional[str]) -> bool:
+    """Tell whether a key or its value names an owner, and none of the owners is a user of this test."""
+    if _RUN in key or _RUN in (value or ""):
+        return False
+    owners = set(_OWNER_IN_KEY.findall(key)) | set(_OWNER_ID.findall(value or ""))
+    return bool(owners) and owners.isdisjoint({str(env.actor_id), str(env.target_id), str(env.admin_id)})
+
+
 async def _keys(env, pattern: str) -> set:
+    """The keys matching the pattern, without those of users other runs are working with.
+
+    Only a key that names another owner is dropped. One that names nobody is kept, so a
+    row leaked without an identity still shows up in a comparison.
+    """
+
+    async def read(redis, keys: list) -> dict:
+        async with redis.pipeline(transaction=False) as pipe:
+            for key in keys:
+                pipe.get(key)
+            values = await pipe.execute(raise_on_error=False)  # a set answers WRONGTYPE: its name has the owner
+        return {key: value if isinstance(value, str) else None for key, value in zip(keys, values)}
+
     async with _redis(env) as redis:
-        return {key async for key in redis.scan_iter(pattern)}
+        values = await read(redis, [key async for key in redis.scan_iter(pattern, count=1000)])
+        # A ``user:`` index holds a session id: its owner is the one of that row.
+        rows = await read(redis, [f"session:{sid}" for key, sid in values.items() if key.startswith("user:") and sid])
+    kept = set()
+    for key, value in values.items():
+        if key.startswith("user:"):
+            if _TEST_USER_KEY.match(key) and _RUN not in key:
+                continue
+            value = rows.get(f"session:{value}")
+        if not _names_another_user(env, key, value):
+            kept.add(key)
+    return kept
+
+
+@pytest.mark.asyncio
+async def test_key_snapshot_keeps_unattributed_rows(live):
+    """The snapshot drops only keys of other users: an own row or one without an identity is reported."""
+    tag = secrets.token_hex(8)
+    rows = {
+        f"session:{tag}-own": json.dumps({"session": {"user_id": live.target_id}}),
+        f"session:{tag}-nobody": json.dumps({"session": {}}),
+        f"session:{tag}-other": json.dumps({"session": {"user_id": 0}}),
+    }
+    async with _redis(live) as redis:
+        for key, value in rows.items():
+            await redis.set(key, value, ex=60)
+        try:
+            found = await _keys(live, f"session:{tag}-*")
+        finally:
+            await redis.delete(*rows)
+    assert found == {f"session:{tag}-own", f"session:{tag}-nobody"}
 
 
 @pytest.mark.asyncio

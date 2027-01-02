@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import pytest
 import redis.asyncio as aioredis
+from aiohttp.test_utils import make_mocked_request
 from navigator_session import AUTH_SESSION_OBJECT
 
 from navigator_auth.auth import AuthHandler
@@ -265,6 +266,13 @@ def _response_body(response) -> dict:
     return json.loads(response.body)
 
 
+def _first_party_request(app: dict):
+    """Return a request the auth middleware authenticated as the user in person."""
+    request = make_mocked_request("POST", "/", app=app)
+    request["authenticated"] = True
+    return request
+
+
 async def _password_change(pool, user: dict, app: dict, password: str = "ChangedPw1!"):
     """Invoke ``password_change`` with its authenticated session and JSON payload stubbed."""
     handler = UserSession()
@@ -278,7 +286,7 @@ async def _password_change(pool, user: dict, app: dict, password: str = "Changed
     handler.session = session
     handler.get_json = get_json
     handler.match_parameters = lambda _request: {}
-    return await handler.password_change(SimpleNamespace(app=app))
+    return await handler.password_change(_first_party_request(app))
 
 
 async def _password_reset(pool, actor: dict, user: dict, app: dict, password: str = "ResetPw1!"):
@@ -294,7 +302,7 @@ async def _password_reset(pool, actor: dict, user: dict, app: dict, password: st
     handler.session = session
     handler.json_data = json_data
     handler.match_parameters = lambda _request: {"userid": user["user_id"]}
-    return await handler.password_reset(SimpleNamespace(app=app))
+    return await handler.password_reset(_first_party_request(app))
 
 
 async def _stored_password(pool, user_id: int) -> str:

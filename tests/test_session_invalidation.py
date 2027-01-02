@@ -39,6 +39,10 @@ from navigator_auth.security_state.invalidation import record_invalidation, revo
 from navigator_auth.security_state.store import SecurityStateError
 from tests.fixtures.mfa import mfa_db  # noqa: F401
 
+# Runs share one database: names unique to this process keep concurrent runs off each other's users.
+_RUN = secrets.token_hex(4)
+_SUPERUSER, _NORMALUSER = f"feat127_superuser_{_RUN}", f"feat127_normaluser_{_RUN}"
+
 
 @pytest.mark.asyncio
 async def test_revoke_api_keys_missing_table(monkeypatch):
@@ -646,15 +650,20 @@ async def live(monkeypatch):
         superuser_hash = make_password("SuperP@ss1234")
         normal_hash = make_password("NormalP@ss1234")
 
-        # Clean up any existing users
-        await db_pool.execute("DELETE FROM auth.users WHERE username IN ('feat127_superuser', 'feat127_normaluser')")
+        # This run's users, and those a killed run left behind; a live run is never a day old.
+        cleanup = (
+            f"DELETE FROM auth.users WHERE username IN ('{_SUPERUSER}', '{_NORMALUSER}') "
+            "OR (username ~ '^feat127_(superuser|normaluser)_[0-9a-f]{8}$' "
+            "AND created_at < now() - interval '1 day')"
+        )
+        await db_pool.execute(cleanup)
 
         # Insert superuser - using the same fields as the basic auth test
         await db_pool.execute(
             f"INSERT INTO auth.users "
             f"(username, password, email, first_name, last_name, "
             f"is_active, is_superuser, is_new, is_staff) "
-            f"VALUES ('feat127_superuser', '{superuser_hash}', 'feat127_superuser@example.test', "
+            f"VALUES ('{_SUPERUSER}', '{superuser_hash}', '{_SUPERUSER}@example.test', "
             f"'Super', 'User', true, true, false, true)"
         )
 
@@ -663,7 +672,7 @@ async def live(monkeypatch):
             f"INSERT INTO auth.users "
             f"(username, password, email, first_name, last_name, "
             f"is_active, is_superuser, is_new, is_staff) "
-            f"VALUES ('feat127_normaluser', '{normal_hash}', 'feat127_normal@example.test', "
+            f"VALUES ('{_NORMALUSER}', '{normal_hash}', '{_NORMALUSER}@example.test', "
             f"'Normal', 'User', true, false, false, true)"
         )
 
@@ -674,9 +683,7 @@ async def live(monkeypatch):
 
         # Teardown - clean up users
         try:
-            await db_pool.execute(
-                "DELETE FROM auth.users WHERE username IN ('feat127_superuser', 'feat127_normaluser')"
-            )
+            await db_pool.execute(cleanup)
         except Exception:
             pass
     finally:
@@ -727,12 +734,12 @@ async def test_revoked_user_gets_401_bearer_and_cookie(live, monkeypatch):
     monkeypatch.setattr(live.server.app["auth"], "secure_cookies", True)
     monkeypatch.setattr(live.server.app["auth"].session.storage, "_use_cookies", True)
     # Login as normal user
-    normal_data = await _login(live, "feat127_normaluser", "NormalP@ss1234")
+    normal_data = await _login(live, _NORMALUSER, "NormalP@ss1234")
     normal_token = normal_data["token"]
     normal_refresh = normal_data["refresh_token"]
 
     # Login as superuser
-    superuser_data = await _login(live, "feat127_superuser", "SuperP@ss1234")
+    superuser_data = await _login(live, _SUPERUSER, "SuperP@ss1234")
     superuser_token = superuser_data["token"]
 
     # The cookie alone authenticates before the revocation.
@@ -774,12 +781,12 @@ async def test_revoked_user_gets_401_bearer_and_cookie(live, monkeypatch):
 async def test_session_not_recreated(live):
     """Presenting the revoked token does not write a session row again."""
     # Login as normal user
-    normal_data = await _login(live, "feat127_normaluser", "NormalP@ss1234")
+    normal_data = await _login(live, _NORMALUSER, "NormalP@ss1234")
     normal_token = normal_data["token"]
     session_id = normal_data["session_id"]
 
     # Login as superuser
-    superuser_data = await _login(live, "feat127_superuser", "SuperP@ss1234")
+    superuser_data = await _login(live, _SUPERUSER, "SuperP@ss1234")
     superuser_token = superuser_data["token"]
 
     # Check session exists before revocation
@@ -815,11 +822,11 @@ async def test_session_not_recreated(live):
 async def test_relogin_after_revoke(live):
     """The user logs in at once with the same password; trusted-device rows are unchanged."""
     # Login as normal user
-    first_login = await _login(live, "feat127_normaluser", "NormalP@ss1234")
+    first_login = await _login(live, _NORMALUSER, "NormalP@ss1234")
     first_token = first_login["token"]
 
     # Login as superuser
-    superuser_data = await _login(live, "feat127_superuser", "SuperP@ss1234")
+    superuser_data = await _login(live, _SUPERUSER, "SuperP@ss1234")
     superuser_token = superuser_data["token"]
 
     # Revoke normal user's sessions
@@ -838,7 +845,7 @@ async def test_relogin_after_revoke(live):
     assert resp.status == 401
 
     # Login again with same password should work
-    second_login = await _login(live, "feat127_normaluser", "NormalP@ss1234")
+    second_login = await _login(live, _NORMALUSER, "NormalP@ss1234")
     second_token = second_login["token"]
     assert second_login["user_id"] == first_login["user_id"]
 
@@ -854,7 +861,7 @@ async def test_relogin_after_revoke(live):
 async def test_superuser_revokes_self(live):
     """The response arrives with 200, and the caller's own session is gone afterwards."""
     # Login as superuser
-    superuser_data = await _login(live, "feat127_superuser", "SuperP@ss1234")
+    superuser_data = await _login(live, _SUPERUSER, "SuperP@ss1234")
     superuser_token = superuser_data["token"]
     superuser_user_id = superuser_data["user_id"]
 
@@ -886,14 +893,14 @@ async def test_password_reset_deletes_session(live):
     if SESSION_URL == auth_conf.REDIS_AUTH_URL:
         pytest.skip("SESSION_URL and REDIS_AUTH_URL are the same database")
 
-    data = await _login(live, "feat127_normaluser", "NormalP@ss1234")
+    data = await _login(live, _NORMALUSER, "NormalP@ss1234")
     conn = await _session_redis(live)
     assert await conn.get(f"session:{data['session_id']}") is not None
 
     # Same pool choice as the password reset handler, without its class-level cache.
     pool = aioredis.ConnectionPool.from_url(auth_conf.REDIS_AUTH_URL, decode_responses=True, encoding="utf-8")
     try:
-        user = SimpleNamespace(user_id=data["user_id"], username="feat127_normaluser")
+        user = SimpleNamespace(user_id=data["user_id"], username=_NORMALUSER)
         await SessionRevoker(pool).revoke_user(SimpleNamespace(app=live.server.app), user, strict=True)
     finally:
         await pool.disconnect()
@@ -904,8 +911,8 @@ async def test_password_reset_deletes_session(live):
 @pytest.mark.asyncio
 async def test_revocation_kills_impersonation(live):
     """Target and actor indexes are revoked through both SessionRevoker entry points."""
-    target_login = await _login(live, "feat127_normaluser", "NormalP@ss1234")
-    actor_login = await _login(live, "feat127_superuser", "SuperP@ss1234")
+    target_login = await _login(live, _NORMALUSER, "NormalP@ss1234")
+    actor_login = await _login(live, _SUPERUSER, "SuperP@ss1234")
     target = target_login["user_id"]
     actor = actor_login["user_id"]
     conn = await _session_redis(live)
@@ -975,7 +982,7 @@ async def test_revocation_kills_impersonation(live):
 @pytest.mark.asyncio
 async def test_revoke_impersonations_failure_is_reported(live, monkeypatch):
     """A failed index read is reported and leaves the index for retry, including strict mode."""
-    user_id = (await _login(live, "feat127_normaluser", "NormalP@ss1234"))["user_id"]
+    user_id = (await _login(live, _NORMALUSER, "NormalP@ss1234"))["user_id"]
     conn = await _session_redis(live)
     revoker = SessionRevoker(conn.connection_pool)
     key = f"auth:impersonation:{user_id}"
@@ -1033,8 +1040,8 @@ async def test_missing_authdb_is_a_failure(monkeypatch):
 async def test_revocation_ends_records(live, monkeypatch):
     """User-wide revocation ends rows for both actor and target and attributes the request actor."""
     app = live.server.app
-    actor = (await _login(live, "feat127_superuser", "SuperP@ss1234"))["user_id"]
-    target = (await _login(live, "feat127_normaluser", "NormalP@ss1234"))["user_id"]
+    actor = (await _login(live, _SUPERUSER, "SuperP@ss1234"))["user_id"]
+    target = (await _login(live, _NORMALUSER, "NormalP@ss1234"))["user_id"]
     created = []
     try:
         open_started = await impersonation.open_impersonation(
@@ -1050,7 +1057,7 @@ async def test_revocation_ends_records(live, monkeypatch):
             app,
             open_started,
             deadline=datetime.now(timezone.utc) + timedelta(minutes=30),
-            user={"user_id": target, "username": "feat127_normaluser"},
+            user={"user_id": target, "username": _NORMALUSER},
         )
 
         request = make_mocked_request("POST", "/", app=app)
@@ -1103,8 +1110,8 @@ async def test_revocation_ends_records(live, monkeypatch):
 async def test_revoke_one_impersonation(live, monkeypatch):
     """The id selector removes one matching ticket session and converges after Redis failure."""
     app = live.server.app
-    actor = (await _login(live, "feat127_superuser", "SuperP@ss1234"))["user_id"]
-    target = (await _login(live, "feat127_normaluser", "NormalP@ss1234"))["user_id"]
+    actor = (await _login(live, _SUPERUSER, "SuperP@ss1234"))["user_id"]
+    target = (await _login(live, _NORMALUSER, "NormalP@ss1234"))["user_id"]
     conn = await _session_redis(live)
     rows = []
     sids = ("impersonation-selector-one", "impersonation-selector-two")
@@ -1126,7 +1133,7 @@ async def test_revoke_one_impersonation(live, monkeypatch):
                 app,
                 row,
                 deadline=datetime.now(timezone.utc) + timedelta(minutes=30),
-                user={"user_id": target, "username": "feat127_normaluser"},
+                user={"user_id": target, "username": _NORMALUSER},
             )
         for owner_key in owner_keys:
             await conn.sadd(owner_key, *sids, undecodable)
