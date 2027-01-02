@@ -387,4 +387,3 @@ async def test_allow_anonymous_identifies_a_cookie_session(mechanism_app, sessio
     resp = await client.get("/_test/anonymous", headers={"Cookie": _session_cookie(auth, "no-such-session")})
     assert resp.status == 200, await resp.text()
     assert (await resp.json())["authenticated"] is False
-
