@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-158 — Tenant policy reload and decision diagnostics
 **Spec**: `sdd/specs/abac-pdp-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -134,3 +134,17 @@ Use event barriers or controlled mock builds for successive generation changes, 
 ## Dependencies
 
 Independent edits for Bound tenant rebuilds across policy publication in navigator_auth/abac/pdp.py.
+
+## Completion Note
+
+- Task: TASK-475
+- Feature: abac-pdp-tech-debt-2
+- Implementation SHA: 724ee4a906b90b847f122f6670efd053b7625874
+- Closed at (UTC): 2027-01-02T11:38:35+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 132.893s · Tokens: n/a |
