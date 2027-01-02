@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-442, TASK-443, TASK-444, TASK-445, TASK-446, TASK-447, TASK-448, TASK-449, TASK-450, TASK-451, TASK-452, TASK-453, TASK-454, TASK-455
@@ -126,4 +126,15 @@ Follow the guide using synthetic registrations. Verify the three ref targets and
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-456
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: 62d51a312f6990207250747203c69d29128f61f4
+- Closed at (UTC): 2027-01-02T01:57:59+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 465s · Tokens: 216356 |

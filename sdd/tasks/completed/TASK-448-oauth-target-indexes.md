@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-443, TASK-447
@@ -33,6 +33,7 @@ The estimate covers the entire module. This task covers the following portion.
 |---|---|---|
 | `navigator_auth/backends/oauth2/code_backend.py` | MODIFY | Publish indexes with records and drain by verified owner |
 | `tests/test_oauth2_resource_storage.py` | CREATE | Test Redis recovery and sibling isolation |
+| `tests/test_oauth2_grant_serialization.py` | MODIFY | Add the sorted-set operations the indexes need to the Redis double |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -80,6 +81,10 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
     {
       "path": "tests/test_oauth2_resource_storage.py",
       "action": "CREATE"
+    },
+    {
+      "path": "tests/test_oauth2_grant_serialization.py",
+      "action": "MODIFY"
     }
   ],
   "contract_symbols": [
@@ -112,8 +117,8 @@ Maintain separate sorted sets for JTIs and refresh handles plus resource-to-pair
 ### `navigator_auth/backends/oauth2/code_backend.py` (MODIFY)
 
 ```python
-# MODIFY at `class GrantStorage:` (verified: navigator_auth/backends/oauth2/code_backend.py:421)
-# occurrences: 1 (verified: grep -Fc -- 'class GrantStorage:' navigator_auth/backends/oauth2/code_backend.py)
+# MODIFY at `class AccessTokenStorage:` (verified: navigator_auth/backends/oauth2/code_backend.py:611)
+# occurrences: 1 (verified: grep -Fc -- 'class AccessTokenStorage:' navigator_auth/backends/oauth2/code_backend.py)
 async def revoke_resource_tokens(self, tenant_id: int, resource: str,
                                  *, client_uid: str | None) -> tuple[int, int]:
     """AccessTokenStorage. Verify ownership and return confirmed JTI and refresh counts.
@@ -183,6 +188,7 @@ async def test_selective_cleanup_retry() -> None:
 - `pytest tests/test_oauth2_code_reuse.py -q`
 - `pytest tests/test_oauth2_code_redemption.py -q`
 - `pytest tests/test_oauth2_refresh.py -q`
+- `pytest tests/test_oauth2_grant_serialization.py -q`
 
 ## Test Specification
 
@@ -199,4 +205,16 @@ Exercise v2 completeness, v3 round trips, concurrent bucket updates, old consent
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-448
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: 75d4335d67d810fa1663353eb8698b977e635f84
+- Closed at (UTC): 2027-01-01T22:41:00+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_oauth2_resource_storage.py (live Redis tests skipped) :: command=pytest tests/test_oauth2_resource_storage.py -q :: prerequisite=OAUTH_TEST_REDIS_URL (isolated test Redis) |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 2 · Duration: 643s · Tokens: n/a |

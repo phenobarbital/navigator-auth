@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-444, TASK-446
@@ -37,6 +37,7 @@ The estimate covers the entire module. This task covers the following portion.
 | `navigator_auth/auth.py` | MODIFY | Own the OAuth writer through shutdown |
 | `navigator_auth/handlers/client_access.py` | MODIFY | Publish gate changes after persistence |
 | `tests/test_oauth2_resource_audit.py` | CREATE | Capture every transport and loss path |
+| `navigator_auth/backends/oauth2/backend.py` | MODIFY | Withdrawal cascade only: signal failed steps without logging exception text (owner-approved 2027-01-02) |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -65,7 +66,9 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
 
 ### Does NOT Exist
 
-- M3 — `log_oauth` (event, projection and producers). Query `rg 'log_oauth' navigator_auth tests`.
+- M3 — OAuth event producers. TASK-444 delivered `AuditLog.log_oauth`, `OAuthAuditEvent`,
+  `project_oauth_event` (`navigator_auth/events/types.py`) and `publish` accepting `OAuthAuditEvent`
+  (`navigator_auth/events/dispatcher.py`). Use them; do not recreate them.
 - Login outcome flags do not provide an independent OAuth sink owner.
 
 ## Complexity Contract
@@ -89,6 +92,10 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
     {
       "path": "tests/test_oauth2_resource_audit.py",
       "action": "CREATE"
+    },
+    {
+      "path": "navigator_auth/backends/oauth2/backend.py",
+      "action": "MODIFY"
     }
   ],
   "contract_symbols": [
@@ -164,6 +171,17 @@ async def delete(self):
 
 **Why** — Attempted grants and failed cascades must remain distinguishable.
 
+### `navigator_auth/backends/oauth2/backend.py` (MODIFY, owner-approved)
+
+Touch only `Oauth2Provider.cascade_access_revocation` and `_revoke_client_jtis`.
+
+- When a step fails (grant, refresh or jti), the returned dict carries `failed`, a list of the failed
+  step names. Omit the key when nothing failed, so successful results are unchanged.
+- The three failure warnings log the exception type name only, never its text.
+- `ClientAccessHandler` removes `failed` before building its response, so the API response stays as it
+  is, and records the withdrawal with outcome `partial`. Its own cascade error log also drops the
+  exception text. A cascade that did not run or raised is not `success`.
+
 ### `tests/test_oauth2_resource_audit.py` (CREATE)
 
 ```python
@@ -226,4 +244,16 @@ Capture all sink families and dispatched events, nested disallowed fields, redac
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-449
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: d8bc8e54ac7372e31d0f9a156cbdf23b4e0a9dbb
+- Closed at (UTC): 2027-01-01T23:50:39+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/unit/test_first_party_only.py :: command=pytest tests/unit/test_first_party_only.py -q :: prerequisite=hostname resolution for the test database and Redis |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol (sonnet wrote the adopted attempt 2) · Attempts: 3 · Duration: 1114s · Tokens: sonnet 178885, codex n/a |

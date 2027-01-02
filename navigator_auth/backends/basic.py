@@ -42,7 +42,7 @@ from ..libs.login_attempts import (
 )
 from ..libs.login_device import LOGIN_DEVICE_KEY
 from ..authorizations._client_ip import limiter_client_ip, parse_proxies
-from ..identities import AuthUser
+from ..identities import AuthUser, strip_local_identity
 from ..mfa.limiter import StrictRateLimiter
 from ..mfa.login import SecondFactorGate
 from ..mfa.services import MFA_APP_KEY, MfaServicesSlot, build_mfa_services, mfa_services_lease
@@ -498,6 +498,9 @@ class BasicAuth(BaseAuthBackend):
         userdata = self.get_userdata(user=user)
         username = user[self.username_attribute]
         uid = user[self.userid_attribute]
+        # Extra attributes never set the local identity nor replace the account record.
+        extra = strip_local_identity(extra or {})
+        extra.pop(AUTH_SESSION_OBJECT, None)
         userdata[self.username_attribute] = username
         userdata[self.session_key_property] = username
         usr = await self.create_user(userdata[AUTH_SESSION_OBJECT])
@@ -508,6 +511,15 @@ class BasicAuth(BaseAuthBackend):
         if extra:
             userdata.update(extra)
             userdata[AUTH_SESSION_OBJECT].update(extra)
+        # The local account marker comes only from the record resolved above.
+        userdata.pop("local_user_resolved", None)
+        userdata[AUTH_SESSION_OBJECT].pop("local_user_resolved", None)
+        if type(uid) is int and uid > 0:
+            trusted = {"user_id": uid, "local_user_resolved": True}
+            userdata.update(trusted)
+            userdata[AUTH_SESSION_OBJECT].update(trusted)
+            for key, value in trusted.items():
+                usr.set(key, value)
         # Only the trusted backend-supplied method can establish provenance.
         userdata.pop(VERIFIED_LOGIN_KEY, None)
         userdata[AUTH_SESSION_OBJECT].pop(VERIFIED_LOGIN_KEY, None)

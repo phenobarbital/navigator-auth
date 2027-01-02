@@ -111,7 +111,19 @@ repair exits with code `2`.
 | mfa | `002_mfa_secrets.sql` | FEAT-106 | Encrypted MFA seed storage and vault-seed relocation |
 | oauth2 | `001_oauth2_schema.sql` | FEAT-110 | OAuth2 clients, policies, tokens, grants, device codes, client access (FEAT-093/094/095), no seed data |
 | oauth2 | `002_oauth_clients.sql` | FEAT-136 | Moves OAuth2 registrations to `oauth_clients`; purges tokens, grants and DCR rows. Requires 001 applied |
+| oauth2 | `003_oauth_resources.sql` | FEAT-152 | Adds tenant resource and client binding registries after 002 |
 | invitations | `001_user_invitations.sql` | FEAT-125 | Hash-only, single-use user invitations |
+
+Migration `oauth2/003_oauth_resources.sql` requires a recorded 002 and its
+`oauth_clients` table. The runner verifies the resource and binding columns,
+tenant keys, constraints, and indexes before recording 003. It grants the
+runtime role SELECT on both tables and reports write privileges as an error.
+Use the admin connection to change resources or bindings.
+
+On disposable PostgreSQL, verify a fresh OAuth2 install and an upgrade from
+recorded 002. Confirm both tables are readable by the runtime role, writes
+fail, and a binding across tenants fails. Repeat the upgrade with an alternate
+`AUTH_DB_SCHEMA` and verify that a second run applies no files and preserves data.
 
 ## Adding a migration
 

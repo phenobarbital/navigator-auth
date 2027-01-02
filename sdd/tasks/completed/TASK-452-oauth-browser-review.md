@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-446, TASK-447, TASK-449, TASK-450
@@ -43,6 +43,8 @@ The estimate covers the entire module. This task covers the following portion.
 | `tests/test_oauth2_access_gate.py` | MODIFY | Exercise the gate with genuine snapshots |
 | `tests/test_oauth2_unknown_resource_owner.py` | MODIFY | Isolate missing-owner failures |
 | `tests/test_oauth2_compliance_review.py` | MODIFY | Retain redirect validation on denial |
+| `tests/test_csrf_middleware.py` | MODIFY | `test_consent_get_renders_csrf_token` must wire the session and review store (owner-approved 2027-01-02) |
+| `tests/test_resource_route_oauth_token.py` | MODIFY | `_issue` must GET the review and submit its handle (owner-approved 2027-01-02) |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -126,6 +128,14 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
     },
     {
       "path": "tests/test_oauth2_compliance_review.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/test_csrf_middleware.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/test_resource_route_oauth_token.py",
       "action": "MODIFY"
     }
   ],
@@ -374,6 +384,8 @@ async def test_authorize_validates_target_before_redirecting(provider):
 - `pytest tests/test_oauth2_mcp_conformance.py -q`
 - `pytest tests/test_oauth2_3lo_example.py -q`
 - `pytest tests/test_oauth2_upstream_idp.py -q`
+- `pytest tests/test_csrf_middleware.py -q`
+- `pytest tests/test_resource_route_oauth_token.py -q`
 
 ## Test Specification
 
@@ -388,4 +400,15 @@ Replay a rendered GET in two tabs. Submit missing, expired, changed, reused and 
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-452
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: f8915b33364cfed2cf25122c1fcc37b57fdf31cb
+- Closed at (UTC): 2027-01-02T01:02:12+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 (attempt 1 held on gate timeout, repaired) · Duration: 679s · Tokens: 306711 |

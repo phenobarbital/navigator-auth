@@ -12,6 +12,12 @@
     {% endfor %}
 </ul>
 
+{% if resource is not none %}
+<p><strong>Target:</strong></p>
+<p>{% if resource_name %}{{ resource_name|e }}{% else %}Unregistered resource{% endif %}
+    <code style="overflow-wrap: anywhere;">{{ resource|e }}</code></p>
+{% endif %}
+
 <form method="POST">
     <!-- Hidden fields to pass state back -->
     <input type="hidden" name="client_id" value="{{ client_id }}">
@@ -26,8 +32,12 @@
     <input type="hidden" name="code_challenge_method" value="{{ code_challenge_method }}">
     <input type="hidden" name="nonce" value="{{ nonce }}">
     <!-- RFC 8707: the resource indicator must survive consent too,
-         otherwise the issued token's `aud` loses the target. -->
-    <input type="hidden" name="resource" value="{{ resource }}">
+         otherwise the issued token's `aud` loses the target. An omitted
+         target sends no field: an empty one is a different request. -->
+    {% if resource is not none %}
+    <input type="hidden" name="resource" value="{{ resource|e }}">
+    {% endif %}
+    <input type="hidden" name="approval_handle" value="{{ approval_handle|e }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
     <div class="actions">

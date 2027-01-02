@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-443
@@ -177,4 +177,17 @@ Save A/read and B/write under one UID. Read each, omit the target and revoke the
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-447
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: 2c9a06a38d92adc3fa05bbb18438dda2a91b3976
+- Closed at (UTC): 2027-01-01T02:19:41+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | GrantStorage bucket and revocation scenario against real Redis (no automated test yet) :: command=pytest tests/test_oauth2_resource_storage.py -q (created by TASK-448) :: prerequisite=live Redis server |
+| open_item | User-lock serialization of consent writes and client-wide revoke belongs to the handler tasks, not to GrantStorage |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 2 (first gpt-6.1-terra, empty delivery) · Duration: 449s · Tokens: n/a |

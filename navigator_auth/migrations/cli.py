@@ -22,7 +22,7 @@ EXIT_OK, EXIT_PENDING, EXIT_FAILED, EXIT_CONFIG = 0, 1, 2, 3
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the ``navauth self upgrade`` command parser."""
+    """Build the ``navauth`` parser: ``self upgrade`` and ``oauth2`` administration."""
     parser = argparse.ArgumentParser(prog="navauth", description="navigator-auth administration")
     groups = parser.add_subparsers(dest="group", required=True)
     self_cmd = groups.add_parser("self", help="manage this navigator-auth installation")
@@ -43,10 +43,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="quarantine (soft-delete, blob kept) vault secrets stored in an unsupported format",
     )
     up.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+    _add_oauth_parser(groups)
+    return parser
+
+
+def _add_oauth_parser(groups: Any) -> None:
+    """Add the ``oauth2 client`` and ``oauth2 resource`` command table."""
     oauth = groups.add_parser("oauth2")
-    client = oauth.add_subparsers(dest="command", required=True).add_parser("client")
-    create = client.add_subparsers(dest="action", required=True).add_parser("create")
-    create.add_argument("--tenant", type=int, required=True)
+    commands = oauth.add_subparsers(dest="command", required=True)
+    client = commands.add_parser("client").add_subparsers(dest="action", required=True)
+    resource = commands.add_parser("resource").add_subparsers(dest="action", required=True)
+
+    def action(actions: Any, name: str) -> argparse.ArgumentParser:
+        sub = actions.add_parser(name)
+        sub.add_argument("--tenant", type=int, required=True)
+        sub.add_argument("--dsn")
+        sub.add_argument("--user")
+        sub.add_argument("-v", "--verbose", action="store_true")
+        return sub
+
+    create = action(client, "create")
     create.add_argument("--name", required=True)
     create.add_argument("--scope", action="append", required=True)
     create.add_argument("--redirect-uri", action="append", default=[])
@@ -54,10 +70,21 @@ def build_parser() -> argparse.ArgumentParser:
     create.add_argument("--public", action="store_true")
     create.add_argument("--user-id", type=int)
     create.add_argument("--gate", action="store_true")
-    create.add_argument("--dsn")
-    create.add_argument("--user")
-    create.add_argument("-v", "--verbose", action="store_true")
-    return parser
+    create.add_argument("--resource", action="append", default=[])
+    action(client, "list")
+    for name in ("show", "deactivate", "bind-resource", "unbind-resource"):
+        sub = action(client, name)
+        sub.add_argument("--client-uid", required=True)
+        if name.endswith("-resource"):
+            # ``append`` so that a repeated target is refused instead of silently replaced.
+            sub.add_argument("--resource", action="append", required=True)
+
+    create = action(resource, "create")
+    create.add_argument("--resource", action="append", required=True)
+    create.add_argument("--name", required=True)
+    create.add_argument("--allow-device", action="store_true")
+    action(resource, "list")
+    action(resource, "deactivate").add_argument("--resource", action="append", required=True)
 
 
 def resolve_dsn(args: argparse.Namespace, *, getpass_fn: Callable[[str], str] = getpass.getpass) -> tuple[str, str]:
@@ -149,29 +176,6 @@ async def _default_connect(dsn: str) -> Any:
     return await asyncpg.connect(dsn)
 
 
-async def _create_oauth_client(conn: Any, args: argparse.Namespace) -> int:
-    """Insert the prepared registration and print the credential once."""
-    from navigator_auth.backends.oauth2.provisioning import ClientProvisioningError, insert_oauth_client
-
-    try:
-        await insert_oauth_client(conn, args.oauth_client)
-    except ClientProvisioningError as error:
-        print(f"navauth: {error}", file=sys.stderr)
-        return EXIT_FAILED
-    except Exception as error:  # pylint: disable=W0718
-        # Only the class name: the database detail can echo the row, secret included.
-        raise RuntimeError(f"oauth client insertion failed ({type(error).__name__})") from None
-
-    client = args.oauth_client
-    print(f"client_id: {client.client_id}")
-    if client.client_secret is not None:
-        print(f"client_secret: {client.client_secret}")
-    print(f"tenant: {client.tenant_id}")
-    print(f"scopes: {', '.join(client.default_scopes)}")
-    print(f"grant_types: {', '.join(client.allowed_grant_types)}")
-    return EXIT_OK
-
-
 def _print_status(statuses: Sequence[Any]) -> None:
     """Print one state line per migration file and a summary."""
     counts = {state: 0 for state in MigrationState}
@@ -244,23 +248,35 @@ async def _vault_step(conn: Any, args: argparse.Namespace) -> bool:
     return True
 
 
+def _prepare_oauth(args: argparse.Namespace) -> None:
+    """Validate an OAuth command before connecting; build the registration for ``client create``.
+
+    Raises:
+        ValueError: A flag or selector is invalid.
+    """
+    from navigator_auth.backends.oauth2.provisioning import build_static_client
+    from navigator_auth.backends.oauth2.resource_admin import validate_resource_command
+
+    validate_resource_command(args)
+    if (args.command, args.action) == ("client", "create"):
+        args.oauth_client = build_static_client(
+            tenant_id=args.tenant,
+            client_name=args.name,
+            scopes=args.scope,
+            redirect_uris=args.redirect_uri,
+            grant_types=args.grant_type or ("authorization_code", "refresh_token"),
+            public=args.public,
+            user_id=args.user_id,
+            enforce_access_gate=args.gate,
+        )
+
+
 async def run(args: argparse.Namespace, *, connect: Callable[[str], Awaitable[Any]] | None = None) -> int:
     """Connect, execute the requested operation, print its report, and return its exit code."""
     if getattr(args, "group", "self") == "oauth2":
-        from navigator_auth.backends.oauth2.provisioning import ClientProvisioningError, build_static_client
-
         try:
-            args.oauth_client = build_static_client(
-                tenant_id=args.tenant,
-                client_name=args.name,
-                scopes=args.scope,
-                redirect_uris=args.redirect_uri,
-                grant_types=args.grant_type or ("authorization_code", "refresh_token"),
-                public=args.public,
-                user_id=args.user_id,
-                enforce_access_gate=args.gate,
-            )
-        except ClientProvisioningError as error:
+            _prepare_oauth(args)
+        except ValueError as error:
             print(f"navauth: configuration error: {error}", file=sys.stderr)
             return EXIT_CONFIG
 
@@ -280,7 +296,9 @@ async def run(args: argparse.Namespace, *, connect: Callable[[str], Awaitable[An
 
     try:
         if getattr(args, "group", "self") == "oauth2":
-            return await _create_oauth_client(conn, args)
+            from navigator_auth.backends.oauth2.resource_admin import run_resource_command
+
+            return await run_resource_command(conn, args)
         runtime_role = await validate_runtime_role(conn, args.runtime_role or conf.DBUSER)
         if args.check:
             statuses = await get_status(conn, args.sets)

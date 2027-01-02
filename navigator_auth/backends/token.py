@@ -9,7 +9,7 @@ from aiohttp import hdrs
 from collections.abc import Callable, Awaitable, Mapping
 import jwt
 from aiohttp import web
-from navigator_session import get_session
+from navigator_session import AUTH_SESSION_OBJECT, get_session
 from ..exceptions import AuthException, InvalidAuth
 from ..conf import (
     AUTH_MECHANISM_KEY,
@@ -20,7 +20,13 @@ from ..conf import (
 )
 
 # Authenticated Entity
-from ..identities import AuthUser, Program, _coerce_program
+from ..identities import (
+    LOCAL_IDENTITY_FIELDS,
+    AuthUser,
+    Program,
+    _coerce_program,
+    strip_local_identity,
+)
 from ..libs.expiry import expiry_fields
 from ..libs.hmac_keys import _independent_secret
 from .abstract import BaseAuthBackend
@@ -123,7 +129,8 @@ class TokenAuth(BaseAuthBackend):
                 raise InvalidAuth(f"Missing attributes for Partner Token: {err!s}", status=401) from err
             # TODO: Validate that partner (tenants table):
             try:
-                userdata = dict(data)
+                # A partner session is never a local account: its names are not local ids.
+                userdata = strip_local_identity(dict(data))
                 uid = data["name"]
                 userdata[self.session_key_property] = uid
                 usr = await self.create_user(userdata)
@@ -155,6 +162,16 @@ class TokenAuth(BaseAuthBackend):
             except Exception as err:  # pylint: disable=W0703
                 self.logger.exception(f"TokenAuth: Authentication Error: {err}")
                 return False
+
+    @staticmethod
+    def _unresolve_session(session: Any) -> None:
+        """Remove local identity fields from a restored partner session."""
+        for key in LOCAL_IDENTITY_FIELDS:
+            if key in session:
+                del session[key]
+        nested = session.get(AUTH_SESSION_OBJECT)
+        if isinstance(nested, Mapping) and any(key in nested for key in LOCAL_IDENTITY_FIELDS):
+            session[AUTH_SESSION_OBJECT] = strip_local_identity(nested)
 
     async def check_credentials(self, request):
         pass
@@ -220,7 +237,9 @@ class TokenAuth(BaseAuthBackend):
                     try:
                         request[self.session_key_property] = payload["name"]
                         # TRUE because if data doesnt exists, returned
-                        session = await get_session(request, payload, new=True, ignore_cookie=True)
+                        claims = strip_local_identity(payload)
+                        session = await get_session(request, claims, new=True, ignore_cookie=True)
+                        self._unresolve_session(session)
                         session["grants"] = result["grants"]
                         session["partner"] = result["partner"]
                         session["tenant"] = tenant
@@ -229,6 +248,8 @@ class TokenAuth(BaseAuthBackend):
                     try:
                         request.user = session.decode("user")
                         request.user.is_authenticated = True
+                        if getattr(request.user, "local_user_resolved", False):
+                            request.user.local_user_resolved = False
                     except (AttributeError, KeyError):
                         pass
             except web.HTTPError:

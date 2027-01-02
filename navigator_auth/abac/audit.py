@@ -41,6 +41,7 @@ each event is queued for OTLP delivery, independently of the primary write.
 import asyncio
 import atexit
 import copy
+import json
 import os
 import re
 import socket
@@ -55,6 +56,7 @@ from types import SimpleNamespace
 from typing import Any, TypedDict
 from uuid import UUID
 from navconfig.logging import logger
+from navigator_auth.events.types import OAuthAuditEvent, is_safe_oauth_event
 from navigator_auth.exceptions import ConfigError
 from navigator_auth.conf import (
     ENVIRONMENT,
@@ -234,6 +236,10 @@ _LOGIN_PRIMARY_TIMEOUT = 0.25
 _LOGIN_WRITE_TIMEOUT = 10.0  # a login write that outlives its request
 _LOGIN_BACKLOG = 1000  # unfinished login writes kept per owner
 _DECISION_PRIMARY_TIMEOUT = 5.0
+_OAUTH_COUNTERS = ("rejected", "dropped_full", "timeouts", "failed_writes")
+_OAUTH_SEVERITIES = {"success": 9, "refused": 13, "partial": 13, "failed": 17}
+#: Low-cardinality fields exported as OTLP attributes. Targets and JTIs stay in the body only.
+_OAUTH_ATTRIBUTES = ("outcome", "client_uid", "grant_type", "mode", "reason")
 _EXECUTORS: dict[tuple[int, str], ThreadPoolExecutor] = {}
 _DRIVERS = 4  # concurrent primary writes per owner, one driver each
 _CLOSE_TIMEOUT = 5.0
@@ -265,6 +271,10 @@ class AuditContext(TypedDict, total=False):
 
 class _LoginRecord(SimpleNamespace):
     """Redacted login answer. Writers re-raise for it, so no driver error text is logged."""
+
+
+class _OAuthRecord(_LoginRecord):
+    """Projected OAuth event as an answer: ``response`` is its JSON, ``rule`` its name."""
 
 
 def _diagnose(category: str) -> None:
@@ -492,6 +502,8 @@ class AuditLog:
     _login_successes: bool = False
     _login_primary = None
     _login_pending = None
+    _oauth_pending = None
+    _oauth_counts = None
     _slots = None
     _writes = "decision"
 
@@ -765,6 +777,12 @@ class AuditLog:
                         "tenant": tenant,
                     },
                 }
+                if isinstance(answer, _OAuthRecord):
+                    # Tags are index labels: no target, JTI, client or user in them.
+                    data["fields"] = {"status": status, "message": answer.response}
+                    data["tags"] = {"host": self.host, "region": ENVIRONMENT, "event": answer.rule}
+                    if tenant is not None:
+                        data["tags"]["tenant"] = tenant
                 await conn.write(data, bucket=AUDIT_CREDENTIALS["bucket"])
             except (TypeError, AttributeError, ValueError, DriverError) as ex:
                 if isinstance(answer, _LoginRecord):
@@ -972,6 +990,92 @@ class AuditLog:
         return self._login_primary
 
     # ------------------------------------------------------------------
+    # OAuth events
+    # ------------------------------------------------------------------
+
+    async def log_oauth(self, event: OAuthAuditEvent) -> None:
+        """Write one projected OAuth event to the configured sinks.
+
+        The event is revalidated here. The caller waits a bounded time; losses are
+        counted (see :meth:`oauth_stats`) and reported without driver text.
+        Cancellation propagates, other errors do not.
+
+        Args:
+            event: An event built by ``project_oauth_event``.
+        """
+        if not is_safe_oauth_event(event):
+            self._count_oauth("rejected")
+            _diagnose("oauth_event_rejected")
+            return
+        values = dict(event.fields)
+        outcome = values["outcome"]
+        payload = {
+            "event": event.event,
+            "tenant_id": event.tenant_id,
+            "timestamp": event.timestamp.isoformat(),
+            "trace_id": event.trace_context.trace_id,
+            **values,
+        }
+        record = _OAuthRecord(response=json.dumps(payload, sort_keys=True), rule=event.event)
+        self._offer_oauth(record, event, values)
+
+        if self._oauth_pending is None:
+            self._oauth_pending = set()
+        if len(self._oauth_pending) >= _LOGIN_BACKLOG:
+            self._count_oauth("dropped_full")
+            _diagnose("oauth_primary_overflow")
+            return
+        user = SimpleNamespace(username=str(values.get("actor", "system")), id=values.get("user_id"))
+        tenant = None if event.tenant_id is None else str(event.tenant_id)
+        status = "ALLOW" if outcome == "success" else "DENY"
+        task = asyncio.create_task(self._persist_oauth(record, status, user, tenant))
+        self._oauth_pending.add(task)
+        task.add_done_callback(self._oauth_pending.discard)
+        await asyncio.wait({task}, timeout=_LOGIN_PRIMARY_TIMEOUT)
+
+    def _offer_oauth(self, record: _OAuthRecord, event: OAuthAuditEvent, values: dict) -> None:
+        """Queue the OTLP copy: the same record as body, filtered attributes."""
+        if self._otel is None:
+            return
+        try:
+            attributes = {"event.name": event.event, "auth.source": "oauth"}
+            if event.tenant_id is not None:
+                attributes["auth.tenant"] = str(event.tenant_id)
+            attributes.update({f"auth.oauth.{key}": values[key] for key in _OAUTH_ATTRIBUTES if key in values})
+            self._otel.offer(record.response, _OAUTH_SEVERITIES[values["outcome"]], attributes)
+        except Exception:  # noqa: BLE001 - telemetry must not skip the primary write
+            _diagnose("oauth_export_failed")
+
+    async def _persist_oauth(self, record: _OAuthRecord, status: str, user: Any, tenant: str | None) -> None:
+        """Write one OAuth record; on loss keep the safe record in the local log."""
+        try:
+            writer = self if self._family in ("log", "otel") else self._login_writer()
+            await _bounded(writer._log_primary(record, status, user, tenant=tenant), _LOGIN_WRITE_TIMEOUT)
+        except asyncio.CancelledError:
+            self._lose_oauth(record, "timeouts", "oauth_primary_cancelled")
+            raise
+        except asyncio.TimeoutError:
+            self._lose_oauth(record, "timeouts", "oauth_primary_timeout")
+        except Exception:  # noqa: BLE001 - driver text may carry record values
+            self._lose_oauth(record, "failed_writes", "oauth_primary_failed")
+
+    def _lose_oauth(self, record: _OAuthRecord, counter: str, category: str) -> None:
+        """Count a failed primary write and fall back to the logger."""
+        self._count_oauth(counter)
+        _diagnose(category)
+        logger.warning(f"OAuth audit undelivered: {record.response}")
+
+    def _count_oauth(self, name: str) -> None:
+        """Increment one OAuth delivery counter."""
+        if self._oauth_counts is None:
+            self._oauth_counts = dict.fromkeys(_OAUTH_COUNTERS, 0)
+        self._oauth_counts[name] += 1
+
+    def oauth_stats(self) -> dict[str, int]:
+        """Return the OAuth audit loss counters."""
+        return dict(self._oauth_counts or dict.fromkeys(_OAUTH_COUNTERS, 0))
+
+    # ------------------------------------------------------------------
     # Telemetry lifecycle
     # ------------------------------------------------------------------
 
@@ -983,8 +1087,9 @@ class AuditLog:
 
     async def aclose(self) -> None:
         """Drain only owned telemetry off-loop. Leave storage and borrowed sinks alone."""
-        if self._login_pending:
-            _, late = await asyncio.wait(set(self._login_pending), timeout=_CLOSE_TIMEOUT)
+        pending = set(self._login_pending or ()) | set(self._oauth_pending or ())
+        if pending:
+            _, late = await asyncio.wait(pending, timeout=_CLOSE_TIMEOUT)
             if late:
                 for task in late:
                     task.cancel()

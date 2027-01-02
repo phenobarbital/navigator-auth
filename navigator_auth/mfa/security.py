@@ -132,24 +132,14 @@ async def _finalize_locked_transaction(state: _LockState) -> AsyncIterator[None]
         raise MfaStorageError(f"MFA user lock commit failed: {type(err).__name__}") from err
 
 
-@asynccontextmanager
-async def advisory_user_lock(db_pool: Any, user_id: int, *, timeout: Optional[float] = None) -> AsyncIterator[Any]:
-    """Yield one pooled connection in one transaction holding the user's advisory lock.
+async def acquire_bounded(db_pool: Any, limit: float) -> Any:
+    """Acquire a pooled connection context within ``limit`` seconds.
 
-    Args:
-        db_pool: asyncdb pool exposing ``acquire()``.
-        user_id: Non-negative user id, folded into an int4 key by ``_lock_key``.
-        timeout: Seconds bounding the pool acquire and the lock wait; ``None`` uses
-            ``AUTH_MFA_LOCK_TIMEOUT``.
-
-    Yields:
-        The lock connection, published in ``LOCK_CONNECTION`` for the scope.
+    A connection that arrives after a timeout or cancellation goes back to the pool.
 
     Raises:
-        MfaStorageError: The acquire or lock work failed, timed out, or could not commit.
+        MfaStorageError: The acquire failed or timed out.
     """
-    key = _lock_key(user_id)
-    limit = AUTH_MFA_LOCK_TIMEOUT if timeout is None else float(timeout)
     acquire_task = asyncio.create_task(_acquire(db_pool))
     try:
         conn_cm = await asyncio.wait_for(asyncio.shield(acquire_task), timeout=limit)
@@ -173,6 +163,28 @@ async def advisory_user_lock(db_pool: Any, user_id: int, *, timeout: Optional[fl
         raise
     except Exception as err:
         raise MfaStorageError(f"MFA user lock acquire failed: {type(err).__name__}") from err
+    return conn_cm
+
+
+@asynccontextmanager
+async def advisory_user_lock(db_pool: Any, user_id: int, *, timeout: Optional[float] = None) -> AsyncIterator[Any]:
+    """Yield one pooled connection in one transaction holding the user's advisory lock.
+
+    Args:
+        db_pool: asyncdb pool exposing ``acquire()``.
+        user_id: Non-negative user id, folded into an int4 key by ``_lock_key``.
+        timeout: Seconds bounding the pool acquire and the lock wait; ``None`` uses
+            ``AUTH_MFA_LOCK_TIMEOUT``.
+
+    Yields:
+        The lock connection, published in ``LOCK_CONNECTION`` for the scope.
+
+    Raises:
+        MfaStorageError: The acquire or lock work failed, timed out, or could not commit.
+    """
+    key = _lock_key(user_id)
+    limit = AUTH_MFA_LOCK_TIMEOUT if timeout is None else float(timeout)
+    conn_cm = await acquire_bounded(db_pool, limit)
     async with conn_cm as conn:
         try:
             await conn.transaction()

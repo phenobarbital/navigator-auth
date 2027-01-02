@@ -10,6 +10,7 @@ from aiohttp import web
 import redis.asyncio as aioredis
 from navigator_session import AUTH_SESSION_OBJECT, SESSION_STORAGE
 
+from ..identities import LOCAL_IDENTITY_FIELDS
 from ..exceptions import (
     AuthException,
     FailedAuth,
@@ -193,12 +194,26 @@ class TrocToken(BaseAuthBackend):
         allowed = {
             key: value
             for key, value in claims.items()
-            if key in TROCTOKEN_ALLOWED_CLAIMS and key not in _EXPECTED_CLAIMS
+            if key in TROCTOKEN_ALLOWED_CLAIMS and key not in _EXPECTED_CLAIMS and key not in LOCAL_IDENTITY_FIELDS
         }
         ignored = claims.keys() - allowed.keys() - _EXPECTED_CLAIMS
         if ignored:
             self.logger.info(f"TrocToken: ignored claims not in TROCTOKEN_ALLOWED_CLAIMS: {sorted(ignored)}")
         return {**allowed, **userinfo}
+
+    @staticmethod
+    def _bind_subject(userdata: dict, usr, userid: int) -> None:
+        """Publish the verified subject as the local owner of the session.
+
+        Args:
+            userdata: Session data about to be stored.
+            usr: Session user object about to be stored.
+            userid: The subject already matched against the user store, never the actor.
+        """
+        if type(userid) is int and userid > 0:
+            for key, value in (("user_id", userid), ("local_user_resolved", True)):
+                userdata[key] = value
+                usr.set(key, value)
 
     async def _consume_token(self, data: dict) -> None:
         """Require and atomically spend a scoped login JTI."""
@@ -253,6 +268,7 @@ class TrocToken(BaseAuthBackend):
             usr = await self.create_user(userdata[AUTH_SESSION_OBJECT])
             usr.id = uid
             usr.set(self.username_attribute, username)
+            self._bind_subject(userdata, usr, userid)
             mark_verified_login(userdata, username, user)
             session = await self.remember(request, username, userdata, usr)
             # The mark stays in the stored row: it is not part of the login answer.
@@ -332,6 +348,7 @@ class TrocToken(BaseAuthBackend):
             usr = await self.create_user(userdata[AUTH_SESSION_OBJECT])
             usr.id = userid
             usr.set(self.username_attribute, username)
+            self._bind_subject(userdata, usr, userid)
             session = await self.remember(request, identity, userdata, usr)
             if session is None:
                 raise RuntimeError("session not created")
@@ -430,6 +447,7 @@ class TrocToken(BaseAuthBackend):
             usr = await self.create_user(userdata[AUTH_SESSION_OBJECT])
             usr.id = user[self.userid_attribute]
             usr.set(self.username_attribute, user[self.username_attribute])
+            self._bind_subject(userdata, usr, userid)
         except AuthException:
             self.logger.warning("TrocToken: rejected an access credential")
             raise self.Unauthorized(reason="Invalid Token") from None

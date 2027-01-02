@@ -26,7 +26,7 @@ import redis.asyncio as aioredis
 from datamodel.exceptions import ValidationError
 from navconfig.logging import logging
 from navigator_session import AUTH_SESSION_OBJECT, SESSION_OBJECT, SESSION_STORAGE, SessionData
-from ..identities import AuthUser
+from ..identities import AuthUser, strip_local_identity
 from ..libs.json import json_decoder
 from ..libs.redirect import safe_redirect_url
 from ..libs.sanitize import header_safe
@@ -1398,18 +1398,22 @@ class ExternalAuth(BaseAuthBackend):
                 self.logger.warning(exc)
         try:
             userinfo = self.get_userdata(user=user, mapping=USER_MAPPING)
+            # The LOCAL auth.users.user_id, captured from the resolved record
+            # BEFORE the merge: `userdata` comes from the provider, so its ids
+            # are the provider's account ids and must never stand in for it.
+            local = dict(userinfo[AUTH_SESSION_OBJECT])
+            local.pop("local_user_resolved", None)
+            uid = local.get("user_id")
+            trusted = {} if uid is None else {"user_id": uid}
+            if type(uid) is int and uid > 0:
+                trusted["local_user_resolved"] = True
             ### merging userdata and userinfo:
-            userinfo = {**userinfo, **userdata}
-            # The LOCAL auth.users.user_id, resolved BEFORE the session user is
-            # built: `userdata` comes from the provider, so its `id` is the
-            # provider's account id (a GUID on Entra, an int on GitHub).
-            # Without this key the session user carries no local id at all, so
-            # a consumer doing `getattr(user, "user_id", None)` gets None — or
-            # falls back to `user.id` and asks the Identity Vault with the
-            # provider's id, which the integer `user_identities.user_id`
-            # column rejects outright.
-            uid = userinfo[AUTH_SESSION_OBJECT].get("user_id", user_id)
-            userinfo["user_id"] = uid
+            # Provider data never sets the local identity fields nor replaces
+            # the nested account record.
+            userdata = strip_local_identity(userdata)
+            userdata.pop(AUTH_SESSION_OBJECT, None)
+            userinfo = {**strip_local_identity(userinfo), **userdata, **trusted}
+            userinfo[AUTH_SESSION_OBJECT] = {**local, **trusted}
             local_user = user
             user = await self.create_user(userinfo)
             mark_verified_login(userinfo, user_id, local_user)

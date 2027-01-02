@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-445, TASK-446, TASK-449
@@ -33,6 +33,7 @@ The estimate covers the entire module. This task covers the following portion.
 |---|---|---|
 | `navigator_auth/backends/oauth2/client_backend.py` | MODIFY | Capture only confirmed DCR deletions |
 | `navigator_auth/backends/oauth2/backend.py` | MODIFY | Publish one registration or removal outcome |
+| `tests/test_oauth2_clients_table.py` | MODIFY | Make the reaper double return deleted rows and assert their evidence (owner-approved 2027-01-02) |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -59,6 +60,14 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
 | `navigator_auth/backends/oauth2/client_backend.py:98` | `MemoryClientStorage.reap_unused_dcr_clients` | `async def reap_unused_dcr_clients( self, ttl: int, *, is_used=None, request: Optional[web.Request] = None, ) -> int:` |
 | `navigator_auth/backends/oauth2/client_backend.py:147` | `RedisClientStorage.reap_unused_dcr_clients` | `async def reap_unused_dcr_clients( self, ttl: int, *, is_used=None, request: Optional[web.Request] = None, ) -> int:` |
 
+### Delivered by TASK-444 and TASK-449 (use, do not recreate)
+
+- `project_oauth_event(event, tenant_id, fields, *, fingerprint_key)` — `navigator_auth/events/types.py`.
+  Events `oauth.client.registered` and `oauth.client.reaped`; allowed keys are in `OAUTH_EVENT_FIELDS`.
+- `AuthHandler.audit_oauth(app, event)` — `navigator_auth/auth.py`, reached as `app["auth"]`. It publishes and
+  writes the audit record; producers go through it.
+- `OAUTH_AUDIT_FINGERPRINT_KEY` — `navigator_auth/conf.py`.
+
 ### Does NOT Exist
 
 - M4 — `bind_resource` (commands and cleanup). Query `rg 'bind_resource' navigator_auth tests`.
@@ -76,6 +85,10 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
     },
     {
       "path": "navigator_auth/backends/oauth2/backend.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/test_oauth2_clients_table.py",
       "action": "MODIFY"
     }
   ],
@@ -95,6 +108,11 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
 ## Implementation Notes
 
 Keep validate_registration, rate limits, scope ceilings and existing reaper eligibility. Never derive rights from a registration payload. Log controlled outcomes without the registration body, driver errors or client name.
+
+Owner-approved 2027-01-02: each storage `reap_unused_dcr_clients` may take an optional per-removal
+callback that the provider supplies, so a scheduled sweep with `request=None` is still audited
+(the provider keeps its app). The return value stays an integer. Guard the audit call: registration
+tests pass a mock request.
 
 ## Implementation Blueprint
 
@@ -165,4 +183,15 @@ Register with attempted client-supplied rights and compare success with failed p
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-450
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: 12a167a67d22c9aa59da66497a6673ad81340238
+- Closed at (UTC): 2027-01-02T00:10:40+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 3 (two empty in an earlier execution) · Duration: 194s · Tokens: n/a |

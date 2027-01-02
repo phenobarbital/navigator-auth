@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -282,4 +282,16 @@ Run fresh install, recorded 002 upgrade, repeated upgrade and alternate schema u
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-442
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: bec2097c486f7ae91edc9c851cd7b88f13f72830
+- Closed at (UTC): 2027-01-01T02:00:53+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/unit/migrations/test_oauth2_sql.py::test_003_runtime_access_live :: command=pytest tests/unit/migrations/test_oauth2_sql.py -q :: prerequisite=NAVAUTH_MIGRATIONS_TEST_DSN; tests/unit/migrations/test_oauth_clients_sql.py::test_003_live_upgrades_recorded_002 :: command=pytest tests/unit/migrations/test_oauth_clients_sql.py -q :: prerequisite=NAVAUTH_MIGRATIONS_TEST_DSN |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 366s · Tokens: n/a |

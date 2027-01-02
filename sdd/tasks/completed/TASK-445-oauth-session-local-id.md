@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -319,4 +319,17 @@ Cover Basic, Troc, OAuth session creation, impersonation, SAML and external reco
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-445
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: 766679328b78d549bc7c038ae9ff9c6efa584948
+- Closed at (UTC): 2027-01-01T02:40:39+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | Redis-backed session modules (tests/test_basic_open_session.py, tests/test_token_exchange_backend.py, tests/test_troctoken_jti.py) :: command=pytest tests/test_basic_open_session.py tests/test_token_exchange_backend.py tests/test_troctoken_jti.py -q :: prerequisite=reachable Redis; tests/test_login.py :: command=pytest tests/test_login.py -q :: prerequisite=server at nav-api.dev.local:5000 |
+| open_item | issue:f0791b982276 session handler does not reserve local_user_resolved |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 (first gpt-6.2-sol, empty delivery) · Duration: 1010s · Tokens: 181339 total |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-446, TASK-448, TASK-449, TASK-451, TASK-454
@@ -60,7 +60,7 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
 | `navigator_auth/backends/oauth2/backend.py:3846` | `Oauth2Provider.introspect` | `async def introspect(self, request: web.Request):` |
 | `navigator_auth/backends/oauth2/code_backend.py:657` | `AccessTokenStorage.is_revoked` | `async def is_revoked(self, jti: str) -> bool:` |
 | `navigator_auth/abac/context.py:86` | `bearer_context_from_claims` | `def bearer_context_from_claims(payload: Mapping[str, Any]) -> MappingProxyType:` |
-| `navigator_auth/events/dispatcher.py:120` | `publish` | `def publish(app: Any, event: AuthUserEvent) -> None:` |
+| `navigator_auth/events/dispatcher.py:120` | `publish` | `def publish(app: Any, event: AuthUserEvent \| OAuthAuditEvent) -> None:` |
 | `navigator_auth/backends/oauth2/code_backend.py:618` | `AccessTokenStorage.get` | `async def get(self, jti: str):` |
 | `tests/test_resource_route_oauth_token.py:352` | `_issue` | `async def _issue(env, scope: str = SCOPE, resource: Optional[str] = None) -> dict:` |
 | `tests/test_resource_route_oauth_token.py:418` | `test_resource_route_oauth_token` | `async def test_resource_route_oauth_token(env, monkeypatch):` |
@@ -251,4 +251,16 @@ pytest -q tests/test_oauth2_resource_policy.py \
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-455
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: e91c8776942440be199549f300b14ccc782fd6f0
+- Closed at (UTC): 2027-01-02T01:49:17+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_oauth2_resource_evidence.py::test_withdrawal_under_load (never executed) :: command=pytest tests/test_oauth2_resource_evidence.py -q :: prerequisite=NAVAUTH_MIGRATIONS_TEST_DSN and OAUTH_TEST_REDIS_URL |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet (gpt-6.2-sol made an empty attempt 1) · Attempts: 2 · Duration: 529s · Tokens: 266298 |

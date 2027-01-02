@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-446, TASK-448, TASK-449, TASK-452, TASK-453
@@ -31,6 +31,16 @@ The estimate covers the entire module. This task covers the following portion.
 | File | Action | Description |
 |---|---|---|
 | `navigator_auth/backends/oauth2/backend.py` | MODIFY | Protect code, device, refresh and machine issuance |
+
+## Token Record Provenance (owner-approved 2027-01-02)
+
+- Access records carry `tenant_id`, `resource` and `device_origin`.
+- Refresh records carry `tenant_id`, `resource`, `resource_consent` and `device_origin`, copied on rotation.
+- Set them in every enforcement mode, not only when proof is signed. Without `tenant_id` and `resource`
+  no target index is written and unbinding a resource revokes nothing. Assert it in the tests you run.
+- The new permission, consent and transaction checks apply only when the grant has a target.
+- `tests/test_oauth2_conformance.py` inspects the source of `_handle_authorization_code` and
+  `_issue_code_tokens` for `invalid_target` and `_resource_audience`; keep both there.
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -196,4 +206,16 @@ For code, device and refresh exercise omitted, duplicate, empty, changed, newly 
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-454
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: d778e3b6046953ce88022090ca170863966bcbc1
+- Closed at (UTC): 2027-01-02T01:36:17+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | live-service cases of the mint paths :: command=pytest tests/test_oauth2_code_reuse.py tests/test_oauth2_resource_storage.py -q :: prerequisite=live Redis and PostgreSQL settings |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet (gpt-6.2-sol made an empty attempt 1) · Attempts: 2 · Duration: 1087s · Tokens: 274674 |
