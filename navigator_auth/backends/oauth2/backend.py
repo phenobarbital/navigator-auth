@@ -29,6 +29,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, NoReturn, Optional
 from collections.abc import AsyncIterator, Awaitable, Mapping
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 import base64
 import hashlib
 import hmac
@@ -50,7 +51,7 @@ from ...decorators import impersonator_of
 from ...identities import AuthUser
 from ...events import UserLoggedIn, publish
 from ...events.dispatcher import new_trace
-from ...events.types import user_fields
+from ...events.types import project_oauth_event, user_fields
 from ...conf import (
     AUTH_MECHANISM_BEARER,
     AUTH_BEARER_CONTEXT_KEY,
@@ -92,6 +93,7 @@ from ...conf import (
     OAUTH_DCR_ALLOWED_SCOPES,
     OAUTH_DCR_GATE_NEW_CLIENTS,
     OAUTH_DCR_DEFAULT_CLIENT_ID,
+    OAUTH_AUDIT_FINGERPRINT_KEY,
     OAUTH_DCR_RATE_LIMIT,
     OAUTH_DCR_UNUSED_TTL,
     # FEAT-095 TASK-041
@@ -1825,7 +1827,7 @@ class Oauth2Provider(BaseAuthBackend):
                 await redis_conn.expire(key, window)
             return int(used) <= count
         except Exception as e:
-            self.logger.warning(f"OAuth2 DCR: rate-limit check unavailable: {e}")
+            self.logger.warning("OAuth2 DCR: rate-limit check unavailable: %s", type(e).__name__)
             return True
 
     async def register(self, request: web.Request):
@@ -1890,10 +1892,23 @@ class Oauth2Provider(BaseAuthBackend):
                 status=500,
             )
 
-        # Never log the generated secret.
+        await self._audit_dcr_event(
+            request.app,
+            "oauth.client.registered",
+            client.tenant_id,
+            {
+                "outcome": "success",
+                "client_uid": client.client_id,
+                "source": "dcr",
+                "client_type": client.client_type,
+                "grant_types": client.allowed_grant_types,
+                "scopes": self._registered_scopes(client),
+                "redirect_uris": client.redirect_uris,
+            },
+        )
         self.logger.info(
             f"OAuth2 DCR: registered {client.client_type} client "
-            f"{client.client_id} ({client.client_name}) "
+            f"{client.client_id} "
             f"gated={client.enforce_access_gate}"
         )
 
@@ -1904,6 +1919,22 @@ class Oauth2Provider(BaseAuthBackend):
             status=201,
             headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
+
+    async def _audit_dcr_event(self, app, event, tenant_id, fields):
+        """Publish a safe lifecycle event without changing a committed outcome."""
+        if not isinstance(app, (web.Application, dict)):
+            return
+        owner = app.get("auth")
+        audit = getattr(owner, "audit_oauth", None)
+        if not callable(audit):
+            return
+        try:
+            projected = project_oauth_event(
+                event, tenant_id, fields, fingerprint_key=OAUTH_AUDIT_FINGERPRINT_KEY
+            )
+            await audit(app, projected)
+        except Exception as exc:
+            self.logger.warning("OAuth2 DCR audit failed: %s", type(exc).__name__)
 
     async def reap_unused_dcr_clients(self, request: web.Request = None) -> int:
         """Sweep DCR clients that never completed a token exchange.
@@ -1932,12 +1963,22 @@ class Oauth2Provider(BaseAuthBackend):
             except Exception:
                 return True
 
+        async def _on_removed(client_uid, tenant_id, age_seconds):
+            app = self._app if self._app is not None else getattr(request, "app", None)
+            await self._audit_dcr_event(
+                app, "oauth.client.reaped", tenant_id,
+                {"outcome": "success", "client_uid": client_uid, "age_seconds": age_seconds},
+            )
+
         try:
+            storage_request = request
+            if storage_request is None and self._app is not None:
+                storage_request = SimpleNamespace(app=self._app)
             return await self.client_storage.reap_unused_dcr_clients(
-                OAUTH_DCR_UNUSED_TTL, is_used=_is_used, request=request
+                OAUTH_DCR_UNUSED_TTL, is_used=_is_used, request=storage_request, on_removed=_on_removed
             )
         except Exception as e:
-            self.logger.error(f"OAuth2 DCR: reaper failed: {e}")
+            self.logger.error("OAuth2 DCR: reaper failed: %s", type(e).__name__)
             return 0
 
     # ------------------------------------------------------------------

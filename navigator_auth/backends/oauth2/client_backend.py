@@ -53,6 +53,7 @@ class ClientStorage(ABC):
         *,
         is_used=None,
         request: Optional[web.Request] = None,
+        on_removed=None,
     ) -> int:
         """Delete self-registered clients that never exchanged a token.
 
@@ -101,20 +102,27 @@ class MemoryClientStorage(ClientStorage):
         *,
         is_used=None,
         request: Optional[web.Request] = None,
+        on_removed=None,
     ) -> int:
         cutoff = datetime.now() - timedelta(seconds=int(ttl))
         stale = []
-        for uid, client in self._clients.items():
+        for uid, client in list(self._clients.items()):
             if getattr(client, "registration_source", "static") != "dcr":
                 continue
             if client.created_at and client.created_at >= cutoff:
                 continue
             if is_used is not None and await is_used(uid):
                 continue
-            stale.append(uid)
-        for uid in stale:
-            self._clients.pop(uid, None)
-        return len(stale)
+            stale.append((uid, client))
+        removed = 0
+        for uid, client in stale:
+            if self._clients.get(uid) is not client:
+                continue
+            self._clients.pop(uid)
+            removed += 1
+            if on_removed:
+                await on_removed(uid, client.tenant_id, max(0, int((datetime.now() - client.created_at).total_seconds())) if client.created_at else 0)
+        return removed
 
 
 class RedisClientStorage(ClientStorage):
@@ -150,6 +158,7 @@ class RedisClientStorage(ClientStorage):
         *,
         is_used=None,
         request: Optional[web.Request] = None,
+        on_removed=None,
     ) -> int:
         cutoff = datetime.now() - timedelta(seconds=int(ttl))
         removed = 0
@@ -168,10 +177,12 @@ class RedisClientStorage(ClientStorage):
                     continue
                 if is_used is not None and await is_used(client.client_id):
                     continue
-                await self.redis.delete(key)
-                removed += 1
+                if await self.redis.delete(key):
+                    removed += 1
+                    if on_removed:
+                        await on_removed(client.client_id, client.tenant_id, max(0, int((datetime.now() - client.created_at).total_seconds())) if client.created_at else 0)
         except Exception as e:
-            logging.error(f"Error reaping unused DCR clients from Redis: {e}")
+            logging.error("Error reaping unused DCR clients from Redis: %s", type(e).__name__)
         return removed
 
 
@@ -340,6 +351,7 @@ class PostgresClientStorage(ClientStorage):
         *,
         is_used=None,
         request: Optional[web.Request] = None,
+        on_removed=None,
     ) -> int:
         """Sweep stale DCR clients in one statement.
 
@@ -370,18 +382,16 @@ class PostgresClientStorage(ClientStorage):
               SELECT 1 FROM {grants} g
               WHERE g.client_id = c.client_uid
           )
+        RETURNING c.client_uid, c.client_id,
+                  EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - c.created_at)) AS age_seconds
         """
         try:
             async with await db.acquire() as conn:
-                result, error = await conn.execute(sql, str(int(ttl)))
-                if error:
-                    logging.error(f"DCR reaper failed: {error}")
-                    return 0
-                # asyncpg returns a command tag such as "DELETE 3".
-                try:
-                    return int(str(result).split()[-1])
-                except (ValueError, IndexError):
-                    return 0
+                rows = await conn.fetch_all(sql, str(int(ttl))) or []
         except Exception as e:
-            logging.error(f"Error reaping unused DCR clients: {e}")
+            logging.error("Error reaping unused DCR clients: %s", type(e).__name__)
             return 0
+        for row in rows:
+            if on_removed:
+                await on_removed(row["client_uid"], row["client_id"], max(0, int(row["age_seconds"])))
+        return len(rows)
