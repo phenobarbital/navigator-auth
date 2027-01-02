@@ -257,7 +257,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -270,8 +270,9 @@
       "parallelism_notes": "Exclusive during migration, privilege and withdrawal tests involving PostgreSQL and Redis. Uses the same tenant, canonical URI and lock rules as authorize_resource from TASK-446. Calls revoke_resource_tokens from TASK-448. Uses the audit configuration and projection wired in TASK-449. Tests registration and reaper evidence from TASK-450.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:51:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-451-oauth-resource-cli.md"
+      "completed_at": "2027-01-02T00:18:34+00:00",
+      "file": "sdd/tasks/completed/TASK-451-oauth-resource-cli.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-452",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-446, TASK-448, TASK-449, TASK-450
@@ -256,4 +256,16 @@ Exercise commands, invalid selectors, tenant mismatch, insert rollback, one-time
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-451
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: 7131592f4268c0fad0c4bad6c6f375df8de3be26
+- Closed at (UTC): 2027-01-02T00:18:34+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | tests/test_oauth2_resource_admin.py::test_live_commands_on_landed_schema :: command=pytest tests/test_oauth2_resource_admin.py -q :: prerequisite=PostgreSQL DSN in NAVAUTH_MIGRATIONS_TEST_DSN |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 290s · Tokens: 218097 |
