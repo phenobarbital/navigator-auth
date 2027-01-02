@@ -1,5 +1,6 @@
 """FEAT-108 M5 — the exempt branch publishes the bearer claims."""
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,6 +18,7 @@ class RequestDouble(dict):
     def __init__(self):
         super().__init__()
         self.headers = {hdrs.AUTHORIZATION: "Bearer tok"}
+        self.match_info = SimpleNamespace(handler=None)
 
 
 def _handler_under_test(user) -> AuthHandler:

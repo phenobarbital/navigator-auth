@@ -520,8 +520,11 @@ async def test_logout_cookie_only_forgets_session(case: str) -> None:
     if case == "malformed_header":
         auth._idp.get_payload = AsyncMock(side_effect=InvalidAuth("private-header-detail"))
     request = _logout_request()
-    response = await auth.api_logout(request)
+    fake = _FakeRedis({})
+    with patch("redis.asyncio.Redis", return_value=fake):
+        response = await auth.api_logout(request)
     assert response.status == 202
+    assert fake.deleted == []
     auth._session.storage.forgot.assert_awaited_once_with(request, response)
     auth._idp.access_token_storage.revoke.assert_not_awaited()
 
