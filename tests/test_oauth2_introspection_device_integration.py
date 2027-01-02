@@ -96,27 +96,33 @@ class _MemRefreshStorage:
 
 
 class _MemGrantStorage:
+    """One consent bucket per owner, client and exact target."""
+
     def __init__(self):
         self._grants = {}
 
-    def _key(self, user_id, client_id):
-        return f"{user_id}:{client_id}"
+    def _key(self, user_id, client_id, resource=None):
+        return (str(user_id), client_id, resource)
 
     async def save_grant(self, grant) -> bool:
-        self._grants[self._key(grant.user_id, grant.client_id)] = grant
+        """Write only the bucket of the grant's exact target."""
+        self._grants[self._key(grant.user_id, grant.client_id, grant.resource)] = grant
         return True
 
-    async def get_grant(self, user_id, client_id):
-        return self._grants.get(self._key(user_id, client_id))
+    async def get_grant(self, user_id, client_id, *, resource=None):
+        """Return the bucket of exactly this target, if any."""
+        return self._grants.get(self._key(user_id, client_id, resource))
 
     async def revoke_grant(self, user_id, client_id) -> bool:
-        key = self._key(user_id, client_id)
-        self._grants.pop(key, None)
-        return True
+        """Withdraw every bucket of the matching client."""
+        keys = [key for key in self._grants if key[:2] == (str(user_id), client_id)]
+        for key in keys:
+            del self._grants[key]
+        return bool(keys)
 
     async def list_grants(self, user_id) -> list:
-        prefix = f"{user_id}:"
-        return [v for k, v in self._grants.items() if k.startswith(prefix)]
+        """List every active bucket of the user."""
+        return [v for k, v in self._grants.items() if k[0] == str(user_id) and not v.revoked]
 
 
 class _MemAccessStorage:

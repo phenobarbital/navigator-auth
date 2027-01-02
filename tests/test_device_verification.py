@@ -64,21 +64,26 @@ def _make_dc(client_id: str = "device_client", user_code: str = "BCDFBCDF") -> O
 
 
 class _MemGrantStorage:
+    """One consent bucket per owner, client and exact target."""
+
     def __init__(self):
         self._grants = {}
 
     async def save_grant(self, grant) -> bool:
-        key = f"{grant.user_id}:{grant.client_id}"
-        self._grants[key] = grant
+        """Write only the bucket of the grant's exact target."""
+        self._grants[(grant.user_id, grant.client_id, grant.resource)] = grant
         return True
 
-    async def get_grant(self, user_id, client_id):
-        return self._grants.get(f"{user_id}:{client_id}")
+    async def get_grant(self, user_id, client_id, *, resource=None):
+        """Return the bucket of exactly this target, if any."""
+        return self._grants.get((user_id, client_id, resource))
 
     async def revoke_grant(self, user_id, client_id) -> bool:
-        key = f"{user_id}:{client_id}"
-        self._grants.pop(key, None)
-        return True
+        """Withdraw every bucket of the matching client."""
+        keys = [key for key in self._grants if key[:2] == (user_id, client_id)]
+        for key in keys:
+            del self._grants[key]
+        return bool(keys)
 
 
 class _MemCodeStorage:
@@ -192,10 +197,13 @@ def _make_post_request(form_data: dict, remote: str = "127.0.0.1") -> MagicMock:
 
 async def _review_then_decide(provider, user_code: str, action: str):
     """Review a code, then submit an explicit same-origin decision."""
+    stored = await provider.device_code_storage.get_by_user_code(user_code)
     review = await provider.device_verification(_make_post_request({"action": "review", "user_code": user_code}))
     assert review.status == 200
     _, params = provider.rendered_params[-1]
     assert params.get("account_label"), "consent screen must show the signed-in account"
+    assert params["resource"] == stored.resource, "consent screen must show the stored target"
+    assert params["scopes"] == stored.scopes
     return await provider.device_verification(
         _make_post_request({"action": action, "user_code": user_code, "decision_nonce": params["decision_nonce"]})
     )
