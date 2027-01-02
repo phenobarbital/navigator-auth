@@ -92,9 +92,7 @@ async def _serve_app(secure_cookies: bool):
 
     @allow_anonymous
     async def _anonymous(request: web.Request):
-        return web.json_response(
-            {"authenticated": request.get("authenticated", False), "stamped": _stamped(request)}
-        )
+        return web.json_response({"authenticated": request.get("authenticated", False), "stamped": _stamped(request)})
 
     class _AnonymousRead(web.View):
         """Only ``GET`` is anonymous."""
