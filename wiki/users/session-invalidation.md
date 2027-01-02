@@ -255,6 +255,13 @@ and that no authentication backend has identified (an API key, for example), ans
 does not help: the cookie is not read in that mode, and cookie sessions are honoured only with
 `secure_cookies=True`. A handler marked `@allow_anonymous` is served without credentials in both modes.
 
+An `@allow_anonymous` route is open, not authorized: the request is not stamped as authorized, so a downstream enforcer
+that needs a session or a stamp may still refuse it. On such a route:
+
+- a valid bearer, or a session cookie with `secure_cookies=True`, still identifies the caller;
+- the OAuth2 baseline scopes are not enforced, so check scopes in the handler if they matter;
+- Django, Token, Troc and API-key credentials are neither judged nor recorded, and give no identity.
+
 ## Logout
 
 The user's own logout (`/api/v1/logout`, `GET` or `POST`) is narrower than the invalidation call:
@@ -264,6 +271,7 @@ The user's own logout (`/api/v1/logout`, `GET` or `POST`) is narrower than the i
 - With only a session cookie, it deletes the session and, when a `POST` body
   supplies `refresh_token`, deletes that refresh binding if it belongs to the
   session's user. A token belonging to another user is ignored.
+- A valid bearer without `jti` names its caller by `user_id`, else by a decimal `user` claim. One that names neither is treated as unidentified.
 - A missing, expired or invalid bearer is treated as "no bearer": the answer is `202`, never `401`.
 - It answers `503` when the revocation cannot be stored; repeat the call.
 

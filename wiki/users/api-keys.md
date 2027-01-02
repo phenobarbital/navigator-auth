@@ -125,6 +125,10 @@ bearer JWT when a request presents more than one form.
 The token's `exp` is the row's `expires_at`; revocation and rotation grace also
 apply to it. The row stores the `jti`, not the JWT itself.
 
+The JWT is also accepted in `X-API-KEY` and, on a route marked with `@allow_basic_apikeys()`, as the Basic password.
+It is refused in `?apikey=` with `401 apikey_invalid`, because URLs end up in access logs. Only the opaque key may be
+sent there.
+
 | Part | Value |
 |---|---|
 | Header | `alg` `HS256`, `typ` `apikey+jwt` |
@@ -144,8 +148,8 @@ apply to it. The row stores the `jti`, not the JWT itself.
 | The key store failed during rotation; nothing changed | 503 | none | `API key store unavailable` |
 | A key is revoked, expired, or already has a successor when rotated | 409 | `apikey_not_rotatable` | `{"error":"apikey_not_rotatable"}` |
 | A key is sent to `/api/v1/login` | 403 | none in the response | `Access Denied`; with `X-Auth-Method: APIKeyAuth`, `API Keys cannot be used to log in` |
-| The device JWT of an API-key row, live or revoked, is used as a bearer token | 401 | `device_token_disabled` | `Device tokens are no longer accepted` |
-| An API-key JWT is forged, has another `jti` than its row, or its row has no JWT | 401 | `apikey_invalid` | `API Key: Invalid Token` |
+| The device JWT of an API-key row, live or revoked, is used as a bearer token | 401 | `device_token_disabled`; a route marked with `@allow_basic_apikeys()` or `@allow_entra_bearer()` answers `401 token_revoked` instead | `Device tokens are no longer accepted` |
+| An API-key JWT is forged, has another `jti` than its row, its row has no JWT, or it is sent in `?apikey=` | 401 | `apikey_invalid` | `API Key: Invalid Token` |
 
 | Route | Verb | Result |
 |---|---|---|
