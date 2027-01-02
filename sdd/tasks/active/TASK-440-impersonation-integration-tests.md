@@ -72,8 +72,9 @@ async def _cookie_of(env, ticket) -> dict
 
 # routes
 #   POST   /api/v2/user/gen_token/{userid}  body {"kind": "jwt"|"troctoken", "duration": int}
-#          jwt -> 200 {"impersonation_id","kind","token","token_type":"Bearer","expires_in","expires_at"}
-#          troctoken -> 200 {"impersonation_id","kind","token","ticket_expires_in","duration"}
+#          both kinds -> 200 {"impersonation_id","token","token_type","expires_at","duration",
+#          "actor":{"user_id","username"},"subject":{"user_id","username"}}; token_type is "Bearer" (jwt) or
+#          "TrocToken" (ticket) — spec §2 "New Public Interfaces" (corrected, owner approved 2027-01-02)
 #   DELETE /api/v2/user/gen_token/{impersonation_id} -> 200 {"impersonation_id","status":"ended"}
 #   GET|POST /api/v1/logout (202), GET /api/v2/user/logout (redirect), POST /api/v1/users/{id}/sessions/revoke
 # groups: auth.groups(group_id, group_name), auth.user_groups(user_id, group_id) — the fixture inserts its own
@@ -174,6 +175,9 @@ async def _cookie_of(env, ticket) -> dict
 #   has the expected end_reason and ended_by, one ImpersonationEnded was published, repeating the ending succeeds
 #   (owner decision 2027-01-01, spec §3 M6 amendment: v2 logout is behind the auth gate, so REPEATING logout_v2 with
 #   the now refused credential answers 401 and leaves the row unchanged; v1 logout and DELETE repeats succeed)
+#   (corrected, owner approved 2027-01-02, spec §2: natural expiry is NOT an ending. For the expiry case assert only
+#   that the credential answers 401, ended_at / ended_by / end_reason stay null and no ImpersonationEnded is
+#   published, for both kinds; the end_reason, one-event and repeat assertions above apply to the other endings)
 # FILL IN: test_logout_keeps_the_users_session — the target is logged in on their own; logging the impersonation
 #   out (both kinds, with and without end_session=true) leaves the target's and the actor's cookie, bearer and
 #   refresh binding working
