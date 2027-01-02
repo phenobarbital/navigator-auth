@@ -26,6 +26,16 @@ One is new; three are updated where they describe impersonation, session ending 
 
 **NOT in scope**: code, tests, docstrings, generated reference pages.
 
+**OWNER RULE (approved 2027-01-02, TASK-440 and TASK-441)**: where this task text disagrees with the spec or the
+shipped code, follow the spec, do not stop, and report every such change in the delivery summary. STOP only if the
+spec and the code disagree, a production file would have to change, or a file outside the table is needed. Line
+numbers and anchors below may have moved; find headings by name.
+
+**Behaviour added by TASK-440 that the pages must describe** (read the merged code): an undecodable ticket session
+makes `DELETE` answer 503 (also for another impersonation sharing the actor or target) until it is gone; every
+`gen_token` response is `no-store`; cookie-only logout answers 503 when the session store cannot be read; a refused
+impersonation credential sent with a session cookie to a public route answers 401 (v1 logout stays 202).
+
 ---
 
 ## Files to Create / Modify
