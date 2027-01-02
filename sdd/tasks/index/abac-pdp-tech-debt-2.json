@@ -1,0 +1,94 @@
+{
+  "feature": "abac-pdp-tech-debt-2",
+  "feature_id": "FEAT-158",
+  "spec": "sdd/specs/abac-pdp-tech-debt-2.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2027-01-02T11:31:30Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_pdp_reload_atomic.py",
+          "tests/test_pdp_evaluate_resource.py",
+          "tests/test_policy_crud_guard.py",
+          "tests/test_tenant_sql_filtering.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:374d9f09a1bd9de6a29556f85bcbd6ca4536c9489cee5f5262b5793e662175fc"
+  },
+  "tasks": [
+    {
+      "id": "TASK-475",
+      "slug": "tenant-generation-retry",
+      "title": "Bound tenant rebuilds across policy publication",
+      "feature_id": "FEAT-158",
+      "feature": "abac-pdp-tech-debt-2",
+      "spec": "sdd/specs/abac-pdp-tech-debt-2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent edits for Bound tenant rebuilds across policy publication in navigator_auth/abac/pdp.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-475-tenant-generation-retry.md"
+    },
+    {
+      "id": "TASK-476",
+      "slug": "reload-reader-cleanup",
+      "title": "Narrow the reload reader cancellation boundary",
+      "feature_id": "FEAT-158",
+      "feature": "abac-pdp-tech-debt-2",
+      "spec": "sdd/specs/abac-pdp-tech-debt-2.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "M",
+      "depends_on": [
+        "TASK-475"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Shares navigator_auth/abac/pdp.py with TASK-475",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-476-reload-reader-cleanup.md"
+    },
+    {
+      "id": "TASK-477",
+      "slug": "resource-debug-audit",
+      "title": "Normalize resource debug labels and verify actor identity",
+      "feature_id": "FEAT-158",
+      "feature": "abac-pdp-tech-debt-2",
+      "spec": "sdd/specs/abac-pdp-tech-debt-2.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-476"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Shares navigator_auth/abac/pdp.py with TASK-476",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-477-resource-debug-audit.md"
+    }
+  ]
+}
