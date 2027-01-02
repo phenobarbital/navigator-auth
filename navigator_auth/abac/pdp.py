@@ -632,7 +632,7 @@ class PDP:
                 )
             except asyncio.CancelledError:
                 reader.cancel()
-                with contextlib.suppress(BaseException):
+                with contextlib.suppress(asyncio.CancelledError, Exception):
                     await reader
                 raise
             except CredentialSubjectError as exc:

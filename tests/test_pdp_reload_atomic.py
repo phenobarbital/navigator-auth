@@ -497,6 +497,48 @@ async def test_reload_cancellation(aiohttp_client, tmp_path: Path, monkeypatch: 
     assert await asyncio.wait_for(pdp.reload_policies(), timeout=1) > 0
 
 
+@pytest.mark.parametrize("exceptional", [False, True])
+async def test_reload_reader_cleanup_failure(aiohttp_client, tmp_path: Path, exceptional: bool) -> None:
+    """Drain failed readers without suppressing process-level exceptions."""
+    class ReaderExit(BaseException):
+        """Distinguish cleanup failure from ordinary source errors."""
+
+    storage = _storage([_row("prior")])
+    pdp, _ = await _started(aiohttp_client, tmp_path, storage)
+    before = _snapshot(pdp)
+    status = pdp.reload_status
+    entered = asyncio.Event()
+    drained = asyncio.Event()
+    failure = ReaderExit("cleanup") if exceptional else RuntimeError("cleanup")
+
+    async def failing_fetch():
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise failure
+        finally:
+            drained.set()
+
+    storage.load_policies.side_effect = failing_fetch
+    reading = asyncio.create_task(pdp.reload_policies())
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    reading.cancel()
+    with pytest.raises(ReaderExit if exceptional else asyncio.CancelledError) as error:
+        await reading
+    if exceptional:
+        assert error.value is failure
+    assert drained.is_set()
+    assert pdp.reload_status == status
+    assert _snapshot(pdp) == before
+    assert not pdp._reload_lock.locked()
+
+    storage.load_policies.side_effect = None
+    storage.load_policies.return_value = [_row("after")]
+    assert await asyncio.wait_for(pdp.reload_policies(), timeout=1) > 0
+    assert "after" in _names(pdp)
+
+
 @pytest.mark.parametrize("result,error", [([], None), (None, "Data was not found")])
 async def test_empty_table_is_success(
     aiohttp_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result, error
