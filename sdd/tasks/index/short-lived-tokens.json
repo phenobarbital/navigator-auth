@@ -333,7 +333,7 @@
       "feature_id": "FEAT-149",
       "feature": "short-lived-tokens",
       "spec": "sdd/specs/short-lived-tokens.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -345,8 +345,9 @@
       "parallelism_notes": "Drives the finished routes: ticket request validation from TASK-439 (navigator_auth/auth.py), the standalone refusals from TASK-433 (backends/api.py, middlewares/strategies.py) and AuthEvents.attach_bus from TASK-430 (events/dispatcher.py); edits tests/test_troctoken_impersonation.py and tests/test_impersonation_tokens.py after TASK-439 and TASK-435. Exclusive: inserts users, groups and auth.impersonations rows in the shared PostgreSQL and writes the shared session Redis.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:55:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-440-impersonation-integration-tests.md"
+      "completed_at": "2027-01-02T02:03:36+00:00",
+      "file": "sdd/tasks/completed/TASK-440-impersonation-integration-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-441",
