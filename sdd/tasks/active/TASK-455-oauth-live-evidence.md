@@ -60,7 +60,7 @@ Verified on `5687c57`. Recheck after dependencies land. Keep current parameters 
 | `navigator_auth/backends/oauth2/backend.py:3846` | `Oauth2Provider.introspect` | `async def introspect(self, request: web.Request):` |
 | `navigator_auth/backends/oauth2/code_backend.py:657` | `AccessTokenStorage.is_revoked` | `async def is_revoked(self, jti: str) -> bool:` |
 | `navigator_auth/abac/context.py:86` | `bearer_context_from_claims` | `def bearer_context_from_claims(payload: Mapping[str, Any]) -> MappingProxyType:` |
-| `navigator_auth/events/dispatcher.py:120` | `publish` | `def publish(app: Any, event: AuthUserEvent) -> None:` |
+| `navigator_auth/events/dispatcher.py:120` | `publish` | `def publish(app: Any, event: AuthUserEvent \| OAuthAuditEvent) -> None:` |
 | `navigator_auth/backends/oauth2/code_backend.py:618` | `AccessTokenStorage.get` | `async def get(self, jti: str):` |
 | `tests/test_resource_route_oauth_token.py:352` | `_issue` | `async def _issue(env, scope: str = SCOPE, resource: Optional[str] = None) -> dict:` |
 | `tests/test_resource_route_oauth_token.py:418` | `test_resource_route_oauth_token` | `async def test_resource_route_oauth_token(env, monkeypatch):` |
