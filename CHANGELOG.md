@@ -4,7 +4,8 @@
 
 - **`@allow_anonymous` now opens its route (FEAT-154).** The authentication middlewares refused the request
   before the decorator could run, so such a handler answered `401` without credentials. It is now served, **also
-  with `secure_cookies=True`**: review the handlers that carry the decorator before upgrading.
+  with `secure_cookies=True`**: review the handlers that carry the decorator before upgrading. On a class, only
+  the methods that class defines are opened. A logged-in cookie user is still identified there.
 - **A request without credentials is now refused on protected routes when `secure_cookies` is False
   (FEAT-154).** Until now `AuthHandler(secure_cookies=False)` let such a request reach the handler. It now
   answers `401`, as it already did with `secure_cookies=True`. Excluded routes are unchanged.

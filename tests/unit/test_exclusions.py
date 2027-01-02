@@ -20,7 +20,7 @@ from navigator_auth.abac.middleware import abac_middleware
 from navigator_auth.backends.abstract import BaseAuthBackend
 from navigator_auth.conf import AUTH_EXCLUDE_LIST_KEY, AUTH_EXCLUDE_METHODS_KEY
 from navigator_auth.decorators import _is_path_excluded, allow_anonymous
-from navigator_auth.exclusions import exclude_methods, is_excluded
+from navigator_auth.exclusions import ANONYMOUS_MARKER, exclude_methods, is_excluded, route_marked
 
 
 def _auth() -> AuthHandler:
@@ -136,3 +136,23 @@ async def test_backend_exceptions_honour_allow_anonymous():
         request = _make_request(app, "GET", "/anything")
         request.match_info.handler = handler
         assert await BaseAuthBackend.verify_exceptions(MagicMock(), request) is expected
+
+
+def test_allow_anonymous_does_not_open_inherited_methods():
+    """Decorating a subclass must not open what its base class defines."""
+
+    class Base(web.View):
+        async def delete(self):
+            return web.Response()
+
+    @allow_anonymous
+    class Public(Base):
+        async def get(self):
+            return web.Response()
+
+    app = web.Application()
+    for method, expected in (("GET", True), ("DELETE", False)):
+        request = _make_request(app, method, "/anything")
+        request.match_info.handler = Public
+        assert route_marked(request, ANONYMOUS_MARKER) is expected, method
+

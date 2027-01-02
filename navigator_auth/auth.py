@@ -2477,6 +2477,18 @@ class AuthHandler:
                     exc.headers[header] = value
             raise
 
+    async def _identify_cookie_caller(self, request: web.Request) -> None:
+        """Identify the session-cookie user of an ``@allow_anonymous`` route, never refusing the request."""
+        try:
+            session = await get_session(request, None, new=False, ignore_cookie=False)
+            user = await self.get_session_user(session) if session else None
+            if user and await self._user_enabled(request, user=user):
+                request.user = user
+                request["authenticated"] = True
+                request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_COOKIE
+        except Exception as err:  # pylint: disable=W0703
+            self.logger.warning(f"Anonymous route: session cookie ignored: {type(err).__name__}")
+
     async def _auth_middleware(
         self,
         request: web.Request,
@@ -2519,6 +2531,13 @@ class AuthHandler:
                                 request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims(payload)
                 except Exception:
                     pass  # Best-effort: if token is invalid, proceed unauthenticated
+            if (
+                self.secure_cookies is True
+                and request.get("authenticated") is not True
+                and route_marked(request, ANONYMOUS_MARKER)
+            ):
+                # A public handler still sees a logged-in browser, and CSRF stays enforced for it.
+                await self._identify_cookie_caller(request)
             return await handler(request)
         self.logger.debug(":: AUTH MIDDLEWARE ::")
         try:

@@ -89,9 +89,10 @@ def allow_anonymous(handler: F = None) -> F:
     with ``allow_anonymous``, which ``@is_authenticated()`` honours when stacked
     below this decorator. ABAC rules still apply to a request that does authenticate.
 
-    On a class-based view every HTTP method defined when it is decorated is opened;
-    a method a subclass overrides is not. A guard stacked above this decorator
-    (``@is_authenticated()``, a permission or policy check) still applies.
+    On a class-based view only the HTTP methods the class itself defines are opened:
+    inherited methods and a subclass's overrides are not. A guard stacked above this
+    decorator still runs, but ``requires_scopes`` lets a request without a token pass
+    unless it has ``first_party=False``.
 
     Usable both bare and called, as the sibling decorators in this module are
     factories and the parenthesised form is an easy mistake to make::
@@ -119,7 +120,6 @@ def allow_anonymous(handler: F = None) -> F:
                 setattr(request, "allow_anonymous", True)
             return await handler(*args, **kwargs)
 
-        setattr(_wrap, ANONYMOUS_MARKER, True)
         return _wrap
 
     def _method_wrapper(method):
@@ -130,11 +130,19 @@ def allow_anonymous(handler: F = None) -> F:
                 setattr(request, "allow_anonymous", True)
             return await method(self, *args, **kwargs)
 
-        setattr(wrapped_method, ANONYMOUS_MARKER, True)
         return wrapped_method
 
     def _decorate(handler: F) -> F:
-        return _apply_decorator(handler, _func_wrapper, _method_wrapper)
+        # Read before wrapping: wrapping writes inherited methods onto the class too.
+        own = set(vars(handler)) if inspect.isclass(handler) else set()
+        wrapped = _apply_decorator(handler, _func_wrapper, _method_wrapper)
+        if not inspect.isclass(handler):
+            setattr(wrapped, ANONYMOUS_MARKER, True)
+            return wrapped
+        # Only methods the class defines are opened: an inherited one keeps its base class's protection.
+        for name in own & {method.lower() for method in hdrs.METH_ALL}:
+            setattr(getattr(wrapped, name), ANONYMOUS_MARKER, True)
+        return wrapped
 
     # bare usage (@allow_anonymous) decorates now; factory usage
     # (@allow_anonymous()) gets the decorator back to apply itself.

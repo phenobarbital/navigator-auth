@@ -376,3 +376,15 @@ async def test_allow_anonymous_on_one_method_leaves_the_others_closed(served_app
     client, _ = served_app
     resp = await client.post("/_test/anonymous_read")
     assert resp.status == 401, await resp.text()
+
+
+async def test_allow_anonymous_identifies_a_cookie_session(mechanism_app, session_id):
+    """A logged-in browser keeps its identity; a stale cookie is ignored, not refused."""
+    client, auth = mechanism_app
+    resp = await client.get("/_test/anonymous", headers={"Cookie": _session_cookie(auth, session_id)})
+    assert resp.status == 200, await resp.text()
+    assert (await resp.json())["authenticated"] is True
+    resp = await client.get("/_test/anonymous", headers={"Cookie": _session_cookie(auth, "no-such-session")})
+    assert resp.status == 200, await resp.text()
+    assert (await resp.json())["authenticated"] is False
+
