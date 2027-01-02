@@ -88,6 +88,14 @@ async def _cookie_of(env, ticket) -> dict
 #     fine. (An earlier correction here wrongly said v1 does not exist.)
 #   * Coder sandboxes cannot reach PostgreSQL or Redis, so live tests erroring at fixture setup there is expected and
 #     is not a reason to stop: write the tests; the engine's merge-tier validation runs them live.
+#   * `APIKeyAuth.check_credentials` does not reject a valid dedicated JWT: it returns False without setting any
+#     identity, and the main middleware judges the token (spec §3 M6, backends/api.py:387). In
+#     `test_alternate_consumers` assert exactly that; OAuth2 introspection answers 200 with active=false.
+#
+# OWNER RULE (approved 2027-01-02, TASK-440 and TASK-441): where this task text disagrees with the spec or the shipped
+# code, follow the spec, do not stop, and report every such change in the delivery summary. STOP only if the spec and
+# the code disagree, a production file would have to change, a file outside the task's table is needed, or a test
+# would have to check less than the spec requires. Each spec §4 test row is the MINIMUM a test of that name checks.
 #   * Line numbers of the `live` fixture and its helpers have moved (fixture now at line 781, cleanup statement at
 #     798). Find them by name. Adding 'feat149_admin' to that cleanup statement is correct: it is a username only
 #     this fixture creates, like 'feat146_actor' and 'feat146_target'.
