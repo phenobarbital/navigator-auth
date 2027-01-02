@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-154 — Auth middleware and logout fixes from the ledger
 **Spec**: `sdd/specs/navigator-auth-auth-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-463
@@ -107,7 +107,8 @@ def get_jwk(kid, tenant_id=None, discovery_url=None, jwks_url=None) -> dict: ...
 ### Does NOT Exist
 - ~~`identity_or_session`~~ — you create it
 - ~~`get_session` imported in `navigator_auth/backends/api.py`~~ — add `from navigator_session import get_session`
-- ~~`APIKeyAuth._decode_key`~~ — not on `dev`
+- Correction (worker): `APIKeyAuth._decode_key` DOES exist (`navigator_auth/backends/api.py`); it stays out of
+  scope. The spec's "six call sites" is a miscount: its §6 and this task list seven.
 - ~~a `user` lookup in `_bearer_user`~~ — you add it
 
 ---
@@ -159,19 +160,22 @@ def get_jwk(kid, tenant_id=None, discovery_url=None, jwks_url=None) -> dict: ...
 ### `navigator_auth/backends/api.py` (MODIFY)
 ```python
 # occurrences: 1 (verified: grep -c '^def route_marked' navigator_auth/backends/api.py) — insert ABOVE `def route_marked`
-async def identity_or_session(request: web.Request, **session_kwargs: Any) -> Any:
+async def identity_or_session(
+    request: web.Request, *, reader: Optional[Callable[..., Awaitable[Any]]] = None, **session_kwargs: Any
+) -> Any:
     """Return the resource identity of the request, else its session.
 
     An API-key or Entra credential has no session, so its identity always wins, even beside a cookie.
 
     Args:
         request: The current request.
-        **session_kwargs: Passed to ``get_session`` when there is no resource identity.
+        reader: The caller's ``get_session``; defaults to this module's.
+        **session_kwargs: Passed to the reader when there is no resource identity.
     """
     identity = resource_identity(request)
     if identity is not None:
         return identity
-    return await get_session(request, **session_kwargs)
+    return await (reader or get_session)(request, **session_kwargs)
 ```
 **Why**: one place for the rule. Add `from navigator_session import get_session` to the imports.
 
@@ -183,7 +187,8 @@ async def identity_or_session(request: web.Request, **session_kwargs: Any) -> An
 #   if session is None:
 #       session = await get_session(request, new=False)
 # becomes
-#   session = await identity_or_session(request, new=False)
+#   session = await identity_or_session(request, reader=get_session, new=False)
+# Every call site passes reader=get_session from its own module; those imports stay (see the amendment).
 # In decorators.py replace the private `_resource_identity` helper by an async `_identity_or_session`
 # with the same late import, and use it at L45, L141, L175 and L1400.
 ```
@@ -248,6 +253,18 @@ async def test_duplicate_authorization_on_entra_only_route_is_audited_as_entra(m
 
 ---
 
+### Amendment 2027-01-02 — `reader` argument (owner approved)
+
+Attempt 2 showed that a helper calling `get_session` from `backends.api` bypasses the many tests that
+replace `get_session` on the call-site modules (`tests/test_check_access.py`: 7 of 14 fail). The signature is
+therefore `identity_or_session(request, *, reader=None, **session_kwargs)` and each of the seven call sites
+passes `reader=get_session`. A tested patch for the whole task is at
+`artifacts/logs/TASK-464-reader.patch` in the feature worktree (git-ignored; apply it and verify it).
+`decorators.py` may add a small `_is_resource_identity` helper so the two wrappers keep skipping the vault
+for resource credentials.
+
+---
+
 ## Acceptance Criteria
 
 - [ ] `guardian.py`, `abac/decorators.py` and `decorators.py` read the identity through the helper (AC6)
@@ -266,6 +283,7 @@ async def test_duplicate_authorization_on_entra_only_route_is_audited_as_entra(m
 - `pytest tests/test_entra_resource_bearer.py -q`
 - `pytest tests/test_resource_credentials_markers.py -q`
 - `pytest tests/test_apikey_authorization.py -q`
+- `pytest tests/test_check_access.py -q`
 
 ---
 
@@ -288,10 +306,17 @@ See the blueprint "Tests" block.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-464
+- Feature: navigator-auth-auth-tech-debt
+- Implementation SHA: a034bfcd291cc31fe3832b10c3577a303241a5d0
+- Closed at (UTC): 2027-01-01T23:40:11+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| notes | identity_or_session takes the caller's get_session as reader (owner approved); spec says seven call sites now; no new failures in the 30 test files that patch get_session |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 3 (gpt-6.2-sol, sonnet, gpt-6.2-sol) · Duration: 202s (last attempt) · Tokens: n/a |
+| validation | merge tier: 554 passed, 2 skipped, exit 0 |

@@ -129,6 +129,7 @@ class FakeConnection:
                 "revoked",
                 "duration_days",
                 "expires_at",
+                "jti",
             )
             row = dict(zip(columns, args))
             self.rows[row["device_id"]] = row

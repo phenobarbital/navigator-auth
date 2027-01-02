@@ -30,7 +30,7 @@ from ..conf import (
     PREFERRED_AUTH_SCHEME,
     AUTH_REDIRECT_URI,
 )
-from ..exclusions import is_excluded
+from ..exclusions import ANONYMOUS_MARKER, is_excluded, route_marked
 from ..libs.json import json_encoder
 from ..libs.sanitize import sanitize_request
 from ..libs.redirect import safe_redirect_url, is_safe_redirect
@@ -41,6 +41,30 @@ from ..events.types import user_fields
 # Authenticated Identity
 from ..identities import Identity, AuthBackend, AuthUser
 from .idp import IdentityProvider
+
+#: Private key of a stored session row: a completed login of the local user, not a password one, wrote it.
+VERIFIED_LOGIN_KEY = "_verified_non_password_login"
+
+
+def mark_verified_login(userdata: dict, identity: object, user: object) -> None:
+    """Record in a session row that ``user`` completed a non-password login.
+
+    Basic credential checks accept a row that replaced the one of a password login only with
+    this mark. It is set only when the row is indexed by the username of that same local user:
+    a provider account id or login name may equal the username of somebody else.
+
+    Args:
+        userdata: Session data about to be stored; any value it already carries is discarded.
+        identity: The identity that indexes the session.
+        user: The local user record the backend resolved, a mapping or an object.
+    """
+    userdata.pop(VERIFIED_LOGIN_KEY, None)
+    try:
+        username = user[AUTH_USERNAME_ATTRIBUTE]
+    except (AttributeError, KeyError, TypeError):
+        username = getattr(user, AUTH_USERNAME_ATTRIBUTE, None)
+    if username and identity == username:
+        userdata[VERIFIED_LOGIN_KEY] = True
 
 
 def user_is_active(user) -> bool:
@@ -490,6 +514,10 @@ class BaseAuthBackend(ABC):
                 return True
         except Exception:  # pylint: disable=W0703
             pass
+
+        # A handler marked ``@allow_anonymous`` needs no credentials
+        if route_marked(request, ANONYMOUS_MARKER):
+            return True
 
         ## Already Authenticated
         if request.get("authenticated", False) is True:

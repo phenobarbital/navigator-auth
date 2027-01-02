@@ -8,7 +8,7 @@ from navigator_session import SESSION_STORAGE, get_session
 from navconfig.logging import logger
 from .exceptions import AuthException, MfaSignal
 from .conf import AUTH_SESSION_OBJECT, AUTH_MECHANISM_APIKEY, AUTH_MECHANISM_KEY
-from .exclusions import is_excluded
+from .exclusions import ANONYMOUS_MARKER, is_excluded
 from .backends.noauth import AnonymousUser
 from .vault.integration import _attach_vault_to_request
 
@@ -33,17 +33,23 @@ def _is_path_excluded(request: web.Request) -> bool:
 F = TypeVar("F", bound=Callable[..., Any])
 
 
-def _resource_identity(request: web.Request) -> Optional[dict]:
-    """Return the identity of a resource credential (imported late: the backends import this module)."""
+async def _identity_or_session(request: web.Request, **session_kwargs: Any) -> Any:
+    """Call ``identity_or_session`` (imported late: the backends import this module)."""
+    from .backends.api import identity_or_session
+
+    return await identity_or_session(request, reader=get_session, **session_kwargs)
+
+
+def _is_resource_identity(request: web.Request) -> bool:
+    """Tell whether a resource credential authenticated the request (late import, as above)."""
     from .backends.api import resource_identity
 
-    return resource_identity(request)
+    return resource_identity(request) is not None
 
 
 async def _policy_session(request: web.Request) -> Any:
     """Return what authorization decorators read: the session, or the verified resource identity."""
-    identity = _resource_identity(request)
-    return identity if identity is not None else await get_session(request)
+    return await _identity_or_session(request)
 
 
 def get_auth(app) -> Awaitable:
@@ -78,9 +84,15 @@ def _apply_decorator(handler, func_wrapper, method_wrapper):
 def allow_anonymous(handler: F = None) -> F:
     """
     Marks a handler or view as allowing anonymous access, bypassing authentication.
-    The decorated handler flags the request with ``allow_anonymous``, which
-    ``@is_authenticated()`` and ``AuthHandler.verify_exceptions()`` honour, so
-    no authentication is required for this endpoint.
+    The wrapper is marked so the authentication middlewares, which run before the
+    handler, let the request through without credentials. It also flags the request
+    with ``allow_anonymous``, which ``@is_authenticated()`` honours when stacked
+    below this decorator. ABAC rules still apply to a request that does authenticate.
+
+    On a class-based view only the HTTP methods the class itself defines are opened:
+    inherited methods and a subclass's overrides are not. A guard stacked above this
+    decorator still runs, but ``requires_scopes`` lets a request without a token pass
+    unless it has ``first_party=False``.
 
     Usable both bare and called, as the sibling decorators in this module are
     factories and the parenthesised form is an easy mistake to make::
@@ -121,7 +133,16 @@ def allow_anonymous(handler: F = None) -> F:
         return wrapped_method
 
     def _decorate(handler: F) -> F:
-        return _apply_decorator(handler, _func_wrapper, _method_wrapper)
+        if not inspect.isclass(handler):
+            wrapped = _func_wrapper(handler)
+            setattr(wrapped, ANONYMOUS_MARKER, True)
+            return wrapped
+        # Only methods the class defines: an inherited one keeps its base class's protection.
+        for name in {method.lower() for method in hdrs.METH_ALL} & set(vars(handler)):
+            wrapped = _method_wrapper(getattr(handler, name))
+            setattr(wrapped, ANONYMOUS_MARKER, True)
+            setattr(handler, name, wrapped)
+        return handler
 
     # bare usage (@allow_anonymous) decorates now; factory usage
     # (@allow_anonymous()) gets the decorator back to apply itself.
@@ -138,8 +159,7 @@ def user_session() -> Callable[[F], F]:
             # avoid check on OPTION method:
             if request.method == hdrs.METH_OPTIONS:
                 return await handler(*args, **kwargs)
-            identity = _resource_identity(request)
-            session = identity if identity is not None else await get_session(request, new=False)
+            session = await _identity_or_session(request, new=False)
             try:
                 user = session.decode("user")
             except (AttributeError, TypeError, RuntimeError):
@@ -151,7 +171,7 @@ def user_session() -> Callable[[F], F]:
                 user = request.user
             request["session"] = session
             # A resource credential has no session, so no vault is opened for it.
-            if identity is None:
+            if not _is_resource_identity(request):
                 _attach_vault_to_request(request, session)
             # Attach session and user to the request, as _method_wrapper does;
             # a middleware-attached user must never be replaced with None.
@@ -172,8 +192,7 @@ def user_session() -> Callable[[F], F]:
             # avoid check on OPTION method:
             if request.method == hdrs.METH_OPTIONS:
                 return await method(self, *args, **kwargs)
-            identity = _resource_identity(request)
-            session = identity if identity is not None else await get_session(request, new=False)
+            session = await _identity_or_session(request, new=False)
             try:
                 user = session.decode("user")
             except (AttributeError, TypeError, RuntimeError):
@@ -187,7 +206,7 @@ def user_session() -> Callable[[F], F]:
             request.session = session
             request.user = user
             # A resource credential has no session, so no vault is opened for it.
-            if identity is None:
+            if not _is_resource_identity(request):
                 _attach_vault_to_request(request, session)
             return await method(self, *args, **kwargs)
 
@@ -1397,12 +1416,10 @@ async def _abac_eval_context(request: web.Request) -> Any:
     """Build an ``EvalContext`` for the current request, as the PDP does."""
     from navigator_auth.abac.context import EvalContext
 
-    session = _resource_identity(request)
-    if session is None:
-        try:
-            session = await get_session(request, new=False)
-        except RuntimeError:
-            session = None
+    try:
+        session = await _identity_or_session(request, new=False)
+    except RuntimeError:
+        session = None
     user = None
     userinfo = None
     if session is not None:

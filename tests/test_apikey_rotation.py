@@ -139,6 +139,7 @@ def _key(device_id: UUID = OLD_ID, user_id: int = 7, expires_in: timedelta = tim
         "duration_days": 365,
         "expires_at": now + expires_in,
         "rotated_from": None,
+        "jti": None,
         **extra,
     }
 
@@ -182,11 +183,11 @@ class RotationStore:
         if sql.startswith("INSERT"):
             columns = (
                 "device_id user_id name issuer token api_key created_at updated_at created_by revoked "
-                "duration_days expires_at rotated_from"
+                "duration_days expires_at rotated_from jti"
             ).split()
             row = dict(zip(columns, args))
             self.rows[row["device_id"]] = row
-            return {name: row[name] for name in columns if name not in ("token", "api_key")}
+            return {name: row[name] for name in columns if name not in ("token", "api_key", "jti")}
         row = self.rows[args[0]]
         row.update(expires_at=min(row["expires_at"], args[1]), updated_at=args[2], revoked=args[3])
         return {"expires_at": row["expires_at"]}
@@ -464,7 +465,7 @@ async def test_rotate_concurrently():
         try:
             await conn.execute("CREATE SCHEMA auth")
             await conn.execute(_TABLE)
-            for name in ("009_api_keys_expiration.sql", FILENAME):
+            for name in ("009_api_keys_expiration.sql", FILENAME, "012_api_keys_jti.sql"):
                 await conn.execute((SQL.parent / name).read_text())
             await pool.connect()
 

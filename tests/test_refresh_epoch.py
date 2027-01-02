@@ -119,9 +119,12 @@ async def test_non_basic_refresh_refused_after_revoke(live_app: TestClient, sess
     """An older binding is refused and deleted, also when the revocation lands mid-rotation."""
     conn, user_id = session_user
     auth = live_app.server.app["auth"]
-    assert auth_module.REFRESH_EPOCH_PREFIX is REFRESH_EPOCH_PREFIX
+    assert auth_module.REFRESH_EPOCH_PREFIX == REFRESH_EPOCH_PREFIX
     key = await _seed(conn, user_id, "epoch-old", iat=time.time() - 10)
     await _revoke(live_app, user_id)
+    epoch_key = f"{auth_module.REFRESH_EPOCH_PREFIX}{user_id}"
+    assert epoch_key.startswith(REFRESH_EPOCH_PREFIX)
+    assert await conn.get(epoch_key) is not None
 
     minted = []
 

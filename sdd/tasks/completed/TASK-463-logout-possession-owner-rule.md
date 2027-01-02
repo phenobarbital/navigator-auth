@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-154 — Auth middleware and logout fixes from the ledger
 **Spec**: `sdd/specs/navigator-auth-auth-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-462
@@ -321,10 +321,18 @@ See the blueprint block for `tests/test_basic_auth.py`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-463
+- Feature: navigator-auth-auth-tech-debt
+- Implementation SHA: 4555e533fe6fe7d6fcf5f836da2f41d45f7a00eb
+- Closed at (UTC): 2027-01-01T22:51:00+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deviations | a valid bearer without jti names the owner from its claims; possession delete is skipped without a Redis pool |
+| reuse | R6: SessionRevoker owner walk extracted into row_owner_id; _drop_refresh_bindings gained by_possession |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 270s · Tokens: 99611 total |
+| validation | merge tier: 535 passed, 2 skipped, exit 0 |

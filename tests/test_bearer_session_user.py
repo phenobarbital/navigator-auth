@@ -71,3 +71,16 @@ async def test_user_store_outage_is_a_503():
         with pytest.raises(web.HTTPServiceUnavailable):
             await auth._auth_middleware(request, handler)
     handler.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bearer_user_resolves_a_lone_user_claim():
+    auth = _auth()
+    assert await auth._bearer_user({"user": 42}) == "by-id"
+    auth._idp.user_from_id.assert_awaited_once_with(42)
+
+    for claim in ("alice", True):
+        auth = _auth()
+        assert await auth._bearer_user({"user": claim}) is None
+        auth._idp.user_from_id.assert_not_awaited()
+        auth._idp.get_user.assert_not_awaited()

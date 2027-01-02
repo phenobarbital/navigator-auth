@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-154 — Auth middleware and logout fixes from the ledger
 **Spec**: `sdd/specs/navigator-auth-auth-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -30,7 +30,10 @@ must fail closed with 401 and that the cookie is NOT honoured in that mode.
 - Add tests with an `AuthHandler(secure_cookies=False, …)` app.
 - Run every Validation Contract file that builds `AuthHandler(secure_cookies=False)`. A test that relied on
   the old pass-through is corrected to send credentials or to exclude its route — never weakened.
-- Add a changelog entry.
+- Make the password-recovery routes public in `setup_handlers`. They were never in the exclude list, so they
+  worked only through the pass-through this task closes, and answer 401 today with `secure_cookies=True`.
+- Correct the two test apps that relied on the pass-through (see the amendment below).
+- Add a changelog entry for each of the two behaviour changes.
 
 **NOT in scope**: honouring the session cookie when `secure_cookies` is False; the logout changes
 (TASK-463); any edit to `verify_exceptions` or to the excluded-route early return.
@@ -43,7 +46,11 @@ must fail closed with 401 and that the cookie is NOT honoured in that mode.
 |---|---|---|
 | `navigator_auth/auth.py` | MODIFY | 401 check in `_auth_middleware` |
 | `tests/test_auth_middleware_mechanism.py` | MODIFY | second fixture with `secure_cookies=False` and its tests |
-| `CHANGELOG.md` | MODIFY | one entry under the top `## Fixes` |
+| `navigator_auth/handlers/__init__.py` | MODIFY | password-recovery routes added to the exclude list |
+| `tests/test_basic_open_session.py` | MODIFY | the test-only login route is excluded from authentication |
+| `tests/test_apikey_authorization.py` | MODIFY | the owner test middleware runs before the auth middleware |
+| `tests/test_password_recovery.py` | MODIFY | the fixture resets the cached limiters, so the file also passes after other files |
+| `CHANGELOG.md` | MODIFY | two entries under the top `## Fixes` |
 
 ---
 
@@ -91,6 +98,10 @@ async def test_no_credential_is_unauthorized(mechanism_app): ...   # L139 (secur
   "targets": [
     {"path": "navigator_auth/auth.py", "action": "MODIFY"},
     {"path": "tests/test_auth_middleware_mechanism.py", "action": "MODIFY"},
+    {"path": "navigator_auth/handlers/__init__.py", "action": "MODIFY"},
+    {"path": "tests/test_basic_open_session.py", "action": "MODIFY"},
+    {"path": "tests/test_apikey_authorization.py", "action": "MODIFY"},
+    {"path": "tests/test_password_recovery.py", "action": "MODIFY"},
     {"path": "CHANGELOG.md", "action": "MODIFY"}
   ],
   "contract_symbols": [
@@ -182,6 +193,98 @@ most of their body, extract a private builder taking `secure_cookies`.
 ```
 **Why**: behaviour change for deployments running without secure cookies.
 
+### Amendment 2027-01-01 — reviewed follow-up to the held attempt (owner approved)
+
+The held attempt `6c04e3963e34418e94d89f9bdfef65fa` (commit `6b3f6ab4`, execution
+`4cd42a09-872f-449a-a269-04264ba60d24`) is correct but incomplete. Reuse it and apply this patch on top. Its
+first gate also ran while Redis and Postgres were stopped; both must be up.
+
+```diff
+--- a/navigator_auth/handlers/__init__.py
++++ b/navigator_auth/handlers/__init__.py
+@@ -109,6 +109,8 @@
+         r"/api/v1/password-recovery/{token}", PasswordRecoveryHandler, name="api_password_recovery_validate"
+     )
+     router.add_view("/api/v1/password-recovery", PasswordRecoveryHandler, name="api_password_recovery_request")
++    # Anonymous by design: the caller has lost the password. The legacy aliases are in the default exclude list.
++    app.setdefault(AUTH_EXCLUDE_LIST_KEY, []).extend(("/api/v1/password-recovery", "/api/v1/password-recovery/*"))
+     # Legacy aliases: /forgot-password -> step 1, /reset-password -> step 3.
+     router.add_view(r"/api/v1/forgot-password", PasswordRecoveryHandler, name="api_forgot_password")
+     router.add_view(r"/api/v1/reset-password", PasswordRecoveryHandler, name="api_reset_password")
+--- a/tests/test_apikey_authorization.py
++++ b/tests/test_apikey_authorization.py
+@@ -27,6 +27,7 @@
+ from navigator_auth.conf import (
+     AUTH_API_KEY_IDENTITY_KEY,
+     AUTH_MECHANISM_APIKEY,
++    AUTH_MECHANISM_BEARER,
+     AUTH_MECHANISM_KEY,
+     AUTH_SESSION_OBJECT,
+ )
+@@ -617,6 +618,7 @@
+     async def owner_session(request, handler):
+         if request.cookies.get("test_session") == "owner":
+             request["authenticated"] = True
++            request[AUTH_MECHANISM_KEY] = AUTH_MECHANISM_BEARER  # not a cookie session: no CSRF token is due
+         return await handler(request)
+ 
+     app = web.Application()
+@@ -625,7 +627,8 @@
+         warnings.simplefilter("ignore")
+         auth = AuthHandler(secure_cookies=False, enable_authdb=False, backends=("navigator_auth.backends.APIKeyAuth",))
+         auth.setup(app)
+-    app.middlewares.append(owner_session)
++    # Before the auth middleware, which refuses a request that carries no identity.
++    app.middlewares.insert(app.middlewares.index(auth.auth_middleware), owner_session)
+     app.router.add_get("/apikey/marked", allow_apikeys(marked))
+     app.router.add_get("/apikey/plain", plain)
+     app.router.add_view(r"/api/v1/api_keys/{id:.*}", APIKeyHandler)
+--- a/tests/test_basic_open_session.py
++++ b/tests/test_basic_open_session.py
+@@ -96,6 +96,8 @@
+         return JSONResponse(out, status=200)
+ 
+     app.router.add_post("/_test/open_session", _open_session_view)
++    # The route stands in for a login endpoint: it is public, like /api/v1/login.
++    auth.add_exclude_list("/_test/open_session")
+ 
+     server = TestServer(app)
+     client = TestClient(server)
+--- a/tests/test_auth_middleware_mechanism.py
++++ b/tests/test_auth_middleware_mechanism.py
+@@ -318,3 +318,11 @@
+     client, _ = open_cookie_app
+     resp = await client.post("/_test/session")
+     assert resp.status == 200, await resp.text()
++
++
++@pytest.mark.parametrize("app_fixture", ["mechanism_app", "open_cookie_app"])
++async def test_password_recovery_is_public(request, app_fixture):
++    """Password recovery needs no credentials: its caller cannot log in."""
++    client, _ = request.getfixturevalue(app_fixture)
++    resp = await client.get("/api/v1/password-recovery")
++    assert resp.status == 400, await resp.text()
+--- a/tests/test_password_recovery.py
++++ b/tests/test_password_recovery.py
+@@ -1142,6 +1142,8 @@
+     # Generous: many tests in this class hit step 1 for the same address.
+     handler_module.AUTH_RECOVERY_RATE_EMAIL = "1000/hour"
+     handler_module.AUTH_RECOVERY_RATE_IP = "1000/hour"
++    # An earlier test file may have built the limiters with the default rates: build them again.
++    handler_module.PasswordRecoveryHandler._pool = None
+ 
+     from navigator_auth import AuthHandler
+ 
+```
+
+Add a second bullet under the top `## Fixes` of `CHANGELOG.md`:
+
+```markdown
+- **Password recovery is reachable without credentials (FEAT-154).** `/api/v1/password-recovery` and its
+  sub-routes answered `401` to an anonymous caller when `secure_cookies` is True. They are now excluded from
+  authentication, as `/api/v1/forgot-password` and `/api/v1/reset-password` already were.
+```
+
 ### FILL IN checklist
 - [ ] `auth.py` — `payload` bound at the insertion point; AC1
 - [ ] `open_cookie_app` fixture; AC1
@@ -196,7 +299,9 @@ most of their body, extract a private builder taking `secure_cookies`.
   excluded route unchanged (AC1)
 - [ ] Every file under Validation Commands passes, or fails only with a failure present on `origin/dev`,
   named in the Completion Note (AC2)
-- [ ] `CHANGELOG.md` has the entry
+- [ ] `/api/v1/password-recovery` and its sub-routes are served without credentials in both `secure_cookies`
+  modes (AC1)
+- [ ] `CHANGELOG.md` has both entries
 
 ---
 
@@ -208,6 +313,9 @@ most of their body, extract a private builder taking `secure_cookies`.
 - `pytest tests/test_disabled_user.py -q`
 - `pytest tests/test_basic_open_session.py -q`
 - `pytest tests/test_token_exchange_integration.py -q`
+- `pytest tests/test_apikey_authorization.py -q`
+- `pytest tests/test_password_recovery.py -q`
+- `pytest tests/test_mfa_e2e.py -q`
 
 ---
 
@@ -230,10 +338,18 @@ See the blueprint block for `tests/test_auth_middleware_mechanism.py`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-462
+- Feature: navigator-auth-auth-tech-debt
+- Implementation SHA: 7a28aca0801a2ebdfebcf20a6abac05e6b7bfd7b
+- Closed at (UTC): 2027-01-01T22:43:49+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deviations | recovery test uses a sync indirect fixture; recovery_app teardown resets the cached limiters |
+| reuse | R6: existing AUTH_EXCLUDE_LIST_KEY setdefault pattern in setup_handlers |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 · Duration: 268s (repair attempt) · Tokens: 86619 total (repair attempt) |
+| validation | merge tier: 531 passed, 2 skipped, exit 0 |

@@ -46,8 +46,7 @@ TEST_IDENTITY = "test_auth_mechanism_user"
 TEST_EMAIL = "test_auth_mechanism@example.com"
 
 
-@pytest_asyncio.fixture(scope="module")
-async def mechanism_app():
+async def _serve_app(secure_cookies: bool):
     """A real ``AuthHandler`` app plus two test-only routes.
 
     ``POST /_test/session`` (excluded from auth) creates a Redis session holding
@@ -55,12 +54,15 @@ async def mechanism_app():
     middlewares left on the request.
     """
     from navigator_auth import AuthHandler
+    from navigator_auth.decorators import allow_anonymous
     from navigator_auth.identities import AuthUser
 
     app = web.Application()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        auth = AuthHandler(secure_cookies=True, enable_authdb=False, backends=("navigator_auth.backends.NoAuth",))
+        auth = AuthHandler(
+            secure_cookies=secure_cookies, enable_authdb=False, backends=("navigator_auth.backends.NoAuth",)
+        )
         auth.setup(app)
 
     storage = auth.session.storage
@@ -83,7 +85,29 @@ async def mechanism_app():
             }
         )
 
+    @allow_anonymous
+    async def _anonymous(request: web.Request):
+        return web.json_response({"authenticated": request.get("authenticated", False)})
+
+    class _AnonymousRead(web.View):
+        """Only ``GET`` is anonymous."""
+
+        @allow_anonymous
+        async def get(self):
+            return web.json_response({})
+
+        async def post(self):
+            return web.json_response({})
+
+    @allow_anonymous()
+    class _AnonymousView(web.View):
+        async def post(self):
+            return web.json_response({})
+
     app.router.add_post("/_test/session", _create_session)
+    app.router.add_get("/_test/anonymous", _anonymous)
+    app.router.add_view("/_test/anonymous_read", _AnonymousRead)
+    app.router.add_view("/_test/anonymous_view", _AnonymousView)
     app.router.add_route("*", "/_test/whoami", _whoami)
     auth.add_exclude_list("/_test/session")
 
@@ -99,6 +123,13 @@ async def mechanism_app():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         await client.close()
+
+
+@pytest_asyncio.fixture(scope="module")
+async def mechanism_app():
+    """The app of ``_serve_app`` with the session-cookie fallback enabled."""
+    async for served in _serve_app(secure_cookies=True):
+        yield served
 
 
 @pytest_asyncio.fixture(scope="module")
@@ -268,3 +299,91 @@ async def test_vault_pages_refuse_oauth2_clients(mechanism_app, session_id, vaul
 async def test_vault_pages_need_authentication(mechanism_app, path):
     client, _ = mechanism_app
     assert (await client.get(path, allow_redirects=False)).status == 401
+
+
+# ---------------------------------------------------------------------------
+# ``secure_cookies=False``: no cookie fallback, and no anonymous pass-through
+# ---------------------------------------------------------------------------
+
+
+@pytest_asyncio.fixture(scope="module")
+async def open_cookie_app():
+    """The same app as ``mechanism_app`` built with ``secure_cookies=False``."""
+    async for served in _serve_app(secure_cookies=False):
+        yield served
+
+
+async def test_no_credential_is_unauthorized_without_secure_cookies(open_cookie_app):
+    """A protected route without a bearer answers 401; the session cookie is not honoured."""
+    client, auth = open_cookie_app
+    resp = await client.get("/_test/whoami")
+    assert resp.status == 401
+    created = await client.post("/_test/session")
+    sid = (await created.json())["session_id"]
+    resp = await client.get("/_test/whoami", headers={"Cookie": _session_cookie(auth, sid)})
+    assert resp.status == 401
+
+
+async def test_bearer_is_served_without_secure_cookies(open_cookie_app):
+    """A valid bearer is still served when secure_cookies is False."""
+    client, auth = open_cookie_app
+    created = await client.post("/_test/session")
+    sid = (await created.json())["session_id"]
+    resp = await client.get("/_test/whoami", headers={"Authorization": _bearer(auth, sid)})
+    assert resp.status == 200, await resp.text()
+    body = await resp.json()
+    assert body["authenticated"] is True
+    assert body["mechanism"] == AUTH_MECHANISM_BEARER
+
+
+async def test_excluded_route_stays_open_without_secure_cookies(open_cookie_app):
+    """An excluded route needs no credentials."""
+    client, _ = open_cookie_app
+    resp = await client.post("/_test/session")
+    assert resp.status == 200, await resp.text()
+
+
+@pytest.fixture
+def served_app(request):
+    """One of the two apps, resolved outside the event loop (an async test cannot set up an async fixture)."""
+    return request.getfixturevalue(request.param)
+
+
+@pytest.mark.parametrize("served_app", ["mechanism_app", "open_cookie_app"], indirect=True)
+async def test_password_recovery_is_public(served_app):
+    """Password recovery needs no credentials: its caller cannot log in."""
+    client, _ = served_app
+    resp = await client.get("/api/v1/password-recovery")
+    assert resp.status == 400, await resp.text()
+
+
+@pytest.mark.parametrize("served_app", ["mechanism_app", "open_cookie_app"], indirect=True)
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("GET", "/_test/anonymous"), ("GET", "/_test/anonymous_read"), ("POST", "/_test/anonymous_view")],
+)
+async def test_allow_anonymous_opens_the_route(served_app, method, path):
+    """A handler marked ``@allow_anonymous`` needs no credentials and is not authenticated by it."""
+    client, _ = served_app
+    resp = await client.request(method, path)
+    assert resp.status == 200, await resp.text()
+    assert (await resp.json()).get("authenticated", False) is False
+
+
+@pytest.mark.parametrize("served_app", ["mechanism_app", "open_cookie_app"], indirect=True)
+async def test_allow_anonymous_on_one_method_leaves_the_others_closed(served_app):
+    """``POST`` of a view whose ``GET`` alone is anonymous still needs credentials."""
+    client, _ = served_app
+    resp = await client.post("/_test/anonymous_read")
+    assert resp.status == 401, await resp.text()
+
+
+async def test_allow_anonymous_identifies_a_cookie_session(mechanism_app, session_id):
+    """A logged-in browser keeps its identity; a stale cookie is ignored, not refused."""
+    client, auth = mechanism_app
+    resp = await client.get("/_test/anonymous", headers={"Cookie": _session_cookie(auth, session_id)})
+    assert resp.status == 200, await resp.text()
+    assert (await resp.json())["authenticated"] is True
+    resp = await client.get("/_test/anonymous", headers={"Cookie": _session_cookie(auth, "no-such-session")})
+    assert resp.status == 200, await resp.text()
+    assert (await resp.json())["authenticated"] is False

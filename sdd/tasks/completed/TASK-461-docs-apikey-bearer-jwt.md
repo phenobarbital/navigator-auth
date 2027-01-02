@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-153 — API key as a Bearer JWT
 **Spec**: `sdd/specs/apikey-bearer-jwt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-458, TASK-459, TASK-460
@@ -225,10 +225,15 @@ No pytest for this task; the techwiki check is the validation.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-461
+- Feature: apikey-bearer-jwt
+- Implementation SHA: 20c6ef0ad7794ff2b37821d032719df2c69aa5ec
+- Closed at (UTC): 2026-12-31T19:32:11+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 257s · Tokens: n/a |

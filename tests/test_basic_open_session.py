@@ -96,6 +96,8 @@ async def open_session_app():
         return JSONResponse(out, status=200)
 
     app.router.add_post("/_test/open_session", _open_session_view)
+    # The route stands in for a login endpoint: it is public, like /api/v1/login.
+    auth.add_exclude_list("/_test/open_session")
 
     server = TestServer(app)
     client = TestClient(server)

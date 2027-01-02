@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-154 — Auth middleware and logout fixes from the ledger
 **Spec**: `sdd/specs/navigator-auth-auth-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-462, TASK-463
@@ -158,10 +158,17 @@ None — documentation.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-466
+- Feature: navigator-auth-auth-tech-debt
+- Implementation SHA: 240deb6f3d11a3e67e0b620e6733ef51543e9be3
+- Closed at (UTC): 2027-01-01T22:56:36+00:00
+- Fix commits: 240deb6f3d11a3e67e0b620e6733ef51543e9be3
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| notes | review fix: 401 rule now states the backend-identity exemption; feedback coder-feedback:d05da646b88fb7578fc608fc |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 62s · Tokens: 78192 total |
+| validation | merge tier: 535 passed, 2 skipped, exit 0 |
