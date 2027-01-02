@@ -179,9 +179,7 @@ class ClientAccessHandler(web.View, CorsViewMixin):
 
         if action == "reject":
             try:
-                rejected = await storage.reject(
-                    user_id, client_uid, request=self.request
-                )
+                rejected = await storage.reject(user_id, client_uid, request=self.request)
             except Exception:
                 await self._audit(_REVOKED, "failed", user_id, client_uid, granted_by)
                 raise
@@ -270,9 +268,7 @@ class ClientAccessHandler(web.View, CorsViewMixin):
             )
             return {}, False
         try:
-            result = await provider.cascade_access_revocation(
-                user_id, client_uid, request=self.request
-            )
+            result = await provider.cascade_access_revocation(user_id, client_uid, request=self.request)
         except Exception as e:  # pylint: disable=W0703
             logger.error("OAuth2 gate: cascade failed: %s", type(e).__name__)
             return {}, False

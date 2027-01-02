@@ -177,8 +177,7 @@ _RESOURCE_CONSTRAINTS_SQL = """
       AND (c.contype NOT IN ('p', 'u') OR i.indisvalid)
 """
 _RESOURCE_URI_CHECK = (
-    "(uri ~ '^https://[^/[:space:][:cntrl:]@*?#]+(/[^[:space:][:cntrl:]@*?#]*"
-    "[^/[:space:][:cntrl:]@*?#])?$'::text)"
+    "(uri ~ '^https://[^/[:space:][:cntrl:]@*?#]+(/[^[:space:][:cntrl:]@*?#]*" "[^/[:space:][:cntrl:]@*?#])?$'::text)"
 )
 
 
@@ -243,9 +242,7 @@ async def check_prerequisites(conn: Any, file: MigrationFile) -> None:
         *previous,
     ):
         raise MigrationError(f"{'/'.join(key)}: {'/'.join(previous)} has not been applied")
-    if key == OAUTH_RESOURCES_FILE and not await conn.fetchval(
-        _TABLE_SQL, qualified(AUTH_DB_SCHEMA, "oauth_clients")
-    ):
+    if key == OAUTH_RESOURCES_FILE and not await conn.fetchval(_TABLE_SQL, qualified(AUTH_DB_SCHEMA, "oauth_clients")):
         raise MigrationError(f"{'/'.join(key)}: {AUTH_DB_SCHEMA}.oauth_clients is missing or is not a table")
 
 
@@ -332,7 +329,9 @@ async def _oauth_clients_unmet(conn: Any) -> list[str]:
 
 
 async def _oauth_resource_columns_unmet(
-    conn: Any, table: str, expected: dict[str, tuple[str, str | None]],
+    conn: Any,
+    table: str,
+    expected: dict[str, tuple[str, str | None]],
 ) -> list[str]:
     """Verify the resource registry's required column definitions."""
     rows = await conn.fetch(_RESOURCE_COLUMNS_SQL, table)
@@ -360,27 +359,38 @@ async def _oauth_resources_unmet(conn: Any) -> list[str]:
         return unmet
 
     serial_default = await conn.fetchval(
-        "SELECT format('nextval(%L::regclass)', "
-        "to_regclass(pg_get_serial_sequence($1, 'resource_id'))::text)",
+        "SELECT format('nextval(%L::regclass)', " "to_regclass(pg_get_serial_sequence($1, 'resource_id'))::text)",
         resources,
     )
-    unmet.extend(await _oauth_resource_columns_unmet(conn, resources, {
-        "resource_id": ("bigint", serial_default),
-        "tenant_id": ("integer", None),
-        "uri": ("text", None),
-        "name": ("text", None),
-        "is_active": ("boolean", "true"),
-        "allow_device": ("boolean", "false"),
-        "cleanup_pending": ("boolean", "false"),
-    }))
-    unmet.extend(await _oauth_resource_columns_unmet(conn, bindings, {
-        "tenant_id": ("integer", None),
-        "oauth_client_id": ("bigint", None),
-        "resource_id": ("bigint", None),
-        "status": ("text", None),
-        "actor": ("text", None),
-        "changed_at": ("timestamp with time zone", "CURRENT_TIMESTAMP"),
-    }))
+    unmet.extend(
+        await _oauth_resource_columns_unmet(
+            conn,
+            resources,
+            {
+                "resource_id": ("bigint", serial_default),
+                "tenant_id": ("integer", None),
+                "uri": ("text", None),
+                "name": ("text", None),
+                "is_active": ("boolean", "true"),
+                "allow_device": ("boolean", "false"),
+                "cleanup_pending": ("boolean", "false"),
+            },
+        )
+    )
+    unmet.extend(
+        await _oauth_resource_columns_unmet(
+            conn,
+            bindings,
+            {
+                "tenant_id": ("integer", None),
+                "oauth_client_id": ("bigint", None),
+                "resource_id": ("bigint", None),
+                "status": ("text", None),
+                "actor": ("text", None),
+                "changed_at": ("timestamp with time zone", "CURRENT_TIMESTAMP"),
+            },
+        )
+    )
 
     for table, keys, foreign_keys, checks in (
         (
@@ -403,9 +413,15 @@ async def _oauth_resources_unmet(conn: Any) -> list[str]:
         if keys - {(row["kind"], tuple(row["columns"])) for row in constraints}:
             unmet.append(f"{table} is missing a primary or unique key")
         actual_foreign_keys = {
-            (tuple(row["columns"]), row["reference_table"], tuple(row["reference_columns"]),
-             row["on_delete"], row["on_update"])
-            for row in constraints if row["kind"] == "f"
+            (
+                tuple(row["columns"]),
+                row["reference_table"],
+                tuple(row["reference_columns"]),
+                row["on_delete"],
+                row["on_update"],
+            )
+            for row in constraints
+            if row["kind"] == "f"
         }
         if foreign_keys - actual_foreign_keys:
             unmet.append(f"{table} is missing an ordered tenant foreign key")
@@ -413,8 +429,12 @@ async def _oauth_resources_unmet(conn: Any) -> list[str]:
             unmet.append(f"{table} is missing a required check constraint")
 
     for index_name, table, columns, unique in (
-        ("oauth_clients_tenant_registration", qualified(AUTH_DB_SCHEMA, "oauth_clients"),
-         ("client_id", "oauth_client_id"), True),
+        (
+            "oauth_clients_tenant_registration",
+            qualified(AUTH_DB_SCHEMA, "oauth_clients"),
+            ("client_id", "oauth_client_id"),
+            True,
+        ),
         ("oauth_bindings_by_target", bindings, ("tenant_id", "resource_id"), False),
     ):
         index = await conn.fetchrow(_ORDERED_INDEX_SQL, qualified(AUTH_DB_SCHEMA, index_name), table)
@@ -433,7 +453,8 @@ async def _oauth_resources_unmet(conn: Any) -> list[str]:
         "WHERE tgrelid = to_regclass($1) AND tgfoid = to_regprocedure($2) "
         "AND tgname = 'oauth_resource_keep_identity' AND tgtype = 17 "
         "AND tgenabled IN ('O', 'A') AND tgattr = ''::int2vector AND tgqual IS NULL)",
-        resources, f"{qualified(AUTH_DB_SCHEMA, 'oauth_resource_keep_identity')}()",
+        resources,
+        f"{qualified(AUTH_DB_SCHEMA, 'oauth_resource_keep_identity')}()",
     ):
         unmet.append(f"{resources} lacks the tenant and URI immutability trigger")
     return unmet
