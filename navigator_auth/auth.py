@@ -440,9 +440,9 @@ class AuthHandler:
         every other token of the user untouched. Otherwise (cookie only, or a token
         without jti): delete the body refresh token of the caller, then forget the
         session. The caller is the session's user or the user of a valid bearer.
-        When neither names an owner (expired, invalid or no bearer, and no
-        session), possession of the body refresh token is the proof and it is
-        deleted.
+        When neither names an owner (expired, invalid or no bearer, no session,
+        or a valid bearer with neither ``user_id`` nor a decimal ``user``),
+        possession of the body refresh token is the proof and it is deleted.
 
         A bearer caller may ask for its session to be deleted as well with
         ``end_session``: ``?end_session=true`` on either method, or
@@ -485,6 +485,8 @@ class AuthHandler:
             # A valid bearer without jti identifies its caller too: it keeps the owner match.
             if owner is None and claims:
                 owner = claims.get("user_id")
+                if owner is None and str(claims.get("user")).isdecimal():
+                    owner = int(claims["user"])
             # Drop before forgetting: the session is what proves ownership on a retry.
             try:
                 if owner is not None:
@@ -612,7 +614,9 @@ class AuthHandler:
                     if not isinstance(row, dict):
                         return False
                     owner = claims.get("user_id")
-                    same_user = owner is not None and str(row.get("user_id")) == str(owner)
+                    # The raw top-level value stays accepted: a TROC session stores an email there.
+                    owners = (str(row.get("user_id")), str(row_owner_id(row)))
+                    same_user = owner is not None and str(owner) in owners
                     same_identity = identity is not None and row.get(SESSION_KEY) == identity
                     if not (same_user or same_identity):
                         return False
