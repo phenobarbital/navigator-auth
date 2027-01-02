@@ -412,7 +412,10 @@ async def test_live_proof_and_outage(policy) -> None:
 
     conn = env.conn
     for break_it, repair in (
-        (lambda: conn.bindings.update({(1, 10, 100): "denied"}), lambda: conn.bindings.update({(1, 10, 100): "granted"})),
+        (
+            lambda: conn.bindings.update({(1, 10, 100): "denied"}),
+            lambda: conn.bindings.update({(1, 10, 100): "granted"}),
+        ),
         (
             lambda: conn.bindings.update({(1, 10, 100): "revoking"}),
             lambda: conn.bindings.update({(1, 10, 100): "granted"}),
@@ -894,7 +897,9 @@ async def _race(policy, admin, dsn, pool, redis_url) -> None:
     try:
         first_tenant, other_tenant = await tenant("first"), await tenant("other")
         for tenant_id, uri in ((first_tenant, target), (first_tenant, second), (other_tenant, target)):
-            assert await command("resource", "create", "--tenant", str(tenant_id), "--resource", uri, "--name", "R") == 0
+            assert (
+                await command("resource", "create", "--tenant", str(tenant_id), "--resource", uri, "--name", "R") == 0
+            )
         await register(f"a-{suffix}", first_tenant, target, second)
         await register(f"b-{suffix}", first_tenant, target)
         await register(f"c-{suffix}", other_tenant, target)
