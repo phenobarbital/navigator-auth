@@ -280,6 +280,37 @@ async def test_other_bearers_unchanged(env, session_jwt):
     assert env.audit.records == []
 
 
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_device_jwt_refused_on_resource_routes(env, monkeypatch, revoked):
+    """The device JWT of an API-key row is refused regardless of row state."""
+    env.store.row = _row(revoked=revoked, expired=revoked)
+
+    async def fetchval(sql: str, *args: object):
+        """Report the API-key table and its row, which the fixture hides."""
+        if "to_regclass" in sql:
+            return args[0] if args[0] == "auth.api_keys" else None
+        return 1 if "auth.api_keys" in sql else None
+
+    monkeypatch.setattr(env.store, "fetchval", fetchval)
+    device_claims = {
+        "user_id": 7,
+        "device_id": DEVICE,
+        "iss": conf.AUTH_TOKEN_ISSUER,
+        "exp": datetime.now(timezone.utc) + timedelta(days=1),
+    }
+    device_jwt = jwt.encode(device_claims, conf.SECRET_KEY, algorithm="HS256")
+    for path, code in (
+        ("/res/basic", "token_revoked"),
+        ("/res/both", "token_revoked"),
+        ("/res/view", "token_revoked"),
+        ("/res/header", "device_token_disabled"),
+        ("/res/plain", "device_token_disabled"),
+    ):
+        response = await env.client.get(path, headers=bearer(device_jwt))
+        assert (response.status, (await response.json())["code"]) == (401, code)
+    assert env.app["calls"] == []
+
+
 @pytest.mark.asyncio(loop_scope="module")
 async def test_created_jwt_authorizes_and_dies_with_the_key(apikey_app):
     """Use a JWT returned by issuance and check login refusal, revocation and expiry."""
