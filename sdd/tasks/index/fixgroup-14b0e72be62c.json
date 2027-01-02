@@ -38,14 +38,14 @@
       "feature_id": "FEAT-160",
       "feature": "fixgroup-14b0e72be62c",
       "spec": "sdd/specs/fixgroup-14b0e72be62c.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent edits for Verify Redis lockout accounting and reconcile the alert evidence in artifacts/logs/FEAT-139-alert-exercises.md",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-02T11:40:08+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-479-audit-lockout-evidence.md"
     }
