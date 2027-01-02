@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-30T01:14:04Z",
-  "completed_at": null,
+  "completed_at": "2027-01-02T01:57:59+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -380,7 +380,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -403,8 +403,9 @@
       "parallelism_notes": "Only the existing wiki page changes. Use the repository template and verify public links against the merged code. Documents migration 003 from TASK-442. Describes the dual reader from TASK-443. Documents the safe event schema from TASK-444. Links local_user_id from TASK-445. Explains authorize_resource and settings from TASK-446. Documents grant migration from TASK-447. Covers selective cleanup from TASK-448. Describes the audit defaults from TASK-449. Covers reaper behavior from TASK-450. Checks admin commands from TASK-451. Explains the one-use approval from TASK-452. Describes device permission from TASK-453. Documents signed evidence from TASK-454. Links check_resource_token and bearer_context_from_claims from TASK-455.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:51:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-456-oauth-resource-docs.md"
+      "completed_at": "2027-01-02T01:57:59+00:00",
+      "file": "sdd/tasks/completed/TASK-456-oauth-resource-docs.md",
+      "verification": "verified"
     }
   ]
 }
