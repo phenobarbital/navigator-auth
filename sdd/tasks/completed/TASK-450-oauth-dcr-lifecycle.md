@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-152 — OAuth2 client authorization for protected resources
 **Spec**: `sdd/specs/oauth2-client-resource-authorization.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-445, TASK-446, TASK-449
@@ -183,4 +183,15 @@ Register with attempted client-supplied rights and compare success with failed p
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-450
+- Feature: oauth2-client-resource-authorization
+- Implementation SHA: 12a167a67d22c9aa59da66497a6673ad81340238
+- Closed at (UTC): 2027-01-02T00:10:40+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 3 (two empty in an earlier execution) · Duration: 194s · Tokens: n/a |

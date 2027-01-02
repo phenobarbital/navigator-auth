@@ -234,7 +234,7 @@
       "feature_id": "FEAT-152",
       "feature": "oauth2-client-resource-authorization",
       "spec": "sdd/specs/oauth2-client-resource-authorization.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -246,8 +246,9 @@
       "parallelism_notes": "Use per-tier doubles and keep reaping separate from the admin withdrawal command. Serializes backend.py after the session writer in TASK-445. Respects tenant registry and DCR settings from TASK-446. Publishes through the application audit owner in TASK-449.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:51:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-450-oauth-dcr-lifecycle.md"
+      "completed_at": "2027-01-02T00:10:40+00:00",
+      "file": "sdd/tasks/completed/TASK-450-oauth-dcr-lifecycle.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-451",
