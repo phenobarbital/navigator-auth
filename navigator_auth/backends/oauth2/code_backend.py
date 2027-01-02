@@ -79,9 +79,7 @@ async def _target_backoff(attempt: int) -> None:
     await asyncio.sleep(random.uniform(0, min(0.001 * 2**attempt, 0.05)))
 
 
-async def _publish_target(
-    redis_client, target: tuple[int, str], client_uid: str, *args, **kwargs
-) -> bool:
+async def _publish_target(redis_client, target: tuple[int, str], client_uid: str, *args, **kwargs) -> bool:
     """Commit a targeted record and its indexes, queueing behind local writers of the same resource."""
     pairs = _target_key(*target)
     lock = _PUBLISH_LOCKS.get(pairs)
