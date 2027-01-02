@@ -83,6 +83,35 @@ def _resolve_tenant(
 ASSURANCE_KEYS = ("mfa", "amr", "auth_method")
 
 
+def _resource_evidence(payload: Mapping[str, Any]) -> dict:
+    """Project the signed ``resource_authorization`` claim of a VALIDATED token.
+
+    Only the claim itself, the token kind and the exact audience are used: never the
+    session, a header or the route. Anything absent or inconsistent proves nothing.
+    """
+    from navigator_auth.conf import is_canonical_resource_uri  # noqa: PLC0415 — lazy, like _load_tenant_conf
+
+    evidence = {"resource_authorized": False, "tenant_id": None, "resource": None}
+    proof = payload.get("resource_authorization")
+    if not isinstance(proof, Mapping) or set(proof) != {"tenant_id", "resource"}:
+        return evidence
+    tenant_id, resource = proof["tenant_id"], proof["resource"]
+    if type(tenant_id) is not int or tenant_id <= 0 or not is_canonical_resource_uri(resource):
+        return evidence
+    if any(not isinstance(payload.get(name), str) or not payload.get(name) for name in ("client_id", "jti")):
+        return evidence
+    # A delegated token names its user; a machine token carries no ``user_id`` at all.
+    if "user_id" not in payload:
+        marker = "app"
+    elif payload["user_id"] not in (None, ""):
+        marker = "user"
+    else:
+        return evidence
+    if payload.get("aud") != [marker, resource]:
+        return evidence
+    return {"resource_authorized": True, "tenant_id": tenant_id, "resource": resource}
+
+
 def bearer_context_from_claims(payload: Mapping[str, Any]) -> MappingProxyType:
     """Return the immutable request-local assurance of a VALIDATED bearer token.
 
@@ -95,6 +124,9 @@ def bearer_context_from_claims(payload: Mapping[str, Any]) -> MappingProxyType:
         and ``auth_method`` (str or None). Missing claims mean "no fresh factor".
         It also carries the token's own ``scopes`` (tuple, or None for a first-party
         token that has none), ``client_id`` and ``client_type`` of the OAuth2 client.
+        ``resource_authorized`` (strict bool), ``tenant_id`` and ``resource`` are the
+        signed resource decision, false and None without one. They attest to issuance
+        time only and never select the application's tenant.
     """
     from navigator_auth.scopes import scopes_from_claims  # noqa: PLC0415 — lazy: no import cycle at load
 
@@ -109,6 +141,7 @@ def bearer_context_from_claims(payload: Mapping[str, Any]) -> MappingProxyType:
             "scopes": scopes_from_claims(payload),
             "client_id": payload.get("client_id"),
             "client_type": str(client_type).strip().lower() if client_type else None,
+            **_resource_evidence(payload),
         }
     )
 
