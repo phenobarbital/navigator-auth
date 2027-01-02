@@ -76,7 +76,18 @@ async def _cookie_of(env, ticket) -> dict
 #          "actor":{"user_id","username"},"subject":{"user_id","username"}}; token_type is "Bearer" (jwt) or
 #          "TrocToken" (ticket) — spec §2 "New Public Interfaces" (corrected, owner approved 2027-01-02)
 #   DELETE /api/v2/user/gen_token/{impersonation_id} -> 200 {"impersonation_id","status":"ended"}
-#   GET|POST /api/v1/logout (202), GET /api/v2/user/logout (redirect), POST /api/v1/users/{id}/sessions/revoke
+#   GET|POST /api/v1/logout (202), GET /api/v2/user/logout (redirect), POST /api/v1/users/sessions/revoke
+#          (superuser; JSON body {"user_ids": [int], "reason": str|null}; 200 complete, 503 partial)
+#
+# STALE-REFERENCE CORRECTIONS (orchestrator, 2027-01-02, verified at commit 3f9d527; these override the text below):
+#   * The revoke route takes no id in the path: it is the one above (handlers/__init__.py:42).
+#   * `test_record_migration` (line 132) and `test_audit_listener` (line 632) ALREADY EXIST in
+#     tests/test_impersonation_tokens.py. Extend those two in place with the missing assertions listed below; never
+#     append a second function with the same name, and keep their current assertions.
+#   * The session echo route is /api/v2/user/session, not /api/v1/user/session.
+#   * Line numbers of the `live` fixture and its helpers have moved (fixture now at line 781, cleanup statement at
+#     798). Find them by name. Adding 'feat149_admin' to that cleanup statement is correct: it is a username only
+#     this fixture creates, like 'feat146_actor' and 'feat146_target'.
 # groups: auth.groups(group_id, group_name), auth.user_groups(user_id, group_id) — the fixture inserts its own
 #   membership row for the third user and deletes it on teardown; it never deletes or renames a shared group
 ```
