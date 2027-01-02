@@ -26,7 +26,7 @@ from tests.test_apikey_authorization import (  # noqa: F401 (fixtures are used b
     no_session,
     plain_handler,
 )
-from tests.test_apikey_basic_transport import KEY, _row, env, resource_app  # noqa: F401
+from tests.test_apikey_basic_transport import KEY, _basic, _row, env, resource_app  # noqa: F401
 from tests.test_apikey_rotation import OLD_ID, RotationStore, _key, _rotate
 
 pytestmark = [
@@ -278,6 +278,26 @@ async def test_other_bearers_unchanged(env, session_jwt):
     assert (response.status, (await response.json())["code"]) == (401, "device_token_disabled")
     assert env.app["calls"] == ["/res/header"]
     assert env.audit.records == []
+
+
+async def test_apikey_jwt_transports(env):
+    """The JWT is accepted as header, Basic password and bearer, and refused in the URL."""
+    env.store.row = _row(jti=JTI)
+    token = make_jwt()
+    for headers in ({"X-API-KEY": token}, _basic(token), bearer(token)):
+        response = await env.client.get("/res/both", headers=headers)
+        assert response.status == 200, headers
+    assert (await env.client.get("/res/both", params={"apikey": KEY})).status == 200
+
+    for path in ("/res/both", "/res/header"):
+        env.app["calls"].clear()
+        env.audit.records.clear()
+        response = await env.client.get(path, params={"apikey": token})
+        assert (response.status, (await response.json())["code"]) == (401, "apikey_invalid")
+        assert env.app["calls"] == []
+        (record,) = env.audit.records
+        assert "transport=query" in record and "outcome=invalid" in record and "user_id=7" in record
+        assert token not in record
 
 
 @pytest.mark.parametrize("revoked", [False, True])
