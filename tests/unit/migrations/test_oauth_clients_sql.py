@@ -476,10 +476,16 @@ async def test_003_live_upgrades_recorded_002(monkeypatch: pytest.MonkeyPatch) -
                     await admin_conn.execute(insert, tenant_ids[0], registration_ids[0], resource_ids[1])
                 with pytest.raises(asyncpg.ForeignKeyViolationError):
                     await admin_conn.execute(insert, tenant_ids[0], registration_ids[1], resource_ids[0])
+                # This tenant owns no resource, so only the trigger can reject the move.
+                spare_tenant = await admin_conn.fetchval(
+                    "INSERT INTO auth.clients (client, client_name, client_uid) VALUES ($1, $1, $1) "
+                    "RETURNING client_id",
+                    "tenant-spare",
+                )
                 with pytest.raises(asyncpg.CheckViolationError, match="immutable"):
                     await admin_conn.execute(
                         "UPDATE auth.oauth_resources SET tenant_id = $1 WHERE resource_id = $2",
-                        tenant_ids[0],
+                        spare_tenant,
                         resource_ids[1],
                     )
                 with pytest.raises(asyncpg.CheckViolationError, match="immutable"):
